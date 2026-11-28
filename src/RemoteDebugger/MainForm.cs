@@ -758,7 +758,7 @@ public sealed partial class MainForm : Forms.Form
             _ = await TryRetainFailedSynchronizationAsync(target, generation);
             if (generation == operationGeneration && ReferenceEquals(target, client))
             {
-                ShowSynchronizationFailure(ex.Message); RefreshFooter();
+                ShowSynchronizationFailure(ConnectionFailureText(ex), ex); RefreshFooter();
             }
         }
         finally
@@ -1438,7 +1438,7 @@ public sealed partial class MainForm : Forms.Form
         {
             bool retained = pairedClient != null && await TryRetainFailedSynchronizationAsync(pairedClient, generation);
             if (pairedClient != null && !retained) _ = EndSessionBestEffortAsync(pairedClient);
-            if (generation == operationGeneration) { ShowSynchronizationFailure(ex.Message); RefreshFooter(); }
+            if (generation == operationGeneration) { ShowSynchronizationFailure(ConnectionFailureText(ex), ex); RefreshFooter(); }
         }
         finally
         {
@@ -1561,7 +1561,7 @@ public sealed partial class MainForm : Forms.Form
         catch (Exception ex)
         {
             if (generation == operationGeneration && ReferenceEquals(target, client) && !terminating)
-                ShowSynchronizationFailure(ex.Message);
+                ShowSynchronizationFailure(ConnectionFailureText(ex), ex);
         }
         finally
         {
@@ -1578,14 +1578,21 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    private void ShowSynchronizationFailure(string detail)
+    internal static string ConnectionFailureText(Exception ex) => ex switch
+    {
+        RemoteOperationException { Code: "session_busy" } => UiText.DeviceInUse,
+        EndOfStreamException => UiText.ConnectionInterruptedHeading,
+        _ => ex.Message
+    };
+
+    private void ShowSynchronizationFailure(string detail, Exception? error = null)
     {
         connectedUpdateProgress = null;
         connectedUpdateReport = null;
         updateExplanation.SetText(detail);
         updateRemaining.SetText("—");
         selectedPeerAddress.SetText(() => UiText.ConnectionFailed);
-        diagnostics.Record("synchronization_failed", DiagnosticContext(), incident: true);
+        diagnostics.Record("synchronization_failed", DiagnosticContext(), (error as RemoteOperationException)?.Code, error, incident: true);
         updateProgressText.SetText(() => UiText.SynchronizationInterrupted);
         updateProgressText.ForeColor = DestructiveText;
         updateProgressFill.BackColor = DestructiveText;
@@ -1690,7 +1697,10 @@ public sealed partial class MainForm : Forms.Form
             catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "session_ended")
             {
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
-                    await TerminateControllerSessionAsync();
+                {
+                    diagnostics.Record("connection_lost", DiagnosticContext(), ex.Code, ex, incident: true);
+                    await TerminateControllerSessionAsync(remoteSessionEnded: true);
+                }
                 break;
             }
             catch (Exception ex)
@@ -2292,7 +2302,7 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    private async Task TerminateControllerSessionAsync()
+    private async Task TerminateControllerSessionAsync(bool remoteSessionEnded = false)
     {
         if (terminating || (client == null && !pairingBusy)) return;
         powerLifetime?.Cancel();
@@ -2306,7 +2316,9 @@ public sealed partial class MainForm : Forms.Form
         else RefreshControllerControls();
         try
         {
-            if (oldClient != null)
+            if (oldClient != null && remoteSessionEnded)
+                await Task.WhenAll(oldClient.CloseHeartbeatChannelAsync(), oldClient.CloseInputChannelAsync(), oldClient.CloseUpdateChannelAsync());
+            if (oldClient != null && !remoteSessionEnded)
             {
                 await ReleaseHeldInputAsync(oldClient);
                 await oldClient.EndSessionAsync(CancellationToken.None);

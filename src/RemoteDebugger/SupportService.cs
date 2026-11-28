@@ -161,6 +161,7 @@ internal sealed class SupportBrokerHost : IDisposable
                         "update.remoteHealthy" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token),
                         "update.status" => updates.Status(request.Args),
                         "update.cancel" => await updates.CancelAsync(request.Args, requestTimeout.Token),
+                        "power.abandonRestart" when unattended.Owns(caller) => power.Dispatch(caller, request.Operation, request.Args),
                         "power.preflight" or "power.validateLogin" or "power.issue" or "power.cancel" or "power.returned" => power.Dispatch(caller, request.Operation, request.Args),
                         _ => throw new ArgumentException("Unsupported privileged broker operation.")
                     };

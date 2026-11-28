@@ -33,7 +33,7 @@ public sealed partial class MainForm
     }
 
     private async Task<bool> TryAttendSignInAsync(RemoteClient original, PowerPreflight before,
-        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime)
+        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime, Action<RemoteClient> rememberSignInClient)
     {
         var ct = lifetime.Token;
         var login = new RemoteClient(original.Connection with { Token = "" }) { AdminRoot = root };
@@ -57,6 +57,7 @@ public sealed partial class MainForm
         { await login.CloseHeartbeatChannelAsync(); return false; }
 
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
+        rememberSignInClient(login);
         bool pin = credential.SavedPin;
         string choose = UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
         client = login; sessionGeneration++; selectingSignInField = true; heartbeatHealthy = true;

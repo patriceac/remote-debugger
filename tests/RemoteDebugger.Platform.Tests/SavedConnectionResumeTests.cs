@@ -6,6 +6,13 @@ using Xunit;
 
 public sealed class SavedConnectionResumeTests
 {
+    [Fact]
+    public void OccupiedComputerAndInterruptedTransportReportDifferentFailures()
+    {
+        Assert.Equal(UiText.DeviceInUse, MainForm.ConnectionFailureText(new RemoteOperationException("session_busy", "busy")));
+        Assert.Equal(UiText.ConnectionInterruptedHeading, MainForm.ConnectionFailureText(new EndOfStreamException()));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

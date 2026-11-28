@@ -1090,4 +1090,5 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>On the remote screen, select the Windows account {0} and its {1} field.</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Check the Windows sign-in screen. You can correct the saved value before trying again.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in, then local approval</value></data>
+  <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this PC. The remote PC has not confirmed release of its restart session. To release it now, choose End support on that PC.</value></data>
 </root>

@@ -43,6 +43,13 @@ public sealed partial class AgentServer
             }
             if (request.Operation == "power.cancelWait")
             {
+                if (request.Args.TryGetProperty("operationId", out var operationId))
+                {
+                    if (UnattendedSupport.IsWorker)
+                        _ = await SupportPlatform.BrokerCallAsync("power.abandonRestart", new { operationId = operationId.GetString(), signInGrantHash = Safety.Hash(request.Token ?? "") }, ct);
+                    else if (operationId.GetString() != (powerOperationId ?? restartAuthorization?.OperationId))
+                        return Reply.Failure(request.Id, "restart_changed", "The restart operation changed.");
+                }
                 if (powerOperationId != null)
                     RecordPowerCancellation(await SupportPlatform.BrokerCallAsync("power.cancel", new { operationId = powerOperationId }, ct));
                 restartStore.Clear(); restartAuthorization = null; PowerRestartArmed = false; PowerShutdownArmed = false; powerOperationId = null;
@@ -65,17 +72,17 @@ public sealed partial class AgentServer
                 return Reply.Success(request.Id, await SupportPlatform.BrokerCallAsync(request.Operation, request.Args, ct));
             if (request.Operation != "power.issue") throw new ArgumentException("Unsupported power operation.");
             if (PowerRestartArmed || PowerShutdownArmed) throw new InvalidOperationException("A power request is already active.");
-            string action = request.Args.Str("action");
+            string action = request.Args.Str("action"), id = request.Args.Str("operationId");
             (string Ticket, DateTimeOffset ExpiresUtc)? reconnect = null;
             try
             {
                 if (action == "restart")
                 {
-                    lock (authLock) reconnect = restartStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256);
+                    lock (authLock) reconnect = restartStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, id);
                     restartStore.RegisterStartup(); session.AwaitRestart(reconnect.Value.ExpiresUtc);
                 }
                 var issued = await SupportPlatform.BrokerCallAsync("power.issue", request.Args, ct);
-                powerOperationId = request.Args.Str("operationId");
+                powerOperationId = id;
                 PowerRestartArmed = action == "restart"; PowerShutdownArmed = action == "shutdown";
                 Operations.Clipboard?.Pause();
                 Operations.Diagnostics.PlannedExit(new(Environment.MachineName, "agent", typeof(AgentServer).Assembly.GetName().Version?.ToString() ?? ""));

@@ -1090,4 +1090,5 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>En la pantalla remota, selecciona la cuenta Windows {0} y su campo de {1}.</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Comprueba la pantalla de inicio de sesión de Windows. Puedes corregir el valor guardado antes de reintentar.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Esperando el inicio de sesión de Windows y la confirmación local</value></data>
+  <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>La espera se ha detenido en este PC. El PC remoto no ha confirmado la liberación de la sesión de reinicio. Para liberarla ahora, elija «Finalizar asistencia» en el PC remoto.</value></data>
 </root>

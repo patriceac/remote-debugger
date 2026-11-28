@@ -258,7 +258,7 @@ public sealed partial class AgentServer : IDisposable
         if (resumeIndex >= 0 && resumeIndex + 1 < launchArguments.Length)
             resumed = resumeStore.Restore(launchArguments[resumeIndex + 1]);
         if (launchArguments.Contains("--resume-restart") || launchArguments.Contains("--startup"))
-            restartAuthorization = restartStore.Restore(ExecutableIdentity.Sha256);
+            restartAuthorization = restartStore.Restore(ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
         if (!supportEnabled) { resumed = null; restartAuthorization = null; }
         var handoff = UnattendedSupport.TakeHandoff();
         bool restoreDesktop = supportEnabled && handoff != null && handoff.ExpiresUtc > DateTimeOffset.UtcNow &&
@@ -657,6 +657,11 @@ public sealed partial class AgentServer : IDisposable
                     }
                     if (r.Operation == "pair.v2")
                     {
+                        if (Session.HasPaired && !updateOnly)
+                        {
+                            await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_busy", "The computer is already in use."), timeout.Token);
+                            return;
+                        }
                         if (Volatile.Read(ref terminating) != 0 || Volatile.Read(ref disposed) != 0)
                             throw new AuthenticationException("This support session has ended.");
                         if (!await pairingSlot.WaitAsync(0, handshake.Token)) throw new AuthenticationException("Another pairing attempt is in progress.");

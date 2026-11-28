@@ -8,7 +8,7 @@ using RemoteDebugger.Core;
 namespace RemoteDebugger;
 
 internal sealed record RestartAuthorization(string TicketHash, string GrantHash, string ControllerHash,
-    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc);
+    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null);
 
 /// <summary>A separate, one-boot authorization; update tickets retain their ten-minute limit.</summary>
 internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity = null, TimeProvider? clock = null)
@@ -19,22 +19,27 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
     internal const string RunOnceName = "RemoteDebuggerResumeSupport";
     private const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 
-    public (string Ticket, DateTimeOffset ExpiresUtc) Create(string grant, string controller, string binary)
+    public (string Ticket, DateTimeOffset ExpiresUtc) Create(string grant, string controller, string binary, string? operationId = null)
     {
         if (!PairingExchange.ValidHash(grant) || !PairingExchange.ValidHash(controller) || !PairingExchange.ValidHash(binary))
             throw new ArgumentException("Invalid restart session identity.");
         string ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var expires = time.GetUtcNow().AddHours(1);
-        Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires), Json.Options));
+        Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires, operationId), Json.Options));
         return (ticket, expires);
     }
 
-    public RestartAuthorization? Restore(string binary)
+    public RestartAuthorization? Restore(string binary, string? cancelledOperation = null)
     {
         if (!File.Exists(path)) return null;
         try
         {
             var saved = JsonSerializer.Deserialize<RestartAuthorization>(Vault.Read(path), Json.Options);
+            if (saved != null && cancelledOperation != null && saved.OperationId == cancelledOperation)
+            {
+                Clear();
+                return null;
+            }
             if (saved == null || saved.ExpiresUtc <= time.GetUtcNow() || saved.ExpiresUtc > time.GetUtcNow().AddHours(1) ||
                 saved.BootId == boot() || !Safety.Equal(saved.BinaryHash, binary) ||
                 !PairingExchange.ValidHash(saved.GrantHash) || !PairingExchange.ValidHash(saved.ControllerHash)) return null;
@@ -46,10 +51,10 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
     public void RegisterStartup()
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunOnceKey, true);
-        string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Application path unavailable.");
-        // Paths cannot contain a quote on Windows. No ticket or password enters the command line.
-        key.SetValue(RunOnceName, $"\"{executable}\" --startup --resume-restart --data-root \"{Path.GetFullPath(root).TrimEnd('\\')}\"", RegistryValueKind.String);
+        key.SetValue(RunOnceName, StartupCommand, RegistryValueKind.String);
     }
+
+    private string StartupCommand => $"\"{Environment.ProcessPath}\" --startup --resume-restart --data-root \"{Path.GetFullPath(root).TrimEnd('\\')}\"";
 
     public void Clear(bool removeStartup = true)
     {
@@ -57,7 +62,8 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
         if (removeStartup)
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunOnceKey, true);
-            key?.DeleteValue(RunOnceName, false);
+            if (string.Equals(key?.GetValue(RunOnceName) as string, StartupCommand, StringComparison.OrdinalIgnoreCase))
+                key!.DeleteValue(RunOnceName, false);
         }
     }
 }

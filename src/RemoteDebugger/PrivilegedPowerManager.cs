@@ -12,6 +12,10 @@ namespace RemoteDebugger;
 internal sealed record PowerPreflight(string Machine, string Account, bool OneTimeLoginAvailable, string LoginConstraint,
     string ExpectedReturn = "manual_sign_in", int WaitSeconds = 3600, string AccountSid = "", string BootId = "", bool SignInScreenAvailable = false);
 internal sealed record SavedLogonValue(string Name, RegistryValueKind Kind, string? Text, int? Number);
+internal sealed record CancelledRestart(string OperationId, string SignInGrantHash)
+{
+    internal bool Revokes(DesktopHandoff handoff) => Safety.Equal(handoff.GrantHash, SignInGrantHash);
+}
 internal sealed record PowerJournal(string Id, string UserSid, string BootId, string Action, DateTimeOffset ExpiresUtc,
     DateTimeOffset CountdownEndUtc, bool OneTimeLogin, int ServiceStart, SavedLogonValue[] Values, bool Issued = false);
 
@@ -21,6 +25,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private const string WinlogonPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
     private static readonly string[] LogonNames = ["AutoAdminLogon", "AutoLogonCount", "DefaultUserName", "DefaultDomainName"];
     private static string JournalPath => Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json");
+    private static string CancellationPath => Path.Combine(UnattendedSupport.Root, "cancelled-restart.dpapi");
+    internal static CancelledRestart? ReadCancelledRestart() => File.Exists(CancellationPath)
+        ? JsonSerializer.Deserialize<CancelledRestart>(Vault.Read(CancellationPath), Json.Options) : null;
     private const string OwnedLogonMarker = "RemoteDebuggerOneTimeSignIn";
     private readonly object gate = new();
     private PowerJournal? journal;
@@ -75,6 +82,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                 "power.validateLogin" => ValidateLogin(caller, args.Str("password")),
                 "power.issue" => Issue(caller, args),
                 "power.cancel" => Cancel(caller, args.Str("operationId")),
+                "power.abandonRestart" when caller.UserSid == UnattendedSupport.SystemSid => AbandonRestart(args.Str("operationId"), args.Str("signInGrantHash")),
                 "power.returned" => Returned(caller),
                 _ => throw new ArgumentException("Unsupported power operation.")
             };
@@ -186,6 +194,22 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         serverUtc = DateTimeOffset.UtcNow, expiresUtc = current.ExpiresUtc, expectedReturn = current.OneTimeLogin ? "automatic_desktop" : "manual_sign_in",
         powerOffConfirmed = false
     };
+
+    private object AbandonRestart(string id, string signInGrantHash)
+    {
+        if (!Guid.TryParseExact(id, "N", out _) || !PairingExchange.ValidHash(signInGrantHash)) throw new ArgumentException("Invalid restart cancellation.");
+        var cancellation = new CancelledRestart(id, signInGrantHash);
+        if (ReadCancelledRestart() == cancellation) return new { waitingStopped = true };
+        if (!CanAbandonRestart(journal, id, configuration.RegisteredUserSid, WindowsBootIdentity.Read(), DateTimeOffset.UtcNow))
+            throw new InvalidOperationException("This restart is no longer pending on the sign-in screen.");
+        // Both Windows sessions can now discard their own side of this interrupted restart.
+        Vault.Save(CancellationPath, JsonSerializer.SerializeToUtf8Bytes(cancellation, Json.Options));
+        return new { waitingStopped = true };
+    }
+
+    internal static bool CanAbandonRestart(PowerJournal? pending, string id, string registeredSid, string boot, DateTimeOffset now) =>
+        pending is { Issued: true, Action: "restart", OneTimeLogin: false } && pending.Id == id &&
+        pending.UserSid == registeredSid && boot.Length > 0 && pending.BootId != boot && pending.ExpiresUtc > now;
 
     private object Cancel(VerifiedProcessIdentity caller, string id)
     {

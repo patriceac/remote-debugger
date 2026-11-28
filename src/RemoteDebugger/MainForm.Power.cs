@@ -40,6 +40,7 @@ public sealed partial class MainForm
         powerBusy = true; RefreshControllerControls();
         using var lifetime = new CancellationTokenSource(); powerLifetime = lifetime;
         string id = Guid.NewGuid().ToString("N"), password = "";
+        RemoteClient? signInClient = null;
         bool requested = false, paused = false, restored = false, once = false, automatic = false;
         PowerProgressForm? progress = null;
         try
@@ -135,7 +136,7 @@ public sealed partial class MainForm
                     await target.CloseHeartbeatChannelAsync();
                     if (credential != null && !agentReturned && !signInAttempted)
                     {
-                        signInAttempted = await TryAttendSignInAsync(target, preflight, credential, progress, lifetime);
+                        signInAttempted = await TryAttendSignInAsync(target, preflight, credential, progress, lifetime, login => signInClient = login);
                         if (signInAttempted) progress.SetStage(3, UiText.RestoringSupport);
                     }
                     progress.SetStage(agentReturned ? 3 : 2, agentReturned ? UiText.WindowsNeedsSignInOrUnlock : automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
@@ -145,16 +146,16 @@ public sealed partial class MainForm
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
-            bool cancelled = requested && await TryCancelRemotePowerAsync(target, id);
+            bool released = signInClient != null && await TryStopRestartWaitAsync(signInClient, id);
+            bool cancelled = requested && !released && await TryCancelRemotePowerAsync(target, id);
             if (cancelled && ReferenceEquals(client, target) && !terminating)
             { restored = true; powerBusy = false; StartHeartbeat(); _ = StartStreamAsync(); }
             else if (requested)
             {
-                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                try { _ = await target.CallAsync("power.cancelWait", ct: stop.Token, seconds: 4); } catch { }
+                if (!released) released = await TryStopRestartWaitAsync(target, id);
                 ClearPowerControllerSession(target);
                 connectionState.SetText(() => restart
-                    ? UiText.RestartWaitStopped + ". " + UiText.IssuedRestartCannotBeUndone
+                    ? released ? UiText.RestartWaitStopped + ". " + UiText.IssuedRestartCannotBeUndone : UiText.Get("RestartReleaseUnconfirmed")
                     : UiText.ShutdownAccepted + " " + UiText.PowerOffNotConfirmed);
             }
             SetFooterMessage(() => cancelled ? UiText.PowerCountdownCancelled : restart ? UiText.RestartWaitStopped : UiText.ShutdownAccepted);
@@ -162,13 +163,19 @@ public sealed partial class MainForm
         }
         catch (Exception ex)
         {
+            bool releaseUnconfirmed = false;
             if (requested)
             {
-                bool cancelled = await TryCancelRemotePowerAsync(target, id);
-                if (!cancelled) ClearPowerControllerSession(target);
+                bool released = signInClient != null && await TryStopRestartWaitAsync(signInClient, id);
+                bool cancelled = !released && await TryCancelRemotePowerAsync(target, id);
+                if (!cancelled)
+                {
+                    releaseUnconfirmed = restart && !released && !await TryStopRestartWaitAsync(target, id);
+                    ClearPowerControllerSession(target);
+                }
             }
             diagnostics.Record("power_operation_failed", DiagnosticContext(), exception: ex, incident: true);
-            Forms.MessageBox.Show(this, ex.Message, restart ? UiText.RestartRemotePc : UiText.ShutdownRemotePc,
+            Forms.MessageBox.Show(this, releaseUnconfirmed ? ex.Message + Environment.NewLine + UiText.Get("RestartReleaseUnconfirmed") : ex.Message, restart ? UiText.RestartRemotePc : UiText.ShutdownRemotePc,
                 Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error);
         }
         finally
@@ -180,6 +187,19 @@ public sealed partial class MainForm
             { StartHeartbeat(); _ = StartStreamAsync(); }
             RefreshControllerControls(); RefreshClipboardSharing();
         }
+    }
+
+    private static async Task<bool> TryStopRestartWaitAsync(RemoteClient target, string id)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var reply = RemoteClient.Require(await target.CallAsync("power.cancelWait", new { operationId = id }, stop.Token, seconds: 4));
+            return reply.TryGetProperty("waitingStopped", out var stopped) && stopped.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or
+            System.Net.Http.HttpRequestException or System.Security.Authentication.AuthenticationException or RemoteOperationException or OperationCanceledException)
+        { return false; }
     }
 
     private static async Task<bool> TryCancelRemotePowerAsync(RemoteClient target, string id)
@@ -201,8 +221,12 @@ public sealed partial class MainForm
         // Forget this grant locally, even when the target is unreachable. A new support action must pair again.
         try
         {
-            if (File.Exists(ConnectionPath) && RemoteClient.Load(ConnectionPath).Connection.Fingerprint == target.Connection.Fingerprint)
-                File.Delete(ConnectionPath);
+            if (File.Exists(ConnectionPath))
+            {
+                var saved = RemoteClient.Load(ConnectionPath).Connection;
+                if (Safety.Equal(saved.Fingerprint, target.Connection.Fingerprint) && Safety.Equal(saved.Token, target.Connection.Token))
+                    File.Delete(ConnectionPath);
+            }
         }
         catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException) { }
         ClearControllerSession(); SelectControllerPage(0);

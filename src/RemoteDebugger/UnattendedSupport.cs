@@ -35,6 +35,7 @@ internal static class UnattendedSupport
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
     internal static DesktopHandoff? PendingHandoff { get; private set; }
+    internal static string? CancelledRestartId { get; private set; }
     internal static DesktopHandoff? TakeHandoff()
     {
         var saved = PendingHandoff;
@@ -61,6 +62,7 @@ internal static class UnattendedSupport
         try
         {
             var result = await SupportPlatform.BrokerCallAsync("unattended.claim", new { }, ct);
+            CancelledRestartId = result.TryGetProperty("cancelledRestartId", out var cancelled) ? cancelled.GetString() : null;
             PendingHandoff = result.TryGetProperty("handoff", out var value) && value.ValueKind == JsonValueKind.Object
                 ? value.Deserialize<DesktopHandoff>(Json.Options) : null;
             if (new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root))
@@ -191,9 +193,11 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         {
             if (UpdateActive()) throw new InvalidOperationException("An unattended update is still finishing. Retry when it completes.");
             StopWorker();
+            var cancelled = PrivilegedPowerManager.ReadCancelledRestart();
             var saved = handoff;
+            if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
             handoff = null;
-            return new { released = true, handoff = saved };
+            return new { released = true, handoff = saved, cancelledRestartId = cancelled?.OperationId };
         }
     }
 

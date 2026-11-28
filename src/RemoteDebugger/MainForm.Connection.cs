@@ -249,7 +249,7 @@ public sealed partial class MainForm
         }
         if (synchronizingAgent || clientUpdateBusy || fleetUpdating) selectedPeerAddress.SetText(() => UiText.Get("ConnectionAgentUpdate"));
         else if (!pairingBusy && !supportSession && selectedPeer != null && fleet.TryGetValue(DeviceKey(selectedPeer), out var selected))
-            selectedPeerAddress.SetText(selected.Online ? UiText.Available : UiText.Get("ConnectionOffline"));
+            selectedPeerAddress.SetText(!selected.Online ? UiText.Get("ConnectionOffline") : selected.State == "busy" ? UiText.DeviceInUse : UiText.Available);
         foreach (Forms.ListViewItem item in peers.Items)
         {
             if (item.Tag is not Peer peer || !fleet.TryGetValue(DeviceKey(peer), out var device)) continue;
