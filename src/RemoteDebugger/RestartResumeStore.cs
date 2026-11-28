@@ -64,6 +64,9 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
 
 internal static class WindowsBootIdentity
 {
+    private static string? current;
+    internal static string Current => current ??= Read();
+
     internal static string Read()
     {
         // The boot-environment GUID can survive a restart; use the OS boot time.

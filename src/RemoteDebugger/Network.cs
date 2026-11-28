@@ -1474,7 +1474,7 @@ public sealed partial class RemoteClient
         }
         finally { updateGate.Release(); }
     }
-    private async Task CloseInputChannelAsync()
+    internal async Task CloseInputChannelAsync()
     {
         await inputGate.WaitAsync().ConfigureAwait(false);
         try

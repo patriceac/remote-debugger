@@ -33,6 +33,8 @@ public sealed partial class AgentServer
             {
                 if (completedRestartTicketHash != null) return Reply.Success(request.Id, new { ready = true });
                 if (restartAuthorization == null || !resumeAccepted) throw new InvalidOperationException("No resumed restart session.");
+                if (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive)
+                    return Reply.Failure(request.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
                 _ = await SupportPlatform.BrokerCallAsync("power.returned", new { }, ct);
                 completedRestartTicketHash = restartAuthorization.TicketHash;
                 restartStore.Clear(); restartAuthorization = null; session.CompleteRestart();

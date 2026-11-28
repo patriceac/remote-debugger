@@ -7,13 +7,20 @@ namespace RemoteDebugger;
 public sealed partial class MainForm
 {
     private readonly Forms.Button restartRemote = RailSubButton(() => UiText.RestartRemotePc, "restartRemotePc");
+    private readonly Forms.Button restartWithApproval = RailSubButton(() => UiText.Get("AttendedAction"), "restartWithApproval");
+    private bool selectingSignInField;
     private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.ShutdownRemotePc, "shutdownRemotePc");
     private CancellationTokenSource? powerLifetime;
     private bool powerBusy;
 
     private void InitializePowerControls(Forms.Control container)
     {
-        container.Controls.Add(restartRemote); container.Controls.Add(shutdownRemote);
+        container.Controls.Add(restartRemote); container.Controls.Add(restartWithApproval); container.Controls.Add(shutdownRemote);
+        restartWithApproval.Click += async (_, _) =>
+        {
+            if (selectingSignInField) powerLifetime?.Cancel();
+            else await RequestRemotePowerAsync(true, attended: true);
+        };
         restartRemote.Click += async (_, _) => await RequestRemotePowerAsync(true);
         shutdownRemote.Click += async (_, _) => await RequestRemotePowerAsync(false);
     }
@@ -21,11 +28,13 @@ public sealed partial class MainForm
     private void RefreshPowerControls()
     {
         restartRemote.Visible = shutdownRemote.Visible = rolePages.SelectedIndex == 1 && supportSession;
-        restartRemote.Enabled = shutdownRemote.Enabled = supportSession && heartbeatHealthy && !powerBusy && !clientUpdateBusy &&
+        restartWithApproval.Visible = restartRemote.Visible && PrivateInternet;
+        restartWithApproval.Enabled = restartRemote.Enabled = shutdownRemote.Enabled = supportSession && heartbeatHealthy && !powerBusy && !clientUpdateBusy &&
             !pairingBusy && !terminating && action == null && fileTransferLifetime == null;
+        if (selectingSignInField) restartWithApproval.Enabled = true;
     }
 
-    private async Task RequestRemotePowerAsync(bool restart)
+    private async Task RequestRemotePowerAsync(bool restart, bool attended = false)
     {
         if (!restartRemote.Enabled || client is not { } target) return;
         powerBusy = true; RefreshControllerControls();
@@ -39,7 +48,19 @@ public sealed partial class MainForm
                 .Deserialize<PowerPreflight>(Json.Options) ?? throw new InvalidDataException("Missing restart preflight.");
             automatic = preflight.ExpectedReturn == "existing_automatic_desktop";
             string expectation = automatic ? UiText.ExistingAutomaticDesktopExpected : UiText.ManualSignInExpected;
-            using (var options = new PowerConfirmationForm(preflight, restart))
+            RestartCredential? credential = null;
+            if (attended)
+            {
+                if (!preflight.SignInScreenAvailable || string.IsNullOrEmpty(preflight.BootId) ||
+                    !InternetSettings.IsSupportId(target.Connection.Host) || !await RestartCredential.VerificationAvailableAsync())
+                    throw new InvalidOperationException(UiText.Get("AttendedUnavailable"));
+                credential = new RestartCredential(root, target.Connection.Fingerprint, preflight.AccountSid);
+                using var entry = new RestartSignInForm(preflight.Machine, false, credential.Exists ? credential.SavedPin : null);
+                if (entry.ShowDialog(this) != Forms.DialogResult.OK) return;
+                if (entry.Entered.Length > 0) credential.Save(entry.Entered, entry.IsPin);
+                expectation = UiText.Get("AttendedWaiting");
+            }
+            else using (var options = new PowerConfirmationForm(preflight, restart))
             {
                 if (options.ShowDialog(this) != Forms.DialogResult.OK) return;
                 once = options.OneTimeLogin;
@@ -83,6 +104,7 @@ public sealed partial class MainForm
             progress.SetDeadline(deadline, countdown: false);
             progress.SetStage(2, automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
             lifetime.CancelAfter(deadline - DateTimeOffset.UtcNow > TimeSpan.Zero ? deadline - DateTimeOffset.UtcNow : TimeSpan.FromMilliseconds(1));
+            bool signInAttempted = false;
             while (!lifetime.IsCancellationRequested)
             {
                 bool agentReturned = false;
@@ -111,6 +133,11 @@ public sealed partial class MainForm
                 catch (Exception)
                 {
                     await target.CloseHeartbeatChannelAsync();
+                    if (credential != null && !agentReturned && !signInAttempted)
+                    {
+                        signInAttempted = await TryAttendSignInAsync(target, preflight, credential, progress, lifetime);
+                        if (signInAttempted) progress.SetStage(3, UiText.RestoringSupport);
+                    }
                     progress.SetStage(agentReturned ? 3 : 2, agentReturned ? UiText.WindowsNeedsSignInOrUnlock : automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
                     await Task.Delay(2000, lifetime.Token);
                 }

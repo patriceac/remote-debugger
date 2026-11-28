@@ -46,9 +46,11 @@ public sealed class LocalizationTests
     public void EveryTranslationContainsEveryTypedKeyAndPreservesFormatArguments()
     {
         var resources = new ResourceManager("RemoteDebugger.Core.Localization.Strings", typeof(UiText).Assembly);
-        var keys = typeof(UiText).GetProperties(BindingFlags.Static | BindingFlags.Public).Select(p => p.Name).Order().ToArray();
         var baseline = Read(CultureInfo.InvariantCulture);
-        Assert.Equal(keys, baseline.Keys.Order());
+        // Forms also use UiText.Get(key) directly. Check every resource in every language.
+        var keys = baseline.Keys.Order().ToArray();
+        foreach (var property in typeof(UiText).GetProperties(BindingFlags.Static | BindingFlags.Public))
+            Assert.True(baseline.ContainsKey(property.Name), $"Missing resource for UiText.{property.Name}");
         foreach (string language in new[] { "fr", "es" })
         {
             // Disable parent fallback here: a missing translation must fail the test.

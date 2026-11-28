@@ -78,6 +78,7 @@ public static class DesktopCapture
         return (inputName, threadName, inputName != "<unavailable>" && inputName == threadName);
     }
     public static object State() { var state = ReadDesktopState(); return new { inputDesktop = state.Input, threadDesktop = state.Thread, available = state.Available }; }
+    internal static bool UserDesktopIsActive => ReadDesktopState() is { Available: true, Input: "Default" };
     internal static bool IsAvailable => ReadDesktopState().Available;
     internal static bool IsDefaultDesktop => ReadDesktopState().Thread.Equals("Default", StringComparison.OrdinalIgnoreCase);
     public static void RequireDesktop()

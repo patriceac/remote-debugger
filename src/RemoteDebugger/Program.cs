@@ -32,6 +32,13 @@ public static class Program
         UiCulture.Initialize(languageOverride ?? LanguagePreference.Load(dataRoot ?? Vault.DefaultRoot));
         ApplicationConfiguration.Initialize();
         AppTheme.SetPreference(ThemePreference.Load(dataRoot ?? Vault.DefaultRoot));
+        if (args.Length == 2 && args[0] == "--restart-connected" && !string.IsNullOrWhiteSpace(args[1]))
+        {
+            using var activeRestart = new Mutex(true, @"Local\RemoteDebugger.AttendedRestart", out bool ownsRestart);
+            if (!ownsRestart) return 2;
+            using var attended = new MainForm(startAgent: false) { AttendedRestartTarget = args[1] };
+            Forms.Application.Run(attended); return 0;
+        }
         if (args.Contains("--admin-setup") || !args.Contains("--startup") && !args.Contains("--resume-update") &&
             File.Exists(new UpdateAdminStore(dataRoot ?? Vault.DefaultRoot).PendingPath))
         {

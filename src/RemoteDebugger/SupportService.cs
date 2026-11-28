@@ -72,7 +72,7 @@ internal sealed class SupportBrokerHost : IDisposable
         unattended.Initialize();
         updates = new PrivilegedUpdateManager(configuration, lifetime, unattended.LaunchReplacement);
         unattended.UpdateActive = () => updates.HasActiveWork;
-        power = new PrivilegedPowerManager(configuration, lifetime);
+        power = new PrivilegedPowerManager(configuration, lifetime, () => unattended.Enabled);
     }
 
     public void Start()

@@ -10,13 +10,13 @@ using RemoteDebugger.Core;
 namespace RemoteDebugger;
 
 internal sealed record PowerPreflight(string Machine, string Account, bool OneTimeLoginAvailable, string LoginConstraint,
-    string ExpectedReturn = "manual_sign_in", int WaitSeconds = 3600);
+    string ExpectedReturn = "manual_sign_in", int WaitSeconds = 3600, string AccountSid = "", string BootId = "", bool SignInScreenAvailable = false);
 internal sealed record SavedLogonValue(string Name, RegistryValueKind Kind, string? Text, int? Number);
 internal sealed record PowerJournal(string Id, string UserSid, string BootId, string Action, DateTimeOffset ExpiresUtc,
     DateTimeOffset CountdownEndUtc, bool OneTimeLogin, int ServiceStart, SavedLogonValue[] Values, bool Issued = false);
 
 /// <summary>Owned by the signed SYSTEM broker. Secrets never enter its journal or command line.</summary>
-internal sealed class PrivilegedPowerManager(SupportConfiguration configuration, CancellationToken lifetime)
+internal sealed class PrivilegedPowerManager(SupportConfiguration configuration, CancellationToken lifetime, Func<bool>? signedOutSupport = null)
 {
     private const string WinlogonPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
     private static readonly string[] LogonNames = ["AutoAdminLogon", "AutoLogonCount", "DefaultUserName", "DefaultDomainName"];
@@ -84,7 +84,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private PowerPreflight Preflight(VerifiedProcessIdentity caller)
     {
         if (caller.UserSid == UnattendedSupport.SystemSid)
-            return new(Environment.MachineName, "", false, "no_interactive_user", "manual_sign_in");
+            return new(Environment.MachineName, "", false, "no_interactive_user", AccountSid: configuration.RegisteredUserSid, BootId: WindowsBootIdentity.Current, SignInScreenAvailable: signedOutSupport?.Invoke() == true);
         string account = ((NTAccount)new SecurityIdentifier(caller.UserSid).Translate(typeof(NTAccount))).Value;
         string constraint = "";
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath);
@@ -101,7 +101,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             string.Equals(Convert.ToString(key?.GetValue("DefaultUserName")), account[(account.IndexOf('\\') + 1)..], StringComparison.OrdinalIgnoreCase) &&
             Convert.ToString(key?.GetValue("DefaultDomainName")) is { } domain && (domain is "" or "." || domain.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) &&
             Convert.ToInt32(key?.GetValue("AutoLogonCount", 1)) > 0 && UnattendedBootAvailable();
-        return new(Environment.MachineName, account, constraint.Length == 0, constraint, existingReturn ? "existing_automatic_desktop" : "manual_sign_in");
+        return new(Environment.MachineName, account, constraint.Length == 0, constraint, existingReturn ? "existing_automatic_desktop" : "manual_sign_in",
+            AccountSid: caller.UserSid, BootId: signedOutSupport?.Invoke() == true ? WindowsBootIdentity.Current : "", SignInScreenAvailable: signedOutSupport?.Invoke() == true);
     }
 
     internal static bool HasLogonNotice(string? text) => text?.Any(c => c != '\0' && !char.IsWhiteSpace(c)) == true;
