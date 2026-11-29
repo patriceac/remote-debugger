@@ -99,7 +99,7 @@ public sealed partial class MainForm
     private void RefreshViewerControls()
     {
         RefreshReconnectWarning();
-        headerCharts.Visible = supportSession && rolePages.SelectedIndex == 1;
+        headerCharts.Visible = supportSession && rolePages.SelectedIndex == 1 && !OnConnectionPage;
         if (!CanRefreshResourcesAutomatically() || lastMeasurementUtc == null || DateTimeOffset.UtcNow - lastMeasurementUtc > TimeSpan.FromSeconds(15))
         { headerCharts.SetStale(); fullScreenCharts.SetStale(); }
         LoadViewerPreferences();

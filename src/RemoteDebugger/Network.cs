@@ -1297,6 +1297,7 @@ public sealed partial class RemoteClient
     internal bool RestoringLanAfterUpdate { get; set; }
     internal string ScreenTransportId { get; private set; } = "";
     internal string HeartbeatTransportId => heartbeatChannel?.Id ?? "";
+    internal string HeartbeatRouteName { get; private set; } = "";
     internal string AdminRoot { get; set; } = Vault.DefaultRoot;
     public static string DefaultPath => Path.Combine(Vault.DefaultRoot, "controller.connection");
     public RemoteClient(Connection connection) : this(connection, transportFactory: null) { }
@@ -1326,7 +1327,8 @@ public sealed partial class RemoteClient
         await CloseInputChannelAsync().ConfigureAwait(false);
         await CloseUpdateChannelAsync().ConfigureAwait(false);
         if (await TryResumeSavedConnectionAsync(ct).ConfigureAwait(false)) return;
-        SetPairedConnection(await PairingTransport.PairAsync(Connection, code, ct, AdminRoot).ConfigureAwait(false));
+        SetPairedConnection(await PairingTransport.PairAsync(Connection, code, ct, AdminRoot,
+            (route, error) => RouteFailed?.Invoke(this, route, error)).ConfigureAwait(false));
     }
     internal void SetPairedConnection(Connection paired)
     {
@@ -1403,16 +1405,24 @@ public sealed partial class RemoteClient
         try
         {
             await RestoreLanAfterUpdateAsync(timeout.Token).ConfigureAwait(false);
-            if (legacyHeartbeats) return Require(await CallAsync("session.heartbeat", ct: timeout.Token, seconds: 5).ConfigureAwait(false));
+            if (legacyHeartbeats)
+            {
+                var legacy = Require(await CallAsync("session.heartbeat", ct: timeout.Token, seconds: 5).ConfigureAwait(false));
+                HeartbeatRouteName = ActiveRoute;
+                return legacy;
+            }
             if (discoverRoutes) await RefreshRoutesIfNeededAsync(timeout.Token).ConfigureAwait(false);
             if (heartbeatChannel != null && heartbeatRoute != Connection)
             {
                 await heartbeatChannel.DisposeAsync().ConfigureAwait(false); heartbeatChannel = null;
             }
             if (heartbeatChannel != null) return Require(await heartbeatChannel.CallAsync("session.heartbeat", null, timeout.Token, 5).ConfigureAwait(false));
-            heartbeatChannel = new PersistentChannel(await OpenTransportAsync(timeout.Token).ConfigureAwait(false), Connection.Token, controllerBinarySha256, "session.heartbeat");
+            string openingRoute = "";
+            heartbeatChannel = new PersistentChannel(await OpenTransportAsync(timeout.Token, route => openingRoute = route).ConfigureAwait(false),
+                Connection.Token, controllerBinarySha256, "session.heartbeat");
             heartbeatRoute = Connection;
             var data = await heartbeatChannel.OpenAsync(timeout.Token, 5).ConfigureAwait(false);
+            HeartbeatRouteName = openingRoute;
             if (!data.TryGetProperty("persistent", out var persistent) || persistent.ValueKind != JsonValueKind.True)
             {
                 await heartbeatChannel.DisposeAsync().ConfigureAwait(false); heartbeatChannel = null; legacyHeartbeats = true;

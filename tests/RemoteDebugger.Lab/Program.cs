@@ -112,7 +112,9 @@ internal sealed partial class LabForm : Forms.Form
         if (this.role == "internetinstaller" && this.scope == "demo-hold") stop.CancelAfter(TimeSpan.FromHours(2));
         if (this.role.StartsWith("power", StringComparison.Ordinal)) stop.CancelAfter(TimeSpan.FromHours(2));
         this.updateVariant = updateVariant.Trim().ToLowerInvariant();
-        application = this.role is "powerappearance" or "settingsappearance" or "keyboardlayout" or "sharedcursor" ? Environment.ProcessPath! : applicationPath == null ? ResolveApplicationPath(this.role, this.updateVariant) : Path.GetFullPath(applicationPath);
+        bool inProcess = this.role is "powerappearance" or "settingsappearance" or "keyboardlayout" or "sharedcursor" ||
+            this.role == "connectionredline" && this.scope == "connection-details";
+        application = inProcess ? Environment.ProcessPath! : applicationPath == null ? ResolveApplicationPath(this.role, this.updateVariant) : Path.GetFullPath(applicationPath);
         if (!File.Exists(application)) throw new FileNotFoundException("Release artifact missing.", application);
         productData = Path.Combine(this.output, "product-data");
         contract = LoadContract();
@@ -449,8 +451,15 @@ internal sealed partial class LabForm : Forms.Form
 
     private new void Click(string key)
     {
+        if (key == "navDiagnostics") RevealDiagnosticsNavigation();
         var element = Element(key);
         InvokeElement(element);
+    }
+
+    private void RevealDiagnosticsNavigation()
+    {
+        if (Find(ContractId("navDiagnostics"), 150) is not { } diagnostics || diagnostics.Current.IsOffscreen)
+            InvokeElement(Element("navAdvancedTools"));
     }
 
     private void Set(string key, string value)

@@ -28,6 +28,7 @@ internal sealed partial class LabForm
             await WaitUiAsync(); WindowState = Forms.FormWindowState.Minimized;
             ResizeProductWindow(1060, 720);
             var firstDevice = await SelectDevice("WAN fixture A");
+            Click("connectionSettingsToggle");
             await CheckDoubleClickConnect(firstDevice);
             await Save("bedros.hd.free.fr");
             Check("default_port", "bedros.hd.free.fr:45832");
@@ -44,6 +45,7 @@ internal sealed partial class LabForm
             await WaitUiAsync();
             ResizeProductWindow(1060, 720);
             await SelectDevice("WAN fixture A");
+            Click("connectionSettingsToggle");
             Check("restart_persistence", "bedros.hd.free.fr:55001");
             await Save("");
             Check("optional_clear", "");

@@ -1068,6 +1068,24 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>Oui</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Non</value></data>
   <data name="Settings" xml:space="preserve"><value>Paramètres</value></data>
+  <data name="AdvancedTools" xml:space="preserve"><value>Outils avancés</value></data>
+  <data name="ConnectionCurrentRoute" xml:space="preserve"><value>Route actuelle</value></data>
+  <data name="ConnectionRecentErrors" xml:space="preserve"><value>Erreurs de connexion récentes</value></data>
+  <data name="ConnectionNoRecentErrors" xml:space="preserve"><value>Aucune erreur de connexion récente</value></data>
+  <data name="ConnectionDirectLan" xml:space="preserve"><value>LAN direct</value></data>
+  <data name="ConnectionDirectWan" xml:space="preserve"><value>WAN direct</value></data>
+  <data name="ConnectionRelay" xml:space="preserve"><value>Relais</value></data>
+  <data name="ConnectionRouteTimeout" xml:space="preserve"><value>Délai de connexion dépassé ({0})</value></data>
+  <data name="ConnectionRouteFailure" xml:space="preserve"><value>Échec de la connexion ({0})</value></data>
+  <data name="ConnectionTimeout" xml:space="preserve"><value>Délai de connexion dépassé</value></data>
+  <data name="ConnectionAccessDenied" xml:space="preserve"><value>Accès à la session d’assistance refusé</value></data>
+  <data name="ConnectionSessionEnded" xml:space="preserve"><value>Session d’assistance terminée</value></data>
+  <data name="ConnectionSignInInterrupted" xml:space="preserve"><value>Session interrompue à l’ouverture de Windows</value></data>
+  <data name="ConnectionScreenInterrupted" xml:space="preserve"><value>Affichage distant interrompu</value></data>
+  <data name="ConnectionSessionInterrupted" xml:space="preserve"><value>Session interrompue</value></data>
+  <data name="ConnectionJustNow" xml:space="preserve"><value>À l’instant</value></data>
+  <data name="ConnectionMinutesAgo" xml:space="preserve"><value>Il y a {0} min</value></data>
+  <data name="ConnectionHoursAgo" xml:space="preserve"><value>Il y a {0} h</value></data>
   <data name="Theme" xml:space="preserve"><value>Thème</value></data>
   <data name="ThemeLight" xml:space="preserve"><value>Clair</value></data>
   <data name="ThemeDark" xml:space="preserve"><value>Sombre</value></data>

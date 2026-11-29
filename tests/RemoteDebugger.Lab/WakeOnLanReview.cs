@@ -204,6 +204,8 @@ internal sealed partial class LabForm
 
     private async Task ClickWakeAsync(string id)
     {
+        if (id is "configureWake" or "wakePc" && FindWake(id, 150, includeOffscreen: true) == null)
+            Click("connectionSettingsToggle");
         var element = FindWake(id, 5000, includeOffscreen: true) ?? throw new InvalidOperationException("Missing wake control: " + id);
         element.SetFocus();
         await Task.Delay(150, stop.Token);

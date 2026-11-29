@@ -8,6 +8,7 @@ internal sealed class WorkspaceButton : Button
 {
     private bool hovered, pressed;
     public string Glyph { get; set; } = "";
+    public string TrailingGlyph { get; set; } = "";
     public bool RailStyle { get; set; }
     public bool Selected { get; set; }
     public bool DisclosureStyle { get; set; }
@@ -52,10 +53,12 @@ internal sealed class WorkspaceButton : Button
             e.Graphics.DrawPath(pen, path);
         }
         int iconSpace = Glyph.Length == 0 ? 0 : (int)((RailStyle ? 40 : DisclosureStyle ? 28 : 32) * DeviceDpi / 96f);
-        var textBounds = new Rectangle(Padding.Left + 4 + iconSpace, Padding.Top, Math.Max(0, Width - Padding.Horizontal - 8 - iconSpace), Height - Padding.Vertical);
+        int trailingSpace = TrailingGlyph.Length == 0 ? 0 : 20 * DeviceDpi / 96;
+        var textBounds = new Rectangle(Padding.Left + 4 + iconSpace, Padding.Top, Math.Max(0, Width - Padding.Horizontal - 8 - iconSpace - trailingSpace), Height - Padding.Vertical);
         Color ink = Enabled ? ForeColor : AppTheme.Dark ? Color.FromArgb(112, 112, 112) : RailStyle ? Color.FromArgb(103, 124, 137) : Color.FromArgb(146, 164, 189);
         int iconLeft = DisclosureStyle ? 0 : RailStyle ? Padding.Left : 14;
         if (Glyph.Length > 0) UiGlyph.Draw(e.Graphics, Glyph, Text.Length == 0 ? Rectangle.Inflate(ClientRectangle, -8, -8) : new Rectangle((int)(iconLeft * (RailStyle ? 1 : DeviceDpi / 96f)), 0, iconSpace - 8, Height), RailStyle && Selected && Name == "roleController" ? AppTheme.Dark ? AppTheme.Accent : Color.FromArgb(0, 211, 224) : ink);
+        if (trailingSpace > 0) UiGlyph.Draw(e.Graphics, TrailingGlyph, new(Width - trailingSpace - 6, 0, trailingSpace, Height), ink);
         if (RailStyle && Selected && (Name.StartsWith("nav", StringComparison.Ordinal) || Name == "roleAgent"))
         {
             using var accent = new SolidBrush(AppTheme.Dark ? AppTheme.Accent : Color.FromArgb(8, 170, 178));

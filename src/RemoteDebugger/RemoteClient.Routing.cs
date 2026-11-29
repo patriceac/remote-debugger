@@ -14,6 +14,7 @@ public sealed partial class RemoteClient
     private int observedNetworkVersion;
     private static int networkVersion;
     public string ActiveRoute { get; private set; } = "";
+    internal Action<RemoteClient, string, Exception>? RouteFailed { get; set; }
     internal bool DirectOnly { get; init; }
 
     internal static RemoteClient ForDiscoveredPeer(Peer peer, string root, bool directOnly = false) => new(
@@ -50,6 +51,8 @@ public sealed partial class RemoteClient
             });
     }
 
+    internal static string DirectRouteName(string host) => IsLanAddress(host) ? "Direct LAN" : "Direct WAN";
+
     private bool CoolingDown(DirectEndpoint endpoint) => failedRoutes.TryGetValue($"{endpoint.Host}:{endpoint.Port}", out var until) && until > DateTimeOffset.UtcNow;
     private void CoolDown(string host, int port) => failedRoutes[$"{host}:{port}"] = DateTimeOffset.UtcNow.AddMinutes(2);
 
@@ -80,7 +83,7 @@ public sealed partial class RemoteClient
                 {
                     var stream = await transportFactory(directRoute with { Host = endpoint.Host, Port = endpoint.Port,
                         RelayUrl = "", RelayAccessKey = "", DirectHost = "", DirectPort = 0 }, attempt.Token).ConfigureAwait(false);
-                    ActiveRoute = IsLanAddress(endpoint.Host) ? "Direct LAN" : "Direct WAN";
+                    ActiveRoute = DirectRouteName(endpoint.Host);
                     selectedRoute?.Invoke(ActiveRoute);
                     return stream;
                 }
@@ -102,17 +105,21 @@ public sealed partial class RemoteClient
                     var direct = route with { DirectHost = endpoint.Host, DirectPort = endpoint.Port };
                     var stream = await transportFactory(direct, attempt.Token).ConfigureAwait(false);
                     if (ReferenceEquals(Connection, route)) Connection = direct;
-                    string name = IsLanAddress(endpoint.Host) ? "Direct LAN" : "Direct WAN";
+                    string name = DirectRouteName(endpoint.Host);
                     ActiveRoute = name; selectedRoute?.Invoke(name);
                     return stream;
                 }
-                catch (Exception) when (!ct.IsCancellationRequested) { CoolDown(endpoint.Host, endpoint.Port); }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    CoolDown(endpoint.Host, endpoint.Port);
+                    RouteFailed?.Invoke(this, DirectRouteName(endpoint.Host), ex);
+                }
             }
             if (ReferenceEquals(Connection, route)) Connection = route with { DirectHost = "", DirectPort = 0 };
             route = route with { DirectHost = "", DirectPort = 0 };
         }
         var transport = await transportFactory(route, ct).ConfigureAwait(false);
-        string routeName = route.RelayUrl.Length > 0 ? "Relay" : IsLanAddress(route.Host) ? "Direct LAN" : "Direct WAN";
+        string routeName = route.RelayUrl.Length > 0 ? "Relay" : DirectRouteName(route.Host);
         ActiveRoute = routeName; selectedRoute?.Invoke(routeName);
         return transport;
     }

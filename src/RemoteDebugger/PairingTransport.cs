@@ -20,7 +20,8 @@ public static class ExecutableIdentity
 
 internal static class PairingTransport
 {
-    public static async Task<Connection> PairAsync(Connection target, string code, CancellationToken ct, string? controllerRoot = null)
+    public static async Task<Connection> PairAsync(Connection target, string code, CancellationToken ct, string? controllerRoot = null,
+        Action<string, Exception>? routeFailed = null)
     {
         controllerRoot ??= Vault.DefaultRoot;
         new UpdateAdminStore(controllerRoot).RequireController();
@@ -31,7 +32,10 @@ internal static class PairingTransport
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(TimeSpan.FromSeconds(5));
                 try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token).ConfigureAwait(false); }
-                catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or AuthenticationException or OperationCanceledException) { }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or AuthenticationException or OperationCanceledException)
+                {
+                    routeFailed?.Invoke(RemoteClient.DirectRouteName(endpoint.Host), ex);
+                }
             }
             target = target with { DirectHost = "", DirectPort = 0 };
         }

@@ -72,6 +72,7 @@ internal static class AppTheme
             (139, 94, 18) => Color.FromArgb(231, 188, 106),
             (184, 61, 73) or (222, 41, 59) or (178, 34, 34) => Color.FromArgb(244, 138, 151),
             (0, 153, 165) => Accent,
+            (0, 117, 127) => Color.FromArgb(0, 206, 216),
             (103, 124, 137) => Color.FromArgb(112, 112, 112),
             _ when light.R < 60 && light.G < 85 && light.B < 100 => Text,
             _ when Math.Max(light.R, Math.Max(light.G, light.B)) < 195 => Muted,

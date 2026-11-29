@@ -45,5 +45,22 @@ public sealed class IncidentLogTests : IDisposable
         Assert.Equal("previous_process_ended_unexpectedly", Assert.Single(log.Read()).Failure.Name);
     }
 
+    [Fact]
+    public void RecentConnectionReportsKeepPeerAndRouteDistinctBeforeLimiting()
+    {
+        var clock = new Clock();
+        var log = new IncidentLog(root, clock);
+        var peer = Context with { PeerFingerprint = "test-peer" };
+        log.Record("route_failed", peer with { Route = "Direct LAN" }, "timeout", incident: true);
+        clock.Now = clock.Now.AddSeconds(10);
+        log.Record("route_failed", peer with { Route = "Direct WAN" }, "timeout", incident: true);
+        clock.Now = clock.Now.AddSeconds(10);
+        log.Record("route_failed", peer with { PeerFingerprint = "another-peer", Route = "Direct LAN" }, "timeout", incident: true);
+
+        var reports = log.ReadMatching(failure => failure.Context.PeerFingerprint == peer.PeerFingerprint, 2);
+        Assert.Equal(new[] { "Direct WAN", "Direct LAN" }, reports.Select(report => report.Failure.Context.Route));
+        Assert.All(reports, report => Assert.Equal(1, report.Occurrences));
+    }
+
     public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }
 }

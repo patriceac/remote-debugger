@@ -52,7 +52,9 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Button navScreen = RailSubButton(() => UiText.RemoteScreen, "navScreen");
     private readonly Forms.Button navProcesses = RailSubButton(() => UiText.Processes, "navProcesses");
     private readonly Forms.Button navFiles = RailSubButton(() => UiText.Files, "navFiles");
+    private readonly Forms.Button navAdvancedTools = RailSubButton(() => UiText.Get("AdvancedTools"), "navAdvancedTools");
     private readonly Forms.Button navDiagnostics = RailSubButton(() => UiText.Diagnostics, "navDiagnostics");
+    private bool advancedToolsExpanded;
 
     // Agent screen.
     private readonly Forms.Label agentEyebrow = Eyebrow(() => UiText.PairingCodeCaption);
@@ -316,7 +318,7 @@ public sealed partial class MainForm : Forms.Form
 
         var roles = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, Margin = new(8, 0, 8, 0), Padding = new Forms.Padding(0), BackColor = Rail };
         roles.Controls.Add(roleAgent); roles.Controls.Add(roleController);
-        foreach (var button in new[] { roleAgent, roleController, navConnection, navScreen, navProcesses, navFiles, navDiagnostics, restartRemote, shutdownRemote }) button.Font = new Font("Segoe UI", 12);
+        foreach (var button in new[] { roleAgent, roleController, navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) button.Font = new Font("Segoe UI", 12);
         var brand = new WorkspaceLabel { Name = "appBrand", Text = "Remote\nDebugger", ForeColor = Color.White, Font = new Font("Segoe UI", 17, FontStyle.Bold), Dock = Forms.DockStyle.Fill, Margin = new(0, 0, 0, 3) };
         var brandPanel = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new(8, 0, 8, 0) };
         brandPanel.ColumnStyles.Add(new(Forms.SizeType.Absolute, 63)); brandPanel.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
@@ -329,9 +331,14 @@ public sealed partial class MainForm : Forms.Form
 
         var work = new Forms.FlowLayoutPanel { Name = "workspaceNavigation", Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = Forms.Padding.Empty, Padding = new Forms.Padding(0, 10, 0, 0), BackColor = Rail };
         controllerNavCaption.Margin = new(16, 0, 0, 8);
-        foreach (var button in new[] { navConnection, navScreen, navProcesses, navFiles, navDiagnostics, restartRemote, shutdownRemote }) { button.Width = 217; button.Padding = new(22, 0, 0, 0); }
+        foreach (var button in new[] { navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) { button.Width = 217; button.Padding = new(22, 0, 0, 0); }
+        navDiagnostics.Padding = new(46, 0, 0, 0);
+        navDiagnostics.Height = 40;
+        navDiagnostics.Visible = false;
+        ((WorkspaceButton)navAdvancedTools).TrailingGlyph = UiGlyph.Right;
         work.Controls.Add(controllerNavCaption);
-        work.Controls.Add(navConnection); work.Controls.Add(navScreen); work.Controls.Add(navProcesses); work.Controls.Add(navFiles); work.Controls.Add(navDiagnostics);
+        work.Controls.Add(navConnection); work.Controls.Add(navScreen); work.Controls.Add(navProcesses); work.Controls.Add(navFiles);
+        work.Controls.Add(navAdvancedTools); work.Controls.Add(navDiagnostics);
         InitializePowerControls(work);
         work.SizeChanged += (_, _) => { foreach (Forms.Control button in work.Controls.OfType<Forms.Button>()) button.Width = Math.Min(HeaderPixels(217), work.ClientSize.Width); };
         layout.Controls.Add(work, 0, 2);
@@ -620,6 +627,12 @@ public sealed partial class MainForm : Forms.Form
         roleAgent.Click += (_, _) => SelectRole(0);
         roleController.Click += async (_, _) => { SelectRole(1); await ResumeSavedSupportAsync(); RefreshDiscoveryOnOpen(); };
         navConnection.Click += (_, _) => SelectControllerPage(0); navScreen.Click += (_, _) => SelectControllerPage(1); navProcesses.Click += (_, _) => SelectControllerPage(2); navFiles.Click += (_, _) => SelectControllerPage(3); navDiagnostics.Click += (_, _) => SelectControllerPage(4);
+        navAdvancedTools.Click += (_, _) =>
+        {
+            advancedToolsExpanded = !advancedToolsExpanded;
+            RefreshAdvancedTools(rolePages.SelectedIndex == 1);
+            UpdateHeader();
+        };
         terminateSession.Click += async (_, _) => await TerminateSupportAsync();
         copyAgentCode.Click += (_, _) => { if (!string.IsNullOrWhiteSpace(CurrentPairingCode)) Forms.Clipboard.SetText(CurrentPairingCode); SetFooterMessage(() => UiText.CodeCopied); RefreshFooter(); };
         preparePlatform.Click += async (_, _) => await ProvisionPlatformAsync();
@@ -628,7 +641,13 @@ public sealed partial class MainForm : Forms.Form
         discoverButton.Click += async (_, _) => await DiscoverAsync(true);
         peers.SelectedIndexChanged += (_, _) => SelectPeerFromList();
         peers.MouseDoubleClick += async (_, e) => { if (peers.HitTest(e.Location).Item?.Tag is Peer) await PairSelectedAsync(); };
-        host.TextChanged += (_, _) => { if (selectedPeer?.Host != host.Text.Trim()) { selectedPeer = null; selectedFingerprint = ""; selectedPeerName.SetText(() => UiText.EnterPc); selectedPeerAddress.SetText(() => UiText.IdentityBoundToCode); } };
+        host.TextChanged += (_, _) =>
+        {
+            if (selectedPeer?.Host == host.Text.Trim()) return;
+            selectedPeer = null; selectedFingerprint = "";
+            selectedPeerName.SetText(() => UiText.EnterPc); selectedPeerAddress.SetText(() => UiText.IdentityBoundToCode);
+            RefreshConnectionDetails();
+        };
         code.KeyPress += (_, e) => { if (!char.IsControl(e.KeyChar) && !char.IsAsciiDigit(e.KeyChar)) e.Handled = true; };
         code.KeyDown += async (_, e) => { if (e.KeyCode == Forms.Keys.Enter) { e.SuppressKeyPress = true; await PairSelectedAsync(); } };
         pairButton.Click += async (_, _) => await PairSelectedAsync();
@@ -669,6 +688,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             client = RemoteClient.Load(ConnectionPath);
+            client.RouteFailed = RecordRouteFailure;
             if (!PrivateInternet)
             {
                 host.SetText(client.Connection.Host);
@@ -1212,6 +1232,8 @@ public sealed partial class MainForm : Forms.Form
         ((WorkspaceButton)navProcesses).Selected = onController && controllerPages.SelectedIndex == 2;
         ((WorkspaceButton)navFiles).Selected = onController && controllerPages.SelectedIndex == 3;
         ((WorkspaceButton)navDiagnostics).Selected = onController && controllerPages.SelectedIndex == 4;
+        ((WorkspaceButton)navAdvancedTools).Selected = onController && !advancedToolsExpanded && controllerPages.SelectedIndex == 4;
+        navAdvancedTools.BackColor = ((WorkspaceButton)navAdvancedTools).Selected ? SelectedRail : Rail;
         roleAgent.BackColor = onAgent ? SelectedRail : Rail; roleController.BackColor = onController ? SelectedRail : Rail; navConnection.BackColor = onController && controllerPages.SelectedIndex == 0 ? SelectedRail : Rail; navScreen.BackColor = onController && controllerPages.SelectedIndex == 1 ? SelectedRail : Rail; navProcesses.BackColor = onController && controllerPages.SelectedIndex == 2 ? SelectedRail : Rail; navFiles.BackColor = onController && controllerPages.SelectedIndex == 3 ? SelectedRail : Rail; navDiagnostics.BackColor = onController && controllerPages.SelectedIndex == 4 ? SelectedRail : Rail;
     }
 
@@ -1231,7 +1253,7 @@ public sealed partial class MainForm : Forms.Form
             if (selectingSignInField && restartSignInInstruction is { } instruction) footerLeft.SetText(instruction);
             return;
         }
-        if (controllerPages.SelectedIndex == 0 && PrivateInternet) { footerLeft.SetText(() => UiText.Get("ConnectionPrivateNetwork")); footerRight.SetText(""); return; }
+        if (controllerPages.SelectedIndex == 0 && PrivateInternet) { footerLeft.SetText(() => UiText.Get("ConnectionPrivateNetwork")); footerRight.SetText(() => UiText.CloseToTray); return; }
         var text = WorkspacePresentation.Footer(controllerPages.SelectedIndex, connectionState.Text, streamStatus.Text,
             resourceState.Text, fileState.Text, diagnosticState.Text, PrivateInternet ? selectedPeer?.Name ?? "" : host.Text,
             lastMeasurementUtc is { } measured ? UiText.Format(UiText.ProcessMeasurement, processRows.Count, measured.ToLocalTime()) : UiText.NoMeasurement,
@@ -1256,7 +1278,8 @@ public sealed partial class MainForm : Forms.Form
             InvalidateInputSession();
         }
         rolePages.SelectedIndex = index;
-        controllerNavCaption.Visible = index == 1; navConnection.Visible = index == 1; navScreen.Visible = index == 1; navProcesses.Visible = index == 1; navFiles.Visible = index == 1; navDiagnostics.Visible = index == 1;
+        controllerNavCaption.Visible = index == 1; navConnection.Visible = index == 1; navScreen.Visible = index == 1; navProcesses.Visible = index == 1; navFiles.Visible = index == 1;
+        RefreshAdvancedTools(index == 1);
         if (index == 0 && agent == null && !quitting && !agentIdle && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
         if (index == 1 && !supportSession)
         {
@@ -1293,9 +1316,22 @@ public sealed partial class MainForm : Forms.Form
         notifiedAgentSession = session.StartedUtc;
     }
 
+    private void RefreshAdvancedTools(bool onController)
+    {
+        navAdvancedTools.Visible = onController;
+        navDiagnostics.Visible = onController && advancedToolsExpanded;
+        ((WorkspaceButton)navAdvancedTools).TrailingGlyph = advancedToolsExpanded ? UiGlyph.Down : UiGlyph.Right;
+        navAdvancedTools.Invalidate();
+    }
+
     private void SelectControllerPage(int index)
     {
         index = AvailableControllerPage(index, supportSession, terminating);
+        if (index == 4)
+        {
+            advancedToolsExpanded = true;
+            RefreshAdvancedTools(rolePages.SelectedIndex == 1);
+        }
         if (liveStream != null && controllerPages.SelectedIndex == 1 && index != 1) StopStream(() => UiText.ViewingSuspended);
         controllerPages.SelectedIndex = index; UpdateHeader(); RefreshControllerControls(); RefreshFooter();
         if (index == 1 && supportSession && client != null && liveStream == null) _ = StartStreamAsync();
@@ -1438,7 +1474,9 @@ public sealed partial class MainForm : Forms.Form
             string privateSupportId = selectedPeer?.SupportId ?? "";
             if (PrivateInternet && privateSupportId.Length == 0 && InternetSettings.IsSupportId(targetAddress)) privateSupportId = targetAddress;
             if (PrivateInternet && privateSupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
-            pairedClient = new RemoteClient(InternetSettings.Target(new Peer(selectedPeer?.Name ?? targetAddress, targetAddress, targetPort, selectedFingerprint, privateSupportId), root)) { AdminRoot = root }; client = pairedClient; connectionState.SetText(() => UiText.Pairing); SetFooterMessage(() => UiText.Pairing); UpdateHeader(); RefreshFooter();
+            pairedClient = new RemoteClient(InternetSettings.Target(new Peer(selectedPeer?.Name ?? targetAddress, targetAddress, targetPort, selectedFingerprint, privateSupportId), root))
+                { AdminRoot = root, RouteFailed = RecordRouteFailure };
+            client = pairedClient; connectionState.SetText(() => UiText.Pairing); SetFooterMessage(() => UiText.Pairing); UpdateHeader(); RefreshFooter();
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PairingHandshakeSeconds));
@@ -1615,7 +1653,7 @@ public sealed partial class MainForm : Forms.Form
         updateExplanation.SetText(detail);
         updateRemaining.SetText("—");
         selectedPeerAddress.SetText(() => UiText.ConnectionFailed);
-        diagnostics.Record("synchronization_failed", DiagnosticContext(), (error as RemoteOperationException)?.Code, error, incident: true);
+        RecordConnectionError("synchronization_failed", DiagnosticContext(), error);
         updateProgressText.SetText(() => UiText.SynchronizationInterrupted);
         updateProgressText.ForeColor = DestructiveText;
         updateProgressFill.BackColor = DestructiveText;
@@ -1729,7 +1767,7 @@ public sealed partial class MainForm : Forms.Form
             {
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
                 {
-                    diagnostics.Record("connection_lost", DiagnosticContext(), ex.Code, ex, incident: true);
+                    RecordConnectionError("connection_lost", DiagnosticContext(), ex);
                     await TerminateControllerSessionAsync(remoteSessionEnded: true);
                 }
                 break;
@@ -2640,7 +2678,7 @@ public sealed partial class MainForm : Forms.Form
     private static Forms.Label Eyebrow(string text) => new WorkspaceLabel() { Name = "agentEyebrow", Text = text, AutoSize = true, ForeColor = Teal, Font = new Font("Segoe UI", 9.5F, FontStyle.Bold) };
     private static Forms.Label RailCaption(string text) => new() { Text = text, AutoSize = true, ForeColor = RailSecondary, Font = new Font("Segoe UI", 9.5F), Margin = new Forms.Padding(8, 0, 0, 8) };
     private static Forms.Button RailButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name == "roleAgent" ? UiGlyph.Give : UiGlyph.Take, Width = 201, Height = 44, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.White, BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 4), UseMnemonic = false };
-    private static Forms.Button RailSubButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name switch { "navConnection" => UiGlyph.Link, "navScreen" => UiGlyph.Computer, "navProcesses" => UiGlyph.Processes, "navFiles" => UiGlyph.Folder, "restartRemotePc" => UiGlyph.Restart, "shutdownRemotePc" => UiGlyph.Wake, "openSettings" => UiGlyph.Settings, _ => UiGlyph.Diagnostics }, Width = 201, Height = 46, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.FromArgb(230, 239, 245), BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 3), UseMnemonic = false };
+    private static Forms.Button RailSubButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name switch { "navConnection" => UiGlyph.Link, "navScreen" => UiGlyph.Computer, "navProcesses" => UiGlyph.Processes, "navFiles" => UiGlyph.Folder, "navAdvancedTools" => UiGlyph.Layers, "restartRemotePc" => UiGlyph.Restart, "shutdownRemotePc" => UiGlyph.Wake, "openSettings" => UiGlyph.Settings, _ => UiGlyph.Diagnostics }, Width = 201, Height = 46, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.FromArgb(230, 239, 245), BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 3), UseMnemonic = false };
     private static Forms.Button Button(string text, string name, int width = 0, bool primary = false, bool destructive = false) => new WorkspaceButton
     {
         Name = name, Text = text, AccessibleName = text, AutoSize = true, AutoSizeMode = Forms.AutoSizeMode.GrowAndShrink,

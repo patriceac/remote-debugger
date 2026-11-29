@@ -482,6 +482,27 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
+    public async Task HeartbeatReportsFailedDirectAttemptAndActualRelayRoute()
+    {
+        var stream = new ScriptedInputStream { SupportsPersistentHeartbeat = true };
+        var target = new Connection("relay-peer", 45832, new string('a', 64), "token",
+            "https://relay.invalid", DirectHost: "127.0.0.1", DirectPort: 45832);
+        var failures = new List<(string Route, Exception Error)>();
+        var client = new RemoteClient(target, (route, _) => route.DirectHost.Length > 0
+            ? throw new TimeoutException()
+            : Task.FromResult<Stream>(stream))
+        {
+            RouteFailed = (_, route, error) => failures.Add((route, error))
+        };
+
+        Assert.True((await client.HeartbeatAsync()).GetProperty("persistent").GetBoolean());
+        Assert.Equal("Relay", client.HeartbeatRouteName);
+        var failure = Assert.Single(failures);
+        Assert.Equal("Direct LAN", failure.Route);
+        Assert.IsType<TimeoutException>(failure.Error);
+    }
+
+    [Fact]
     public async Task LegacyHeartbeatReturnsProbeReplyAndRenegotiatesAfterClose()
     {
         var probe = new ScriptedInputStream();

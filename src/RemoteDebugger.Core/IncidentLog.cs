@@ -6,7 +6,8 @@ namespace RemoteDebugger.Core;
 public sealed record SupportDiagnosticContext(string Machine, string Role, string Version, string Session = "",
     string Route = "", bool Connected = false, bool FreshFrame = false, bool InputEnabled = false,
     bool InputSuspended = false, bool Focused = false, double? FrameAgeMs = null,
-    string ScreenRoute = "", string ScreenTransport = "", string HeartbeatTransport = "");
+    string ScreenRoute = "", string ScreenTransport = "", string HeartbeatTransport = "",
+    string PeerFingerprint = "", bool SigningIn = false);
 public sealed record DiagnosticEvent(DateTimeOffset At, string Name, SupportDiagnosticContext Context,
     string? ErrorCode = null, string? ExceptionType = null, int? HResult = null, string? StackTrace = null);
 public sealed record IncidentReport(string Id, DateTimeOffset FirstSeen, DateTimeOffset LastSeen, int Occurrences,
@@ -43,7 +44,8 @@ public sealed class IncidentLog
                 Prune();
                 File.AppendAllText(Path.Combine(directory, $"{now:yyyyMMdd}-events-{writerId}.jsonl"), JsonSerializer.Serialize(entry, Json.Options) + "\n");
                 if (!incident) return;
-                string key = string.Join('|', context.Machine, context.Session, name, errorCode, entry.ExceptionType);
+                string key = string.Join('|', context.Machine, context.PeerFingerprint, context.Session, name,
+                    name == "route_failed" ? context.Route : "", context.SigningIn ? "sign-in" : "", errorCode, entry.ExceptionType);
                 var report = incidents.TryGetValue(key, out var previous) && now - previous.LastSeen < TimeSpan.FromMinutes(2) && now - previous.FirstSeen < Retention
                     ? previous with { LastSeen = now, Occurrences = previous.Occurrences + 1 }
                     : new IncidentReport(Guid.NewGuid().ToString("N"), now, now, 1, entry, recent.ToArray());
@@ -84,7 +86,11 @@ public sealed class IncidentLog
         TryIo(() => File.Delete(Path.Combine(directory, "running.json")));
     }
 
-    public IncidentReport[] Read(string? id = null)
+    public IncidentReport[] Read(string? id = null) => ReadReports(id, null, 100);
+
+    public IncidentReport[] ReadMatching(Func<DiagnosticEvent, bool> matches, int limit) => ReadReports(null, matches, limit);
+
+    private IncidentReport[] ReadReports(string? id, Func<DiagnosticEvent, bool>? matches, int limit)
     {
         if (id != null && !Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid incident ID.");
         lock (gate)
@@ -94,8 +100,9 @@ public sealed class IncidentLog
             return Directory.EnumerateFiles(directory, "*-incident-*.json")
                 .Where(path => id == null || Path.GetFileName(path).EndsWith("-" + id + ".json", StringComparison.Ordinal))
                 .Select(ReadReport)
-                .OfType<IncidentReport>().Where(report => report.LastSeen >= time.GetUtcNow() - Retention)
-                .OrderByDescending(report => report.LastSeen).Take(100).ToArray();
+                .OfType<IncidentReport>().Where(report => report.LastSeen >= time.GetUtcNow() - Retention &&
+                    (matches == null || matches(report.Failure)))
+                .OrderByDescending(report => report.LastSeen).Take(limit).ToArray();
         }
     }
 

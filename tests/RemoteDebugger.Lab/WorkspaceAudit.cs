@@ -55,6 +55,7 @@ internal sealed partial class LabForm
         })
         {
             bool navigationExpected = tab.Name == "connection" || connected;
+            if (tab.Nav == "navDiagnostics") RevealDiagnosticsNavigation();
             bool navigationEnabled = Element(tab.Nav).Current.IsEnabled;
             string id = $"ui.{phase}.{tab.Name}.{dpi}";
             if (!navigationExpected)

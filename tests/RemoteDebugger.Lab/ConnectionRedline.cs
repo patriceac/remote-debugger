@@ -13,7 +13,7 @@ internal sealed partial class LabForm
     {
         string root = Path.Combine(output, "connection-presentation-fixture");
         UiCulture.Apply(System.Globalization.CultureInfo.GetCultureInfo("en"));
-        if (scope is "update-rendering" or "update-spinner") ThemePreference.Save(root, "dark");
+        if (scope is "update-rendering" or "update-spinner" or "connection-details") ThemePreference.Save(root, "dark");
         Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
         using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -28,17 +28,122 @@ internal sealed partial class LabForm
         }
         void Require(bool ok, string id) { if (!ok) throw new IOException(id); Pass(id, id); }
         IEnumerable<Forms.Control> Children(Forms.Control parent) => parent.Controls.Cast<Forms.Control>().SelectMany(child => new[] { child }.Concat(Children(child)));
-        Set("quitting", true); form.Show(); form.Location = Point.Empty; form.Activate(); await Task.Delay(150, stop.Token);
+        Set("quitting", true);
+        if (scope == "connection-details")
+        {
+            var display = Forms.Screen.AllScreens.FirstOrDefault(screen => !screen.Primary) ?? Forms.Screen.PrimaryScreen!;
+            form.StartPosition = Forms.FormStartPosition.Manual;
+            form.Location = display.WorkingArea.Location;
+            form.Show();
+            form.ClientSize = new(Math.Min(1585, display.WorkingArea.Width - 16), Math.Min(960, display.WorkingArea.Height - 39));
+        }
+        else { form.Show(); form.Location = Point.Empty; }
+        form.Activate(); await Task.Delay(150, stop.Token);
         Get<Forms.Timer>("renderTimer").Stop(); Get<Forms.Timer>("resourceRefreshTimer").Stop();
         try
         {
             var type = typeof(MainForm).GetNestedType("FleetDevice", BindingFlags.NonPublic)!;
+            if (scope == "connection-details")
+            {
+                Set("isUpdateAdmin", true);
+                var rail = Get<Forms.Panel>("rail");
+                rail.Controls.Clear();
+                Call("BuildRail");
+                AppTheme.Apply(form);
+                var dorian = new Peer("PC-DORIAN", "127.0.0.5", 45832, new string('d', 64), "dorian-fixture");
+                var bedo = new Peer("PC-BEDO", "127.0.0.4", 45832, new string('b', 64));
+                var devices = new (Peer Peer, string Version, bool Online)[]
+                {
+                    (new("MMFUSTER", "127.0.0.3", 45832, new string('a', 64)), "0.6.15.0", false),
+                    (bedo, "0.6.17.0", false),
+                    (dorian, "0.6.32.0", true),
+                    (new("PC-YOLANDE", "127.0.0.6", 45832, new string('e', 64)), "0.6.15.0", false)
+                };
+                foreach (var device in devices)
+                    Call("RecordDevice", Activator.CreateInstance(type, device.Peer, device.Version, "",
+                        device.Online, device.Online ? "available" : "offline", 0, ""), null);
+
+                var clock = new ConnectionPreviewClock { Now = DateTimeOffset.UtcNow.AddMinutes(-3) };
+                var log = new IncidentLog(root, clock);
+                // A legacy report names a support address, while discovery can display the LAN address.
+                log.Record("connection_lost", new(dorian.SupportId, "controller", "test", SigningIn: true), incident: true);
+                clock.Now = clock.Now.AddMinutes(1);
+                log.Record("route_failed", new(dorian.Host, "controller", "test", Route: "Direct LAN",
+                    PeerFingerprint: dorian.Fingerprint), "timeout", incident: true);
+                clock.Now = DateTimeOffset.UtcNow;
+                log.Record("connection_lost", new(dorian.Host, "controller", "test", PeerFingerprint: bedo.Fingerprint),
+                    "access_denied", incident: true);
+
+                Get<PageSwitcher>("rolePages").SelectedIndex = 1;
+                foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles" })
+                    Get<Forms.Control>(name).Visible = true;
+                Get<Forms.Control>("roleController").Enabled = true;
+                Call("RefreshAdvancedTools", true);
+                Call("SelectControllerPage", 0);
+                var list = Get<RememberedListView>("peers");
+                void Select(Peer peer)
+                {
+                    list.SelectedIndices.Clear();
+                    list.Items.Cast<Forms.ListViewItem>().Single(item => Equals(item.Tag, peer)).Selected = true;
+                    Call("SelectPeerFromList");
+                }
+                Select(dorian);
+
+                var collapsed = Get<WorkspaceButton>("navAdvancedTools");
+                var nested = Get<WorkspaceButton>("navDiagnostics");
+                Require(collapsed.Visible && !nested.Visible && collapsed.TrailingGlyph == UiGlyph.Right, "connection.advanced_tools_collapsed");
+                collapsed.PerformClick();
+                Require(nested.Visible && nested.Top > collapsed.Top && nested.Padding.Left > collapsed.Padding.Left &&
+                    collapsed.TrailingGlyph == UiGlyph.Down, "connection.diagnostics_nested");
+                var route = new RemoteClient(new Connection(dorian.SupportId, dorian.Port, dorian.Fingerprint, "fixture-token"),
+                    (_, _) => throw new IOException("The appearance fixture never opens a network connection."));
+                var routeName = typeof(RemoteClient).GetProperty("HeartbeatRouteName", flags)!;
+                routeName.SetValue(route, "Relay");
+                Set("client", route); Set("supportSession", true); Set("heartbeatHealthy", true);
+                Call("RefreshControllerControls"); Call("UpdateHeader"); Call("RefreshFooter");
+
+                Forms.Control Control(string name) => form.Controls.Find(name, true).Single();
+                await WaitWorkflowAsync(() => Task.FromResult(Control("connectionError0").Text == "Direct LAN connection timed out" &&
+                    Control("connectionError1").Text == "Session interrupted during sign-in"), 5);
+                Require(Control("currentRoute").Text == "Relay" && !Get<Forms.Control>("connectionSettings").Visible &&
+                    Control("connectionError1").Visible && Get<Forms.Label>("selectedPeerAddress").Text == "Connected" &&
+                    !Get<Forms.Control>("headerCharts").Visible, "connection.live_route_and_recent_errors");
+                var shell = Get<Forms.Control>("shell");
+                using (var bitmap = new Bitmap(shell.ClientSize.Width, shell.ClientSize.Height))
+                {
+                    shell.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(output, "connection-advanced-tools.png"));
+                }
+
+                nested.PerformClick();
+                Require(Get<PageSwitcher>("controllerPages").SelectedIndex == 4 && Get<Forms.Button>("executeButton").Enabled,
+                    "connection.nested_diagnostics_opens_workspace");
+                Call("SelectControllerPage", 0);
+                routeName.SetValue(route, "Direct LAN");
+                Call("RefreshControllerControls");
+                Require(Control("currentRoute").Text == "Direct LAN" && Control("connectionError0").Visible, "connection.route_changes_without_clearing_history");
+                form.Size = new(1060, 720);
+                var inspector = (Forms.Panel)Control("connectionInspector");
+                Require(!inspector.HorizontalScroll.Visible &&
+                    inspector.RectangleToScreen(inspector.ClientRectangle).Contains(Control("connectionErrorAge0").RectangleToScreen(Control("connectionErrorAge0").ClientRectangle)),
+                    "connection.recent_errors_fit_compact_inspector");
+                Set("client", null!); Set("supportSession", false); Set("heartbeatHealthy", false);
+                Call("RefreshControllerControls");
+                Require(Control("currentRoute").Text == "—", "connection.disconnected_has_no_route");
+                Select(bedo);
+                await WaitWorkflowAsync(() => Task.FromResult(Control("connectionError0").Text == "Support session access denied"), 5);
+                Require(!Control("connectionError1").Visible, "connection.history_isolated_by_peer");
+                await FinishAsync();
+                Close();
+                return;
+            }
             var first = new Peer("PC-BEDO", "127.0.0.2", 45832, new string('c', 64));
             var selected = new Peer("PC-YOLANDE", "127.0.0.3", 45832, new string('d', 64));
             foreach (var peer in new[] { first, selected }) Call("RecordDevice", Activator.CreateInstance(type, peer, peer == first ? "0.5.0.0" : "0.5.4.0", "", false, "offline", 0, ""), null);
             // Presentation fixture only; no enrolled controller credentials or network session.
             Set("isUpdateAdmin", true); Get<PageSwitcher>("rolePages").SelectedIndex = 1;
-            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles", "navDiagnostics" }) Get<Forms.Control>(name).Visible = true;
+            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles" }) Get<Forms.Control>(name).Visible = true;
+            Call("RefreshAdvancedTools", true);
             Get<Forms.Control>("roleController").Enabled = true; Call("SelectControllerPage", 0);
             Get<RememberedListView>("peers").Items[1].Selected = true; Call("SelectPeerFromList");
             if (scope == "update-spinner")
@@ -168,7 +273,7 @@ internal sealed partial class LabForm
                 await Task.Delay(100, stop.Token); Capture("connection-idle-" + size.Width);
                 File.WriteAllText(Path.Combine(output, "connection-layout-" + size.Width + ".json"), JsonSerializer.Serialize(Children(form).Select(control => new { control.Name, Parent = control.Parent?.Name, Type = control.GetType().Name, control.Bounds, control.Visible }), new JsonSerializerOptions { WriteIndented = true }));
                 Require(viewport.HorizontalScroll.Visible == false, "connection.no_horizontal_scroll_" + size.Width);
-                var navigation = Get<Forms.Button>("navDiagnostics");
+                var navigation = Get<Forms.Button>("navAdvancedTools");
                 Require(navigation.Parent!.RectangleToScreen(navigation.Parent.ClientRectangle).Contains(navigation.RectangleToScreen(navigation.ClientRectangle)),
                     "connection.sidebar_navigation_visible_" + size.Width);
                 var toolbar = form.Controls.Find("connectionToolbar", true).Single();
@@ -234,7 +339,9 @@ internal sealed partial class LabForm
     private sealed class ConnectionPreviewClock : TimeProvider
     {
         internal long Seconds { get; set; }
+        internal DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
         public override long TimestampFrequency => 1;
         public override long GetTimestamp() => Seconds;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 }

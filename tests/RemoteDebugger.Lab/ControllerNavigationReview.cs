@@ -109,6 +109,7 @@ internal sealed partial class LabForm
     {
         product = loopbackController ?? throw new InvalidOperationException("Controller missing.");
         Native.FocusWindow(product.Id);
+        RevealDiagnosticsNavigation();
         bool matched;
         try
         {

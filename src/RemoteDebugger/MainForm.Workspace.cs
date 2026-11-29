@@ -123,7 +123,7 @@ public sealed partial class MainForm
         typeText.Enabled = enterKey.Enabled = remoteText.Enabled = state.CanOperate && liveFrameFresh;
         technicalIdentity.SetText(WorkspacePresentation.Identity(supportSession && client != null, heartbeatHealthy,
             client?.Connection.Host ?? "", client?.Connection.Fingerprint ?? ""));
-        if (supportSession && client != null)
+        if (supportSession && client != null && !PrivateInternet)
         {
             selectedPeerName.SetText(selectedPeer?.Name ?? client.Connection.Host);
             selectedPeerAddress.SetText(() => heartbeatHealthy ? UiText.AuthenticatedSession : UiText.ReconnectionInProgress);

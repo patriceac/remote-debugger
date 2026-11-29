@@ -35,11 +35,11 @@ internal static class UiGlyph
     internal const string Computer = "\uE7F4", Link = "\uE71B", Processes = "\uE8FD", Folder = "\uE8B7",
         Diagnostics = "\uE9D9", Give = "\uE72A", Take = "\uE72B", Refresh = "\uE72C", Update = "\uE898",
         Wake = "\uE7E8", Settings = "\uE713", Down = "\uE70D", Right = "\uE76C", Close = "close", Info = "info", Shield = "shield",
-        Globe = "globe", Moon = "moon", CheckCircle = "checkCircle", Restart = "restart";
+        Globe = "globe", Moon = "moon", CheckCircle = "checkCircle", Restart = "restart", Layers = "layers";
 
     internal static void Draw(Graphics graphics, string glyph, Rectangle bounds, Color color)
     {
-        if (glyph is Computer or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle)
+        if (glyph is Computer or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle or Layers)
         {
             var state = graphics.Save();
             float size = Math.Min(bounds.Width, bounds.Height);
@@ -64,6 +64,10 @@ internal static class UiGlyph
                     for (int y = 5; y <= 19; y += 7) { graphics.DrawEllipse(pen, 2, y - 1, 2, 2); graphics.DrawLine(pen, 8, y, 22, y); } break;
                 case Diagnostics:
                     graphics.DrawLines(pen, new PointF[] { new(1, 13), new(6, 13), new(9, 3), new(14, 22), new(18, 10), new(23, 10) }); break;
+                case Layers:
+                    graphics.DrawPolygon(pen, new PointF[] { new(2, 7), new(12, 2), new(22, 7), new(12, 12) });
+                    graphics.DrawLines(pen, new PointF[] { new(5, 10), new(2, 12), new(12, 17), new(22, 12), new(19, 10) });
+                    graphics.DrawLines(pen, new PointF[] { new(5, 15), new(2, 17), new(12, 22), new(22, 17), new(19, 15) }); break;
                 case Wake:
                     graphics.DrawArc(pen, 3, 3, 18, 18, 310, 280); graphics.DrawLine(pen, 12, 1, 12, 11); break;
                 case Close:

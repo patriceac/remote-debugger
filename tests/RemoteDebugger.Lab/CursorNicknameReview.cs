@@ -30,8 +30,10 @@ internal sealed partial class LabForm
             foreach (var peer in new[] { first, second }) Call("RecordDevice", Activator.CreateInstance(type, peer, "0.6.5.0", "", false, "offline", 0, ""), null);
             // Local presentation fixture: no controller enrollment or network session.
             Set("isUpdateAdmin", true); Get<PageSwitcher>("rolePages").SelectedIndex = 1;
-            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles", "navDiagnostics" }) Get<Forms.Control>(name).Visible = true;
+            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles" }) Get<Forms.Control>(name).Visible = true;
+            Call("RefreshAdvancedTools", true);
             Call("SelectControllerPage", 0);
+            Get<Forms.Button>("connectionSettingsToggle").PerformClick();
             var input = Get<Forms.TextBox>("cursorNickname");
             var save = Get<Forms.Button>("saveCursorNickname");
             void Select(string name)

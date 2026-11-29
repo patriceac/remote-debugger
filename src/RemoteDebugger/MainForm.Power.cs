@@ -9,7 +9,7 @@ public sealed partial class MainForm
     private readonly Forms.Button restartRemote = RailSubButton(() => UiText.RestartRemotePc, "restartRemotePc");
     private bool selectingSignInField;
     private TaskCompletionSource? restartDesktopFrame;
-    private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.ShutdownRemotePc, "shutdownRemotePc");
+    private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.Get("ShutdownPcAction"), "shutdownRemotePc");
     private CancellationTokenSource? powerLifetime;
     private bool powerBusy;
 

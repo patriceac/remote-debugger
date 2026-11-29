@@ -44,6 +44,6 @@ In **Files**, enter a full remote folder path and click **Go** (or press Enter),
 
 The assisted PC also shows progress on **Give control** during application updates and incoming or outgoing files. File transfers identify the current filename and show speed and ETA; completed incoming files are marked as verified.
 
-**Diagnostics** exposes structured operations, bounded command output, process launch/stop/restart, event and service information, native debugger attachment, minidumps, and intervention history. `maintenance.session` uses the installed administrator broker within the authorized support session. `maintenance.status` reports actual helper availability. There is no separate administrator-support permission.
+The **Connection** page shows the selected PC’s live route and recent connection errors. Open **Advanced tools → Diagnostics** during a support session for structured operations, bounded command output, process launch/stop/restart, event and service information, native debugger attachment, minidumps, and intervention history. `maintenance.session` uses the installed administrator broker within the authorized support session. `maintenance.status` reports actual helper availability. There is no separate administrator-support permission.
 
 See [the CLI reference](CLI.md) for automation and [the validation record](VALIDATION.md) for the behavior actually exercised in isolated Release tests.

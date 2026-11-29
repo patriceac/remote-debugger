@@ -1068,6 +1068,24 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>On</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Off</value></data>
   <data name="Settings" xml:space="preserve"><value>Settings</value></data>
+  <data name="AdvancedTools" xml:space="preserve"><value>Advanced tools</value></data>
+  <data name="ConnectionCurrentRoute" xml:space="preserve"><value>Current route</value></data>
+  <data name="ConnectionRecentErrors" xml:space="preserve"><value>Recent connection errors</value></data>
+  <data name="ConnectionNoRecentErrors" xml:space="preserve"><value>No recent connection errors</value></data>
+  <data name="ConnectionDirectLan" xml:space="preserve"><value>Direct LAN</value></data>
+  <data name="ConnectionDirectWan" xml:space="preserve"><value>Direct WAN</value></data>
+  <data name="ConnectionRelay" xml:space="preserve"><value>Relay</value></data>
+  <data name="ConnectionRouteTimeout" xml:space="preserve"><value>{0} connection timed out</value></data>
+  <data name="ConnectionRouteFailure" xml:space="preserve"><value>{0} connection failed</value></data>
+  <data name="ConnectionTimeout" xml:space="preserve"><value>Connection timed out</value></data>
+  <data name="ConnectionAccessDenied" xml:space="preserve"><value>Support session access denied</value></data>
+  <data name="ConnectionSessionEnded" xml:space="preserve"><value>Support session ended</value></data>
+  <data name="ConnectionSignInInterrupted" xml:space="preserve"><value>Session interrupted during sign-in</value></data>
+  <data name="ConnectionScreenInterrupted" xml:space="preserve"><value>Remote screen interrupted</value></data>
+  <data name="ConnectionSessionInterrupted" xml:space="preserve"><value>Session interrupted</value></data>
+  <data name="ConnectionJustNow" xml:space="preserve"><value>Just now</value></data>
+  <data name="ConnectionMinutesAgo" xml:space="preserve"><value>{0} min ago</value></data>
+  <data name="ConnectionHoursAgo" xml:space="preserve"><value>{0} h ago</value></data>
   <data name="Theme" xml:space="preserve"><value>Theme</value></data>
   <data name="ThemeLight" xml:space="preserve"><value>Light</value></data>
   <data name="ThemeDark" xml:space="preserve"><value>Dark</value></data>

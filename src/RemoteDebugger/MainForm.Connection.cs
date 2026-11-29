@@ -13,6 +13,8 @@ public sealed partial class MainForm
     private readonly Forms.Label updateRemaining = ConnectionLabel("updateRemaining", 22.5f, true);
     private readonly Forms.Label remainingCaption = ConnectionLabel("updateRemainingCaption", 11.5f);
     private readonly Forms.Label connectionReadyNote = ConnectionLabel("connectionReadyNote", 10.5f);
+    private readonly Forms.Label connectionIdentityDot = new WorkspaceLabel { Text = "●", AutoSize = true,
+        Font = new Font("Segoe UI", 14), ForeColor = ConnectionRouteAccent, Visible = false };
     private readonly UpdateTimeline updateTimeline = new() { Dock = Forms.DockStyle.Top, Height = 52 * UpdateTimeline.StepCount, BackColor = Canvas };
     private readonly WorkspaceButton connectionSettingsToggle = new() { Name = "connectionSettingsToggle", Glyph = UiGlyph.Right, Dock = Forms.DockStyle.Top,
         Height = 38, DisclosureStyle = true, Font = new Font("Segoe UI", 12), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, BackColor = Canvas, ForeColor = PrimaryText, TextAlign = ContentAlignment.MiddleLeft };
@@ -21,6 +23,7 @@ public sealed partial class MainForm
     private Forms.Panel? peerViewport;
     private Forms.Panel? computerHeader;
     private Forms.Control? connectionPairRow;
+    private Forms.Control? connectionActionRule;
     private readonly Forms.Timer peerActivityTimer = new() { Interval = 50 };
     private Size roundedProgressSize;
     private bool showingFleetUpdate;
@@ -97,7 +100,7 @@ public sealed partial class MainForm
         toolbarActions.SizeChanged += (_, _) => LayoutToolbar();
         panel.Controls.Add(toolbar, 0, 0);
         peerViewport = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty };
-        peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 78; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
+        peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 53; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
         peerActivityTimer.Tick += (_, _) =>
         {
             if (peers.Visible && WindowState != Forms.FormWindowState.Minimized) peers.Invalidate();
@@ -122,7 +125,7 @@ public sealed partial class MainForm
     {
         if (peerViewport == null || peers.Columns.Count < 3) return;
         int headerHeight = HeaderPixels(38);
-        int rowHeight = peers.Items.Count > 0 && peers.IsHandleCreated ? peers.GetItemRect(0).Height : HeaderPixels(79);
+        int rowHeight = peers.Items.Count > 0 && peers.IsHandleCreated ? peers.GetItemRect(0).Height : HeaderPixels(54);
         int naturalHeight = peers.Items.Count * rowHeight + 1;
         int availableHeight = Math.Max(HeaderPixels(36), peerViewport.Height - HeaderPixels(76));
         int width = Math.Max(0, peerViewport.ClientSize.Width - (naturalHeight > availableHeight ? Forms.SystemInformation.VerticalScrollBarWidth : 0));
@@ -147,10 +150,15 @@ public sealed partial class MainForm
         selectedPeerName.Name = "selectedPeerName"; selectedPeerName.Dock = Forms.DockStyle.Top; selectedPeerName.Font = new Font("Segoe UI", 21, FontStyle.Bold);
         selectedPeerAddress.Dock = Forms.DockStyle.Top; selectedPeerAddress.Font = new Font("Segoe UI", 12.5f);
         if (PrivateInternet) { selectedPeerName.SetText(() => UiText.SelectComputer); selectedPeerAddress.SetText(""); }
-        ConnectionRow(identityText, selectedPeerName, 4); ConnectionRow(identityText, selectedPeerAddress, 4);
+        ConnectionRow(identityText, selectedPeerName, 4);
+        var identityStatus = ControlRow(connectionIdentityDot, selectedPeerAddress);
+        connectionIdentityDot.Margin = new(0, 4, 10, 4);
+        ConnectionRow(identityText, identityStatus);
         var selectedIcon = UiGlyph.Icon(UiGlyph.Computer, 76, PrimaryText); selectedIcon.Margin = new(0, 4, 0, 0);
         identity.Controls.Add(selectedIcon, 0, 0); identity.Controls.Add(identityText, 1, 0);
-        ConnectionRow(stack, identity); ConnectionRow(stack, ConnectionRule());
+        ConnectionRow(stack, identity);
+        connectionActionRule = ConnectionRule();
+        ConnectionRow(stack, connectionActionRule);
         BuildConnectionProgress(); ConnectionRow(stack, updateProgressArea, 20);
         connectionState.Dock = Forms.DockStyle.Top; connectionState.MaximumSize = Size.Empty; connectionState.Font = new Font("Segoe UI", 12.5f);
         ConnectionRow(stack, connectionState, 16);
@@ -163,7 +171,8 @@ public sealed partial class MainForm
             ConnectionRow(stack, ControlRow(code, pairButton), 5);
         }
         else { connectionPairRow = ControlRow(pairButton); ConnectionRow(stack, connectionPairRow, 8); }
-        ConnectionRow(stack, ConnectionRule(), 8);
+        ConnectionRow(stack, BuildConnectionDetails(), 8);
+        ConnectionRow(stack, ConnectionRule(), 30);
         connectionSettingsToggle.WithText(() => UiText.Get("ConnectionSettings"));
         connectionSettingsToggle.Click += (_, _) =>
         {
@@ -186,7 +195,7 @@ public sealed partial class MainForm
         connectionSettingsNote.WithText(() => UiText.Get("ConnectionSettingsBusy"));
         ConnectionRow(connectionSettings, connectionSettingsNote, 2);
         ConnectionRow(stack, connectionSettings);
-        connectionSettings.Visible = true; connectionSettingsToggle.Glyph = UiGlyph.Down;
+        connectionSettings.Visible = false;
         viewport.Controls.Add(stack);
         void LayoutContent()
         {
@@ -197,7 +206,8 @@ public sealed partial class MainForm
             selectedIcon.Size = new(HeaderPixels(width < HeaderPixels(340) ? 48 : 76), HeaderPixels(width < HeaderPixels(340) ? 48 : 76));
             selectedPeerName.MaximumSize = new(Math.Max(80, width - iconColumn), 0);
             identity.Height = Math.Max(HeaderPixels(110), identityText.GetPreferredSize(new(Math.Max(80, width - iconColumn), 0)).Height + HeaderPixels(10));
-            foreach (var label in new[] { connectionState, selectedPeerAddress, updateExplanation, connectionSettingsNote }) label.MaximumSize = new(width, 0);
+            selectedPeerAddress.MaximumSize = new(Math.Max(80, width - iconColumn - HeaderPixels(24)), 0);
+            foreach (var label in new[] { connectionState, updateExplanation, connectionSettingsNote }) label.MaximumSize = new(width, 0);
             viewport.AutoScrollMinSize = new(0, stack.Height);
         }
         stack.SizeChanged += (_, _) => LayoutContent(); viewport.SizeChanged += (_, _) => LayoutContent();
@@ -254,21 +264,28 @@ public sealed partial class MainForm
             var active = fleet.Values.FirstOrDefault(d => Safety.Equal(d.Peer.Fingerprint, client.Connection.Fingerprint));
             selectedPeerName.SetText(active?.Peer.Name ?? selectedPeer?.Name ?? client.Connection.Host);
         }
-        if (synchronizingAgent || clientUpdateBusy || fleetUpdating) selectedPeerAddress.SetText(() => UiText.Get("ConnectionAgentUpdate"));
+        bool updating = synchronizingAgent || clientUpdateBusy || fleetUpdating;
+        bool connected = supportSession && heartbeatHealthy && !updating && !terminating;
+        bool hideConnectAction = PrivateInternet && connected;
+        connectionIdentityDot.Visible = hideConnectAction;
+        if (updating) selectedPeerAddress.SetText(() => UiText.Get("ConnectionAgentUpdate"));
+        else if (supportSession && PrivateInternet) selectedPeerAddress.SetText(() => heartbeatHealthy ? UiText.Connected : UiText.Reconnecting);
         else if (!pairingBusy && !supportSession && selectedPeer != null && fleet.TryGetValue(DeviceKey(selectedPeer), out var selected))
             selectedPeerAddress.SetText(!selected.Online ? UiText.Get("ConnectionOffline") : selected.State == "busy" ? UiText.DeviceInUse : UiText.Available);
         foreach (Forms.ListViewItem item in peers.Items)
         {
             if (item.Tag is not Peer peer || !fleet.TryGetValue(DeviceKey(peer), out var device)) continue;
-            string state = PeerIsSynchronizing(peer) ? ConnectionStageTitle(FleetBusy ? device.State : connectedUpdateReport?.Stage ?? "preparing") : FleetState(device);
+            string state = PeerIsSynchronizing(peer) ? ConnectionStageTitle(FleetBusy ? device.State : connectedUpdateReport?.Stage ?? "preparing")
+                : IsActiveDevice(peer) ? heartbeatHealthy ? UiText.Connected : UiText.Reconnecting : FleetState(device);
             if (item.SubItems[2].Text != state) item.SubItems[2].Text = state;
         }
-        bool updating = synchronizingAgent || clientUpdateBusy || fleetUpdating;
-        connectionState.Visible = !updating;
-        pairButton.Visible = !PrivateInternet || !updating;
-        if (connectionPairRow != null) connectionPairRow.Visible = !updating;
+        connectionState.Visible = !updating && !hideConnectAction;
+        pairButton.Visible = !PrivateInternet || !updating && !hideConnectAction;
+        if (connectionActionRule != null) connectionActionRule.Visible = !hideConnectAction;
+        if (connectionPairRow != null) connectionPairRow.Visible = !updating && !hideConnectAction;
         connectionSettingsNote.Visible = pairingBusy || clientUpdateBusy || FleetBusy;
         updateTimeline.Interrupted = updateProgressFill.BackColor == DestructiveText;
+        RefreshConnectionDetails();
         if (updateTimeline.Interrupted) updateTimeline.Invalidate();
         LayoutComputerList();
     }
@@ -318,12 +335,11 @@ public sealed partial class MainForm
         {
             if (Version.TryParse(text, out var version)) text = version.ToString(3);
             if (syncing) { text += " → " + typeof(MainForm).Assembly.GetName().Version?.ToString(3); detail = UiText.Get("ConnectionConfirmationPending"); }
-            else if (device is { Online: false }) detail = UiText.Get("ConnectionLastKnown");
         }
         else if (e.ColumnIndex == 2)
         {
             if (syncing) text = ConnectionStageTitle(FleetBusy ? device!.State : connectedUpdateReport?.Stage ?? "preparing");
-            else if (device is { Online: false }) text = UiText.Get("ConnectionOffline");
+            else if (device is { Online: false } && !IsActiveDevice(peer)) text = UiText.Get("ConnectionOffline");
             if (device != null && fleetProgress.TryGetValue(DeviceKey(peer), out var tracker) && NeedsFleetProgressAnimation(device.State))
             {
                 detail = UpdateStepNumbers(tracker.Snapshot());
@@ -341,19 +357,21 @@ public sealed partial class MainForm
             }
             else
             {
-                using var dot = new SolidBrush(AppTheme.Ink(device?.Online == true ? Teal : Color.FromArgb(129, 151, 174)));
+                using var dot = new SolidBrush(AppTheme.Ink(IsActiveDevice(peer) ? ConnectionRouteAccent :
+                    device?.Online == true ? Teal : Color.FromArgb(129, 151, 174)));
                 e.Graphics.FillEllipse(dot, bounds.X, bounds.Y + bounds.Height / 2 - HeaderPixels(6), HeaderPixels(12), HeaderPixels(12));
             }
             int inset = HeaderPixels(syncing ? 38 : 28); bounds.X += inset; bounds.Width = Math.Max(0, bounds.Width - inset);
         }
         using var titleFont = new Font("Segoe UI", 13.5f, e.ColumnIndex == 0 ? FontStyle.Bold : FontStyle.Regular);
         var flags = Forms.TextFormatFlags.NoPadding | Forms.TextFormatFlags.NoPrefix | Forms.TextFormatFlags.EndEllipsis | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.SingleLine;
-        var titleBounds = detail.Length == 0 ? bounds : new Rectangle(bounds.X, bounds.Y + HeaderPixels(15), bounds.Width, HeaderPixels(24));
+        int detailTop = bounds.Y + Math.Max(0, (bounds.Height - HeaderPixels(44)) / 2);
+        var titleBounds = detail.Length == 0 ? bounds : new Rectangle(bounds.X, detailTop, bounds.Width, HeaderPixels(24));
         Forms.TextRenderer.DrawText(e.Graphics, text, titleFont, titleBounds, AppTheme.Ink(PrimaryText), flags);
         if (detail.Length > 0)
         {
             using var small = new Font("Segoe UI", 11.5f);
-            Forms.TextRenderer.DrawText(e.Graphics, detail, small, new Rectangle(bounds.X, bounds.Y + HeaderPixels(40), bounds.Width, HeaderPixels(24)), AppTheme.Ink(SecondaryText), flags);
+            Forms.TextRenderer.DrawText(e.Graphics, detail, small, new Rectangle(bounds.X, detailTop + HeaderPixels(24), bounds.Width, HeaderPixels(20)), AppTheme.Ink(SecondaryText), flags);
         }
     }
 }
