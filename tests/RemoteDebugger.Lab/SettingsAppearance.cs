@@ -77,6 +77,27 @@ internal sealed partial class LabForm
         var again = Inspect(() => Require(theme.Text == UiText.Get("ThemeLight") && language.Text == "Français", "reopens_with_saved_preferences"));
         open.PerformClick();
         await again;
+
+        var captionClose = dialog.Controls.Find("closeSettingsCaption", true).Single();
+        var dismiss = (Forms.Button)dialog.CancelButton!;
+        var displayDpis = new List<int>();
+        foreach (var display in Forms.Screen.AllScreens)
+        {
+            form.Location = new(display.WorkingArea.Left + 32, display.WorkingArea.Top + 32);
+            var layout = Inspect(() =>
+            {
+                displayDpis.Add(dialog.DeviceDpi);
+                foreach (var control in new Forms.Control[] { theme, language, captionClose, dismiss })
+                {
+                    var bounds = dialog.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
+                    if (!dialog.ClientRectangle.Contains(bounds))
+                        throw new IOException($"Settings clipped {control.Name} at {dialog.DeviceDpi} DPI: {bounds} in {dialog.ClientRectangle}.");
+                }
+            });
+            open.PerformClick();
+            await layout;
+        }
+        Pass("settings.controls_fit_each_display", "controls_fit_each_display", new { displayDpis });
         form.Close();
         await FinishAsync();
         Close();

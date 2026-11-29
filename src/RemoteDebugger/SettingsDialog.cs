@@ -101,10 +101,16 @@ internal sealed class SettingsDialog : Forms.Form
         ControlRegions.ApplyRounded(this, ref roundedSize, Px(8));
     }
 
+    protected override void OnLoad(EventArgs e)
+    {
+        LayoutAtDpi(DeviceDpi);
+        base.OnLoad(e);
+    }
+
     protected override void OnDpiChanged(Forms.DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        LayoutAtDpi(e.DeviceDpiNew);
+        BeginInvoke(() => LayoutAtDpi(DeviceDpi));
     }
 
     protected override void OnPaint(Forms.PaintEventArgs e)
