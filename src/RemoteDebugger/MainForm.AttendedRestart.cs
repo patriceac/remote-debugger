@@ -41,7 +41,7 @@ public sealed partial class MainForm
             clientUpToDate = supportSession = heartbeatHealthy = true;
             powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(1); StartHeartbeat(); RefreshControllerControls();
-            await RequestRemotePowerAsync(true, attended: true);
+            await RequestRemotePowerAsync(true);
         }
         catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "session_ended")
         {

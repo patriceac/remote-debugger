@@ -7,7 +7,6 @@ namespace RemoteDebugger;
 public sealed partial class MainForm
 {
     private readonly Forms.Button restartRemote = RailSubButton(() => UiText.RestartRemotePc, "restartRemotePc");
-    private readonly Forms.Button restartWithApproval = RailSubButton(() => UiText.Get("AttendedAction"), "restartWithApproval");
     private bool selectingSignInField;
     private TaskCompletionSource? restartDesktopFrame;
     private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.ShutdownRemotePc, "shutdownRemotePc");
@@ -16,28 +15,26 @@ public sealed partial class MainForm
 
     private void InitializePowerControls(Forms.Control container)
     {
-        container.Controls.Add(restartRemote); container.Controls.Add(restartWithApproval); container.Controls.Add(shutdownRemote);
-        restartWithApproval.Click += async (_, _) =>
+        container.Controls.Add(restartRemote); container.Controls.Add(shutdownRemote);
+        restartRemote.Click += async (_, _) =>
         {
             if (selectingSignInField) powerLifetime?.Cancel();
-            else await RequestRemotePowerAsync(true, attended: true);
+            else await RequestRemotePowerAsync(true);
         };
-        restartRemote.Click += async (_, _) => await RequestRemotePowerAsync(true);
         shutdownRemote.Click += async (_, _) => await RequestRemotePowerAsync(false);
     }
 
     private void RefreshPowerControls()
     {
         restartRemote.Visible = shutdownRemote.Visible = rolePages.SelectedIndex == 1 && supportSession;
-        restartWithApproval.Visible = restartRemote.Visible && PrivateInternet;
-        restartWithApproval.Enabled = restartRemote.Enabled = shutdownRemote.Enabled = supportSession && heartbeatHealthy && !powerBusy && !clientUpdateBusy &&
+        restartRemote.Enabled = shutdownRemote.Enabled = supportSession && heartbeatHealthy && !powerBusy && !clientUpdateBusy &&
             !pairingBusy && !terminating && action == null && fileTransferLifetime == null;
-        if (selectingSignInField) restartWithApproval.Enabled = true;
+        if (selectingSignInField) restartRemote.Enabled = true;
     }
 
-    private async Task RequestRemotePowerAsync(bool restart, bool attended = false)
+    private async Task RequestRemotePowerAsync(bool restart)
     {
-        if (!restartRemote.Enabled || client is not { } target) return;
+        if (powerBusy || !(restart ? restartRemote : shutdownRemote).Enabled || client is not { } target) return;
         powerBusy = true; RefreshControllerControls();
         using var lifetime = new CancellationTokenSource(); powerLifetime = lifetime;
         var priorLan = RemoteClient.IsLanAddress(target.Connection.DirectHost)
@@ -54,16 +51,14 @@ public sealed partial class MainForm
             bool supportsSavedSignIn = restart && preflight.SignInScreenAvailable && !string.IsNullOrEmpty(preflight.BootId) &&
                 !string.IsNullOrEmpty(preflight.AccountSid);
             RestartCredential? credential = supportsSavedSignIn ? new(root, target.Connection.Fingerprint, preflight.AccountSid) : null;
-            if (attended)
+            if (credential != null)
             {
-                if (credential == null)
-                    throw new InvalidOperationException(UiText.Get("AttendedUnavailable"));
                 using var entry = new RestartSignInForm(preflight.Machine, credential.SavedPin);
                 if (entry.ShowDialog(this) != Forms.DialogResult.OK) return;
                 if (entry.Replacement is { } replacement) credential.Save(replacement.Value, replacement.IsPin);
                 expectation = UiText.Get("AttendedWaiting");
             }
-            else using (var options = new PowerConfirmationForm(preflight, restart, supportsSavedSignIn, credential?.SavedPin != null))
+            else using (var options = new PowerConfirmationForm(preflight, restart))
             {
                 if (options.ShowDialog(this) != Forms.DialogResult.OK) return;
                 once = options.OneTimeLogin;
@@ -73,7 +68,7 @@ public sealed partial class MainForm
                     _ = RemoteClient.Require(await target.CallAsync("power.validateLogin", new { password }, lifetime.Token, seconds: 30));
                     automatic = true;
                 }
-                expectation = UiText.Get(supportsSavedSignIn ? "AttendedWaiting" : automatic ? "PowerAutomaticReturn" : "PowerManualReturn");
+                expectation = UiText.Get(automatic ? "PowerAutomaticReturn" : "PowerManualReturn");
             }
             if (credential?.SavedPin == null) credential = null;
             progress = new PowerProgressForm(restart, restart ? expectation : preflight.Machine + " · " + UiText.ShutdownRemotePc, lifetime.Cancel);
@@ -215,7 +210,7 @@ public sealed partial class MainForm
             selectingSignInField = true;
             restartSignInInstruction = () => UiText.WindowsNeedsSignInOrUnlock;
             heartbeatHealthy = true;
-            restartWithApproval.Text = UiText.Cancel;
+            restartRemote.Text = UiText.Cancel;
             progress.SetStage(3, UiText.WindowsNeedsSignInOrUnlock);
             progress.Hide();
             StartHeartbeat();
@@ -265,7 +260,7 @@ public sealed partial class MainForm
             selectingSignInField = false;
             restartSignInInstruction = null;
             target.SignInDesktopInput = false;
-            restartWithApproval.Text = UiText.Get("AttendedAction");
+            restartRemote.Text = UiText.RestartRemotePc;
         }
     }
 
@@ -321,15 +316,14 @@ internal sealed class PowerConfirmationForm : Forms.Form
     private readonly Forms.Panel notice = new(), footer = new(), passwordField;
     private readonly Forms.Control glyph;
     private readonly Forms.Button confirm, cancel;
-    private readonly bool restart, supportsSavedSignIn;
+    private readonly bool restart;
     private bool arranging, ready;
     public bool OneTimeLogin => restart && once.Enabled && once.Checked;
     public string Password => OneTimeLogin ? password.Text : "";
 
-    internal PowerConfirmationForm(PowerPreflight preflight, bool restart, bool supportsSavedSignIn = false, bool savedSignInAvailable = false)
+    internal PowerConfirmationForm(PowerPreflight preflight, bool restart)
     {
         this.restart = restart;
-        this.supportsSavedSignIn = supportsSavedSignIn;
         SuspendLayout();
         Text = restart ? UiText.RestartRemotePc : UiText.ShutdownRemotePc; Name = restart ? "restartOptions" : "shutdownConfirm";
         StartPosition = Forms.FormStartPosition.CenterParent; FormBorderStyle = Forms.FormBorderStyle.FixedDialog;
@@ -351,8 +345,7 @@ internal sealed class PowerConfirmationForm : Forms.Form
             path.AddArc(w - d, h - d, d, d, 0, 90); path.AddArc(0, h - d, d, d, 90, 90); path.CloseFigure();
             using var pen = new Pen(AppTheme.Line(Color.FromArgb(218, 230, 237))); e.Graphics.DrawPath(pen, path);
         };
-        once.Text = UiText.Get("PowerSignInOnce"); once.Enabled = preflight.OneTimeLoginAvailable && !supportsSavedSignIn; once.Visible = restart && !supportsSavedSignIn;
-        hint.Visible = !supportsSavedSignIn;
+        once.Text = UiText.Get("PowerSignInOnce"); once.Enabled = preflight.OneTimeLoginAvailable; once.Visible = restart;
         hint.Text = restart ? preflight.OneTimeLoginAvailable ? UiText.Get("PowerSignInHint") : UiText.OneTimeLoginUnavailable : UiText.Get("PowerReconnectStops");
         hint.Font = new("Segoe UI", restart ? 11.5f : 12.5f);
         account.Name = "oneTimeAccount"; account.Text = preflight.Account;
@@ -370,7 +363,7 @@ internal sealed class PowerConfirmationForm : Forms.Form
         {
             password.Enabled = account.Visible = passwordLabel.Visible = passwordField.Visible = OneTimeLogin;
             if (!OneTimeLogin) password.Clear();
-            summary.Text = UiText.Get(!restart ? "PowerSessionEnds" : savedSignInAvailable ? "PowerRestoreUnlocked" :
+            summary.Text = UiText.Get(!restart ? "PowerSessionEnds" :
                 OneTimeLogin || preflight.ExpectedReturn == "existing_automatic_desktop" ? "PowerAutomaticReturn" : "PowerManualReturn");
             PerformLayout();
         }
@@ -432,7 +425,7 @@ internal sealed class PowerConfirmationForm : Forms.Form
             int noticeY = Place(countdown, Px(20), Px(16), width - Px(40));
             noticeY = Place(unsaved, Px(20), noticeY + Px(6), width - Px(40));
             notice.SetBounds(pad, y, width, noticeY + Px(16)); y = notice.Bottom + Px(26);
-            if (restart && !supportsSavedSignIn)
+            if (restart)
             {
                 once.SetBounds(pad, y, width, Math.Max(Px(26), once.GetPreferredSize(new(width, 0)).Height));
                 y = Place(hint, pad + Px(44), once.Bottom + Px(4), width - Px(44));
@@ -443,7 +436,7 @@ internal sealed class PowerConfirmationForm : Forms.Form
                     passwordField.SetBounds(pad + Px(44), y + Px(8), width - Px(44), Px(42)); y = passwordField.Bottom;
                 }
             }
-            else if (!restart) y = Place(hint, pad, y, width);
+            else y = Place(hint, pad, y, width);
             footer.SetBounds(0, y + Px(32), ClientSize.Width, Px(84));
             int buttonWidth = Math.Max(Px(134), Forms.TextRenderer.MeasureText(confirm.Text, confirm.Font).Width + Px(32));
             confirm.SetBounds(ClientSize.Width - pad - buttonWidth, Px(20), buttonWidth, Px(44));

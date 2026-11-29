@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
@@ -37,6 +38,59 @@ internal sealed partial class LabForm
                 graphics.CopyFromScreen(form.Location, Point.Empty, image.Size);
             }
             image.Save(Path.Combine(output, name + ".png"));
+        }
+        if (scope == "restart-menu")
+        {
+            UiCulture.Apply(CultureInfo.GetCultureInfo("en"));
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            string root = Path.Combine(output, "restart-menu");
+            Vault.Save(Path.Combine(root, "internet.dpapi"), System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
+            using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
+            FieldInfo Field(string name) => typeof(MainForm).GetField(name, fields)!;
+            Field("quitting").SetValue(form, true);
+            form.Show();
+            ((Forms.Timer)Field("renderTimer").GetValue(form)!).Stop();
+            ((Forms.Timer)Field("resourceRefreshTimer").GetValue(form)!).Stop();
+            Field("supportSession").SetValue(form, true);
+            Field("heartbeatHealthy").SetValue(form, true);
+            var navigation = form.Controls.Find("workspaceNavigation", true).Single();
+            foreach (bool canRestoreSignIn in new[] { true, false })
+            {
+                ((PageSwitcher)Field("rolePages").GetValue(form)!).SelectedIndex = 1;
+                Field("internetConfigured").SetValue(form, canRestoreSignIn);
+                typeof(MainForm).GetMethod("RefreshPowerControls", fields)!.Invoke(form, null);
+                var restart = navigation.Controls.OfType<WorkspaceButton>().Single(button => button.Visible && button.Glyph == UiGlyph.Restart);
+                Require(restart.Enabled && restart.Text == "Restart remote PC" && restart.AccessibleName == restart.Text,
+                    "single_restart_action_" + canRestoreSignIn);
+                var connection = new Connection("127.0.0.2", 45832, new string('a', 64), new string('b', 64));
+                string pipeName = "rd-restart-menu-" + Guid.NewGuid().ToString("N");
+                await using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                Field("client").SetValue(form, new RemoteClient(connection, async (_, ct) =>
+                {
+                    var transport = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                    await transport.ConnectAsync(ct);
+                    return transport;
+                }));
+                restart.PerformClick();
+                await server.WaitForConnectionAsync(stop.Token);
+                var request = await Wire.ReadAsync<Request>(server, stop.Token);
+                Require(request.Operation == "power.preflight", "restart_preflight_" + canRestoreSignIn);
+                var preflight = new PowerPreflight("PC-TEST", "test", true, "", AccountSid: "S-1-5-21-1000-1000-1000-1001",
+                    BootId: "fixture-boot", SignInScreenAvailable: canRestoreSignIn);
+                await Wire.WriteAsync(server, Reply.Success(request.Id, preflight), stop.Token);
+                string dialogName = canRestoreSignIn ? "prepareWindowsSignIn" : "restartOptions";
+                await WaitWorkflowAsync(() => Task.FromResult(Forms.Application.OpenForms[dialogName] is { Visible: true }), 5);
+                var confirmation = Forms.Application.OpenForms[dialogName]!;
+                ((Forms.Button)confirmation.CancelButton!).PerformClick();
+                await WaitWorkflowAsync(() => Task.FromResult(Field("powerBusy").GetValue(form) is false), 5);
+                Require(Field("supportSession").GetValue(form) is true, "restart_dialog_cancelled_" + canRestoreSignIn);
+            }
+            Field("client").SetValue(form, null);
+            form.Close();
+            await FinishAsync();
+            Close();
+            return;
         }
         if (scope == "restart-ended-session")
         {

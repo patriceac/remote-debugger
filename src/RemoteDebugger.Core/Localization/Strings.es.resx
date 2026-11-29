@@ -944,7 +944,6 @@
   <data name="PowerUnsavedNotice" xml:space="preserve"><value>No se forzará el cierre de las aplicaciones con trabajo sin guardar.</value></data>
   <data name="PowerManualReturn" xml:space="preserve"><value>La asistencia se reconectará tras iniciar sesión en Windows.</value></data>
   <data name="PowerAutomaticReturn" xml:space="preserve"><value>La asistencia se reconectará tras el inicio de sesión automático en Windows.</value></data>
-  <data name="PowerRestoreUnlocked" xml:space="preserve"><value>Las credenciales guardadas restauran el escritorio si Windows está desbloqueado cuando se reinicia el PC.</value></data>
   <data name="PowerSessionEnds" xml:space="preserve"><value>La sesión de asistencia finalizará.</value></data>
   <data name="PowerReconnectStops" xml:space="preserve"><value>La reconexión automática se detendrá.</value></data>
   <data name="PowerSignInOnce" xml:space="preserve"><value>Iniciar sesión automáticamente una sola vez</value></data>
@@ -1077,7 +1076,6 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="CursorNicknameHelp" xml:space="preserve"><value>Dejar en blanco para usar el nombre de pila de Windows.</value></data>
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Apodo del cursor guardado.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Usar un apodo de hasta 28 caracteres en una sola línea.</value></data>
-  <data name="AttendedAction" xml:space="preserve"><value>Opciones de reinicio…</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Reiniciar {0}</value></data>
   <data name="AttendedMethod" xml:space="preserve"><value>Método de inicio de sesión</value></data>
   <data name="AttendedPin" xml:space="preserve"><value>PIN</value></data>
@@ -1100,7 +1098,6 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="AttendedKeepPassword" xml:space="preserve"><value>Déjalo en blanco para conservar la contraseña guardada.</value></data>
   <data name="AttendedWithoutCredential" xml:space="preserve"><value>Déjalo en blanco para esperar en el inicio de sesión de Windows.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>La pantalla de inicio de sesión de Windows está lista.</value></data>
-  <data name="AttendedUnavailable" xml:space="preserve"><value>Para este reinicio se necesita asistencia privada antes del inicio de sesión en el PC remoto.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Esperando el inicio de sesión de Windows</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Inicia sesión en el PC remoto con la cuenta de Windows original.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>La espera se ha detenido en este PC. El PC remoto no ha confirmado la liberación de la sesión de reinicio. Para liberarla ahora, elija «Finalizar asistencia» en el PC remoto.</value></data>

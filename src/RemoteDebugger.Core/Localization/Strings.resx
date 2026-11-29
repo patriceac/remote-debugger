@@ -944,7 +944,6 @@
   <data name="PowerUnsavedNotice" xml:space="preserve"><value>Apps with unsaved work will not be forced to close.</value></data>
   <data name="PowerManualReturn" xml:space="preserve"><value>Support reconnects after Windows sign-in.</value></data>
   <data name="PowerAutomaticReturn" xml:space="preserve"><value>Support reconnects after automatic Windows sign-in.</value></data>
-  <data name="PowerRestoreUnlocked" xml:space="preserve"><value>The saved Windows sign-in restores the desktop if it is unlocked when the PC restarts.</value></data>
   <data name="PowerSessionEnds" xml:space="preserve"><value>The support session will end.</value></data>
   <data name="PowerReconnectStops" xml:space="preserve"><value>Automatic reconnection will stop.</value></data>
   <data name="PowerSignInOnce" xml:space="preserve"><value>Sign in automatically just once</value></data>
@@ -1077,7 +1076,6 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="CursorNicknameHelp" xml:space="preserve"><value>Leave blank to use the Windows first name.</value></data>
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Cursor nickname saved.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Use a nickname of up to 28 characters on one line.</value></data>
-  <data name="AttendedAction" xml:space="preserve"><value>Restart options…</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Restart {0}</value></data>
   <data name="AttendedMethod" xml:space="preserve"><value>Sign-in method</value></data>
   <data name="AttendedPin" xml:space="preserve"><value>PIN</value></data>
@@ -1100,7 +1098,6 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="AttendedKeepPassword" xml:space="preserve"><value>Leave blank to keep the saved password.</value></data>
   <data name="AttendedWithoutCredential" xml:space="preserve"><value>Leave blank to wait at Windows sign-in.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>The Windows sign-in screen is ready.</value></data>
-  <data name="AttendedUnavailable" xml:space="preserve"><value>This restart requires private sign-in-screen support on the remote PC.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Sign in on the remote PC with the original Windows account.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this PC. The remote PC has not confirmed release of its restart session. To release it now, choose End support on that PC.</value></data>
