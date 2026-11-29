@@ -1210,7 +1210,7 @@ public sealed partial class MainForm : Forms.Form
         if (rolePages.SelectedIndex != 1 || terminating) { footerLeft.SetText(footerMessage); footerRight.SetText(footerDetail); return; }
         if (screenFooter)
         {
-            if (selectingSignInField) footerLeft.SetText(footerMessageText);
+            if (selectingSignInField && restartSignInInstruction is { } instruction) footerLeft.SetText(instruction);
             return;
         }
         if (controllerPages.SelectedIndex == 0 && PrivateInternet) { footerLeft.SetText(() => UiText.Get("ConnectionPrivateNetwork")); footerRight.SetText(""); return; }

@@ -11,6 +11,7 @@ public sealed partial class MainForm
     internal enum RestartSignInCheck { Waiting, ManualSignIn, Ready }
 
     internal string? AttendedRestartTarget { get; init; }
+    private Func<string>? restartSignInInstruction;
 
     private async Task OpenAttendedRestartAsync(string machine)
     {
@@ -101,8 +102,9 @@ public sealed partial class MainForm
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
         bool pin = credential.SavedPin;
         string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
+        restartSignInInstruction = ChooseField;
         client = login; sessionGeneration++; selectingSignInField = true; heartbeatHealthy = true;
-        SelectControllerPage(1); progress.Hide(); SetFooterMessage(ChooseField); RefreshFooter();
+        SelectControllerPage(1); progress.Hide();
         restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
         _ = StartStreamAsync();
         diagnostics.Record("restart_sign_in_waiting_for_field", DiagnosticContext());
@@ -139,7 +141,7 @@ public sealed partial class MainForm
                     continue;
                 }
                 candidate = "";
-                SetFooterMessage(ChooseField); SetFooterDetail(() => ""); RefreshFooter();
+                restartSignInInstruction = ChooseField; RefreshFooter();
                 diagnostics.Record("restart_sign_in_approval_requested", DiagnosticContext());
                 using var approval = new RestartSignInForm(before.Machine, true, pin);
                 using var close = ct.Register(() => { if (approval.IsHandleCreated && !approval.IsDisposed) approval.BeginInvoke(approval.Close); });
@@ -192,7 +194,7 @@ public sealed partial class MainForm
                     diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), rejected);
                     pin = credential.SavedPin;
                     reselect = true;
-                    SetFooterMessage(() => UiText.Get("AttendedReselectField")); SetFooterDetail(ChooseField); RefreshFooter();
+                    restartSignInInstruction = () => UiText.Get("AttendedReselectField"); RefreshFooter();
                     continue;
                 }
                 // Keep the viewer available on rejection. Each further attempt requires a new explicit approval.
@@ -214,6 +216,7 @@ public sealed partial class MainForm
         {
             screen.MouseUp -= FieldSelected;
             selectingSignInField = false;
+            restartSignInInstruction = null;
             restartWithApproval.Text = UiText.Get("AttendedAction");
             if (ReferenceEquals(client, login))
             {

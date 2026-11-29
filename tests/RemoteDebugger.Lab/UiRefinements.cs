@@ -121,7 +121,8 @@ internal sealed partial class LabForm
                 string message = UiText.Format(UiText.Get("AttendedChooseField"), @"PC-TEST\user", UiText.Get("AttendedPin"));
                 route.Text = "Direct LAN · H.264";
                 Set("selectingSignInField", true);
-                Call("SetFooterMessage", (Func<string>)(() => message));
+                Set("restartSignInInstruction", (Func<string>)(() => message));
+                Call("UpdatePrivateAgentState");
                 Call("RefreshFooter");
                 Require(instruction.Visible && instruction.Text == message && route.Visible && route.Text.StartsWith("Direct LAN", StringComparison.Ordinal),
                     "ui.restart_sign_in_shows_instruction_and_route");
