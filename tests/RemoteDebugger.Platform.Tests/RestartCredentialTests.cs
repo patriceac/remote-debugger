@@ -76,7 +76,17 @@ public sealed class RestartCredentialTests
             byte[] opened = ProtectedData.Unprotect(cipher[1..], entropy, DataProtectionScope.CurrentUser);
             Assert.Equal(pin ? 1 : 0, opened[0]);
             Assert.Equal(sample, Encoding.UTF8.GetString(opened, 1, opened.Length - 1));
-            Assert.False(await entry.UseAfterVerificationAsync(IntPtr.Zero, "", (_, _) => throw new InvalidOperationException(), default));
+            bool used = false;
+            await entry.UseAsync((value, isPin) =>
+            {
+                Assert.Equal(pin, isPin);
+                Assert.Equal(sample, Encoding.UTF8.GetString(value.Span));
+                used = true;
+                return Task.CompletedTask;
+            }, default);
+            Assert.True(used);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                entry.UseAsync((_, _) => throw new InvalidOperationException("Cancelled sign-in cannot use the saved credential."), new CancellationToken(true)));
             Assert.False(new RestartCredential(root, new string('B', 64), sid).Exists);
             Assert.False(new RestartCredential(root, cert, "S-1-5-21-1-2-3-1002").Exists);
             entry.Forget();

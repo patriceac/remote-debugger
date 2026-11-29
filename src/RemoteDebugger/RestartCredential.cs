@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using RemoteDebugger.Core;
-using Windows.Security.Credentials.UI;
 
 namespace RemoteDebugger;
 
@@ -44,19 +43,8 @@ internal sealed class RestartCredential
         finally { CryptographicOperations.ZeroMemory(plain); File.Delete(temp); }
     }
 
-    internal static async Task<bool> VerificationAvailableAsync()
+    internal async Task UseAsync(Func<ReadOnlyMemory<byte>, bool, Task> use, CancellationToken ct)
     {
-        return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) &&
-            await UserConsentVerifier.CheckAvailabilityAsync() == UserConsentVerifierAvailability.Available;
-    }
-
-    internal async Task<bool> UseAfterVerificationAsync(IntPtr owner, string prompt,
-        Func<ReadOnlyMemory<byte>, bool, Task> use, CancellationToken ct)
-    {
-        if (owner == IntPtr.Zero || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)) return false;
-        ct.ThrowIfCancellationRequested();
-        var verification = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(owner, prompt).AsTask(ct);
-        if (verification != UserConsentVerificationResult.Verified) return false;
         ct.ThrowIfCancellationRequested();
         byte[] record = File.ReadAllBytes(path);
         if (record.Length < 2) throw new InvalidDataException("Incomplete stored sign-in method.");
@@ -64,8 +52,8 @@ internal sealed class RestartCredential
         try
         {
             if (plain.Length < 2 || plain[0] > 1 || plain[0] != record[0]) throw new InvalidDataException("Invalid stored sign-in method.");
+            ct.ThrowIfCancellationRequested();
             await use(plain.AsMemory(1), plain[0] == 1);
-            return true;
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }

@@ -56,7 +56,7 @@ public sealed partial class MainForm
             if (attended)
             {
                 if (!preflight.SignInScreenAvailable || string.IsNullOrEmpty(preflight.BootId) ||
-                    !InternetSettings.IsSupportId(target.Connection.Host) || !await RestartCredential.VerificationAvailableAsync())
+                    !InternetSettings.IsSupportId(target.Connection.Host))
                     throw new InvalidOperationException(UiText.Get("AttendedUnavailable"));
                 credential = new RestartCredential(root, target.Connection.Fingerprint, preflight.AccountSid);
                 using var entry = new RestartSignInForm(preflight.Machine, false, credential.Exists ? credential.SavedPin : null);

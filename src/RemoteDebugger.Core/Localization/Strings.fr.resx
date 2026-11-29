@@ -1090,7 +1090,7 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>L’écran de connexion Windows est prêt.</value></data>
   <data name="AttendedApprovePin" xml:space="preserve"><value>Confirme l’utilisation du code PIN enregistré pour ce PC.</value></data>
   <data name="AttendedApprovePassword" xml:space="preserve"><value>Confirme l’utilisation du mot de passe enregistré pour ce PC.</value></data>
-  <data name="AttendedUnavailable" xml:space="preserve"><value>Ce redémarrage nécessite l’assistance privée avant connexion sur le PC distant et Windows Hello sur ton PC.</value></data>
+  <data name="AttendedUnavailable" xml:space="preserve"><value>Ce redémarrage nécessite l’assistance privée avant connexion sur le PC distant.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>Clique sur l’écran distant pour ouvrir la connexion Windows, puis sélectionne le champ « {1} » de {0}.</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Vérifie l’écran de connexion Windows. Tu peux corriger la valeur enregistrée avant de réessayer.</value></data>
   <data name="AttendedReselectField" xml:space="preserve"><value>Sélectionne de nouveau le champ de connexion sur l’écran distant pour renouveler l’approbation.</value></data>

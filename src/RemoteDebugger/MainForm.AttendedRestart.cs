@@ -147,10 +147,9 @@ public sealed partial class MainForm
                 using var approval = new RestartSignInForm(before.Machine, true, pin);
                 using var close = ct.Register(() => { if (approval.IsHandleCreated && !approval.IsDisposed) approval.BeginInvoke(approval.Close); });
                 if (approval.ShowDialog(this) != Forms.DialogResult.OK) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
-                string prompt = UiText.Format(UiText.Get("AttendedUnlockTitle"), before.Machine) + " · " + before.Account;
                 string? rejected = null;
                 bool signInScreenUnavailable = false;
-                bool verified = await credential.UseAfterVerificationAsync(Handle, prompt, async (bytes, savedPin) =>
+                await credential.UseAsync(async (bytes, savedPin) =>
                 {
                     ct.ThrowIfCancellationRequested();
                     if (savedPin != pin) { rejected = "sign_in_method_changed"; return; }
@@ -188,7 +187,6 @@ public sealed partial class MainForm
                         RemoteClient.Require(await login.SendInputAsync(new { kind = "keyUp", virtualKey = 13 }, ct));
                     }
                 }, ct);
-                if (!verified) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
                 if (signInScreenUnavailable) break;
                 if (rejected != null)
                 {
