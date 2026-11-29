@@ -1089,6 +1089,7 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>Ce redémarrage nécessite l’assistance privée avant connexion sur le PC distant et Windows Hello sur ton PC.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>Sur l’écran distant, sélectionne le compte Windows {0} et son champ « {1} ».</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Vérifie l’écran de connexion Windows. Tu peux corriger la valeur enregistrée avant de réessayer.</value></data>
+  <data name="AttendedReselectField" xml:space="preserve"><value>Sélectionne de nouveau le champ de connexion sur l’écran distant pour renouveler l’approbation.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Attente de l’écran de connexion Windows puis de ta validation</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>L’attente est arrêtée sur ce PC. Le PC distant n’a pas confirmé la libération de la session de redémarrage. Pour la libérer maintenant, choisissez « Terminer l’assistance » sur ce PC distant.</value></data>
 </root>

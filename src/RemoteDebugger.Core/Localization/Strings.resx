@@ -1089,6 +1089,7 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>This restart requires private sign-in-screen support on the remote PC and Windows Hello on this PC.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>On the remote screen, select the Windows account {0} and its {1} field.</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Check the Windows sign-in screen. You can correct the saved value before trying again.</value></data>
+  <data name="AttendedReselectField" xml:space="preserve"><value>Select the sign-in field again on the remote screen to request a new approval.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in, then local approval</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this PC. The remote PC has not confirmed release of its restart session. To release it now, choose End support on that PC.</value></data>
 </root>

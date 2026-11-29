@@ -7,6 +7,8 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
+    internal enum SignInFieldCheck { Match, FocusReturned, Missing, Changed }
+
     internal string? AttendedRestartTarget { get; init; }
 
     private async Task OpenAttendedRestartAsync(string machine)
@@ -59,11 +61,20 @@ public sealed partial class MainForm
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
         rememberSignInClient(login);
         bool pin = credential.SavedPin;
-        string choose = UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
+        string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
         client = login; sessionGeneration++; selectingSignInField = true; heartbeatHealthy = true;
-        SelectControllerPage(1); progress.Hide(); SetFooterMessage(() => choose); RefreshFooter();
+        SelectControllerPage(1); progress.Hide(); SetFooterMessage(ChooseField); RefreshFooter();
         restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
         _ = StartStreamAsync();
+        string candidate = "";
+        bool reselect = false;
+        void FieldSelected(object? sender, Forms.MouseEventArgs e)
+        {
+            if (reselect && e.Button == Forms.MouseButtons.Left && CanSendInput() &&
+                geometry?.MapLetterbox(screen.Width, screen.Height, e.X, e.Y) != null)
+                reselect = false;
+        }
+        screen.MouseUp += FieldSelected;
         try
         {
             while (true)
@@ -74,16 +85,42 @@ public sealed partial class MainForm
                 try { field = await ReadSignInFieldAsync(login, ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException)
                 { break; } // The user may have signed in directly in the viewer.
-                if (field.Length == 0 || !liveFrameFresh) { await Task.Delay(500, ct); continue; }
+                if (reselect || !liveFrameFresh || !PairingExchange.ValidHash(field) || !Safety.Equal(candidate, field))
+                {
+                    candidate = liveFrameFresh && !reselect ? field : "";
+                    await Task.Delay(500, ct);
+                    continue;
+                }
+                candidate = "";
+                SetFooterMessage(ChooseField); SetFooterDetail(() => ""); RefreshFooter();
                 using var approval = new RestartSignInForm(before.Machine, true, pin);
                 using var close = ct.Register(() => { if (approval.IsHandleCreated && !approval.IsDisposed) approval.BeginInvoke(approval.Close); });
                 if (approval.ShowDialog(this) != Forms.DialogResult.OK) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
                 string prompt = UiText.Format(UiText.Get("AttendedUnlockTitle"), before.Machine) + " · " + before.Account;
+                string? rejected = null;
+                bool signInScreenUnavailable = false;
                 bool verified = await credential.UseAfterVerificationAsync(Handle, prompt, async (bytes, savedPin) =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (savedPin != pin || !ReferenceEquals(client, login) || !Safety.Equal(field, await ReadSignInFieldAsync(login, ct)))
-                        throw new InvalidOperationException(UiText.Get("AttendedCheckLogin"));
+                    if (savedPin != pin) { rejected = "sign_in_method_changed"; return; }
+                    SignInFieldCheck check;
+                    try { check = await RecheckSignInFieldAsync(field, () => ReadSignInFieldAsync(login, ct), ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or System.Net.Sockets.SocketException or
+                        System.Net.WebSockets.WebSocketException or System.Net.Http.HttpRequestException or RemoteOperationException or OperationCanceledException)
+                    {
+                        signInScreenUnavailable = true;
+                        diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), "sign_in_screen_unavailable", ex);
+                        return;
+                    }
+                    if (!ReferenceEquals(client, login) || terminating) { rejected = "sign_in_session_changed"; return; }
+                    if (check is not (SignInFieldCheck.Match or SignInFieldCheck.FocusReturned))
+                    {
+                        rejected = check == SignInFieldCheck.Missing ? "sign_in_field_unfocused" : "sign_in_field_changed";
+                        return;
+                    }
+                    if (check == SignInFieldCheck.FocusReturned)
+                        diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), "sign_in_field_returned");
+                    ct.ThrowIfCancellationRequested();
                     // This is one operator-approved use of the existing viewer channel, never a queued or retried input.
                     RemoteClient.Require(await login.SendInputAsync(new { kind = "text", text = Encoding.UTF8.GetString(bytes.Span), focusedPasswordField = field }, ct));
                     await Task.Delay(450, ct);
@@ -99,6 +136,15 @@ public sealed partial class MainForm
                     }
                 }, ct);
                 if (!verified) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
+                if (signInScreenUnavailable) break;
+                if (rejected != null)
+                {
+                    diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), rejected);
+                    pin = credential.SavedPin;
+                    reselect = true;
+                    SetFooterMessage(() => UiText.Get("AttendedReselectField")); SetFooterDetail(ChooseField); RefreshFooter();
+                    continue;
+                }
                 // Keep the viewer available on rejection. Each further attempt requires a new explicit approval.
                 for (int i = 0; i < 12; i++)
                 {
@@ -117,6 +163,7 @@ public sealed partial class MainForm
         }
         finally
         {
+            screen.MouseUp -= FieldSelected;
             selectingSignInField = false;
             restartWithApproval.Text = UiText.Get("AttendedAction");
             if (ReferenceEquals(client, login))
@@ -128,6 +175,23 @@ public sealed partial class MainForm
             if (!progress.IsDisposed && !ct.IsCancellationRequested) progress.Show(this);
             RefreshPowerControls();
         }
+    }
+
+    internal static async Task<SignInFieldCheck> RecheckSignInFieldAsync(string approved, Func<Task<string>> readCurrent, CancellationToken ct)
+    {
+        // An empty result can be a transient focus lookup. A different field invalidates the approval immediately.
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            string current = await readCurrent();
+            if (current.Length != 0)
+            {
+                if (!Safety.Equal(approved, current)) return SignInFieldCheck.Changed;
+                return attempt == 0 ? SignInFieldCheck.Match : SignInFieldCheck.FocusReturned;
+            }
+            if (attempt < 2) await Task.Delay(250, ct);
+        }
+        return SignInFieldCheck.Missing;
     }
 
     private static async Task<string> ReadSignInFieldAsync(RemoteClient login, CancellationToken ct)

@@ -7,6 +7,35 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class RestartCredentialTests
 {
+    [Fact]
+    public async Task ApprovalWaitsForTheSameFieldWhenFocusIsTemporarilyUnavailable()
+    {
+        string approved = new('A', 64);
+        var checks = new Queue<string>(["", approved]);
+
+        Assert.Equal(MainForm.SignInFieldCheck.FocusReturned,
+            await MainForm.RecheckSignInFieldAsync(approved, () => Task.FromResult(checks.Dequeue()), default));
+        Assert.Empty(checks);
+    }
+
+    [Fact]
+    public async Task AChangedFieldInvalidatesApprovalEvenIfTheApprovedFieldMightReturn()
+    {
+        string approved = new('A', 64);
+        var checks = new Queue<string>([new string('B', 64), approved]);
+
+        Assert.Equal(MainForm.SignInFieldCheck.Changed,
+            await MainForm.RecheckSignInFieldAsync(approved, () => Task.FromResult(checks.Dequeue()), default));
+        Assert.Single(checks);
+    }
+
+    [Fact]
+    public async Task AFieldThatRemainsUnavailableCannotBeApproved()
+    {
+        Assert.Equal(MainForm.SignInFieldCheck.Missing,
+            await MainForm.RecheckSignInFieldAsync(new string('A', 64), () => Task.FromResult(""), default));
+    }
+
     [Theory]
     [InlineData("00aZ!é7", true)]
     [InlineData(" P aSs! ", false)]
