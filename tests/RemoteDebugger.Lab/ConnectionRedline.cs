@@ -196,6 +196,20 @@ internal sealed partial class LabForm
                     list.DrawSubItem -= TrackRepaint;
                     Require(repaints > 0, "connection.spinner_repaints_" + route);
                     Require(!File.ReadAllBytes(firstFrame).SequenceEqual(File.ReadAllBytes(Frame(2))), "connection.spinner_rotates_" + route);
+                    if (fleetUpdate)
+                    {
+                        foreach (var display in Forms.Screen.AllScreens)
+                        {
+                            form.Location = display.WorkingArea.Location;
+                            form.ClientSize = new(display.WorkingArea.Width - 24, form.ClientSize.Height);
+                            await Task.Delay(160, stop.Token);
+                            Call("RefreshControllerControls");
+                            using var bitmap = new Bitmap(list.Width, list.Height);
+                            list.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                            using var row = bitmap.Clone(Rectangle.Intersect(SelectedRow().Bounds, list.ClientRectangle), bitmap.PixelFormat);
+                            row.Save(Path.Combine(output, $"confirmation-pending-{list.DeviceDpi}dpi.png"));
+                        }
+                    }
                     Set("fleetLifetime", null!); Set("pairingBusy", false); Set("synchronizingAgent", false);
                     Call("RecordDevice", Activator.CreateInstance(type, selected, "0.5.9.0", "", true, "current", 100, ""), null);
                     Call("RefreshControllerControls");
@@ -203,6 +217,7 @@ internal sealed partial class LabForm
                     Require(!Get<Forms.Timer>("peerActivityTimer").Enabled, "connection.spinner_stops_" + route);
                 }
                 await FinishAsync();
+                Close();
                 return;
             }
             var toggle = Get<WorkspaceButton>("connectionSettingsToggle");

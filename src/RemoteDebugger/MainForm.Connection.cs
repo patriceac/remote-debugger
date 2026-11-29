@@ -365,13 +365,14 @@ public sealed partial class MainForm
         }
         using var titleFont = new Font("Segoe UI", 13.5f, e.ColumnIndex == 0 ? FontStyle.Bold : FontStyle.Regular);
         var flags = Forms.TextFormatFlags.NoPadding | Forms.TextFormatFlags.NoPrefix | Forms.TextFormatFlags.EndEllipsis | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.SingleLine;
-        int detailTop = bounds.Y + Math.Max(0, (bounds.Height - HeaderPixels(44)) / 2);
-        var titleBounds = detail.Length == 0 ? bounds : new Rectangle(bounds.X, detailTop, bounds.Width, HeaderPixels(24));
+        int lineHeight = HeaderPixels(24);
+        int detailTop = bounds.Y + Math.Max(0, (bounds.Height - lineHeight * 2) / 2);
+        var titleBounds = detail.Length == 0 ? bounds : new Rectangle(bounds.X, detailTop, bounds.Width, lineHeight);
         Forms.TextRenderer.DrawText(e.Graphics, text, titleFont, titleBounds, AppTheme.Ink(PrimaryText), flags);
         if (detail.Length > 0)
         {
             using var small = new Font("Segoe UI", 11.5f);
-            Forms.TextRenderer.DrawText(e.Graphics, detail, small, new Rectangle(bounds.X, detailTop + HeaderPixels(24), bounds.Width, HeaderPixels(20)), AppTheme.Ink(SecondaryText), flags);
+            Forms.TextRenderer.DrawText(e.Graphics, detail, small, new Rectangle(bounds.X, detailTop + lineHeight, bounds.Width, lineHeight), AppTheme.Ink(SecondaryText), flags);
         }
     }
 }
