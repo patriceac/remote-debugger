@@ -45,6 +45,32 @@ internal sealed partial class LabForm
         try
         {
             var viewport = (Forms.Panel)Find("agentWorkspace");
+            if (scope == "enable-support")
+            {
+                AppTheme.SetPreference("dark");
+                Set("privateSupportEnabled", false);
+                var enable = Find("enableSupport");
+                foreach (var size in new[] { form.MinimumSize + new Size(280, 140), form.MinimumSize })
+                {
+                    form.Size = size; viewport.AutoScrollPosition = Point.Empty;
+                    Require(form.Size == size, "give.window_size_" + size.Width);
+                    Call("RefreshUiState");
+                    var positions = new List<Point>();
+                    void Track(object? sender, EventArgs args) => positions.Add(enable.Location);
+                    enable.LocationChanged += Track;
+                    for (int refresh = 0; refresh < 4; refresh++) Call("RefreshUiState");
+                    enable.LocationChanged -= Track;
+                    if (positions.Count > 0)
+                        throw new IOException($"Enable support moved during refresh at {size.Width}px: {string.Join(", ", positions)}");
+                    Require(enable.Visible && viewport.RectangleToScreen(viewport.ClientRectangle).Contains(enable.RectangleToScreen(enable.ClientRectangle)),
+                        "give.enable_support_stable_" + size.Width);
+                }
+                form.Refresh(); Capture("give-enable-support");
+                Set("internetConfigured", false); Call("RefreshUiState");
+                Require(Find("copyAgentCode").Visible, "give.local_pairing_keeps_copy_code");
+                await FinishAsync();
+                return;
+            }
             var toggle = Get<Forms.CheckBox>("adminMaintenanceToggle");
             var language = Get<Forms.ComboBox>("languageSelector");
             foreach (var size in new[] { new Size(1584, 992), new Size(1280, 860), new Size(1060, 720) })

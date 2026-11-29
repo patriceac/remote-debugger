@@ -1064,11 +1064,8 @@ public sealed partial class MainForm : Forms.Form
         agentSleepState.ForeColor = powerHold != null ? PrimaryText : SecondaryText;
         bool paired = agent?.Session.HasPaired == true;
         if (PrivateInternet && agent != null && !agentIdle && !paired && !updateOngoing) return;
-        agentEyebrow.SetText(() => paired ? UiText.SupportSessionCaption : UiText.PairingCodeCaption);
-        agentHeading.SetText(() => agent?.Session.State == "reconnecting" ? UiText.ConnectionInterruptedHeading : paired ? UiText.PcBeingAssisted : UiText.ShareCode);
-        agentSubtitle.SetText(() => paired ? UiText.ConnectionStaysVisible : internetConfigured && !loopbackOnly ? UiText.InternetInstructions : UiText.EnterCodeOnController);
-        copyAgentCode.Visible = !paired && !agentIdle;
-        restartAgent.Visible = agentIdle;
+        copyAgentCode.Visible = !PrivateInternet && !paired && !agentIdle;
+        restartAgent.Visible = !PrivateInternet && agentIdle;
         float stateFontSize = paired ? 24 : 42;
         if (agentPairCode.Font.Size != stateFontSize)
         {
@@ -1078,16 +1075,24 @@ public sealed partial class MainForm : Forms.Form
         }
         if (agent == null || agentIdle)
         {
-            agentPairCode.SetText(agentIdle ? "" : "— — —"); CurrentPairingCode = null;
+            CurrentPairingCode = null;
+            pairingCountdown.Value = 0; pairingCountdownText.SetText("");
+            agentMaintenanceState.SetText(() => adminMaintenanceEnabled ? UiText.Inactive : UiText.AdminMaintenanceDisabled);
+            setupNotice.Visible = false;
+            // UpdatePrivateAgentState supplies the idle text. Changing wrapping twice moves the support button.
+            if (PrivateInternet && !paired) return;
+            agentPairCode.SetText(agentIdle ? "" : "— — —");
             agentHeading.SetText(() => agentIdle ? UiText.SupportEnded : UiText.ShareCode);
             agentSubtitle.SetText(() => agentIdle ? UiText.PcNoLongerAccessible : UiText.EnterCodeOnController);
             agentEyebrow.SetText(() => agentIdle ? UiText.SessionClosedCaption : UiText.PairingCodeCaption);
             agentState.SetText(() => agentIdle ? UiText.NoActiveConnection : UiText.AgentAwaitingPreparation);
             agentSessionNote.SetText(() => agentIdle ? UiText.RevokedAccessNote : UiText.PreparingSupport);
-            pairingCountdown.Value = 0; pairingCountdownText.SetText("");
-            agentNetworkState.SetText(() => agentIdle ? UiText.Waiting : UiText.Preparing); agentMaintenanceState.SetText(() => adminMaintenanceEnabled ? UiText.Inactive : UiText.AdminMaintenanceDisabled);
-            setupNotice.Visible = false; return;
+            agentNetworkState.SetText(() => agentIdle ? UiText.Waiting : UiText.Preparing);
+            return;
         }
+        agentEyebrow.SetText(() => paired ? UiText.SupportSessionCaption : UiText.PairingCodeCaption);
+        agentHeading.SetText(() => agent?.Session.State == "reconnecting" ? UiText.ConnectionInterruptedHeading : paired ? UiText.PcBeingAssisted : UiText.ShareCode);
+        agentSubtitle.SetText(() => paired ? UiText.ConnectionStaysVisible : internetConfigured && !loopbackOnly ? UiText.InternetInstructions : UiText.EnterCodeOnController);
         var session = agent.Session;
         var updateProgress = agent.UpdateProgress;
         if (paired && !terminating && !quitting)
