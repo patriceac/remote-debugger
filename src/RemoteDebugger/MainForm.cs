@@ -439,14 +439,14 @@ public sealed partial class MainForm : Forms.Form
         connectionFooterIcon.Location = new(28, 14); connectionFooterIcon.Visible = false; footer.Controls.Add(connectionFooterIcon); connectionFooterIcon.BringToFront();
     }
 
-    private bool screenFooterVisible;
     private void SetScreenFooter(bool visible)
     {
-        if (screenFooterVisible == visible && footerContent.Controls.Count == 2) return;
+        Forms.Control left = visible && !selectingSignInField ? streamStatus : footerLeft;
+        Forms.Control right = visible ? selectingSignInField ? streamStatus : inputStatus : footerRight;
+        if (footerContent.GetControlFromPosition(0, 0) == left && footerContent.GetControlFromPosition(1, 0) == right) return;
         footerContent.Controls.Clear();
-        footerContent.Controls.Add(visible ? streamStatus : footerLeft, 0, 0);
-        footerContent.Controls.Add(visible ? inputStatus : footerRight, 1, 0);
-        screenFooterVisible = visible;
+        footerContent.Controls.Add(left, 0, 0);
+        footerContent.Controls.Add(right, 1, 0);
     }
 
     private void BuildControllerPages()
@@ -1208,7 +1208,11 @@ public sealed partial class MainForm : Forms.Form
             footerLeft.SetText(() => UiText.Get("ConnectionPrivateNetwork")); footerRight.SetText(() => UiText.CloseToTray); return;
         }
         if (rolePages.SelectedIndex != 1 || terminating) { footerLeft.SetText(footerMessage); footerRight.SetText(footerDetail); return; }
-        if (screenFooter) return;
+        if (screenFooter)
+        {
+            if (selectingSignInField) footerLeft.SetText(footerMessageText);
+            return;
+        }
         if (controllerPages.SelectedIndex == 0 && PrivateInternet) { footerLeft.SetText(() => UiText.Get("ConnectionPrivateNetwork")); footerRight.SetText(""); return; }
         var text = WorkspacePresentation.Footer(controllerPages.SelectedIndex, connectionState.Text, streamStatus.Text,
             resourceState.Text, fileState.Text, diagnosticState.Text, PrivateInternet ? selectedPeer?.Name ?? "" : host.Text,

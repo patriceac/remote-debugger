@@ -111,6 +111,26 @@ internal sealed partial class LabForm
         Get<Forms.Control>("roleController").Enabled = true;
         try
         {
+            if (scope == "restart-sign-in")
+            {
+                Set("supportSession", true);
+                Call("SelectControllerPage", 1);
+                var instruction = Get<Forms.Label>("footerLeft");
+                var route = Get<Forms.Label>("streamStatus");
+                var input = Get<Forms.Label>("inputStatus");
+                string message = UiText.Format(UiText.Get("AttendedChooseField"), @"PC-TEST\user", UiText.Get("AttendedPin"));
+                route.Text = "Direct LAN · H.264";
+                Set("selectingSignInField", true);
+                Call("SetFooterMessage", (Func<string>)(() => message));
+                Call("RefreshFooter");
+                Require(instruction.Visible && instruction.Text == message && route.Visible && route.Text.StartsWith("Direct LAN", StringComparison.Ordinal),
+                    "ui.restart_sign_in_shows_instruction_and_route");
+                Capture("restart-sign-in-footer");
+                Set("selectingSignInField", false);
+                Call("RefreshFooter");
+                Require(!instruction.Visible && route.Visible && input.Visible, "ui.restart_sign_in_restores_viewer_footer");
+                await FinishAsync(); return;
+            }
             var peer = new Peer("PC-YOLANDE", "127.0.0.2", 45832, new string('c', 64));
             Set("selectedPeer", peer);
             var deviceType = typeof(MainForm).GetNestedType("FleetDevice", BindingFlags.NonPublic)!;

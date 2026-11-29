@@ -78,6 +78,7 @@ public sealed partial class MainForm
             clipboardLifetime?.Cancel(); localClipboard?.Pause(); heartbeatLifetime?.Cancel();
             StopStream(() => UiText.PreparingPowerOperation); inputRecoveryTimer.Stop(); InvalidateInputSession();
             await ReleaseHeldInputAsync(target); await target.CloseHeartbeatChannelAsync();
+            if (restart) await target.CloseInputChannelAsync();
             heartbeatHealthy = liveFrameFresh = false; paused = true;
             requested = true;
             var result = RemoteClient.Require(await target.CallAsync("power.issue", new
@@ -119,6 +120,7 @@ public sealed partial class MainForm
                         throw new InvalidOperationException("The returning agent identity does not match.");
                     var frame = RemoteClient.Require(await target.CallAsync("screenshot", new { monitor = MonitorValue() }, lifetime.Token, seconds: 15))
                         .Deserialize<ScreenFrame>(Json.Options) ?? throw new InvalidDataException("A fresh desktop frame is required.");
+                    await target.PreferDirectAtSessionStartAsync(lifetime.Token);
                     RemoteClient.Require(await target.SendInputAsync(new { kind = "release" }, lifetime.Token, seconds: 30));
                     progress.SetStage(4, UiText.RestoringSupport);
                     _ = RemoteClient.Require(await target.CallAsync("power.ready", ct: lifetime.Token, seconds: 30));

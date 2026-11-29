@@ -96,6 +96,8 @@ public sealed partial class MainForm
     {
         var ct = lifetime.Token;
 
+        await login.PreferDirectAtSessionStartAsync(ct);
+        ct.ThrowIfCancellationRequested();
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
         bool pin = credential.SavedPin;
         string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
@@ -103,6 +105,7 @@ public sealed partial class MainForm
         SelectControllerPage(1); progress.Hide(); SetFooterMessage(ChooseField); RefreshFooter();
         restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
         _ = StartStreamAsync();
+        diagnostics.Record("restart_sign_in_waiting_for_field", DiagnosticContext());
         string candidate = "";
         bool reselect = false;
         void FieldSelected(object? sender, Forms.MouseEventArgs e)
@@ -122,6 +125,13 @@ public sealed partial class MainForm
                 try { field = await ReadSignInFieldAsync(login, ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException)
                 { break; } // The user may have signed in directly in the viewer.
+                if (liveStream != null && login.ScreenRoute == "Relay" && RemoteClient.IsLanAddress(login.Connection.DirectHost))
+                {
+                    StopStream(() => UiText.ReconnectingStream);
+                    await login.CloseInputChannelAsync();
+                    ct.ThrowIfCancellationRequested();
+                    _ = StartStreamAsync();
+                }
                 if (reselect || !liveFrameFresh || !PairingExchange.ValidHash(field) || !Safety.Equal(candidate, field))
                 {
                     candidate = liveFrameFresh && !reselect ? field : "";
@@ -130,6 +140,7 @@ public sealed partial class MainForm
                 }
                 candidate = "";
                 SetFooterMessage(ChooseField); SetFooterDetail(() => ""); RefreshFooter();
+                diagnostics.Record("restart_sign_in_approval_requested", DiagnosticContext());
                 using var approval = new RestartSignInForm(before.Machine, true, pin);
                 using var close = ct.Register(() => { if (approval.IsHandleCreated && !approval.IsDisposed) approval.BeginInvoke(approval.Close); });
                 if (approval.ShowDialog(this) != Forms.DialogResult.OK) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
@@ -211,7 +222,7 @@ public sealed partial class MainForm
             }
             await login.CloseInputChannelAsync(); await login.CloseHeartbeatChannelAsync();
             if (!progress.IsDisposed && !ct.IsCancellationRequested) progress.Show(this);
-            RefreshPowerControls();
+            RefreshFooter(); RefreshPowerControls();
         }
     }
 

@@ -1091,7 +1091,7 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="AttendedApprovePin" xml:space="preserve"><value>Confirma el uso del PIN guardado para este PC.</value></data>
   <data name="AttendedApprovePassword" xml:space="preserve"><value>Confirma el uso de la contraseña guardada para este PC.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>Para este reinicio se necesita asistencia privada antes del inicio de sesión en el PC remoto y Windows Hello en este PC.</value></data>
-  <data name="AttendedChooseField" xml:space="preserve"><value>En la pantalla remota, selecciona la cuenta Windows {0} y su campo de {1}.</value></data>
+  <data name="AttendedChooseField" xml:space="preserve"><value>Haz clic en la pantalla remota para abrir el inicio de sesión de Windows y selecciona el campo de {1} de {0}.</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Comprueba la pantalla de inicio de sesión de Windows. Puedes corregir el valor guardado antes de reintentar.</value></data>
   <data name="AttendedReselectField" xml:space="preserve"><value>Vuelve a seleccionar el campo de inicio de sesión en la pantalla remota para solicitar una nueva aprobación.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Tras iniciar sesión en Windows, alguien en el PC debe aprobar la asistencia.</value></data>
