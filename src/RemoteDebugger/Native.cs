@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows.Automation;
 using System.Text.Json;
+using Microsoft.Win32;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -65,23 +66,39 @@ public static class Native
         GetWindowThreadProcessId(GetForegroundWindow(), out uint focused);
         if (focused != pid) throw new InvalidOperationException("Windows refused foreground focus; no input was sent."); return h;
     }
-    // Identify only the operator-selected masked field. Never inspect its value or change focus.
-    internal static string FocusedSignInField()
+    private static readonly Guid PinProvider = new("D6886603-9D2F-4EB2-B667-1971041FA96B");
+    private static readonly Guid PasswordProvider = new("60B78E88-EAD8-445C-9CFD-0B87F74EA6CD");
+    internal static bool MatchesRestartSignInTile(string expectedSid, string? selectedSid, string? provider, bool pin) =>
+        expectedSid.Length > 0 && string.Equals(expectedSid, selectedSid, StringComparison.OrdinalIgnoreCase) &&
+        Guid.TryParse(provider, out var selectedProvider) && selectedProvider == (pin ? PinProvider : PasswordProvider);
+
+    // Inspect identity and focus only. Windows owns and validates the field contents.
+    internal static (string Field, bool LockScreen) RestartSignInStatus(JsonElement request)
     {
-        if (!UnattendedSupport.IsWorker) return "";
-        if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(FocusedSignInField);
+        if (!UnattendedSupport.IsWorker || !request.TryGetProperty("restartPin", out var pin) ||
+            pin.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return ("", false);
+        if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => RestartSignInStatus(request));
         try
         {
-            var field = AutomationElement.FocusedElement;
-            if (field == null || !field.Current.IsPassword || !field.Current.IsEnabled || !field.Current.HasKeyboardFocus) return "";
             GetWindowThreadProcessId(GetForegroundWindow(), out uint foreground);
-            if (foreground == 0 || field.Current.ProcessId != foreground) return "";
-            using var process = Process.GetProcessById(field.Current.ProcessId);
-            if (!string.Equals(process.MainModule?.FileName, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"), StringComparison.OrdinalIgnoreCase)) return "";
-            return Safety.Hash($"{process.Id}/{process.StartTime.ToUniversalTime().Ticks}/{string.Join(".", field.GetRuntimeId())}");
+            if (foreground == 0) return ("", false);
+            using var process = Process.GetProcessById((int)foreground);
+            string? path = process.MainModule?.FileName;
+            if (string.Equals(path, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                @"SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"), StringComparison.OrdinalIgnoreCase)) return ("", true);
+            if (!string.Equals(path, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"), StringComparison.OrdinalIgnoreCase)) return ("", false);
+            using var logon = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI");
+            using var tiles = logon?.OpenSubKey("UserTile");
+            string sid = request.Str("restartAccountSid");
+            if (!MatchesRestartSignInTile(sid, logon?.GetValue("SelectedUserSID") as string, tiles?.GetValue(sid) as string, pin.GetBoolean()))
+                return ("", false);
+            var field = AutomationElement.FocusedElement;
+            if (field == null || !field.Current.IsPassword || !field.Current.IsEnabled || !field.Current.HasKeyboardFocus || field.Current.ProcessId != foreground)
+                return ("", false);
+            return (Safety.Hash($"{process.Id}/{process.StartTime.ToUniversalTime().Ticks}/{string.Join(".", field.GetRuntimeId())}"), false);
         }
-        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or Win32Exception or COMException or ArgumentException)
-        { return ""; }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or Win32Exception or COMException or ArgumentException or IOException or UnauthorizedAccessException)
+        { return ("", false); }
     }
 
     internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
@@ -198,10 +215,17 @@ public static class Native
             string kind = a.Str("kind");
             if (kind == "release") { ReleaseAllInput(requireSuccess: true); return; }
             if (kind == "keepAlive") return;
+            if (kind == "revealRestartSignIn")
+            {
+                if (!RestartSignInStatus(a).LockScreen) throw new InputBlockedException("The Windows lock screen changed.");
+                PressSignInKey(32);
+                return;
+            }
             if (a.TryGetProperty("focusedPasswordField", out var expected) &&
                 (expected.ValueKind != JsonValueKind.String || !PairingExchange.ValidHash(expected.GetString()) ||
-                 !Safety.Equal(expected.GetString()!, FocusedSignInField())))
+                 !Safety.Equal(expected.GetString()!, RestartSignInStatus(a).Field)))
                 throw new InputBlockedException("The selected Windows sign-in field changed.");
+            if (kind == "submitRestartSignIn" && expected.ValueKind == JsonValueKind.String) { PressSignInKey(13); return; }
             if (kind == "secureAttention") throw new InputBlockedException("Ctrl+Alt+Del requires the current Remote Debugger support service on the remote PC.");
             if (kind == "text") { TypeTextIntoFocusedControl(a.Str("text")); return; }
             if (kind is "move" or "down" or "up" or "wheel")
@@ -227,6 +251,9 @@ public static class Native
             throw new ArgumentException("Unknown input kind.");
         }
     }
+    private static void PressSignInKey(ushort key) => Input(
+        new INPUT { type = 1, data = new UNION { key = new KEY { vk = key } } },
+        new INPUT { type = 1, data = new UNION { key = new KEY { vk = key, flags = 2 } } });
     public static void ReleaseAllInput(bool requireSuccess = false)
     {
         if (SignedOutDesktop.NeedsDispatch)

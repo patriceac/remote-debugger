@@ -70,7 +70,8 @@ public sealed partial class Operations
             case "wake.info": return new { wakeAdapters = WakeOnLan.GetAdapters() };
             case "wake": return await WakeOnLan.SendAsync(a.Str("macAddress"), a.Str("destination"), a.Int("port", 9), ct);
             case "status" when a.TryGetProperty("focusedPasswordField", out var probe) && probe.ValueKind == JsonValueKind.True:
-                return new { signedOut = UnattendedSupport.IsWorker, field = Native.FocusedSignInField() };
+                var signIn = Native.RestartSignInStatus(a);
+                return new { verifiedRestartSignIn = UnattendedSupport.IsWorker, field = signIn.Field, lockScreen = signIn.LockScreen };
             case "status": return new { machine = Environment.MachineName, user = Environment.UserName, version = Version, os = Environment.OSVersion.VersionString, workspace = Workspace, elevated = Native.IsElevated(), processId = Environment.ProcessId, sessionId = Process.GetCurrentProcess().SessionId, signedOut = UnattendedSupport.IsWorker, agentBinarySha256 = ExecutableIdentity.Sha256 };
             case "history": lock (historyLock) return File.Exists(Path.Combine(Root, "history.jsonl")) ? File.ReadLines(Path.Combine(Root, "history.jsonl")).TakeLast(200).Select(x => JsonSerializer.Deserialize<JsonElement>(x)).ToArray() : [];
             case "upload.begin": case "upload.chunk": case "upload.commit": case "upload.status": case "upload.abort":

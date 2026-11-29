@@ -1077,24 +1077,17 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Apodo del cursor guardado.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Usar un apodo de hasta 28 caracteres en una sola línea.</value></data>
   <data name="AttendedAction" xml:space="preserve"><value>Reiniciar y desbloquear…</value></data>
-  <data name="AttendedUnlockTitle" xml:space="preserve"><value>Desbloquear {0}</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Reiniciar {0}</value></data>
-  <data name="AttendedApprove" xml:space="preserve"><value>Confirmar</value></data>
   <data name="AttendedMethod" xml:space="preserve"><value>Método de inicio de sesión</value></data>
   <data name="AttendedPin" xml:space="preserve"><value>PIN</value></data>
   <data name="AttendedPassword" xml:space="preserve"><value>Contraseña</value></data>
   <data name="AttendedPinLabel" xml:space="preserve"><value>PIN de Windows</value></data>
   <data name="AttendedPasswordLabel" xml:space="preserve"><value>Contraseña de Windows</value></data>
-  <data name="AttendedLocalOnly" xml:space="preserve"><value>Se guarda en este PC para {0}.</value></data>
+  <data name="AttendedLocalOnly" xml:space="preserve"><value>Se guarda en este PC para {0}. Puedes dejar este campo vacío.</value></data>
   <data name="AttendedAlreadySaved" xml:space="preserve"><value>Guardado · Escribe otro valor para reemplazarlo</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>La pantalla de inicio de sesión de Windows está lista.</value></data>
-  <data name="AttendedApprovePin" xml:space="preserve"><value>Confirma el uso del PIN guardado para este PC.</value></data>
-  <data name="AttendedApprovePassword" xml:space="preserve"><value>Confirma el uso de la contraseña guardada para este PC.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>Para este reinicio se necesita asistencia privada antes del inicio de sesión en el PC remoto.</value></data>
-  <data name="AttendedChooseField" xml:space="preserve"><value>Haz clic en la pantalla remota para abrir el inicio de sesión de Windows y selecciona el campo de {1} de {0}.</value></data>
-  <data name="AttendedCheckLogin" xml:space="preserve"><value>Comprueba la pantalla de inicio de sesión de Windows. Puedes corregir el valor guardado antes de reintentar.</value></data>
-  <data name="AttendedReselectField" xml:space="preserve"><value>Vuelve a seleccionar el campo de inicio de sesión en la pantalla remota para solicitar una nueva aprobación.</value></data>
-  <data name="AttendedWaiting" xml:space="preserve"><value>Tras iniciar sesión en Windows, alguien en el PC debe aprobar la asistencia.</value></data>
+  <data name="AttendedWaiting" xml:space="preserve"><value>Esperando el inicio de sesión de Windows</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Inicia sesión en el PC remoto con la cuenta de Windows original.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>La espera se ha detenido en este PC. El PC remoto no ha confirmado la liberación de la sesión de reinicio. Para liberarla ahora, elija «Finalizar asistencia» en el PC remoto.</value></data>
 </root>

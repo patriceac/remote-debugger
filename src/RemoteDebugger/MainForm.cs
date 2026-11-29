@@ -234,6 +234,8 @@ public sealed partial class MainForm : Forms.Form
         adminMaintenanceToggle.Enabled = isUpdateAdmin;
         privateSupportEnabled = enableSupport;
 
+        if (startAgent && UnattendedSupport.HasDesktopTransport) StartAgent(refreshUi: false);
+
         Text = "Remote Debugger";
         Name = "RemoteDebuggerMain";
         Icon = LoadApplicationIcon();
@@ -697,9 +699,10 @@ public sealed partial class MainForm : Forms.Form
         int initialRole = isUpdateAdmin ? 1 : 0;
         roleController.Enabled = isUpdateAdmin;
         SelectRole(initialRole);
+        if (agent?.UsesDesktopTransport == true) _ = PrepareAgentAsync();
         if (initialRole == 1)
         {
-            if (startAgentOnLaunch && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
+            if (agent == null && startAgentOnLaunch && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
             if (client != null) _ = ResumeSavedSupportAsync();
         }
         shown = true;
@@ -819,7 +822,9 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    public void StartAgent()
+    public void StartAgent() => StartAgent(refreshUi: true);
+
+    private void StartAgent(bool refreshUi)
     {
         if (agent != null) return;
         try
@@ -845,11 +850,12 @@ public sealed partial class MainForm : Forms.Form
             agent.Start();
             agentFingerprint.SetText(agent.Fingerprint);
             SetFooterDetail(() => UiText.CloseToTray);
-            RefreshUiState();
+            if (refreshUi) RefreshUiState();
         }
         catch (Exception ex)
         {
-            agent?.Dispose(); agent = null; agentState.SetText(() => UiText.PreparationFailedPrefix + ex.Message); SetFooterMessage(() => UiText.AgentUnavailable); RefreshFooter();
+            agent?.Dispose(); agent = null; agentState.SetText(() => UiText.PreparationFailedPrefix + ex.Message); SetFooterMessage(() => UiText.AgentUnavailable);
+            if (refreshUi) RefreshFooter();
         }
     }
 
@@ -1767,8 +1773,9 @@ public sealed partial class MainForm : Forms.Form
                                 target.RestoringLanAfterUpdate = false;
                                 diagnostics.Record("direct_lan_restored_after_update", DiagnosticContext());
                             }
-                            if (!frame.SignedOut) restartDesktopFrame?.TrySetResult();
-                            else if (restartDesktopFrame != null && !presentedSignIn)
+                            if (!frame.SignedOut && restartDesktopFrame?.TrySetResult() == true)
+                                diagnostics.Record("restart_desktop_frame", DiagnosticContext());
+                            else if (frame.SignedOut && restartDesktopFrame != null && !presentedSignIn)
                             {
                                 presentedSignIn = true;
                                 diagnostics.Record("restart_sign_in_frame", DiagnosticContext());

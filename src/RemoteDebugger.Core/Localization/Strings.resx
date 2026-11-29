@@ -1077,24 +1077,17 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Cursor nickname saved.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Use a nickname of up to 28 characters on one line.</value></data>
   <data name="AttendedAction" xml:space="preserve"><value>Restart and unlock…</value></data>
-  <data name="AttendedUnlockTitle" xml:space="preserve"><value>Unlock {0}</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Restart {0}</value></data>
-  <data name="AttendedApprove" xml:space="preserve"><value>Approve</value></data>
   <data name="AttendedMethod" xml:space="preserve"><value>Sign-in method</value></data>
   <data name="AttendedPin" xml:space="preserve"><value>PIN</value></data>
   <data name="AttendedPassword" xml:space="preserve"><value>Password</value></data>
   <data name="AttendedPinLabel" xml:space="preserve"><value>Windows PIN</value></data>
   <data name="AttendedPasswordLabel" xml:space="preserve"><value>Windows password</value></data>
-  <data name="AttendedLocalOnly" xml:space="preserve"><value>Saved on this PC for {0}.</value></data>
+  <data name="AttendedLocalOnly" xml:space="preserve"><value>Saved on this PC for {0}. You can leave this blank.</value></data>
   <data name="AttendedAlreadySaved" xml:space="preserve"><value>Saved · Enter a new value to replace it</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>The Windows sign-in screen is ready.</value></data>
-  <data name="AttendedApprovePin" xml:space="preserve"><value>Confirm use of the saved PIN for this PC.</value></data>
-  <data name="AttendedApprovePassword" xml:space="preserve"><value>Confirm use of the saved password for this PC.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>This restart requires private sign-in-screen support on the remote PC.</value></data>
-  <data name="AttendedChooseField" xml:space="preserve"><value>Click the remote screen to open Windows sign-in, then select the {1} field for {0}.</value></data>
-  <data name="AttendedCheckLogin" xml:space="preserve"><value>Check the Windows sign-in screen. You can correct the saved value before trying again.</value></data>
-  <data name="AttendedReselectField" xml:space="preserve"><value>Select the sign-in field again on the remote screen to request a new approval.</value></data>
-  <data name="AttendedWaiting" xml:space="preserve"><value>After Windows sign-in, someone at the PC must approve support.</value></data>
+  <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Sign in on the remote PC with the original Windows account.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this PC. The remote PC has not confirmed release of its restart session. To release it now, choose End support on that PC.</value></data>
 </root>

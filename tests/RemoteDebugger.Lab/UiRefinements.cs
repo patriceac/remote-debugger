@@ -118,7 +118,7 @@ internal sealed partial class LabForm
                 var instruction = Get<Forms.Label>("footerLeft");
                 var route = Get<Forms.Label>("streamStatus");
                 var input = Get<Forms.Label>("inputStatus");
-                string message = UiText.Format(UiText.Get("AttendedChooseField"), @"PC-TEST\user", UiText.Get("AttendedPin"));
+                string message = UiText.WindowsNeedsSignInOrUnlock;
                 route.Text = "Direct LAN · H.264";
                 Set("selectingSignInField", true);
                 Set("restartSignInInstruction", (Func<string>)(() => message));

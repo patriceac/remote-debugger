@@ -30,33 +30,34 @@ public sealed class RestartCredentialTests
         Assert.Equal(MainForm.RestartSignInCheck.ManualSignIn, MainForm.CheckRestartSignIn(BeforeRestart, returned with { AccountSid = "S-1-5-21-1-2-3-1002" }, true));
     }
 
-    [Fact]
-    public async Task ApprovalWaitsForTheSameFieldWhenFocusIsTemporarilyUnavailable()
+    [Theory]
+    [InlineData(true, "{D6886603-9D2F-4EB2-B667-1971041FA96B}")]
+    [InlineData(false, "{60B78E88-EAD8-445C-9CFD-0B87F74EA6CD}")]
+    public void AutomaticSignInRequiresTheRegisteredAccountAndTheSavedProvider(bool pin, string provider)
     {
-        string approved = new('A', 64);
-        var checks = new Queue<string>(["", approved]);
-
-        Assert.Equal(MainForm.SignInFieldCheck.FocusReturned,
-            await MainForm.RecheckSignInFieldAsync(approved, () => Task.FromResult(checks.Dequeue()), default));
-        Assert.Empty(checks);
+        string sid = BeforeRestart.AccountSid;
+        Assert.True(Native.MatchesRestartSignInTile(sid, sid, provider, pin));
+        Assert.False(Native.MatchesRestartSignInTile(sid, sid, provider, !pin));
+        Assert.False(Native.MatchesRestartSignInTile(sid, sid, null, pin));
+        Assert.False(Native.MatchesRestartSignInTile(sid, sid + "0", provider, pin));
+        Assert.False(Native.MatchesRestartSignInTile(sid, null, provider, pin));
     }
 
     [Fact]
-    public async Task AChangedFieldInvalidatesApprovalEvenIfTheApprovedFieldMightReturn()
+    public async Task MissingOrUnreadableCredentialNeverAttemptsSignIn()
     {
-        string approved = new('A', 64);
-        var checks = new Queue<string>([new string('B', 64), approved]);
-
-        Assert.Equal(MainForm.SignInFieldCheck.Changed,
-            await MainForm.RecheckSignInFieldAsync(approved, () => Task.FromResult(checks.Dequeue()), default));
-        Assert.Single(checks);
-    }
-
-    [Fact]
-    public async Task AFieldThatRemainsUnavailableCannotBeApproved()
-    {
-        Assert.Equal(MainForm.SignInFieldCheck.Missing,
-            await MainForm.RecheckSignInFieldAsync(new string('A', 64), () => Task.FromResult(""), default));
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var entry = new RestartCredential(root, new string('A', 64), BeforeRestart.AccountSid);
+            Task UnexpectedSend(ReadOnlyMemory<byte> _, bool pin) => throw new InvalidOperationException("Unexpected sign-in attempt.");
+            Assert.Null(entry.SavedPin);
+            await entry.UseAsync(UnexpectedSend, default);
+            entry.Save("test secret", true);
+            File.WriteAllBytes(Directory.GetFiles(root, "*.dpapi", SearchOption.AllDirectories).Single(), [1, 0]);
+            await entry.UseAsync(UnexpectedSend, default);
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [Theory]

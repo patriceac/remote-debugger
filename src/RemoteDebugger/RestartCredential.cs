@@ -18,9 +18,13 @@ internal sealed class RestartCredential
     }
 
     internal bool Exists => File.Exists(path);
-    internal bool SavedPin
+    internal bool? SavedPin
     {
-        get { using var file = File.OpenRead(path); return file.ReadByte() switch { 0 => false, 1 => true, _ => throw new InvalidDataException("Invalid sign-in method.") }; }
+        get
+        {
+            try { using var file = File.OpenRead(path); return file.ReadByte() switch { 0 => false, 1 => true, _ => null }; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
     }
     internal void Forget() => File.Delete(path);
     internal void Save(string secret, bool pin)
@@ -46,12 +50,17 @@ internal sealed class RestartCredential
     internal async Task UseAsync(Func<ReadOnlyMemory<byte>, bool, Task> use, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        byte[] record = File.ReadAllBytes(path);
-        if (record.Length < 2) throw new InvalidDataException("Incomplete stored sign-in method.");
-        byte[] plain = ProtectedData.Unprotect(record[1..], binding, DataProtectionScope.CurrentUser);
+        byte[] record, plain;
         try
         {
-            if (plain.Length < 2 || plain[0] > 1 || plain[0] != record[0]) throw new InvalidDataException("Invalid stored sign-in method.");
+            record = File.ReadAllBytes(path);
+            if (record.Length < 2) return;
+            plain = ProtectedData.Unprotect(record[1..], binding, DataProtectionScope.CurrentUser);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { return; }
+        try
+        {
+            if (plain.Length < 2 || plain[0] > 1 || plain[0] != record[0]) return;
             ct.ThrowIfCancellationRequested();
             await use(plain.AsMemory(1), plain[0] == 1);
         }

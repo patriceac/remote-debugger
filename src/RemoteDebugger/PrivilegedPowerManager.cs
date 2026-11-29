@@ -47,7 +47,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         lock (gate)
         {
             if (journal == null || windowsShutdown && journal.Issued && DateTimeOffset.UtcNow < journal.ExpiresUtc) return;
-            if (journal.Issued && journal.BootId == WindowsBootIdentity.Read())
+            if (journal.Issued && journal.BootId == WindowsBootIdentity.Current)
             {
                 EnableShutdownPrivilege();
                 // Windows may already be shutting down. Preserve the recovery journal
@@ -170,7 +170,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Windows sign-in configuration is unavailable.");
         var values = once ? LogonNames.Select(name => SaveValue(key, name)).ToArray() : [];
         int startMode = OwnServiceStart();
-        string boot = WindowsBootIdentity.Read();
+        string boot = WindowsBootIdentity.Current;
         var restart = args.TryGetProperty("restart", out var authorization) && authorization.ValueKind == JsonValueKind.Object
             ? authorization.Deserialize<RestartAuthorization>(Json.Options) : null;
         if (restart != null && (action != "restart" || restart.OperationId != id || restart.BootId != boot ||
@@ -218,7 +218,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         if (!Guid.TryParseExact(id, "N", out _) || !PairingExchange.ValidHash(signInGrantHash)) throw new ArgumentException("Invalid restart cancellation.");
         var cancellation = new CancelledRestart(id, signInGrantHash);
         if (ReadCancelledRestart() == cancellation) return new { waitingStopped = true };
-        if (!CanAbandonRestart(journal, id, configuration.RegisteredUserSid, WindowsBootIdentity.Read(), DateTimeOffset.UtcNow))
+        if (!CanAbandonRestart(journal, id, configuration.RegisteredUserSid, WindowsBootIdentity.Current, DateTimeOffset.UtcNow))
             throw new InvalidOperationException("This restart is no longer pending on the sign-in screen.");
         // Both Windows sessions can now discard their own side of this interrupted restart.
         Vault.Save(CancellationPath, JsonSerializer.SerializeToUtf8Bytes(cancellation, Json.Options));
@@ -233,7 +233,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         if (journal == null) return new { cancelled = false, noPendingRequest = true };
         if (journal.UserSid != caller.UserSid || journal.Id != id) throw new UnauthorizedAccessException("This power request belongs to another session.");
-        bool sameBoot = journal.BootId == WindowsBootIdentity.Read();
+        bool sameBoot = journal.BootId == WindowsBootIdentity.Current;
         bool cancelled = false;
         if (sameBoot && journal.Issued)
         {
@@ -246,7 +246,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 
     private object Returned(VerifiedProcessIdentity caller)
     {
-        bool afterBoot = journal != null && journal.UserSid == caller.UserSid && journal.BootId != WindowsBootIdentity.Read();
+        bool afterBoot = journal != null && journal.UserSid == caller.UserSid && journal.BootId != WindowsBootIdentity.Current;
         if (afterBoot) Cleanup();
         return new { returned = afterBoot, temporaryLogonRemoved = journal?.OneTimeLogin != true };
     }
@@ -263,7 +263,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                     {
                         if (journal != null)
                         {
-                            string boot = WindowsBootIdentity.Read();
+                            string boot = WindowsBootIdentity.Current;
                             bool returned = journal.BootId != boot && LoggedOnUser(journal.UserSid);
                             if (!journal.Issued || returned || DateTimeOffset.UtcNow >= journal.ExpiresUtc) Cleanup();
                         }

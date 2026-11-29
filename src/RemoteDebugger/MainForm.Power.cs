@@ -59,9 +59,10 @@ public sealed partial class MainForm
                     !InternetSettings.IsSupportId(target.Connection.Host))
                     throw new InvalidOperationException(UiText.Get("AttendedUnavailable"));
                 credential = new RestartCredential(root, target.Connection.Fingerprint, preflight.AccountSid);
-                using var entry = new RestartSignInForm(preflight.Machine, false, credential.Exists ? credential.SavedPin : null);
+                using var entry = new RestartSignInForm(preflight.Machine, credential.SavedPin);
                 if (entry.ShowDialog(this) != Forms.DialogResult.OK) return;
                 if (entry.Entered.Length > 0) credential.Save(entry.Entered, entry.IsPin);
+                else if (credential.SavedPin != entry.IsPin) credential = null;
                 expectation = UiText.Get("AttendedWaiting");
             }
             else using (var options = new PowerConfirmationForm(preflight, restart))
@@ -221,18 +222,13 @@ public sealed partial class MainForm
         var ct = lifetime.Token;
         if (priorLan == null || !await target.TryPreferDirectAsync([priorLan], ct, retryFailedRoutes: true))
             await target.PreferDirectAtSessionStartAsync(ct);
-        if (credential != null)
-        {
-            var current = RemoteClient.Require(await target.CallAsync("power.preflight", ct: ct, seconds: 8)).Deserialize<PowerPreflight>(Json.Options);
-            if (CheckRestartSignIn(before, current, true) != RestartSignInCheck.Ready) credential = null;
-        }
-
         target.SignInDesktopInput = true;
         var firstDesktopFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         restartDesktopFrame = firstDesktopFrame;
         try
         {
             selectingSignInField = true;
+            restartSignInInstruction = () => UiText.WindowsNeedsSignInOrUnlock;
             heartbeatHealthy = true;
             restartWithApproval.Text = UiText.Cancel;
             progress.SetStage(3, UiText.WindowsNeedsSignInOrUnlock);
@@ -240,7 +236,16 @@ public sealed partial class MainForm
             StartHeartbeat();
             SelectControllerPage(1);
             _ = StartStreamAsync();
-            if (credential != null) await AttendSignInAsync(target, target, before, credential, progress, lifetime, continuous: true);
+            if (credential != null)
+            {
+                try
+                {
+                    var current = RemoteClient.Require(await target.CallAsync("power.preflight", ct: ct, seconds: 8)).Deserialize<PowerPreflight>(Json.Options);
+                    if (CheckRestartSignIn(before, current, true) == RestartSignInCheck.Ready)
+                        await AttendSignInAsync(target, target, before, credential, progress, lifetime, continuous: true);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && IsOptionalRestartSignInFailure(ex)) { }
+            }
             await firstDesktopFrame.Task.WaitAsync(ct);
 
             // No input queued on Winlogon may be sent to the new desktop.
@@ -273,6 +278,7 @@ public sealed partial class MainForm
         {
             restartDesktopFrame = null;
             selectingSignInField = false;
+            restartSignInInstruction = null;
             target.SignInDesktopInput = false;
             restartWithApproval.Text = UiText.Get("AttendedAction");
         }

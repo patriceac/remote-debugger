@@ -28,7 +28,7 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
 internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, string ControllerHash, string BinaryHash,
     DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null);
 
-internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess);
+internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess, string? BootId = null);
 
 internal static class UnattendedSupport
 {
@@ -52,6 +52,7 @@ internal static class UnattendedSupport
     }
 
     internal static DesktopTransport? TakeDesktopTransport() => Interlocked.Exchange(ref pendingTransport, null);
+    internal static bool HasDesktopTransport => Volatile.Read(ref pendingTransport) != null;
 
     internal static async Task ReleaseDesktopAsync(CancellationToken ct = default) =>
         await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { }, ct);
@@ -243,7 +244,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 if (desktopTransport is { } claimed && claimed.DesktopProcess != caller)
                     throw new UnauthorizedAccessException("A different desktop process owns this handoff.");
                 var transport = desktopTransport ?? new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
-                    Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), owner.ProcessId, caller);
+                    Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), owner.ProcessId, caller,
+                    saved.AcceptedRestartTicketHash != null ? WindowsBootIdentity.Current : null);
                 Volatile.Write(ref desktopTransport, transport);
                 desktopStarted = true;
                 return new { released = false, handoff = saved, desktopTransport = transport, cancelledRestartId = cancelled?.OperationId };

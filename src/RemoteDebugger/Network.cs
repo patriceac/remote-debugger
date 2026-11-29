@@ -238,7 +238,9 @@ public sealed partial class AgentServer : IDisposable
         supportEnabled = !new UpdateAdminStore(root).IsAdmin || AdminMaintenancePreference.Load(root);
         observedSupportPermission = supportEnabled;
         resumeStore = new(root);
-        restartStore = new(root);
+        desktopTransport = UnattendedSupport.TakeDesktopTransport();
+        // The protected broker already checked the boot for this returning grant.
+        restartStore = desktopTransport?.BootId is { } bootId ? new(root, () => bootId) : new(root);
         Directory.CreateDirectory(root); Port = port; authPath = Path.Combine(root, "agent.auth");
         string certPath = Path.Combine(root, "identity.pfx.dpapi");
         if (File.Exists(certPath)) certificate = new X509Certificate2(Vault.Read(certPath), (string?)null, X509KeyStorageFlags.UserKeySet);
@@ -266,7 +268,6 @@ public sealed partial class AgentServer : IDisposable
             handoff.ExpiresUtc <= DateTimeOffset.UtcNow.AddMinutes(10) && Safety.Equal(handoff.Fingerprint, Fingerprint) &&
             Safety.Equal(handoff.BinaryHash, ExecutableIdentity.Sha256) && PairingExchange.ValidHash(handoff.GrantHash) &&
             PairingExchange.ValidHash(handoff.ControllerHash);
-        desktopTransport = UnattendedSupport.TakeDesktopTransport();
         if (desktopTransport != null && !restoreDesktop)
             throw new UnauthorizedAccessException("The registered desktop handoff does not match this support session.");
         if (resumed != null)

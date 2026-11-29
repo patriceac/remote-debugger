@@ -37,19 +37,18 @@ public sealed class DialogBehaviorTests
     }
 
     [Fact]
-    public void RestartPinFieldPreservesTextAndApprovalDefaultsToCancel()
+    public void RestartCanProceedWithoutACredentialAndKeepsThePinMasked()
     {
-        using var entry = new RestartSignInForm("PC-TEST", false, null);
+        using var entry = new RestartSignInForm("PC-TEST", null);
         var pin = (RadioButton)entry.Controls.Find("windowsPin", true).Single();
         var field = (TextBox)entry.Controls.Find("windowsSecret", true).Single();
+        Assert.True(entry.Controls.Find("restartWithSignIn", true).Single().Enabled);
+        Assert.Same(entry.CancelButton, entry.AcceptButton);
         pin.Checked = true;
         field.Text = "0aZ-É9";
         Assert.True(field.UseSystemPasswordChar);
         Assert.Equal("0aZ-É9", entry.Entered);
         Assert.True(entry.IsPin);
-        using var approval = new RestartSignInForm("PC-TEST", true, true);
-        Assert.Same(approval.CancelButton, approval.AcceptButton);
-        Assert.Empty(approval.Controls.Find("windowsSecret", true));
     }
 
     [Fact]

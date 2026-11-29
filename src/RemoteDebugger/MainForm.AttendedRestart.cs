@@ -7,7 +7,6 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
-    internal enum SignInFieldCheck { Match, FocusReturned, Missing, Changed }
     internal enum RestartSignInCheck { Waiting, ManualSignIn, Ready }
 
     internal string? AttendedRestartTarget { get; init; }
@@ -96,162 +95,96 @@ public sealed partial class MainForm
         RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime, bool continuous = false)
     {
         var ct = lifetime.Token;
-
-        if (!continuous) await login.PreferDirectAtSessionStartAsync(ct);
-        ct.ThrowIfCancellationRequested();
-        if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
-        bool pin = credential.SavedPin;
-        string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
-        restartSignInInstruction = ChooseField;
-        if (!continuous) { client = login; sessionGeneration++; }
-        selectingSignInField = true; heartbeatHealthy = true;
-        SelectControllerPage(1); progress.Hide();
-        restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
-        _ = StartStreamAsync();
-        diagnostics.Record("restart_sign_in_waiting_for_field", DiagnosticContext());
-        string candidate = "";
-        bool reselect = false;
-        void FieldSelected(object? sender, Forms.MouseEventArgs e)
+        if (!continuous)
         {
-            if (reselect && e.Button == Forms.MouseButtons.Left && CanSendInput() &&
-                geometry?.MapLetterbox(screen.Width, screen.Height, e.X, e.Y) != null)
-                reselect = false;
+            await login.PreferDirectAtSessionStartAsync(ct);
+            if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
+            client = login; sessionGeneration++;
+            selectingSignInField = heartbeatHealthy = true;
+            login.SignInDesktopInput = true;
+            SelectControllerPage(1); progress.Hide();
+            restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
+            _ = StartStreamAsync();
         }
-        screen.MouseUp += FieldSelected;
+
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        attempt.CancelAfter(TimeSpan.FromSeconds(20));
+        var signIn = attempt.Token;
         try
         {
-            while (true)
+            await credential.UseAsync(async (bytes, pin) =>
             {
-                ct.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(client, login) || terminating) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
-                string field;
-                try { field = await ReadSignInFieldAsync(login, ct); }
-                catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException)
-                { break; } // The user may have signed in directly in the viewer.
-                if (!continuous && liveStream != null && login.ScreenRoute == "Relay" && RemoteClient.IsLanAddress(login.Connection.DirectHost))
+                string candidate = "";
+                bool revealed = false;
+                diagnostics.Record("restart_sign_in_waiting_for_field", DiagnosticContext());
+                while (ReferenceEquals(client, login) && !terminating && !login.ScreenSwitchingDesktop)
                 {
-                    StopStream(() => UiText.ReconnectingStream);
-                    await login.CloseInputChannelAsync();
-                    ct.ThrowIfCancellationRequested();
-                    _ = StartStreamAsync();
-                }
-                if (reselect || !liveFrameFresh || !PairingExchange.ValidHash(field) || !Safety.Equal(candidate, field))
-                {
-                    candidate = liveFrameFresh && !reselect ? field : "";
-                    await Task.Delay(500, ct);
-                    continue;
-                }
-                candidate = "";
-                restartSignInInstruction = ChooseField; RefreshFooter();
-                diagnostics.Record("restart_sign_in_approval_requested", DiagnosticContext());
-                using var approval = new RestartSignInForm(before.Machine, true, pin);
-                using var close = ct.Register(() => { if (approval.IsHandleCreated && !approval.IsDisposed) approval.BeginInvoke(approval.Close); });
-                if (approval.ShowDialog(this) != Forms.DialogResult.OK) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
-                string? rejected = null;
-                bool signInScreenUnavailable = false;
-                await credential.UseAsync(async (bytes, savedPin) =>
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (savedPin != pin) { rejected = "sign_in_method_changed"; return; }
-                    SignInFieldCheck check;
-                    try { check = await RecheckSignInFieldAsync(field, () => ReadSignInFieldAsync(login, ct), ct); }
-                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or System.Net.Sockets.SocketException or
-                        System.Net.WebSockets.WebSocketException or System.Net.Http.HttpRequestException or RemoteOperationException or OperationCanceledException)
+                    signIn.ThrowIfCancellationRequested();
+                    if (liveFrameFresh)
                     {
-                        signInScreenUnavailable = true;
-                        diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), "sign_in_screen_unavailable", ex);
-                        return;
+                        var status = await ReadRestartSignInAsync(login, before.AccountSid, pin, signIn);
+                        if (!revealed && status.LockScreen)
+                        {
+                            RemoteClient.Require(await login.SendInputAsync(new { kind = "revealRestartSignIn",
+                                restartAccountSid = before.AccountSid, restartPin = pin }, signIn));
+                            revealed = true;
+                            diagnostics.Record("restart_sign_in_screen_revealed", DiagnosticContext());
+                        }
+                        if (PairingExchange.ValidHash(status.Field) && Safety.Equal(candidate, status.Field))
+                        {
+                            if (!ReferenceEquals(client, login) || terminating || login.ScreenSwitchingDesktop) return;
+                            var input = RemoteClient.Require(await login.SendInputAsync(new { kind = "text",
+                                text = Encoding.UTF8.GetString(bytes.Span), focusedPasswordField = status.Field,
+                                restartAccountSid = before.AccountSid, restartPin = pin }, signIn));
+                            if (!input.TryGetProperty("applied", out var applied) || applied.ValueKind != JsonValueKind.True) return;
+                            diagnostics.Record("restart_sign_in_input_applied", DiagnosticContext(), pin ? "saved_pin" : "saved_password");
+                            // Numeric PINs can submit as soon as the last character arrives.
+                            if (pin) await Task.Delay(350, signIn);
+                            var remaining = await ReadRestartSignInAsync(login, before.AccountSid, pin, signIn);
+                            if (Safety.Equal(status.Field, remaining.Field))
+                                RemoteClient.Require(await login.SendInputAsync(new { kind = "submitRestartSignIn",
+                                    focusedPasswordField = status.Field, restartAccountSid = before.AccountSid, restartPin = pin }, signIn));
+                            return;
+                        }
+                        candidate = status.Field;
                     }
-                    if (!ReferenceEquals(client, login) || terminating) { rejected = "sign_in_session_changed"; return; }
-                    if (check is not (SignInFieldCheck.Match or SignInFieldCheck.FocusReturned))
-                    {
-                        rejected = check == SignInFieldCheck.Missing ? "sign_in_field_unfocused" : "sign_in_field_changed";
-                        return;
-                    }
-                    if (check == SignInFieldCheck.FocusReturned)
-                        diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), "sign_in_field_returned");
-                    ct.ThrowIfCancellationRequested();
-                    // This is one operator-approved use of the existing viewer channel, never a queued or retried input.
-                    var input = RemoteClient.Require(await login.SendInputAsync(new { kind = "text", text = Encoding.UTF8.GetString(bytes.Span), focusedPasswordField = field }, ct));
-                    if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("applied", out var applied) && applied.ValueKind == JsonValueKind.True)
-                        diagnostics.Record("restart_sign_in_input_applied", DiagnosticContext(), savedPin ? "saved_pin" : "saved_password");
-                    await Task.Delay(450, ct);
-                    // A PIN can complete sign-in as soon as Windows receives its last character.
-                    string remainingField;
-                    try { remainingField = await ReadSignInFieldAsync(login, ct); }
-                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or System.Net.Sockets.SocketException or RemoteOperationException or OperationCanceledException)
-                    { return; }
-                    if (remainingField == field)
-                    {
-                        RemoteClient.Require(await login.SendInputAsync(new { kind = "keyDown", virtualKey = 13, focusedPasswordField = field }, ct));
-                        RemoteClient.Require(await login.SendInputAsync(new { kind = "keyUp", virtualKey = 13 }, ct));
-                    }
-                }, ct);
-                if (signInScreenUnavailable) break;
-                if (rejected != null)
-                {
-                    diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), rejected);
-                    pin = credential.SavedPin;
-                    reselect = true;
-                    restartSignInInstruction = () => UiText.Get("AttendedReselectField"); RefreshFooter();
-                    continue;
+                    await Task.Delay(250, signIn);
                 }
-                // Keep the viewer available on rejection. Each further attempt requires a new explicit approval.
-                for (int i = 0; i < 12; i++)
-                {
-                    await Task.Delay(500, ct);
-                    try { _ = await ReadSignInFieldAsync(login, ct); }
-                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException or OperationCanceledException)
-                    { return; }
-                }
-                using var correction = new RestartSignInForm(before.Machine, false, credential.SavedPin, correcting: true);
-                using var stopCorrection = ct.Register(() => { if (correction.IsHandleCreated && !correction.IsDisposed) correction.BeginInvoke(correction.Close); });
-                if (correction.ShowDialog(this) != Forms.DialogResult.OK) { lifetime.Cancel(); ct.ThrowIfCancellationRequested(); }
-                if (correction.Entered.Length > 0) credential.Save(correction.Entered, correction.IsPin);
-                pin = credential.SavedPin;
-            }
+            }, signIn);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && IsOptionalRestartSignInFailure(ex))
+        {
+            // An unavailable field or a failed attempt leaves the viewer waiting for sign-in.
         }
         finally
         {
-            screen.MouseUp -= FieldSelected;
-            selectingSignInField = false;
-            restartSignInInstruction = null;
-            restartWithApproval.Text = UiText.Get("AttendedAction");
-            if (!continuous && ReferenceEquals(client, login))
-            {
-                StopStream(() => UiText.RestoringSupport); InvalidateInputSession();
-                heartbeatHealthy = liveFrameFresh = false; sessionGeneration++; client = original;
-            }
             if (!continuous)
             {
+                selectingSignInField = false;
+                restartWithApproval.Text = UiText.Get("AttendedAction");
+                if (ReferenceEquals(client, login))
+                {
+                    StopStream(() => UiText.RestoringSupport); InvalidateInputSession();
+                    heartbeatHealthy = liveFrameFresh = false; sessionGeneration++; client = original;
+                }
                 await login.CloseInputChannelAsync(); await login.CloseHeartbeatChannelAsync();
                 if (!progress.IsDisposed && !ct.IsCancellationRequested) progress.Show(this);
+                RefreshFooter(); RefreshPowerControls();
             }
-            RefreshFooter(); RefreshPowerControls();
         }
     }
 
-    internal static async Task<SignInFieldCheck> RecheckSignInFieldAsync(string approved, Func<Task<string>> readCurrent, CancellationToken ct)
-    {
-        // An empty result can be a transient focus lookup. A different field invalidates the approval immediately.
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            string current = await readCurrent();
-            if (current.Length != 0)
-            {
-                if (!Safety.Equal(approved, current)) return SignInFieldCheck.Changed;
-                return attempt == 0 ? SignInFieldCheck.Match : SignInFieldCheck.FocusReturned;
-            }
-            if (attempt < 2) await Task.Delay(250, ct);
-        }
-        return SignInFieldCheck.Missing;
-    }
+    private static bool IsOptionalRestartSignInFailure(Exception ex) =>
+        ex is IOException or TimeoutException or OperationCanceledException or RemoteOperationException or
+            System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or System.Security.Authentication.AuthenticationException or
+            System.Net.Http.HttpRequestException;
 
-    private static async Task<string> ReadSignInFieldAsync(RemoteClient login, CancellationToken ct)
+    private static async Task<(string Field, bool LockScreen)> ReadRestartSignInAsync(RemoteClient login, string accountSid, bool pin, CancellationToken ct)
     {
-        var status = RemoteClient.Require(await login.CallAsync("status", new { focusedPasswordField = true }, ct, seconds: 5));
-        if (!status.GetProperty("signedOut").GetBoolean()) throw new IOException("Windows left the sign-in screen.");
-        return status.Str("field");
+        var status = RemoteClient.Require(await login.CallAsync("status", new { focusedPasswordField = true,
+            restartAccountSid = accountSid, restartPin = pin }, ct, seconds: 5));
+        if (!status.TryGetProperty("verifiedRestartSignIn", out var verified) || verified.ValueKind != JsonValueKind.True)
+            throw new IOException("Windows left the verified sign-in screen.");
+        return (status.Str("field"), status.GetProperty("lockScreen").GetBoolean());
     }
 }

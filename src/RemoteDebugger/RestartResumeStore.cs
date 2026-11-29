@@ -14,7 +14,7 @@ internal sealed record RestartAuthorization(string TicketHash, string GrantHash,
 internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity = null, TimeProvider? clock = null)
 {
     private readonly string path = Path.Combine(root, "restart-session.resume");
-    private readonly Func<string> boot = bootIdentity ?? WindowsBootIdentity.Read;
+    private readonly Func<string> boot = bootIdentity ?? (() => WindowsBootIdentity.Current);
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     internal const string RunOnceName = "RemoteDebuggerResumeSupport";
     private const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -71,8 +71,9 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
 
 internal static class WindowsBootIdentity
 {
+    private static readonly object gate = new();
     private static string? current;
-    internal static string Current => current ??= Read();
+    internal static string Current { get { lock (gate) return current ??= Read(); } }
 
     internal static string Read()
     {
