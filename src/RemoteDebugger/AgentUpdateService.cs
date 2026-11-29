@@ -554,6 +554,7 @@ internal static class AgentUpdateClient
             RemoteClient.Require(await client.CallAsync("update.confirm", new { sha256 = controller.Sha256, transactionId, ticket }, ct, seconds: 30));
             RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct, seconds: SupportOperationTimeouts.ServiceRefreshSeconds));
             await client.CloseHeartbeatChannelAsync().ConfigureAwait(false);
+            client.RestoringLanAfterUpdate = !client.DirectOnly && client.Connection.RelayUrl.Length > 0;
             progress?.Report(new("complete", controller.Size, controller.Size));
             return new(false, true, controller, agent, planned, "Agent and protected support replaced, relaunched, health-checked, and confirmed on the controller's current release.");
         }

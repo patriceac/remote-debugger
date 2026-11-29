@@ -132,6 +132,58 @@ public sealed class SavedConnectionResumeTests
     }
 
     [Fact]
+    public async Task PostUpdateHeartbeatRestoresLanWhenTheListenerReturnsAfterRelayViewingStarts()
+    {
+        var endpoint = new DirectEndpoint("127.0.0.1", 45832);
+        var target = Target(new('a', 64), new('b', 64)) with { DirectHost = endpoint.Host, DirectPort = endpoint.Port };
+        bool lanReady = false;
+        var requests = new List<(bool Direct, Request Request)>();
+        var client = new RemoteClient(target, (route, _) =>
+        {
+            bool direct = route.DirectHost.Length > 0 || route.RelayUrl.Length == 0;
+            if (direct && !lanReady) throw new IOException("LAN listener is still starting after the update.");
+            return Task.FromResult<Stream>(new ReplyStream(request =>
+            {
+                requests.Add((direct, request));
+                return request.Operation switch
+                {
+                    "connection.candidates" => Reply.Success(request.Id, new { candidates = new[] { endpoint } }),
+                    "screen.stream" => Reply.Failure(request.Id, "test_stream_finished", "Route selected."),
+                    _ => Reply.Success(request.Id, new { persistent = true, session = new { connected = true } })
+                };
+            }));
+        }) { RestoringLanAfterUpdate = true };
+
+        try
+        {
+            await client.HeartbeatAsync();
+            string relayHeartbeat = client.HeartbeatTransportId;
+            Assert.NotEmpty(relayHeartbeat);
+            await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null));
+            Assert.Equal("Relay", client.ScreenRoute);
+            Assert.Empty(client.Connection.DirectHost);
+
+            lanReady = true;
+            client.SignInDesktopInput = true;
+            await client.HeartbeatAsync();
+            Assert.Equal(relayHeartbeat, client.HeartbeatTransportId);
+            Assert.Empty(client.Connection.DirectHost);
+
+            client.SignInDesktopInput = false;
+            await client.HeartbeatAsync();
+            Assert.NotEmpty(client.HeartbeatTransportId);
+            Assert.NotEqual(relayHeartbeat, client.HeartbeatTransportId);
+            Assert.Equal("Direct LAN", client.ActiveRoute);
+            Assert.Equal(endpoint.Host, client.Connection.DirectHost);
+            await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null));
+            Assert.Equal("Direct LAN", client.ScreenRoute);
+            Assert.Equal(new[] { false, true }, requests.Where(x => x.Request.Operation == "screen.stream").Select(x => x.Direct));
+            Assert.All(requests, item => Assert.Equal(target.Token, item.Request.Token));
+        }
+        finally { await client.CloseHeartbeatChannelAsync(); }
+    }
+
+    [Fact]
     public async Task ExpiredSavedGrantFallsBackWithoutRetainingItsToken()
     {
         string root = NewRoot();

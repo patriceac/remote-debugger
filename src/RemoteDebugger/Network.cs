@@ -1291,6 +1291,7 @@ public sealed partial class RemoteClient
     internal JsonElement StreamNegotiation { get; private set; }
     internal bool SignInDesktopInput { get; set; }
     internal bool ScreenSwitchingDesktop { get; set; }
+    internal bool RestoringLanAfterUpdate { get; set; }
     internal string ScreenTransportId { get; private set; } = "";
     internal string HeartbeatTransportId => heartbeatChannel?.Id ?? "";
     internal string AdminRoot { get; set; } = Vault.DefaultRoot;
@@ -1327,6 +1328,7 @@ public sealed partial class RemoteClient
     internal void SetPairedConnection(Connection paired)
     {
         Connection = paired;
+        RestoringLanAfterUpdate = false;
         failedRoutes.TryRemove($"{paired.DirectHost}:{paired.DirectPort}", out _);
     }
     public bool UsesDirectTransport => Connection.DirectHost.Length > 0;
@@ -1342,7 +1344,8 @@ public sealed partial class RemoteClient
             .Take(16)
             .ToArray() ?? [];
     }
-    internal async Task<bool> TryPreferDirectAsync(IEnumerable<DirectEndpoint> candidates, CancellationToken ct = default, bool retryFailedRoutes = false)
+    internal async Task<bool> TryPreferDirectAsync(IEnumerable<DirectEndpoint> candidates, CancellationToken ct = default,
+        bool retryFailedRoutes = false, bool includeWan = true)
     {
         if (Connection.RelayUrl.Length == 0) return true;
         Connection relay = Connection;
@@ -1378,7 +1381,7 @@ public sealed partial class RemoteClient
             return null;
         }
         var endpoints = candidates.Where(c => IsLanAddress(c.Host)).Take(16)
-            .Concat(relay.WanEndpoint is { } wan ? [wan] : []).Distinct();
+            .Concat(includeWan && relay.WanEndpoint is { } wan ? [wan] : []).Distinct();
         foreach (var group in endpoints.OrderByDescending(c => IsLanAddress(c.Host)).GroupBy(c => IsLanAddress(c.Host)))
         {
             var results = await Task.WhenAll(group.Select(Probe)).ConfigureAwait(false);
@@ -1396,6 +1399,7 @@ public sealed partial class RemoteClient
         await heartbeatGate.WaitAsync(timeout.Token).ConfigureAwait(false);
         try
         {
+            await RestoreLanAfterUpdateAsync(timeout.Token).ConfigureAwait(false);
             if (legacyHeartbeats) return Require(await CallAsync("session.heartbeat", ct: timeout.Token, seconds: 5).ConfigureAwait(false));
             if (discoverRoutes) await RefreshRoutesIfNeededAsync(timeout.Token).ConfigureAwait(false);
             if (heartbeatChannel != null && heartbeatRoute != Connection)

@@ -1478,6 +1478,7 @@ public sealed partial class MainForm : Forms.Form
         });
         target.AdminRoot = root;
         await SupportPlatform.SynchronizeAgentAsync(target, ct, progress);
+        await target.RestoreLanAfterUpdateAsync(ct);
         if (generation == operationGeneration && ReferenceEquals(target, client)) clientUpToDate = true;
     }
 
@@ -1693,6 +1694,14 @@ public sealed partial class MainForm : Forms.Form
                 }
                 else
                 {
+                    if (target.RestoringLanAfterUpdate && !powerBusy && !target.SignInDesktopInput && liveFrameFresh && liveStream != null &&
+                        target.ScreenRoute is ("Relay" or "Direct WAN") && RemoteClient.IsLanAddress(target.Connection.DirectHost))
+                    {
+                        StopStream(() => UiText.WaitingFreshFrame);
+                        await target.CloseInputChannelAsync();
+                        if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
+                        if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
+                    }
                     if (!liveFrameFresh && liveStream != null) RemoteClient.Require(await target.CallAsync("screen.refresh", ct: ct, seconds: 5));
                     if (inputState.Suspended) BeginInputRecovery();
                 }
@@ -1753,6 +1762,11 @@ public sealed partial class MainForm : Forms.Form
                                 ReleaseHeldInputForCurrentSession();
                             }
                             Present(frame);
+                            if (target.RestoringLanAfterUpdate && target.ScreenRoute == "Direct LAN")
+                            {
+                                target.RestoringLanAfterUpdate = false;
+                                diagnostics.Record("direct_lan_restored_after_update", DiagnosticContext());
+                            }
                             if (!frame.SignedOut) restartDesktopFrame?.TrySetResult();
                             else if (restartDesktopFrame != null && !presentedSignIn)
                             {

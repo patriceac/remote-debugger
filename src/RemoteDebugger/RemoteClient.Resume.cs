@@ -34,16 +34,24 @@ public sealed partial class RemoteClient
         finally { if (!resumed) Connection = target; }
     }
 
-    internal async Task PreferDirectAtSessionStartAsync(CancellationToken ct)
+    internal Task PreferDirectAtSessionStartAsync(CancellationToken ct) =>
+        PreferDirectAsync(TimeSpan.FromSeconds(15), includeWan: true, ct);
+
+    internal Task RestoreLanAfterUpdateAsync(CancellationToken ct) =>
+        RestoringLanAfterUpdate && !SignInDesktopInput
+            ? PreferDirectAsync(TimeSpan.FromSeconds(4), includeWan: false, ct)
+            : Task.CompletedTask;
+
+    private async Task PreferDirectAsync(TimeSpan timeout, bool includeWan, CancellationToken ct)
     {
         if (Connection.RelayUrl.Length == 0 || IsLanAddress(Connection.DirectHost)) return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        deadline.CancelAfter(timeout);
         try
         {
-            // A failed resume may have cooled down a LAN endpoint that is ready now.
+            // A restart may have cooled down a LAN endpoint that is ready now.
             await TryPreferDirectAsync(await GetDirectEndpointsAsync(deadline.Token).ConfigureAwait(false),
-                deadline.Token, retryFailedRoutes: true).ConfigureAwait(false);
+                deadline.Token, retryFailedRoutes: true, includeWan: includeWan).ConfigureAwait(false);
         }
         catch (Exception) when (!ct.IsCancellationRequested) { }
     }
