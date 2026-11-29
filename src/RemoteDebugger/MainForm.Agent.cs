@@ -7,7 +7,7 @@ public sealed partial class MainForm
 {
     private Action? layoutAgent;
     private Forms.Panel agentInstructions = null!;
-    private Forms.Control agentReadyIcon = null!;
+    private AgentReadinessIcon agentReadyIcon = null!;
     private bool layingOutAgent;
 
     internal static bool IsAgentReadyForSupport(bool active, bool internetReady, bool lanReady) => active && (internetReady || lanReady);
@@ -38,12 +38,7 @@ public sealed partial class MainForm
         };
         var caption = Label("agentComputerCaption", () => UiText.Get("GiveThisComputer"), 12.5f, muted: true);
         var name = Label("agentComputerName", () => Environment.MachineName, 28, true);
-        agentReadyIcon = new Forms.Panel { Name = "agentReadinessIcon" };
-        agentReadyIcon.Paint += (_, e) =>
-        {
-            bool ready = agentHeading.Text == UiText.Get("GiveReady") || agent?.Session.Connected == true;
-            UiGlyph.Draw(e.Graphics, ready ? UiGlyph.CheckCircle : UiGlyph.Info, agentReadyIcon.ClientRectangle, AppTheme.Ink(ready ? Teal : SecondaryText));
-        };
+        agentReadyIcon = new AgentReadinessIcon { Name = "agentReadinessIcon" };
         agentHeading.Font = new Font("Segoe UI", 19.5f, FontStyle.Bold);
         agentSubtitle.Font = new Font("Segoe UI", 13.5f);
         agentSessionNote.Font = new Font("Segoe UI", 11.5f);
@@ -198,7 +193,28 @@ public sealed partial class MainForm
         agentSleepState.ForeColor = PrimaryText;
         adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
         adminMaintenanceToggle.AccessibleDescription = UiText.Get("GiveMaintenanceHelp");
-        agentReadyIcon.Invalidate(); adminMaintenanceToggle.Invalidate();
+        agentReadyIcon.SetReady(agentHeading.Text == UiText.GiveReady || agent?.Session.Connected == true);
+        adminMaintenanceToggle.Invalidate();
         layoutAgent?.Invoke();
+    }
+
+    private sealed class AgentReadinessIcon : Forms.Panel
+    {
+        private bool ready;
+
+        public AgentReadinessIcon() => DoubleBuffered = ResizeRedraw = true;
+
+        public void SetReady(bool value)
+        {
+            if (ready == value) return;
+            ready = value;
+            Invalidate();
+        }
+
+        protected override void OnPaint(Forms.PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            UiGlyph.Draw(e.Graphics, ready ? UiGlyph.CheckCircle : UiGlyph.Info, ClientRectangle, AppTheme.Ink(ready ? Teal : SecondaryText));
+        }
     }
 }
