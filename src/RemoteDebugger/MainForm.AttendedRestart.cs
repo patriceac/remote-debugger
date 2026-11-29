@@ -26,6 +26,11 @@ public sealed partial class MainForm
                 using var sync = new CancellationTokenSource(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
                 await SynchronizeClientAsync(target, ++operationGeneration, sync.Token);
             }
+            var connection = target.Connection;
+            selectedPeer = new(machine, connection.Host, connection.Port, connection.Fingerprint,
+                InternetSettings.IsSupportId(connection.Host) ? connection.Host : "");
+            selectedFingerprint = connection.Fingerprint;
+            host.SetText(connection.Host);
             clientUpToDate = supportSession = heartbeatHealthy = true;
             powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(1); StartHeartbeat(); RefreshControllerControls();
@@ -122,7 +127,9 @@ public sealed partial class MainForm
                         diagnostics.Record("restart_sign_in_recheck", DiagnosticContext(), "sign_in_field_returned");
                     ct.ThrowIfCancellationRequested();
                     // This is one operator-approved use of the existing viewer channel, never a queued or retried input.
-                    RemoteClient.Require(await login.SendInputAsync(new { kind = "text", text = Encoding.UTF8.GetString(bytes.Span), focusedPasswordField = field }, ct));
+                    var input = RemoteClient.Require(await login.SendInputAsync(new { kind = "text", text = Encoding.UTF8.GetString(bytes.Span), focusedPasswordField = field }, ct));
+                    if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("applied", out var applied) && applied.ValueKind == JsonValueKind.True)
+                        diagnostics.Record("restart_sign_in_input_applied", DiagnosticContext(), savedPin ? "saved_pin" : "saved_password");
                     await Task.Delay(450, ct);
                     // A PIN can complete sign-in as soon as Windows receives its last character.
                     string remainingField;
