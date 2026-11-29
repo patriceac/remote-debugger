@@ -40,7 +40,7 @@ public sealed partial class MainForm
         powerBusy = true; RefreshControllerControls();
         using var lifetime = new CancellationTokenSource(); powerLifetime = lifetime;
         string id = Guid.NewGuid().ToString("N"), password = "";
-        RemoteClient? signInClient = null;
+        RemoteClient? signInClient = null, signInProbe = null;
         bool requested = false, paused = false, restored = false, once = false, automatic = false;
         PowerProgressForm? progress = null;
         try
@@ -48,7 +48,7 @@ public sealed partial class MainForm
             var preflight = RemoteClient.Require(await target.CallAsync("power.preflight", ct: lifetime.Token, seconds: 30))
                 .Deserialize<PowerPreflight>(Json.Options) ?? throw new InvalidDataException("Missing restart preflight.");
             automatic = preflight.ExpectedReturn == "existing_automatic_desktop";
-            string expectation = automatic ? UiText.ExistingAutomaticDesktopExpected : UiText.ManualSignInExpected;
+            string expectation;
             RestartCredential? credential = null;
             if (attended)
             {
@@ -69,8 +69,9 @@ public sealed partial class MainForm
                 if (once)
                 {
                     _ = RemoteClient.Require(await target.CallAsync("power.validateLogin", new { password }, lifetime.Token, seconds: 30));
-                    expectation = UiText.AutomaticDesktopExpected; automatic = true;
+                    automatic = true;
                 }
+                expectation = UiText.Get(automatic ? "PowerAutomaticReturn" : "PowerManualReturn");
             }
             progress = new PowerProgressForm(restart, restart ? expectation : preflight.Machine + " · " + UiText.ShutdownRemotePc, lifetime.Cancel);
             progress.Show(this); progress.SetStage(0, UiText.PreparingPowerOperation);
@@ -105,7 +106,7 @@ public sealed partial class MainForm
             progress.SetDeadline(deadline, countdown: false);
             progress.SetStage(2, automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
             lifetime.CancelAfter(deadline - DateTimeOffset.UtcNow > TimeSpan.Zero ? deadline - DateTimeOffset.UtcNow : TimeSpan.FromMilliseconds(1));
-            bool signInAttempted = false;
+            var signIn = RestartSignInCheck.Waiting;
             while (!lifetime.IsCancellationRequested)
             {
                 bool agentReturned = false;
@@ -113,7 +114,6 @@ public sealed partial class MainForm
                 {
                     _ = RemoteClient.Require(await target.CallAsync("power.resume", new { ticket }, lifetime.Token, seconds: 8));
                     agentReturned = true;
-                    progress.SetStage(3, UiText.RestoringSupport);
                     var heartbeat = await target.HeartbeatAsync(lifetime.Token);
                     if (!heartbeat.TryGetProperty("binaryMatched", out var matched) || matched.ValueKind != JsonValueKind.True)
                         throw new InvalidOperationException("The returning agent identity does not match.");
@@ -134,12 +134,26 @@ public sealed partial class MainForm
                 catch (Exception)
                 {
                     await target.CloseHeartbeatChannelAsync();
-                    if (credential != null && !agentReturned && !signInAttempted)
+                    if (credential != null && !agentReturned && signIn == RestartSignInCheck.Waiting)
                     {
-                        signInAttempted = await TryAttendSignInAsync(target, preflight, credential, progress, lifetime, login => signInClient = login);
-                        if (signInAttempted) progress.SetStage(3, UiText.RestoringSupport);
+                        (signIn, signInProbe) = await ProbeRestartSignInAsync(target, signInProbe, preflight, lifetime.Token);
+                        if (signIn == RestartSignInCheck.Ready && signInProbe != null)
+                        {
+                            signInClient = signInProbe;
+                            progress.SetStage(3, UiText.Get("AttendedScreenReady"));
+                            await AttendSignInAsync(target, signInClient, preflight, credential, progress, lifetime);
+                        }
+                        else if (signIn == RestartSignInCheck.ManualSignIn)
+                            diagnostics.Record("restart_sign_in_manual", DiagnosticContext(), "sign_in_identity_unverified");
                     }
-                    progress.SetStage(agentReturned ? 3 : 2, agentReturned ? UiText.WindowsNeedsSignInOrUnlock : automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
+                    if (signIn == RestartSignInCheck.ManualSignIn)
+                        progress.SetStage(3, UiText.Get("RestartSignInManually"));
+                    else if (agentReturned)
+                        progress.SetStage(3, UiText.WindowsNeedsSignInOrUnlock);
+                    else if (signIn == RestartSignInCheck.Ready)
+                        progress.SetStage(4, UiText.RestoringSupport);
+                    else
+                        progress.SetStage(2, automatic ? UiText.WaitingForRemotePc : UiText.WaitingForManualSignIn);
                     await Task.Delay(2000, lifetime.Token);
                 }
             }
@@ -373,57 +387,81 @@ internal sealed class PowerConfirmationForm : Forms.Form
     protected override void Dispose(bool disposing) { if (disposing) password.Clear(); base.Dispose(disposing); }
 }
 
-internal sealed class PowerProgressForm : Forms.Form
+internal sealed partial class PowerProgressForm : Forms.Form
 {
-    private readonly Forms.Label stages = new() { Name = "powerStages", AutoSize = true, MaximumSize = new(540, 0) };
+    private readonly Forms.Label? stages;
     private readonly Forms.Label status = new() { Name = "powerState", AutoSize = true, MaximumSize = new(540, 0) };
-    private readonly Forms.Label countdown = new() { Name = "powerCountdown", AutoSize = true };
-    private readonly Forms.ProgressBar activity = new() { Name = "powerProgress", Width = 530, Height = 8, Style = Forms.ProgressBarStyle.Marquee };
+    private readonly Forms.Label countdown;
+    private readonly Forms.ProgressBar? activity;
     private readonly Forms.Button cancel = new() { Name = "cancelPowerWait", AutoSize = true };
     private readonly Forms.Timer timer = new() { Interval = 250 };
     private readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     private readonly Action cancelOperation;
     private readonly bool restart;
     private DateTimeOffset? deadline;
+    private TimeSpan deadlineDuration;
     private bool closingAllowed, powerCountdown;
     public bool Finished { get; private set; }
     internal PowerProgressForm(bool restart, string expectation, Action cancelOperation)
     {
         this.restart = restart; this.cancelOperation = cancelOperation;
         Text = restart ? UiText.RestartRemotePc : UiText.ShutdownRemotePc; Name = "powerProgressWindow";
-        StartPosition = Forms.FormStartPosition.CenterParent; ClientSize = new(590, 375); MinimumSize = new(530, 375);
-        MaximizeBox = MinimizeBox = false; Font = new("Segoe UI", 10); Padding = new(20);
-        var layout = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-        layout.Controls.Add(new Forms.Label { AutoSize = true, MaximumSize = new(540, 0), Text = expectation, Margin = new(0, 0, 0, 16) });
-        layout.Controls.Add(stages); layout.Controls.Add(activity); layout.Controls.Add(status); layout.Controls.Add(countdown);
-        cancel.Text = UiText.Cancel; cancel.Margin = new(0, 15, 0, 0);
-        cancel.Click += (_, _) => { if (Finished) CloseAfterOperation(); else { cancel.Enabled = false; cancelOperation(); } };
-        layout.Controls.Add(cancel); Controls.Add(layout);
+        StartPosition = Forms.FormStartPosition.CenterParent;
+        MaximizeBox = MinimizeBox = false; Font = new("Segoe UI", restart ? 10.5f : 10);
+        countdown = restart ? new RestartLabel() : new Forms.Label();
+        countdown.Name = "powerCountdown"; countdown.AutoSize = true;
+        cancel.Text = UiText.Cancel;
+        if (restart) InitializeRestartLayout(expectation);
+        else
+        {
+            ClientSize = new(590, 375); MinimumSize = new(530, 375); Padding = new(20);
+            stages = new() { Name = "powerStages", AutoSize = true, MaximumSize = new(540, 0) };
+            activity = new() { Name = "powerProgress", Width = 530, Height = 8, Style = Forms.ProgressBarStyle.Marquee };
+            var layout = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+            var note = new Forms.Label { AutoSize = true, MaximumSize = new(540, 0), Text = expectation, Margin = new(0, 0, 0, 16) };
+            cancel.Margin = new(0, 15, 0, 0);
+            layout.Controls.AddRange([note, stages, activity, status, countdown, cancel]);
+            Controls.Add(layout);
+            AppTheme.Apply(this);
+        }
+        cancel.Click += (_, _) => CancelOrClose();
         timer.Tick += (_, _) => RenderCountdown(); timer.Start();
-        FormClosing += (_, e) => { if (!closingAllowed && !Finished) { e.Cancel = true; cancel.Enabled = false; cancelOperation(); } };
-        AppTheme.Apply(this);
+        FormClosing += (_, e) => { if (!closingAllowed && !Finished) { e.Cancel = true; CancelOrClose(); } };
+    }
+    private void CancelOrClose()
+    {
+        if (Finished) CloseAfterOperation();
+        else if (cancel.Enabled) { cancel.Enabled = false; cancelOperation(); }
     }
     internal void SetDeadline(DateTimeOffset value, bool countdown)
-    { deadline = value; powerCountdown = countdown; cancel.Text = countdown ? UiText.Cancel : UiText.CancelReconnectWait; RenderCountdown(); }
+    {
+        deadline = value; deadlineDuration = value - DateTimeOffset.UtcNow; powerCountdown = countdown;
+        cancel.Text = countdown ? UiText.Cancel : UiText.CancelReconnectWait;
+        if (restart) FitRestartButton();
+        RenderCountdown();
+    }
     internal void SetStage(int stage, string message)
     {
-        string[] steps = restart ? [UiText.PreparingPowerOperation, UiText.RestartRequestAccepted, UiText.WaitingForRemotePc, UiText.WindowsSignIn, UiText.RestoringSupport, UiText.DesktopReady]
-            : [UiText.PreparingPowerOperation, UiText.ShutdownCountdown];
-        stages.Text = string.Join("\n", steps.Select((label, index) => (index < stage ? "✓  " : index == stage ? "›  " : "    ") + label));
+        if (restart) { RenderRestartStage(stage, message); return; }
+        string[] steps = [UiText.PreparingPowerOperation, UiText.ShutdownCountdown];
+        stages!.Text = string.Join("\n", steps.Select((label, index) => (index < stage ? "✓  " : index == stage ? "›  " : "    ") + label));
         status.Text = message;
     }
     private void RenderCountdown()
     {
         var remaining = deadline is { } value ? value - DateTimeOffset.UtcNow : TimeSpan.Zero;
         if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+        if (restart) { RenderRestartClock(remaining); return; }
         countdown.Text = deadline == null ? UiText.Format(UiText.PowerElapsed, DateTimeOffset.UtcNow - started) :
             UiText.Format(powerCountdown ? UiText.PowerCountdownRemaining : UiText.ReconnectTimeRemaining, remaining);
     }
     internal void Complete(string message)
     {
-        Finished = true; timer.Stop(); activity.Style = Forms.ProgressBarStyle.Continuous; activity.Value = 100;
-        if (restart) SetStage(6, message); else status.Text = message;
+        Finished = true; timer.Stop();
+        if (restart) SetStage(6, message);
+        else { activity!.Style = Forms.ProgressBarStyle.Continuous; activity.Value = 100; status.Text = message; }
         countdown.Text = ""; cancel.Text = UiText.Close; cancel.Enabled = true;
+        if (restart) FitRestartButton();
     }
     internal void CloseAfterOperation() { closingAllowed = true; Close(); }
     protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }

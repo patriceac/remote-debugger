@@ -234,7 +234,7 @@ internal sealed partial class LabForm
                 _ = await PowerMessageAsync("POWER_DONE"); await FinishAsync(); return;
             }
 
-            try { await WaitWorkflowAsync(() => Task.FromResult(Value(PowerControl(progress, "powerState")) == UiText.DesktopReady), 300); }
+            try { await WaitWorkflowAsync(() => Task.FromResult(Value(PowerControl(progress, "powerState")) == UiText.Get("RestartDesktopReady")), 300); }
             catch (TimeoutException) { await CapturePowerReturnDiagnosticsAsync(remote); throw; }
             var state = await PowerMessageAsync("POWER_STATUS", 120);
             if (state.Int("boot") != boot || state.Str("bootId") == priorBoot) throw new IOException("The continuation did not observe the expected new boot.");
@@ -312,7 +312,7 @@ internal sealed partial class LabForm
         CaptureDesktop(restart ? "power-restart-confirmation.png" : "power-shutdown-confirmation.png");
         InvokeElement(PowerControl(confirmation, restart ? "continueRestart" : "confirmShutdown"));
         var progress = await WorkflowDialogAsync("powerProgressWindow");
-        await WaitWorkflowAsync(() => Task.FromResult(Value(PowerControl(progress, "powerState")) == (restart ? UiText.RestartCountdown : UiText.ShutdownCountdown)));
+        await WaitWorkflowAsync(() => Task.FromResult(Value(PowerControl(progress, "powerState")) == (restart ? UiText.Get("RestartingIn") : UiText.ShutdownCountdown)));
         CaptureDesktop(restart ? "power-restart-countdown.png" : "power-shutdown-countdown.png");
         return progress;
     }

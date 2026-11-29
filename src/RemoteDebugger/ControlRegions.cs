@@ -10,7 +10,8 @@ internal static class ControlRegions
         Size size = control.ClientSize;
         if (size.Width <= 0 || size.Height <= 0 || (size == appliedSize && control.Region != null)) return false;
 
-        var next = Rounded(size, radius);
+        using var path = RoundedPath(new RectangleF(PointF.Empty, size), radius);
+        var next = new Region(path);
         var previous = control.Region;
         control.Region = next;
         previous?.Dispose();
@@ -18,14 +19,15 @@ internal static class ControlRegions
         return true;
     }
 
-    private static Region Rounded(Size size, int radius)
+    internal static GraphicsPath RoundedPath(RectangleF bounds, float radius)
     {
-        using var path = new GraphicsPath();
-        path.AddArc(0, 0, radius * 2, radius * 2, 180, 90);
-        path.AddArc(size.Width - radius * 2, 0, radius * 2, radius * 2, 270, 90);
-        path.AddArc(size.Width - radius * 2, size.Height - radius * 2, radius * 2, radius * 2, 0, 90);
-        path.AddArc(0, size.Height - radius * 2, radius * 2, radius * 2, 90, 90);
+        float diameter = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+        var path = new GraphicsPath();
+        path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
         path.CloseFigure();
-        return new Region(path);
+        return path;
     }
 }

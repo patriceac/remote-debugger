@@ -8,6 +8,7 @@ namespace RemoteDebugger;
 public sealed partial class MainForm
 {
     internal enum SignInFieldCheck { Match, FocusReturned, Missing, Changed }
+    internal enum RestartSignInCheck { Waiting, ManualSignIn, Ready }
 
     internal string? AttendedRestartTarget { get; init; }
 
@@ -39,32 +40,63 @@ public sealed partial class MainForm
         catch (Exception ex) { Forms.MessageBox.Show(this, ex.Message, "Remote Debugger", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error); }
     }
 
-    private async Task<bool> TryAttendSignInAsync(RemoteClient original, PowerPreflight before,
-        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime, Action<RemoteClient> rememberSignInClient)
+    private async Task<(RestartSignInCheck Check, RemoteClient? Probe)> ProbeRestartSignInAsync(
+        RemoteClient original, RemoteClient? existing, PowerPreflight before, CancellationToken ct)
     {
-        var ct = lifetime.Token;
-        var login = new RemoteClient(original.Connection with { Token = "" }) { AdminRoot = root };
+        var login = existing ?? new RemoteClient(original.Connection with { Token = "" }) { AdminRoot = root };
+        var check = RestartSignInCheck.Waiting;
+        bool reuseGrant = false;
         try
         {
             using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
             probe.CancelAfter(TimeSpan.FromSeconds(14));
-            var settings = InternetSettings.Load(root) ?? throw new InvalidOperationException(UiText.InternetSetupRequired);
-            await login.PairAsync(settings.AuthenticationSecret(original.Connection.Host), probe.Token);
+            if (existing == null)
+            {
+                var settings = InternetSettings.Load(root) ?? throw new InvalidOperationException(UiText.InternetSetupRequired);
+                await login.PairAsync(settings.AuthenticationSecret(original.Connection.Host), probe.Token);
+            }
+            // A paired sign-in worker rejects a second pairing. Retain its grant for the next probe.
+            reuseGrant = true;
             var status = RemoteClient.Require(await login.CallAsync("status", ct: probe.Token));
-            if (!status.GetProperty("signedOut").GetBoolean()) { await login.CloseHeartbeatChannelAsync(); return false; }
-            var now = RemoteClient.Require(await login.CallAsync("power.preflight", ct: probe.Token)).Deserialize<PowerPreflight>(Json.Options);
-            if (now == null || !now.SignInScreenAvailable || now.AccountSid != before.AccountSid ||
-                now.BootId.Length == 0 || now.BootId == before.BootId ||
-                !string.Equals(now.Machine, before.Machine, StringComparison.OrdinalIgnoreCase) ||
-                !Safety.Equal(original.Connection.Fingerprint, login.Connection.Fingerprint))
-                throw new UnauthorizedAccessException("The returning Windows computer or account changed.");
+            if (status.TryGetProperty("signedOut", out var signedOut) && signedOut.ValueKind == JsonValueKind.True)
+            {
+                var now = RemoteClient.Require(await login.CallAsync("power.preflight", ct: probe.Token)).Deserialize<PowerPreflight>(Json.Options);
+                check = CheckRestartSignIn(before, now, Safety.Equal(original.Connection.Fingerprint, login.Connection.Fingerprint));
+                if (check == RestartSignInCheck.Ready) return (check, login);
+            }
+            else reuseGrant = false;
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or TimeoutException or OperationCanceledException or
+        catch (System.Security.Authentication.AuthenticationException) when (!ct.IsCancellationRequested)
+        { check = RestartSignInCheck.ManualSignIn; }
+        catch (RemoteOperationException ex) when (!ct.IsCancellationRequested && ex.Code == "access_denied")
+        { reuseGrant = false; } // The old worker is gone. Pair with the returning worker on the next probe.
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or TimeoutException or OperationCanceledException or JsonException or
             System.Net.Sockets.SocketException or System.Net.WebSockets.WebSocketException or RemoteOperationException or System.Net.Http.HttpRequestException)
-        { await login.CloseHeartbeatChannelAsync(); return false; }
+        { }
+        finally
+        {
+            if (check != RestartSignInCheck.Ready) await login.CloseHeartbeatChannelAsync();
+        }
+
+        return (check, check == RestartSignInCheck.Waiting && reuseGrant ? login : null);
+    }
+
+    internal static RestartSignInCheck CheckRestartSignIn(PowerPreflight before, PowerPreflight? now, bool sameFingerprint)
+    {
+        if (!sameFingerprint) return RestartSignInCheck.ManualSignIn;
+        if (now == null || !now.SignInScreenAvailable || string.IsNullOrWhiteSpace(now.BootId) || now.BootId == before.BootId ||
+            string.IsNullOrWhiteSpace(now.AccountSid) || string.IsNullOrWhiteSpace(now.Machine)) return RestartSignInCheck.Waiting;
+        return string.Equals(now.AccountSid, before.AccountSid, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(now.Machine, before.Machine, StringComparison.OrdinalIgnoreCase)
+            ? RestartSignInCheck.Ready : RestartSignInCheck.ManualSignIn;
+    }
+
+    private async Task AttendSignInAsync(RemoteClient original, RemoteClient login, PowerPreflight before,
+        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime)
+    {
+        var ct = lifetime.Token;
 
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
-        rememberSignInClient(login);
         bool pin = credential.SavedPin;
         string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
         client = login; sessionGeneration++; selectingSignInField = true; heartbeatHealthy = true;
@@ -158,7 +190,7 @@ public sealed partial class MainForm
                     await Task.Delay(500, ct);
                     try { _ = await ReadSignInFieldAsync(login, ct); }
                     catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException or OperationCanceledException)
-                    { return true; }
+                    { return; }
                 }
                 using var correction = new RestartSignInForm(before.Machine, false, credential.SavedPin, correcting: true);
                 using var stopCorrection = ct.Register(() => { if (correction.IsHandleCreated && !correction.IsDisposed) correction.BeginInvoke(correction.Close); });
@@ -166,7 +198,6 @@ public sealed partial class MainForm
                 if (correction.Entered.Length > 0) credential.Save(correction.Entered, correction.IsPin);
                 pin = credential.SavedPin;
             }
-            return true;
         }
         finally
         {

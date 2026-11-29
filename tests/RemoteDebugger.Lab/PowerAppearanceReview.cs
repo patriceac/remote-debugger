@@ -29,8 +29,35 @@ internal sealed partial class LabForm
         {
             form.Activate(); form.Refresh(); await Task.Delay(150, stop.Token);
             using var image = new Bitmap(form.Width, form.Height);
-            using (var graphics = Graphics.FromImage(image)) graphics.CopyFromScreen(form.Location, Point.Empty, image.Size);
+            if (scope == "restart") form.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            else
+            {
+                using var graphics = Graphics.FromImage(image);
+                graphics.CopyFromScreen(form.Location, Point.Empty, image.Size);
+            }
             image.Save(Path.Combine(output, name + ".png"));
+        }
+        if (scope == "restart")
+        {
+            UiCulture.Apply(CultureInfo.GetCultureInfo("en"));
+            bool cancelled = false;
+            using var dialog = new PowerProgressForm(true, UiText.Get("AttendedWaiting"), () => cancelled = true)
+                { StartPosition = Forms.FormStartPosition.CenterScreen };
+            dialog.Show(); Fits(dialog);
+            dialog.SetDeadline(DateTimeOffset.UtcNow.AddSeconds(9.4), countdown: true);
+            dialog.SetStage(1, UiText.RestartCountdown);
+            var clock = dialog.Controls.Find("powerCountdown", false).Single();
+            await WaitWorkflowAsync(() => Task.FromResult(clock.Text == "00:05"), 10);
+            await Capture(dialog, "restart-countdown");
+            dialog.SetDeadline(DateTimeOffset.UtcNow.AddHours(1), countdown: false);
+            dialog.SetStage(3, UiText.Get("RestartSignInManually"));
+            Require(dialog.Controls.Find("restartNote", false).Single().Text == UiText.Get("RestartSignInManually"), "manual_sign_in_in_dialog");
+            await Capture(dialog, "restart-manual-sign-in");
+            ((Forms.Button)dialog.CancelButton!).PerformClick();
+            Require(cancelled, "stop_waiting");
+            dialog.CloseAfterOperation();
+            await FinishAsync();
+            return;
         }
         foreach (string language in new[] { "en", "fr", "es" })
         {

@@ -7,6 +7,29 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class RestartCredentialTests
 {
+    private static readonly PowerPreflight BeforeRestart = new("REMOTE-PC", "REMOTE-PC\\user", false, "",
+        AccountSid: "S-1-5-21-1-2-3-1001", BootId: "123", SignInScreenAvailable: true);
+
+    [Fact]
+    public void SignInWaitsWhileWindowsIsStillOnThePreviousBootOrItsStatusIsIncomplete()
+    {
+        var returned = BeforeRestart with { BootId = "456" };
+        Assert.Equal(MainForm.RestartSignInCheck.Waiting, MainForm.CheckRestartSignIn(BeforeRestart, BeforeRestart, true));
+        Assert.Equal(MainForm.RestartSignInCheck.Waiting, MainForm.CheckRestartSignIn(BeforeRestart, null, true));
+        Assert.Equal(MainForm.RestartSignInCheck.Waiting, MainForm.CheckRestartSignIn(BeforeRestart, returned with { BootId = "" }, true));
+        Assert.Equal(MainForm.RestartSignInCheck.Waiting, MainForm.CheckRestartSignIn(BeforeRestart, returned with { SignInScreenAvailable = false }, true));
+        Assert.Equal(MainForm.RestartSignInCheck.Ready, MainForm.CheckRestartSignIn(BeforeRestart, returned, true));
+    }
+
+    [Fact]
+    public void AChangedIdentityRequiresManualSignIn()
+    {
+        var returned = BeforeRestart with { BootId = "456" };
+        Assert.Equal(MainForm.RestartSignInCheck.ManualSignIn, MainForm.CheckRestartSignIn(BeforeRestart, returned, false));
+        Assert.Equal(MainForm.RestartSignInCheck.ManualSignIn, MainForm.CheckRestartSignIn(BeforeRestart, returned with { Machine = "OTHER-PC" }, true));
+        Assert.Equal(MainForm.RestartSignInCheck.ManualSignIn, MainForm.CheckRestartSignIn(BeforeRestart, returned with { AccountSid = "S-1-5-21-1-2-3-1002" }, true));
+    }
+
     [Fact]
     public async Task ApprovalWaitsForTheSameFieldWhenFocusIsTemporarilyUnavailable()
     {

@@ -962,12 +962,16 @@ Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les application
   <data name="PreparingPowerOperation" xml:space="preserve"><value>Préparation</value></data>
   <data name="RestartingRemotePc" xml:space="preserve"><value>Redémarrage</value></data>
   <data name="RestartCountdown" xml:space="preserve"><value>Compte à rebours avant redémarrage</value></data>
+  <data name="RestartingIn" xml:space="preserve"><value>Redémarrage dans</value></data>
+  <data name="RestartReconnectClock" xml:space="preserve"><value>Temps restant pour se reconnecter</value></data>
   <data name="ShutdownCountdown" xml:space="preserve"><value>Compte à rebours avant arrêt</value></data>
   <data name="WaitingForRemotePc" xml:space="preserve"><value>En attente du retour du PC</value></data>
   <data name="WaitingForManualSignIn" xml:space="preserve"><value>En attente du PC et de la connexion Windows de l’utilisateur</value></data>
   <data name="WindowsSignIn" xml:space="preserve"><value>Connexion Windows</value></data>
   <data name="RestoringSupport" xml:space="preserve"><value>Rétablissement de l’assistance</value></data>
   <data name="DesktopReady" xml:space="preserve"><value>Bureau prêt — connexion, image récente et contrôle vérifiés</value></data>
+  <data name="RestartDesktopReady" xml:space="preserve"><value>Bureau prêt</value></data>
+  <data name="RestartDesktopVerification" xml:space="preserve"><value>Connexion, image récente et contrôle vérifiés</value></data>
   <data name="PowerCountdownCancelled" xml:space="preserve"><value>Demande d’arrêt ou de redémarrage annulée</value></data>
   <data name="RestartWaitStopped" xml:space="preserve"><value>Attente de reconnexion arrêtée</value></data>
   <data name="IssuedRestartCannotBeUndone" xml:space="preserve"><value>L’arrêt de l’attente n’annule pas un redémarrage déjà en cours.</value></data>
@@ -1090,6 +1094,7 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="AttendedChooseField" xml:space="preserve"><value>Sur l’écran distant, sélectionne le compte Windows {0} et son champ « {1} ».</value></data>
   <data name="AttendedCheckLogin" xml:space="preserve"><value>Vérifie l’écran de connexion Windows. Tu peux corriger la valeur enregistrée avant de réessayer.</value></data>
   <data name="AttendedReselectField" xml:space="preserve"><value>Sélectionne de nouveau le champ de connexion sur l’écran distant pour renouveler l’approbation.</value></data>
-  <data name="AttendedWaiting" xml:space="preserve"><value>Attente de l’écran de connexion Windows puis de ta validation</value></data>
+  <data name="AttendedWaiting" xml:space="preserve"><value>Après la connexion à Windows, une personne devant le PC doit approuver l’assistance.</value></data>
+  <data name="RestartSignInManually" xml:space="preserve"><value>Connecte-toi sur le PC distant avec le compte Windows d’origine.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>L’attente est arrêtée sur ce PC. Le PC distant n’a pas confirmé la libération de la session de redémarrage. Pour la libérer maintenant, choisissez « Terminer l’assistance » sur ce PC distant.</value></data>
 </root>
