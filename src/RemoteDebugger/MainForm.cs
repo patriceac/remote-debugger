@@ -332,13 +332,16 @@ public sealed partial class MainForm : Forms.Form
         var work = new Forms.FlowLayoutPanel { Name = "workspaceNavigation", Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = Forms.Padding.Empty, Padding = new Forms.Padding(0, 10, 0, 0), BackColor = Rail };
         controllerNavCaption.Margin = new(16, 0, 0, 8);
         foreach (var button in new[] { navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) { button.Width = 217; button.Padding = new(22, 0, 0, 0); }
-        navDiagnostics.Padding = new(46, 0, 0, 0);
-        navDiagnostics.Height = 40;
-        navDiagnostics.Visible = false;
+        foreach (var button in new[] { navProcesses, navDiagnostics })
+        {
+            button.Padding = new(46, 0, 0, 0);
+            button.Height = 40;
+            button.Visible = false;
+        }
         ((WorkspaceButton)navAdvancedTools).TrailingGlyph = UiGlyph.Right;
         work.Controls.Add(controllerNavCaption);
-        work.Controls.Add(navConnection); work.Controls.Add(navScreen); work.Controls.Add(navProcesses); work.Controls.Add(navFiles);
-        work.Controls.Add(navAdvancedTools); work.Controls.Add(navDiagnostics);
+        work.Controls.Add(navConnection); work.Controls.Add(navScreen); work.Controls.Add(navFiles);
+        work.Controls.Add(navAdvancedTools); work.Controls.Add(navProcesses); work.Controls.Add(navDiagnostics);
         InitializePowerControls(work);
         work.SizeChanged += (_, _) => { foreach (Forms.Control button in work.Controls.OfType<Forms.Button>()) button.Width = Math.Min(HeaderPixels(217), work.ClientSize.Width); };
         layout.Controls.Add(work, 0, 2);
@@ -1232,7 +1235,7 @@ public sealed partial class MainForm : Forms.Form
         ((WorkspaceButton)navProcesses).Selected = onController && controllerPages.SelectedIndex == 2;
         ((WorkspaceButton)navFiles).Selected = onController && controllerPages.SelectedIndex == 3;
         ((WorkspaceButton)navDiagnostics).Selected = onController && controllerPages.SelectedIndex == 4;
-        ((WorkspaceButton)navAdvancedTools).Selected = onController && !advancedToolsExpanded && controllerPages.SelectedIndex == 4;
+        ((WorkspaceButton)navAdvancedTools).Selected = onController && !advancedToolsExpanded && (controllerPages.SelectedIndex is 2 or 4);
         navAdvancedTools.BackColor = ((WorkspaceButton)navAdvancedTools).Selected ? SelectedRail : Rail;
         roleAgent.BackColor = onAgent ? SelectedRail : Rail; roleController.BackColor = onController ? SelectedRail : Rail; navConnection.BackColor = onController && controllerPages.SelectedIndex == 0 ? SelectedRail : Rail; navScreen.BackColor = onController && controllerPages.SelectedIndex == 1 ? SelectedRail : Rail; navProcesses.BackColor = onController && controllerPages.SelectedIndex == 2 ? SelectedRail : Rail; navFiles.BackColor = onController && controllerPages.SelectedIndex == 3 ? SelectedRail : Rail; navDiagnostics.BackColor = onController && controllerPages.SelectedIndex == 4 ? SelectedRail : Rail;
     }
@@ -1278,7 +1281,7 @@ public sealed partial class MainForm : Forms.Form
             InvalidateInputSession();
         }
         rolePages.SelectedIndex = index;
-        controllerNavCaption.Visible = index == 1; navConnection.Visible = index == 1; navScreen.Visible = index == 1; navProcesses.Visible = index == 1; navFiles.Visible = index == 1;
+        controllerNavCaption.Visible = index == 1; navConnection.Visible = index == 1; navScreen.Visible = index == 1; navFiles.Visible = index == 1;
         RefreshAdvancedTools(index == 1);
         if (index == 0 && agent == null && !quitting && !agentIdle && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
         if (index == 1 && !supportSession)
@@ -1319,7 +1322,7 @@ public sealed partial class MainForm : Forms.Form
     private void RefreshAdvancedTools(bool onController)
     {
         navAdvancedTools.Visible = onController;
-        navDiagnostics.Visible = onController && advancedToolsExpanded;
+        navProcesses.Visible = navDiagnostics.Visible = onController && advancedToolsExpanded;
         ((WorkspaceButton)navAdvancedTools).TrailingGlyph = advancedToolsExpanded ? UiGlyph.Down : UiGlyph.Right;
         navAdvancedTools.Invalidate();
     }
@@ -1327,7 +1330,7 @@ public sealed partial class MainForm : Forms.Form
     private void SelectControllerPage(int index)
     {
         index = AvailableControllerPage(index, supportSession, terminating);
-        if (index == 4)
+        if (index is 2 or 4)
         {
             advancedToolsExpanded = true;
             RefreshAdvancedTools(rolePages.SelectedIndex == 1);

@@ -451,12 +451,12 @@ internal sealed partial class LabForm : Forms.Form
 
     private new void Click(string key)
     {
-        if (key == "navDiagnostics") RevealDiagnosticsNavigation();
+        if (key is "navProcesses" or "navDiagnostics") RevealAdvancedNavigation();
         var element = Element(key);
         InvokeElement(element);
     }
 
-    private void RevealDiagnosticsNavigation()
+    private void RevealAdvancedNavigation()
     {
         if (Find(ContractId("navDiagnostics"), 150) is not { } diagnostics || diagnostics.Current.IsOffscreen)
             InvokeElement(Element("navAdvancedTools"));
@@ -1645,8 +1645,7 @@ internal sealed partial class LabForm : Forms.Form
 
     private void NavigateControllerPage(string key)
     {
-        AutomationElement navigation = Element(key);
-        InvokeElement(navigation);
+        Click(key);
         Thread.Sleep(350);
     }
 

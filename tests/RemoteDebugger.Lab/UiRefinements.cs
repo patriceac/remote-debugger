@@ -61,7 +61,8 @@ internal sealed partial class LabForm
                 hiddenAtShown = form.Opacity == 0;
                 Get<Forms.Timer>("renderTimer").Stop(); Get<Forms.Timer>("resourceRefreshTimer").Stop();
                 Set("isUpdateAdmin", true); Get<PageSwitcher>("rolePages").SelectedIndex = 1;
-                foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles", "navDiagnostics" }) Get<Forms.Control>(name).Visible = true;
+                foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navFiles" }) Get<Forms.Control>(name).Visible = true;
+                Call("RefreshAdvancedTools", true);
                 Get<Forms.Control>("roleController").Enabled = true;
                 Call("SelectControllerPage", 0);
             };
@@ -107,7 +108,8 @@ internal sealed partial class LabForm
         // Select synthetic presentation state directly; this fixture has no enrolled controller credentials.
         Set("isUpdateAdmin", true); Get<PageSwitcher>("rolePages").SelectedIndex = 1;
         if (scope == "toolbar") { Get<Forms.Panel>("rail").Controls.Clear(); Call("BuildRail", "en"); }
-        foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles", "navDiagnostics" }) Get<Forms.Control>(name).Visible = true;
+        foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navFiles" }) Get<Forms.Control>(name).Visible = true;
+        Call("RefreshAdvancedTools", true);
         Get<Forms.Control>("roleController").Enabled = true;
         try
         {

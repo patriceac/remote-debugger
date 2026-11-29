@@ -75,7 +75,7 @@ internal sealed partial class LabForm
                     "access_denied", incident: true);
 
                 Get<PageSwitcher>("rolePages").SelectedIndex = 1;
-                foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles" })
+                foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navFiles" })
                     Get<Forms.Control>(name).Visible = true;
                 Get<Forms.Control>("roleController").Enabled = true;
                 Call("RefreshAdvancedTools", true);
@@ -90,11 +90,14 @@ internal sealed partial class LabForm
                 Select(dorian);
 
                 var collapsed = Get<WorkspaceButton>("navAdvancedTools");
+                var processes = Get<WorkspaceButton>("navProcesses");
                 var nested = Get<WorkspaceButton>("navDiagnostics");
-                Require(collapsed.Visible && !nested.Visible && collapsed.TrailingGlyph == UiGlyph.Right, "connection.advanced_tools_collapsed");
+                Require(collapsed.Visible && !processes.Visible && !nested.Visible && collapsed.TrailingGlyph == UiGlyph.Right,
+                    "connection.advanced_tools_collapsed");
                 collapsed.PerformClick();
-                Require(nested.Visible && nested.Top > collapsed.Top && nested.Padding.Left > collapsed.Padding.Left &&
-                    collapsed.TrailingGlyph == UiGlyph.Down, "connection.diagnostics_nested");
+                Require(processes.Visible && nested.Visible && processes.Top > collapsed.Top && nested.Top > processes.Top &&
+                    processes.Padding.Left == nested.Padding.Left && nested.Padding.Left > collapsed.Padding.Left &&
+                    collapsed.TrailingGlyph == UiGlyph.Down, "connection.advanced_tools_nested");
                 var route = new RemoteClient(new Connection(dorian.SupportId, dorian.Port, dorian.Fingerprint, "fixture-token"),
                     (_, _) => throw new IOException("The appearance fixture never opens a network connection."));
                 var routeName = typeof(RemoteClient).GetProperty("HeartbeatRouteName", flags)!;
@@ -115,6 +118,15 @@ internal sealed partial class LabForm
                     bitmap.Save(Path.Combine(output, "connection-advanced-tools.png"));
                 }
 
+                Set("heartbeatHealthy", false);
+                processes.PerformClick();
+                Require(Get<PageSwitcher>("controllerPages").SelectedIndex == 2 && Get<Forms.Control>("processList").Visible,
+                    "connection.nested_processes_opens_workspace");
+                collapsed.PerformClick();
+                Require(collapsed.Selected && !processes.Visible && !nested.Visible,
+                    "connection.collapsed_group_marks_active_processes");
+                collapsed.PerformClick();
+                Set("heartbeatHealthy", true);
                 nested.PerformClick();
                 Require(Get<PageSwitcher>("controllerPages").SelectedIndex == 4 && Get<Forms.Button>("executeButton").Enabled,
                     "connection.nested_diagnostics_opens_workspace");
@@ -142,7 +154,7 @@ internal sealed partial class LabForm
             foreach (var peer in new[] { first, selected }) Call("RecordDevice", Activator.CreateInstance(type, peer, peer == first ? "0.5.0.0" : "0.5.4.0", "", false, "offline", 0, ""), null);
             // Presentation fixture only; no enrolled controller credentials or network session.
             Set("isUpdateAdmin", true); Get<PageSwitcher>("rolePages").SelectedIndex = 1;
-            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles" }) Get<Forms.Control>(name).Visible = true;
+            foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navFiles" }) Get<Forms.Control>(name).Visible = true;
             Call("RefreshAdvancedTools", true);
             Get<Forms.Control>("roleController").Enabled = true; Call("SelectControllerPage", 0);
             Get<RememberedListView>("peers").Items[1].Selected = true; Call("SelectPeerFromList");
