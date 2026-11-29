@@ -96,15 +96,15 @@ internal sealed partial class LabForm
             // An ordinary launch, with no language argument, restores the GUI choice.
             product = loopbackController = LaunchLoopbackProduct(false, controllerRoot, null);
             await WaitUiAsync(); Native.FocusWindow(product.Id);
-            CheckLocalizedText("selector.saved", "languageSelector", "Français");
+            CheckLanguageState("saved", await ReadSettingsValueAsync("languageSelector") == "Français", "The saved choice appears in Settings");
             CheckLocalizedText("selector.saved_title", "headerTitle", "Connexion");
             await SelectInterfaceLanguageAsync(UiText.SystemDefault, UiCulture.Resolve(systemLanguage).Name);
-            CheckLocalizedText("selector.system", "languageSelector", UiText.SystemDefault);
+            CheckLanguageState("system", await ReadSettingsValueAsync("languageSelector") == UiText.SystemDefault, "Settings displays System default");
             CaptureDesktop("language-selector-system.png");
             await QuitLocalizedProductAsync("selector.system_tray"); loopbackController = null;
             product = loopbackController = LaunchLoopbackProduct(false, controllerRoot, null);
             await WaitUiAsync();
-            CheckLocalizedText("selector.system_saved", "languageSelector", UiText.SystemDefault);
+            CheckLanguageState("system_saved", await ReadSettingsValueAsync("languageSelector") == UiText.SystemDefault, "Settings restores System default");
             await QuitLocalizedProductAsync("selector.final_tray"); product = loopbackController = null;
             await FinishAsync();
         }
@@ -118,9 +118,8 @@ internal sealed partial class LabForm
 
     private async Task SelectInterfaceLanguageAsync(string name, string culture)
     {
-        Native.FocusWindow(product!.Id);
-        await Task.Delay(200, stop.Token);
-        var combo = Element("languageSelector");
+        var settings = await OpenSettingsAsync();
+        var combo = SettingsControl(settings, "languageSelector");
         ((ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
         await Task.Delay(150, stop.Token);
         var option = AutomationElement.RootElement.FindAll(TreeScope.Descendants,
@@ -131,7 +130,9 @@ internal sealed partial class LabForm
         ((ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
         UiCulture.Apply(CultureInfo.GetCultureInfo(culture));
         await Task.Delay(300, stop.Token);
-        CheckLocalizedText("selector.label." + serial++, "languageLabel", UiText.Language);
+        CheckLanguageState("label." + serial++, Value(SettingsControl(settings, "languageLabel")) == UiText.Language,
+            "The language label updates while Settings is open");
+        InvokeElement(SettingsControl(settings, "closeSettings"));
     }
 
     private void CheckLanguageState(string id, bool passed, string requirement, object? evidence = null)

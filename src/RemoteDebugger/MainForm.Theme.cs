@@ -11,8 +11,7 @@ public sealed partial class MainForm
     }
     private readonly LocalizedComboBox themeSelector = new ViewerComboBox
     {
-        Name = "themeSelector", Dock = Forms.DockStyle.Fill, DropDownStyle = Forms.ComboBoxStyle.DropDownList,
-        Font = new Font("Segoe UI", 10.5F), ItemHeight = 26, Margin = new Forms.Padding(0, 0, 0, 10)
+        Name = "themeSelector", DropDownStyle = Forms.ComboBoxStyle.DropDownList, Font = new Font("Segoe UI", 10.5F)
     };
 
     private void InitializeTheme()

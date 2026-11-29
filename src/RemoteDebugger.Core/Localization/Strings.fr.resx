@@ -1067,6 +1067,7 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Autoriser les contrôleurs habilités à assister cet ordinateur, y compris pour les tâches administrateur.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>Oui</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Non</value></data>
+  <data name="Settings" xml:space="preserve"><value>Paramètres</value></data>
   <data name="Theme" xml:space="preserve"><value>Thème</value></data>
   <data name="ThemeLight" xml:space="preserve"><value>Clair</value></data>
   <data name="ThemeDark" xml:space="preserve"><value>Sombre</value></data>

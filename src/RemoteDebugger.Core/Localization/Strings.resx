@@ -1067,6 +1067,7 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Allow authorized controllers to support this computer, including administrator tasks.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>On</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Off</value></data>
+  <data name="Settings" xml:space="preserve"><value>Settings</value></data>
   <data name="Theme" xml:space="preserve"><value>Theme</value></data>
   <data name="ThemeLight" xml:space="preserve"><value>Light</value></data>
   <data name="ThemeDark" xml:space="preserve"><value>Dark</value></data>

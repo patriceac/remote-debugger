@@ -14,35 +14,17 @@ public sealed partial class MainForm
     private readonly Forms.ComboBox languageSelector = new ViewerComboBox()
     {
         Name = "languageSelector", DropDownStyle = Forms.ComboBoxStyle.DropDownList,
-        Dock = Forms.DockStyle.Fill, Font = new Font("Segoe UI", 10.5F), ItemHeight = 26
+        Font = new Font("Segoe UI", 10.5F)
     };
     private bool updatingLanguageSelector;
     private bool refreshingMonitorLabels;
 
-    private Forms.Control BuildLanguageSelector(string? launchOverride)
+    private void InitializeLanguage(string? launchOverride)
     {
         string? choice = launchOverride == null ? LanguagePreference.Load(root)
             : UiCulture.Select(CultureInfo.CurrentUICulture, launchOverride).Name;
         PopulateLanguageChoices(choice);
         languageSelector.SelectedIndexChanged += (_, _) => ApplyLanguageChoice();
-        var section = new Forms.TableLayoutPanel
-        {
-            Name = "languageSettings", Dock = Forms.DockStyle.Fill, AutoSize = true,
-            ColumnCount = 1, RowCount = 4, Padding = new Forms.Padding(8, 4, 8, 22), Margin = Forms.Padding.Empty
-        };
-        section.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
-        section.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
-        section.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
-        section.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
-        section.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
-        section.Controls.Add(new Forms.Label { Name = "themeLabel", AutoSize = true, ForeColor = RailSecondary,
-            Font = new Font("Segoe UI", 10.5F), Margin = new Forms.Padding(0, 0, 0, 4) }.WithText(() => UiText.Get("Theme")), 0, 0);
-        section.Controls.Add(themeSelector, 0, 1);
-        section.Controls.Add(new Forms.Label { Name = "languageLabel", AutoSize = true, ForeColor = RailSecondary,
-            Font = new Font("Segoe UI", 10.5F), Margin = new Forms.Padding(0, 0, 0, 4) }.WithText(() => UiText.Language), 0, 2);
-        languageSelector.Margin = Forms.Padding.Empty;
-        section.Controls.Add(languageSelector, 0, 3);
-        return section;
     }
 
     private void PopulateLanguageChoices(string? choice)
@@ -70,6 +52,7 @@ public sealed partial class MainForm
         try
         {
             LiveText.Refresh(this);
+            LiveText.Refresh(settingsDialog);
             foreach (Forms.ToolStripItem item in tray.ContextMenuStrip!.Items) LiveText.Refresh(item);
             PopulateLanguageChoices(choice.Code);
             themeSelector.RefreshLabels(); themeSelector.AccessibleName = UiText.Get("Theme");

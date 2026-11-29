@@ -213,6 +213,7 @@ public sealed partial class MainForm : Forms.Form
 
     private readonly string? startupPreparationError;
     private readonly MaintenanceSession agentMaintenance;
+    private readonly SettingsDialog settingsDialog;
 
     public MainForm(bool startAgent = true, string? dataRoot = null, bool loopbackOnly = false, string? startupPreparationError = null, string? languageOverride = null, bool enableSupport = false, bool startInTray = false)
     {
@@ -248,7 +249,9 @@ public sealed partial class MainForm : Forms.Form
         AutoScaleMode = Forms.AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
 
-        BuildShell(languageOverride);
+        InitializeLanguage(languageOverride);
+        settingsDialog = new SettingsDialog(themeSelector, languageSelector);
+        BuildShell();
         BuildAgentPage();
         BuildControllerPages();
         BuildTray();
@@ -280,7 +283,7 @@ public sealed partial class MainForm : Forms.Form
         ResumeLayout(true);
     }
 
-    private void BuildShell(string? languageOverride)
+    private void BuildShell()
     {
         shell.Padding = Forms.Padding.Empty;
         shell.BackColor = Canvas;
@@ -296,19 +299,19 @@ public sealed partial class MainForm : Forms.Form
         shell.Controls.Add(footer, 1, 2);
         Controls.Add(shell);
 
-        BuildRail(languageOverride);
+        BuildRail();
         BuildHeader();
         BuildFooter();
     }
 
-    private void BuildRail(string? languageOverride)
+    private void BuildRail()
     {
         var layout = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Forms.Padding(8, 16, 8, 8), BackColor = Rail };
         layout.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 80));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 112));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Percent, 100));
-        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
+        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 50));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 128));
 
         var roles = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, Margin = new(8, 0, 8, 0), Padding = new Forms.Padding(0), BackColor = Rail };
@@ -336,7 +339,11 @@ public sealed partial class MainForm : Forms.Form
         var local = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = new(11, 3, 11, 3) };
         var machine = new Forms.Label { Text = Environment.MachineName, AutoSize = false, Width = 160, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 10.5F), Location = new Point(42, 24) };
         var version = new Forms.Label { AutoSize = false, Width = 160, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 10.5F), Location = new Point(42, isUpdateAdmin ? 74 : 49) }.WithText(() => UiText.DeviceVersion + " " + typeof(MainForm).Assembly.GetName().Version?.ToString(3));
-        var language = BuildLanguageSelector(languageOverride); language.Margin = new(8, 0, 8, 0); layout.Controls.Add(language, 0, 3);
+        var settings = RailSubButton(() => UiText.Get("Settings"), "openSettings");
+        settings.Dock = Forms.DockStyle.Fill;
+        settings.Margin = new(8, 0, 8, 4);
+        settings.Click += (_, _) => settingsDialog.ShowModal(this, rail.Width / 3);
+        layout.Controls.Add(settings, 0, 3);
         local.Controls.Add(machine);
         var localIcon = UiGlyph.Icon(UiGlyph.Shield, 22, Color.FromArgb(225, 239, 246)); localIcon.Location = new(8, 24); local.Controls.Add(localIcon);
         local.Paint += (_, e) => { using var pen = new Pen(AppTheme.Line(Color.FromArgb(129, 153, 166))); e.Graphics.DrawLine(pen, 8, 0, local.Width - 8, 0); };
@@ -348,7 +355,6 @@ public sealed partial class MainForm : Forms.Form
         {
             bool compact = rail.Height < HeaderPixels(760);
             layout.RowStyles[4].Height = HeaderPixels(compact ? 106 : 128);
-            language.Padding = new(HeaderPixels(8), HeaderPixels(4), HeaderPixels(8), HeaderPixels(compact ? 6 : 22));
         };
     }
 
@@ -2546,6 +2552,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void DisposeResources()
     {
+        settingsDialog.Dispose();
         fullScreenToolbarTimer.Dispose();
         cursorTimer.Dispose();
         peerActivityTimer.Dispose();
@@ -2633,7 +2640,7 @@ public sealed partial class MainForm : Forms.Form
     private static Forms.Label Eyebrow(string text) => new WorkspaceLabel() { Name = "agentEyebrow", Text = text, AutoSize = true, ForeColor = Teal, Font = new Font("Segoe UI", 9.5F, FontStyle.Bold) };
     private static Forms.Label RailCaption(string text) => new() { Text = text, AutoSize = true, ForeColor = RailSecondary, Font = new Font("Segoe UI", 9.5F), Margin = new Forms.Padding(8, 0, 0, 8) };
     private static Forms.Button RailButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name == "roleAgent" ? UiGlyph.Give : UiGlyph.Take, Width = 201, Height = 44, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.White, BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 4), UseMnemonic = false };
-    private static Forms.Button RailSubButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name switch { "navConnection" => UiGlyph.Link, "navScreen" => UiGlyph.Computer, "navProcesses" => UiGlyph.Processes, "navFiles" => UiGlyph.Folder, "restartRemotePc" => UiGlyph.Restart, "shutdownRemotePc" => UiGlyph.Wake, _ => UiGlyph.Diagnostics }, Width = 201, Height = 46, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.FromArgb(230, 239, 245), BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 3), UseMnemonic = false };
+    private static Forms.Button RailSubButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name switch { "navConnection" => UiGlyph.Link, "navScreen" => UiGlyph.Computer, "navProcesses" => UiGlyph.Processes, "navFiles" => UiGlyph.Folder, "restartRemotePc" => UiGlyph.Restart, "shutdownRemotePc" => UiGlyph.Wake, "openSettings" => UiGlyph.Settings, _ => UiGlyph.Diagnostics }, Width = 201, Height = 46, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.FromArgb(230, 239, 245), BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 3), UseMnemonic = false };
     private static Forms.Button Button(string text, string name, int width = 0, bool primary = false, bool destructive = false) => new WorkspaceButton
     {
         Name = name, Text = text, AccessibleName = text, AutoSize = true, AutoSizeMode = Forms.AutoSizeMode.GrowAndShrink,

@@ -1067,6 +1067,7 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Permitir que los controladores autorizados asistan a este equipo, incluidas las tareas de administrador.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>Sí</value></data>
   <data name="GiveOff" xml:space="preserve"><value>No</value></data>
+  <data name="Settings" xml:space="preserve"><value>Configuración</value></data>
   <data name="Theme" xml:space="preserve"><value>Tema</value></data>
   <data name="ThemeLight" xml:space="preserve"><value>Claro</value></data>
   <data name="ThemeDark" xml:space="preserve"><value>Oscuro</value></data>

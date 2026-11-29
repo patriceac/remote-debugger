@@ -47,10 +47,10 @@ internal sealed partial class LabForm
             await SelectThemeAsync("Dark"); CaptureDesktop("theme-dark-give-control.png");
             product = loopbackController = LaunchLoopbackProduct(false, controllerRoot, "en");
             await WaitUiAsync(); Native.FocusWindow(product.Id); ResizeProductWindow(1060, 720);
-            Require(TryValue("themeSelector") == UiText.SystemDefault, "fresh_default_system");
+            Require(await ReadSettingsValueAsync("themeSelector") == UiText.SystemDefault, "fresh_default_system");
             await CheckPalette(false, "system_initial_light");
             Set("host", "127.0.0.1"); Set("pairCode", "12");
-            var layout = new[] { "themeSelector", "languageSelector", "headerTitle", "host" }
+            var layout = new[] { "openSettings", "headerTitle", "host" }
                 .ToDictionary(id => id, id => Element(id).Current.BoundingRectangle);
             await SelectThemeAsync("Dark");
             await CheckPalette(true, "explicit_dark");
@@ -85,7 +85,7 @@ internal sealed partial class LabForm
             CaptureDesktop("theme-dark-disconnected.png");
             loopbackController.Kill(entireProcessTree: true); await loopbackController.WaitForExitAsync(stop.Token);
             product = loopbackController = LaunchLoopbackProduct(false, controllerRoot, "en");
-            await WaitUiAsync(); Require(TryValue("themeSelector") == "Dark", "saved_choice_restored");
+            await WaitUiAsync(); Require(await ReadSettingsValueAsync("themeSelector") == "Dark", "saved_choice_restored");
             await CheckPalette(true, "saved_dark_palette");
             await SelectThemeAsync(UiText.SystemDefault);
             Require(ThemePreference.Load(controllerRoot) == "system", "system_choice_saved");
@@ -114,16 +114,35 @@ internal sealed partial class LabForm
 
     private async Task SelectThemeAsync(string caption)
     {
-        Native.FocusWindow(product!.Id);
-        var combo = Element("themeSelector");
+        var settings = await OpenSettingsAsync();
+        var combo = SettingsControl(settings, "themeSelector");
         ((ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
         await Task.Delay(150, stop.Token);
         var option = AutomationElement.RootElement.FindAll(TreeScope.Descendants,
-            new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty, product.Id), new PropertyCondition(AutomationElement.NameProperty, caption)))
+            new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty, product!.Id), new PropertyCondition(AutomationElement.NameProperty, caption)))
             .Cast<AutomationElement>().First(item => item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out _));
         ((SelectionItemPattern)option.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
         ((ExpandCollapsePattern)combo.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+        InvokeElement(SettingsControl(settings, "closeSettings"));
         await Task.Delay(300, stop.Token);
+    }
+
+    private Task<AutomationElement> OpenSettingsAsync()
+    {
+        Native.FocusWindow(product!.Id);
+        Click("openSettings");
+        return WorkflowDialogAsync("settingsDialog");
+    }
+
+    private static AutomationElement SettingsControl(AutomationElement dialog, string id) =>
+        dialog.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id))
+        ?? throw new IOException("Settings control missing: " + id);
+
+    private async Task<string> ReadSettingsValueAsync(string id)
+    {
+        var settings = await OpenSettingsAsync();
+        try { return Value(SettingsControl(settings, id)); }
+        finally { InvokeElement(SettingsControl(settings, "closeSettings")); }
     }
 
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
