@@ -60,8 +60,7 @@ public sealed partial class MainForm
                     throw new InvalidOperationException(UiText.Get("AttendedUnavailable"));
                 using var entry = new RestartSignInForm(preflight.Machine, credential.SavedPin);
                 if (entry.ShowDialog(this) != Forms.DialogResult.OK) return;
-                if (entry.Entered.Length > 0) credential.Save(entry.Entered, entry.IsPin);
-                else if (credential.SavedPin != entry.IsPin) credential = null;
+                if (entry.Replacement is { } replacement) credential.Save(replacement.Value, replacement.IsPin);
                 expectation = UiText.Get("AttendedWaiting");
             }
             else using (var options = new PowerConfirmationForm(preflight, restart, supportsSavedSignIn, credential?.SavedPin != null))

@@ -29,13 +29,51 @@ internal sealed partial class LabForm
         {
             form.Activate(); form.Refresh(); await Task.Delay(150, stop.Token);
             using var image = new Bitmap(form.Width, form.Height);
-            if (scope == "restart") form.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            if (scope is "restart" or "restart-options") form.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
             else
             {
                 using var graphics = Graphics.FromImage(image);
                 graphics.CopyFromScreen(form.Location, Point.Empty, image.Size);
             }
             image.Save(Path.Combine(output, name + ".png"));
+        }
+        if (scope == "restart-options")
+        {
+            UiCulture.Apply(CultureInfo.GetCultureInfo("en"));
+            AppTheme.SetPreference("dark");
+            using var dialog = new RestartSignInForm("PC-DORIAN", true) { StartPosition = Forms.FormStartPosition.CenterScreen };
+            dialog.Show(); Fits(dialog);
+            var change = (Forms.Button)dialog.Controls.Find("changeSavedSignIn", true).Single();
+            var field = (Forms.TextBox)dialog.Controls.Find("windowsSecret", true).Single();
+            var pin = (Forms.RadioButton)dialog.Controls.Find("windowsPin", true).Single();
+            var password = (Forms.RadioButton)dialog.Controls.Find("windowsPassword", true).Single();
+            int collapsedHeight = dialog.Height;
+            Require(!field.Visible && dialog.Replacement == null, "saved_sign_in_collapsed");
+            await Capture(dialog, "restart-options-collapsed");
+            change.PerformClick(); Fits(dialog);
+            Require(field.Visible && field.Focused && pin.Checked && field.UseSystemPasswordChar && dialog.Replacement == null, "saved_pin_selected_and_blank");
+            await Capture(dialog, "restart-options-expanded");
+            password.Checked = true;
+            Require(dialog.Replacement == null, "blank_keeps_saved_method");
+            field.Text = "lab-only";
+            Require(dialog.Replacement == ("lab-only", false), "replacement_from_visible_editor");
+            change.PerformClick();
+            Require(dialog.Height == collapsedHeight && !field.Visible && dialog.Replacement == null, "collapse_discards_draft");
+            change.PerformClick();
+            Require(field.TextLength == 0 && pin.Checked, "open_restores_saved_method");
+            dialog.Close();
+            foreach (string language in new[] { "fr", "es" })
+            {
+                UiCulture.Apply(CultureInfo.GetCultureInfo(language));
+                using var translated = new RestartSignInForm("PC-DORIAN", false);
+                translated.Show(); Fits(translated);
+                ((Forms.Button)translated.Controls.Find("changeSavedSignIn", true).Single()).PerformClick();
+                Fits(translated);
+                translated.Close();
+            }
+            await FinishAsync();
+            Close();
+            return;
         }
         if (scope == "restart")
         {

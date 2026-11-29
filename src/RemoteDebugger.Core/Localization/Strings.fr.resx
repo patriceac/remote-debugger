@@ -1084,8 +1084,21 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="AttendedPassword" xml:space="preserve"><value>Mot de passe</value></data>
   <data name="AttendedPinLabel" xml:space="preserve"><value>Code PIN Windows</value></data>
   <data name="AttendedPasswordLabel" xml:space="preserve"><value>Mot de passe Windows</value></data>
-  <data name="AttendedLocalOnly" xml:space="preserve"><value>Enregistré sur ce PC pour {0}. Tu peux laisser ce champ vide.</value></data>
-  <data name="AttendedAlreadySaved" xml:space="preserve"><value>Déjà enregistré · Saisis une nouvelle valeur pour le remplacer</value></data>
+  <data name="AttendedSavedPin" xml:space="preserve"><value>Code PIN Windows enregistré sur {0}</value></data>
+  <data name="AttendedSavedPassword" xml:space="preserve"><value>Mot de passe Windows enregistré sur {0}</value></data>
+  <data name="AttendedNoSavedSignIn" xml:space="preserve"><value>Aucun identifiant Windows enregistré sur {0}</value></data>
+  <data name="AttendedAfterRestart" xml:space="preserve"><value>Après le redémarrage</value></data>
+  <data name="AttendedPreviouslyUnlocked" xml:space="preserve"><value>Déverrouillé avant le redémarrage</value></data>
+  <data name="AttendedPreviouslyLocked" xml:space="preserve"><value>Verrouillé avant le redémarrage</value></data>
+  <data name="AttendedAutomaticResult" xml:space="preserve"><value>Se reconnecte automatiquement</value></data>
+  <data name="AttendedLockedResult" xml:space="preserve"><value>Reste à l’écran de connexion Windows</value></data>
+  <data name="AttendedChangeSavedSignIn" xml:space="preserve"><value>Modifier les identifiants enregistrés</value></data>
+  <data name="AttendedAddSavedSignIn" xml:space="preserve"><value>Ajouter des identifiants Windows</value></data>
+  <data name="AttendedNewPinLabel" xml:space="preserve"><value>Nouveau code PIN Windows</value></data>
+  <data name="AttendedNewPasswordLabel" xml:space="preserve"><value>Nouveau mot de passe Windows</value></data>
+  <data name="AttendedKeepPin" xml:space="preserve"><value>Laisse le champ vide pour garder le code PIN enregistré.</value></data>
+  <data name="AttendedKeepPassword" xml:space="preserve"><value>Laisse le champ vide pour garder le mot de passe enregistré.</value></data>
+  <data name="AttendedWithoutCredential" xml:space="preserve"><value>Laisse le champ vide pour attendre à l’écran de connexion Windows.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>L’écran de connexion Windows est prêt.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>Ce redémarrage nécessite l’assistance privée avant connexion sur le PC distant.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>En attente de la connexion à Windows</value></data>

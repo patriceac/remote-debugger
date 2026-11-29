@@ -44,11 +44,21 @@ public sealed class DialogBehaviorTests
         var field = (TextBox)entry.Controls.Find("windowsSecret", true).Single();
         Assert.True(entry.Controls.Find("restartWithSignIn", true).Single().Enabled);
         Assert.Same(entry.CancelButton, entry.AcceptButton);
+        Assert.Null(entry.Replacement);
         pin.Checked = true;
         field.Text = "0aZ-É9";
         Assert.True(field.UseSystemPasswordChar);
-        Assert.Equal("0aZ-É9", entry.Entered);
-        Assert.True(entry.IsPin);
+        Assert.Equal<(string Value, bool IsPin)?>(("0aZ-É9", true), entry.Replacement);
+    }
+
+    [Fact]
+    public void CollapsedSavedSignInIgnoresAHiddenReplacement()
+    {
+        using var entry = new RestartSignInForm("PC-TEST", true);
+        var field = (TextBox)entry.Controls.Find("windowsSecret", true).Single();
+        field.Text = "disposable-test-value";
+
+        Assert.Null(entry.Replacement);
     }
 
     [Fact]

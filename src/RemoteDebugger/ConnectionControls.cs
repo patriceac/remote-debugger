@@ -133,18 +133,22 @@ internal sealed class ConnectionComboBox : Forms.ComboBox
 
 internal static class ConnectionField
 {
-    internal static Forms.Panel Wrap(Forms.Control editor, int height = 50)
+    internal static Forms.Panel Wrap(Forms.Control editor, int height = 50, Color? fill = null, Color? focusOutline = null)
     {
         var field = new Forms.Panel { Dock = Forms.DockStyle.Top, Height = height, Margin = Forms.Padding.Empty };
         editor.Dock = Forms.DockStyle.None; editor.Margin = Forms.Padding.Empty; field.Controls.Add(editor);
         void LayoutEditor() => editor.SetBounds(12, (field.Height - editor.PreferredSize.Height) / 2, Math.Max(0, field.Width - 24), editor.PreferredSize.Height);
         field.SizeChanged += (_, _) => LayoutEditor(); editor.FontChanged += (_, _) => LayoutEditor();
-        void RefreshField() { field.BackColor = editor.BackColor = editor.Enabled ? Color.White : Color.FromArgb(237, 243, 247); field.Invalidate(); }
+        void RefreshField()
+        {
+            field.BackColor = editor.BackColor = editor.Enabled ? fill ?? Color.White : Color.FromArgb(237, 243, 247);
+            field.Invalidate();
+        }
         editor.Enter += (_, _) => RefreshField(); editor.Leave += (_, _) => RefreshField(); editor.EnabledChanged += (_, _) => RefreshField();
         field.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(AppTheme.Line(editor.ContainsFocus ? Color.FromArgb(0, 153, 165) : Color.FromArgb(200, 213, 229)));
+            using var pen = new Pen(AppTheme.Line(editor.ContainsFocus ? focusOutline ?? AppTheme.Accent : Color.FromArgb(200, 213, 229)));
             using var path = new GraphicsPath();
             path.AddArc(0, 0, 8, 8, 180, 90); path.AddArc(field.Width - 9, 0, 8, 8, 270, 90);
             path.AddArc(field.Width - 9, field.Height - 9, 8, 8, 0, 90); path.AddArc(0, field.Height - 9, 8, 8, 90, 90); path.CloseFigure();

@@ -1084,8 +1084,21 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="AttendedPassword" xml:space="preserve"><value>Password</value></data>
   <data name="AttendedPinLabel" xml:space="preserve"><value>Windows PIN</value></data>
   <data name="AttendedPasswordLabel" xml:space="preserve"><value>Windows password</value></data>
-  <data name="AttendedLocalOnly" xml:space="preserve"><value>Saved on this PC for {0}. You can leave this blank.</value></data>
-  <data name="AttendedAlreadySaved" xml:space="preserve"><value>Saved · Enter a new value to replace it</value></data>
+  <data name="AttendedSavedPin" xml:space="preserve"><value>Windows PIN saved on {0}</value></data>
+  <data name="AttendedSavedPassword" xml:space="preserve"><value>Windows password saved on {0}</value></data>
+  <data name="AttendedNoSavedSignIn" xml:space="preserve"><value>No Windows sign-in saved on {0}</value></data>
+  <data name="AttendedAfterRestart" xml:space="preserve"><value>After restart</value></data>
+  <data name="AttendedPreviouslyUnlocked" xml:space="preserve"><value>Unlocked before restart</value></data>
+  <data name="AttendedPreviouslyLocked" xml:space="preserve"><value>Locked before restart</value></data>
+  <data name="AttendedAutomaticResult" xml:space="preserve"><value>Signs back in automatically</value></data>
+  <data name="AttendedLockedResult" xml:space="preserve"><value>Stays at Windows sign-in</value></data>
+  <data name="AttendedChangeSavedSignIn" xml:space="preserve"><value>Change saved sign-in</value></data>
+  <data name="AttendedAddSavedSignIn" xml:space="preserve"><value>Add saved sign-in</value></data>
+  <data name="AttendedNewPinLabel" xml:space="preserve"><value>New Windows PIN</value></data>
+  <data name="AttendedNewPasswordLabel" xml:space="preserve"><value>New Windows password</value></data>
+  <data name="AttendedKeepPin" xml:space="preserve"><value>Leave blank to keep the saved PIN.</value></data>
+  <data name="AttendedKeepPassword" xml:space="preserve"><value>Leave blank to keep the saved password.</value></data>
+  <data name="AttendedWithoutCredential" xml:space="preserve"><value>Leave blank to wait at Windows sign-in.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>The Windows sign-in screen is ready.</value></data>
   <data name="AttendedUnavailable" xml:space="preserve"><value>This restart requires private sign-in-screen support on the remote PC.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in</value></data>
