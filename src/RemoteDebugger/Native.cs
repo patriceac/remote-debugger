@@ -75,7 +75,7 @@ public static class Native
     // Inspect identity and focus only. Windows owns and validates the field contents.
     internal static (string Field, bool LockScreen) RestartSignInStatus(JsonElement request)
     {
-        if (!UnattendedSupport.IsWorker || UnattendedSupport.DesktopPending || !request.TryGetProperty("restartPin", out var pin) ||
+        if (UnattendedSupport.ReturningRestart?.RestoreUnlocked != true || UnattendedSupport.DesktopPending || !request.TryGetProperty("restartPin", out var pin) ||
             pin.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return ("", false);
         if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => RestartSignInStatus(request));
         try

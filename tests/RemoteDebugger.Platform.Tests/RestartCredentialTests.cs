@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using RemoteDebugger.Core;
 using Xunit;
 
@@ -9,6 +10,17 @@ public sealed class RestartCredentialTests
 {
     private static readonly PowerPreflight BeforeRestart = new("REMOTE-PC", "REMOTE-PC\\user", false, "",
         AccountSid: "S-1-5-21-1-2-3-1001", BootId: "123", SignInScreenAvailable: true);
+
+    [Theory]
+    [InlineData("{\"restoreUnlocked\":true}", true)]
+    [InlineData("{\"restoreUnlocked\":false}", false)]
+    [InlineData("{}", false)]
+    [InlineData("{\"restoreUnlocked\":\"true\"}", false)]
+    public void SavedSignInRequiresExplicitConfirmationOfAnUnlockedRestart(string json, bool expected)
+    {
+        using var reply = JsonDocument.Parse(json);
+        Assert.Equal(expected, MainForm.ShouldRestoreUnlocked(reply.RootElement));
+    }
 
     [Fact]
     public void SignInWaitsWhileWindowsIsStillOnThePreviousBootOrItsStatusIsIncomplete()

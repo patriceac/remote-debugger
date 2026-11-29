@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -32,6 +33,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private const string OwnedLogonMarker = "RemoteDebuggerOneTimeSignIn";
     private readonly object gate = new();
     private PowerJournal? journal;
+    private int restartSessionId;
+    private bool restartWasUnlocked;
     public bool HasActiveWork { get { lock (gate) return journal != null; } }
 
     internal RestartAuthorization? ReturningRestart()
@@ -46,7 +49,21 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         lock (gate)
         {
-            if (journal == null || windowsShutdown && journal.Issued && DateTimeOffset.UtcNow < journal.ExpiresUtc) return;
+            if (journal == null) return;
+            var now = DateTimeOffset.UtcNow;
+            if (windowsShutdown && journal.Issued && now < journal.ExpiresUtc)
+            {
+                // The interactive session can already be torn down here. Commit the state observed
+                // through the countdown. An interrupted service or journal write leaves it false.
+                if (restartSessionId > 0 && restartWasUnlocked && now >= journal.CountdownEndUtc && journal.Restart is { } restart)
+                {
+                    journal = journal with { Restart = restart with { RestoreUnlocked = true } };
+                    try { Save(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    { Trace.WriteLine("Restart lock state could not be saved: " + ex.GetType().Name); }
+                }
+                return;
+            }
             if (journal.Issued && journal.BootId == WindowsBootIdentity.Current)
             {
                 EnableShutdownPrivilege();
@@ -55,6 +72,21 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                 if (!AbortSystemShutdown(null)) return;
             }
             Cleanup();
+        }
+    }
+
+    internal static bool TracksRestartSession(PowerJournal? pending, int trackedSession, int changedSession, DateTimeOffset now) =>
+        pending is { Issued: true, Restart: not null } && trackedSession > 0 && trackedSession == changedSession && now < pending.CountdownEndUtc;
+
+    internal void SessionChanged(SessionChangeDescription change)
+    {
+        lock (gate)
+        {
+            if (!TracksRestartSession(journal, restartSessionId, change.SessionId, DateTimeOffset.UtcNow)) return;
+            if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionLogoff or SessionChangeReason.ConsoleDisconnect)
+                restartWasUnlocked = false;
+            else if (change.Reason is SessionChangeReason.SessionUnlock or SessionChangeReason.ConsoleConnect or SessionChangeReason.SessionLogon)
+                restartWasUnlocked = InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, journal!.UserSid);
         }
     }
 
@@ -178,6 +210,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             !PairingExchange.ValidHash(restart.TicketHash) || !PairingExchange.ValidHash(restart.GrantHash) ||
             !PairingExchange.ValidHash(restart.ControllerHash) || !Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)))
             throw new InvalidDataException("Invalid restart authorization.");
+        if (restart != null) restart = restart with { RestoreUnlocked = false };
         journal = new(id, caller.UserSid, boot, action, now.AddHours(1), now.AddSeconds(10), once, startMode, values, Restart: restart);
         Save(); // Write the recovery journal before changing either the service or Winlogon.
         string recoveryPath = JournalPath + ".recovery";
@@ -197,6 +230,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                 key.SetValue("AutoAdminLogon", "1", RegistryValueKind.String);
                 key.Flush();
             }
+            restartSessionId = restart != null && !once && caller.UserSid == configuration.RegisteredUserSid ? caller.SessionId : 0;
+            restartWasUnlocked = restartSessionId > 0 && InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, caller.UserSid);
+            journal = journal with { CountdownEndUtc = DateTimeOffset.UtcNow.AddSeconds(10) };
             EnableShutdownPrivilege();
             if (!InitiateSystemShutdownEx(null, "Remote Debugger: " + action, 10, false, action == "restart", 0x80040000))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows did not accept the power request.");
@@ -295,6 +331,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             key.DeleteValue(OwnedLogonMarker, false);
         }
         File.Delete(JournalPath + ".recovery"); File.Delete(JournalPath); journal = null;
+        restartSessionId = 0; restartWasUnlocked = false;
     }
 
     private static PowerJournal ReadJournal(string path)

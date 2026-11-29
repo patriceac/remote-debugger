@@ -9,6 +9,20 @@ public sealed class RestartResumeStoreTests
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => Now;
     }
+
+    [Fact]
+    public void LockChangesOnlyAffectTheRestartDuringItsOriginalSessionAndCountdown()
+    {
+        var before = DateTimeOffset.UtcNow;
+        var restart = new RestartAuthorization(new('a', 64), new('b', 64), new('c', 64), new('d', 64), "boot", before.AddHours(1));
+        var pending = new PowerJournal(Guid.NewGuid().ToString("N"), "user", "boot", "restart", before.AddHours(1), before.AddSeconds(10),
+            false, 2, [], Issued: true, Restart: restart);
+        Assert.True(PrivilegedPowerManager.TracksRestartSession(pending, 1, 1, before.AddSeconds(8)));
+        Assert.False(PrivilegedPowerManager.TracksRestartSession(pending, 1, 2, before.AddSeconds(8)));
+        Assert.False(PrivilegedPowerManager.TracksRestartSession(pending, 1, 1, pending.CountdownEndUtc));
+        Assert.False(PrivilegedPowerManager.TracksRestartSession(pending with { Issued = false }, 1, 1, before.AddSeconds(8)));
+        Assert.False(restart.RestoreUnlocked);
+    }
     [Fact]
     public void SignedOutCancellationRequiresTheSamePendingRestartAndRegisteredAccountAfterBoot()
     {

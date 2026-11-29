@@ -28,7 +28,8 @@ public sealed partial class AgentServer
                 // The ticket remains usable until the controller acknowledges a fresh, controllable desktop.
                 resumeAccepted = true; session.Observe();
                 if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, ct);
-                return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched, signedOut = UnattendedSupport.IsWorker });
+                return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched, signedOut = UnattendedSupport.IsWorker,
+                    restoreUnlocked = UnattendedSupport.IsWorker && restartAuthorization.RestoreUnlocked });
             }
             if (request.Operation == "power.ready")
             {

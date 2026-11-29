@@ -24,6 +24,7 @@ internal static class SupportService
             ServiceName = SupportPlatformPaths.ServiceName;
             CanStop = true;
             CanShutdown = true;
+            CanHandleSessionChangeEvent = true;
             AutoLog = true;
         }
 
@@ -36,6 +37,7 @@ internal static class SupportService
 
         protected override void OnStop() => StopHost();
         protected override void OnShutdown() => StopHost(windowsShutdown: true);
+        protected override void OnSessionChange(SessionChangeDescription change) => host?.SessionChanged(change);
 
         private void StopHost(bool windowsShutdown = false)
         {
@@ -82,6 +84,8 @@ internal sealed class SupportBrokerHost : IDisposable
         server = Task.Run(AcceptAsync);
         unattended.Start();
     }
+
+    internal void SessionChanged(SessionChangeDescription change) => power.SessionChanged(change);
 
     private async Task AcceptAsync()
     {

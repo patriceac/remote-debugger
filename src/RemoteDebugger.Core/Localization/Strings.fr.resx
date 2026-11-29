@@ -944,6 +944,7 @@
   <data name="PowerUnsavedNotice" xml:space="preserve"><value>Les applications contenant du travail non enregistré ne seront pas forcées à se fermer.</value></data>
   <data name="PowerManualReturn" xml:space="preserve"><value>L’assistance reprend après la connexion Windows.</value></data>
   <data name="PowerAutomaticReturn" xml:space="preserve"><value>L’assistance reprend après la connexion automatique à Windows.</value></data>
+  <data name="PowerRestoreUnlocked" xml:space="preserve"><value>Les identifiants enregistrés rétablissent le bureau si Windows est déverrouillé au moment du redémarrage.</value></data>
   <data name="PowerSessionEnds" xml:space="preserve"><value>La session d’assistance va se terminer.</value></data>
   <data name="PowerReconnectStops" xml:space="preserve"><value>La reconnexion automatique s’arrêtera.</value></data>
   <data name="PowerSignInOnce" xml:space="preserve"><value>Se connecter automatiquement une seule fois</value></data>
@@ -1076,7 +1077,7 @@ Port par défaut : 45832. Laissez vide pour ignorer le WAN.</value></data>
   <data name="CursorNicknameHelp" xml:space="preserve"><value>Laisser vide pour utiliser le prénom Windows.</value></data>
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Surnom du curseur enregistré.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Choisir un surnom de 28 caractères maximum sur une seule ligne.</value></data>
-  <data name="AttendedAction" xml:space="preserve"><value>Redémarrer et déverrouiller…</value></data>
+  <data name="AttendedAction" xml:space="preserve"><value>Options de redémarrage…</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Redémarrer {0}</value></data>
   <data name="AttendedMethod" xml:space="preserve"><value>Méthode de connexion</value></data>
   <data name="AttendedPin" xml:space="preserve"><value>Code PIN</value></data>

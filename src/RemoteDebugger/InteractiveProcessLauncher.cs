@@ -34,6 +34,25 @@ internal static class InteractiveProcessLauncher
             return (checked((int)session), identity.User?.Value ?? throw new UnauthorizedAccessException("Console user identity unavailable."));
     }
 
+    internal static bool IsConsoleUnlocked(int expectedSession, string expectedUserSid)
+    {
+        try
+        {
+            var console = ConsoleSession();
+            if (console.Id <= 0 || console.Id != expectedSession || console.UserSid != expectedUserSid ||
+                !WTSQuerySessionInformationW(IntPtr.Zero, console.Id, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return false;
+            try
+            {
+                // WTSINFOEX.Data is aligned to eight bytes by the LARGE_INTEGER fields in its union.
+                return bytes >= 20 && Marshal.ReadInt32(info) == 1 && Marshal.ReadInt32(info, 8) == console.Id &&
+                    Marshal.ReadInt32(info, 12) == 0 /* WTSActive */ && Marshal.ReadInt32(info, 16) == 1 /* WTS_SESSIONSTATE_UNLOCK */ &&
+                    WTSGetActiveConsoleSessionId() == console.Id;
+            }
+            finally { WTSFreeMemory(info); }
+        }
+        catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException) { return false; }
+    }
+
     internal static int StartUnattendedAgent(int sessionId, IReadOnlyList<string> arguments)
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -142,6 +161,12 @@ internal static class InteractiveProcessLauncher
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);
+
+    [DllImport("wtsapi32.dll", ExactSpelling = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int kind, out IntPtr buffer, out uint bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();

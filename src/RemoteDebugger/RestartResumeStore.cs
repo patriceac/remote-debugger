@@ -8,7 +8,7 @@ using RemoteDebugger.Core;
 namespace RemoteDebugger;
 
 internal sealed record RestartAuthorization(string TicketHash, string GrantHash, string ControllerHash,
-    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null);
+    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null, bool RestoreUnlocked = false);
 
 /// <summary>A separate, one-boot authorization; update tickets retain their ten-minute limit.</summary>
 internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity = null, TimeProvider? clock = null)
