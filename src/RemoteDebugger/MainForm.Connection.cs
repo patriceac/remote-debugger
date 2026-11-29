@@ -21,6 +21,7 @@ public sealed partial class MainForm
     private Forms.Panel? peerViewport;
     private Forms.Panel? computerHeader;
     private Forms.Control? connectionPairRow;
+    private readonly Forms.Timer peerActivityTimer = new() { Interval = 50 };
     private Size roundedProgressSize;
     private bool showingFleetUpdate;
     private FleetDevice? SelectedFleetUpdate => FleetBusy && selectedPeer != null &&
@@ -97,6 +98,11 @@ public sealed partial class MainForm
         panel.Controls.Add(toolbar, 0, 0);
         peerViewport = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty };
         peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 78; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
+        peerActivityTimer.Tick += (_, _) =>
+        {
+            if (peers.Visible && WindowState != Forms.FormWindowState.Minimized) peers.Invalidate();
+            else peerActivityTimer.Stop();
+        };
         peers.Columns.Add(UiText.Name, 220).WithText(() => UiText.Name);
         peers.Columns.Add(PrivateInternet ? UiText.DeviceVersion : UiText.Address, 160).WithText(() => PrivateInternet ? UiText.DeviceVersion : UiText.Address);
         peers.Columns.Add(UiText.State, 200).WithText(() => UiText.State);
@@ -235,6 +241,7 @@ public sealed partial class MainForm
         connectionReadyNote.Visible = !fleetUpdating;
         computerCount.SetText(UiText.Get("ConnectionComputers")); computerTotal.SetText(fleet.Count.ToString());
         int syncing = fleet.Values.Count(d => PeerIsSynchronizing(d.Peer));
+        peerActivityTimer.Enabled = syncing > 0 && peers.Visible && WindowState != Forms.FormWindowState.Minimized;
         int online = fleet.Values.Count(d => d.Online && !PeerIsSynchronizing(d.Peer));
         int offline = fleet.Count - online - syncing;
         var summary = new List<string>();
@@ -329,7 +336,8 @@ public sealed partial class MainForm
                 using var faded = new Pen(AppTheme.Line(Color.FromArgb(188, 228, 232)), HeaderPixels(3));
                 using var active = new Pen(AppTheme.Ink(Teal), HeaderPixels(3));
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                e.Graphics.DrawEllipse(faded, ring); e.Graphics.DrawArc(active, ring, -90, 230);
+                float rotation = Environment.TickCount64 % 1200 * 360f / 1200;
+                e.Graphics.DrawEllipse(faded, ring); e.Graphics.DrawArc(active, ring, rotation - 90, 230);
             }
             else
             {

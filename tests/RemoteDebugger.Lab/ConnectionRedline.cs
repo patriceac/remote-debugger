@@ -13,7 +13,7 @@ internal sealed partial class LabForm
     {
         string root = Path.Combine(output, "connection-presentation-fixture");
         UiCulture.Apply(System.Globalization.CultureInfo.GetCultureInfo("en"));
-        if (scope == "update-rendering") ThemePreference.Save(root, "dark");
+        if (scope is "update-rendering" or "update-spinner") ThemePreference.Save(root, "dark");
         Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
         using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -41,6 +41,53 @@ internal sealed partial class LabForm
             foreach (string name in new[] { "controllerNavCaption", "navConnection", "navScreen", "navProcesses", "navFiles", "navDiagnostics" }) Get<Forms.Control>(name).Visible = true;
             Get<Forms.Control>("roleController").Enabled = true; Call("SelectControllerPage", 0);
             Get<RememberedListView>("peers").Items[1].Selected = true; Call("SelectPeerFromList");
+            if (scope == "update-spinner")
+            {
+                var list = Get<RememberedListView>("peers");
+                Forms.ListViewItem SelectedRow() => list.Items.Cast<Forms.ListViewItem>().Single(item => Equals(item.Tag, selected));
+                foreach (bool fleetUpdate in new[] { false, true })
+                {
+                    string route = fleetUpdate ? "update-all" : "connect";
+                    using var batch = new CancellationTokenSource();
+                    Set("fleetLifetime", fleetUpdate ? batch : null!);
+                    Set("pairingBusy", !fleetUpdate); Set("synchronizingAgent", !fleetUpdate);
+                    var report = new AgentUpdateProgress("finalizing", 1, 1);
+                    if (fleetUpdate) Call("RecordDevice", Activator.CreateInstance(type, selected, "0.5.4.0", "", true, report.Stage, 0, ""), report);
+                    else Call("ShowUpdateProgress", report);
+                    Call("RefreshControllerControls");
+                    await Task.Delay(150, stop.Token);
+                    Require(SelectedRow().SubItems[2].Text == UiText.Reconnecting, "connection.reconnecting_" + route);
+                    var cell = SelectedRow().SubItems[2].Bounds;
+                    cell.Width = Math.Min(cell.Width, 60 * list.DeviceDpi / 96);
+                    string Frame(int number)
+                    {
+                        string file = Path.Combine(output, $"update-spinner-{route}-{number}.png");
+                        using var bitmap = new Bitmap(list.Width, list.Height);
+                        list.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        using var crop = bitmap.Clone(cell, bitmap.PixelFormat);
+                        crop.Save(file);
+                        return file;
+                    }
+                    string firstFrame = Frame(1);
+                    int repaints = 0;
+                    void TrackRepaint(object? sender, Forms.DrawListViewSubItemEventArgs e)
+                    {
+                        if (e.ColumnIndex == 2 && Equals(e.Item?.Tag, selected)) repaints++;
+                    }
+                    list.DrawSubItem += TrackRepaint;
+                    await Task.Delay(160, stop.Token);
+                    list.DrawSubItem -= TrackRepaint;
+                    Require(repaints > 0, "connection.spinner_repaints_" + route);
+                    Require(!File.ReadAllBytes(firstFrame).SequenceEqual(File.ReadAllBytes(Frame(2))), "connection.spinner_rotates_" + route);
+                    Set("fleetLifetime", null!); Set("pairingBusy", false); Set("synchronizingAgent", false);
+                    Call("RecordDevice", Activator.CreateInstance(type, selected, "0.5.9.0", "", true, "current", 100, ""), null);
+                    Call("RefreshControllerControls");
+                    Require(SelectedRow().SubItems[2].Text == UiText.ClientUpToDate, "connection.reconnect_completed_" + route);
+                    Require(!Get<Forms.Timer>("peerActivityTimer").Enabled, "connection.spinner_stops_" + route);
+                }
+                await FinishAsync();
+                return;
+            }
             var toggle = Get<WorkspaceButton>("connectionSettingsToggle");
             foreach (var size in new[] { new Size(1586, 992), new Size(1280, 860), new Size(1060, 720) })
             {

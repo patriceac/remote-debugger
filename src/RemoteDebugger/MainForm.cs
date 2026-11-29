@@ -2503,6 +2503,7 @@ public sealed partial class MainForm : Forms.Form
     {
         fullScreenToolbarTimer.Stop();
         cursorTimer.Stop();
+        peerActivityTimer.Stop();
         directUpdateTimer.Stop(); directUpdateLifetime?.Cancel();
         powerLifetime?.Cancel();
         renderTimer.Stop(); inputRecoveryTimer.Stop(); discoveryLifetime?.Cancel(); heartbeatLifetime?.Cancel(); pairingLifetime?.Cancel(); clientUpdateLifetime?.Cancel(); fleetLifetime?.Cancel(); liveStream?.Cancel(); action?.Cancel(); fileTransferLifetime?.Cancel();
@@ -2547,6 +2548,7 @@ public sealed partial class MainForm : Forms.Form
     {
         fullScreenToolbarTimer.Dispose();
         cursorTimer.Dispose();
+        peerActivityTimer.Dispose();
         directUpdateTimer.Dispose(); directUpdateLifetime?.Cancel();
         agentMaintenance.Dispose();
         keyboardCapture?.Dispose(); resourceRefreshTimer.Dispose();
