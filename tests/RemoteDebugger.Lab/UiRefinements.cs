@@ -128,7 +128,9 @@ internal sealed partial class LabForm
                 Capture("restart-sign-in-footer");
                 Set("selectingSignInField", false);
                 Call("RefreshFooter");
-                Require(!instruction.Visible && route.Visible && input.Visible, "ui.restart_sign_in_restores_viewer_footer");
+                var cells = Get<Forms.TableLayoutPanel>("footerContent");
+                Require(instruction.Parent == null && cells.GetControlFromPosition(0, 0) == route && cells.GetControlFromPosition(1, 0) == input,
+                    "ui.restart_sign_in_restores_viewer_footer");
                 await FinishAsync(); return;
             }
             var peer = new Peer("PC-YOLANDE", "127.0.0.2", 45832, new string('c', 64));
