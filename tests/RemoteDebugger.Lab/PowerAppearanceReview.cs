@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
 
@@ -36,6 +37,36 @@ internal sealed partial class LabForm
                 graphics.CopyFromScreen(form.Location, Point.Empty, image.Size);
             }
             image.Save(Path.Combine(output, name + ".png"));
+        }
+        if (scope == "restart-ended-session")
+        {
+            const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            using var form = new MainForm(startAgent: false, dataRoot: Path.Combine(output, "denied-session"), loopbackOnly: true, languageOverride: "en");
+            FieldInfo Field(string name) => typeof(MainForm).GetField(name, privateInstance)!;
+            Field("agentIdle").SetValue(form, true);
+            form.Show();
+            ((Forms.Timer)Field("renderTimer").GetValue(form)!).Stop();
+            var connection = new Connection("127.0.0.2", 45832, new string('a', 64), new string('b', 64));
+            foreach (string error in new[] { "access_denied", "session_ended" })
+            {
+                int transportCalls = 0;
+                Field("client").SetValue(form, new RemoteClient(connection, (_, _) =>
+                {
+                    transportCalls++;
+                    throw new RemoteOperationException(error, "The support grant was rejected.");
+                }));
+                var restart = (Task)typeof(MainForm).GetMethod("OpenAttendedRestartAsync", privateInstance)!.Invoke(form, ["PC-TEST"])!;
+                await restart;
+                Require(transportCalls == 1 && Field("client").GetValue(form) == null &&
+                    Field("supportSession").GetValue(form) is false && Field("powerBusy").GetValue(form) is false &&
+                    ((PageSwitcher)Field("controllerPages").GetValue(form)!).SelectedIndex == 0 &&
+                    ((Forms.Label)Field("connectionState").GetValue(form)!).Text == UiText.SupportEndedNewCode, "restart_recovery_" + error);
+            }
+            Field("quitting").SetValue(form, true);
+            form.Close();
+            await FinishAsync();
+            Close();
+            return;
         }
         if (scope == "restart-options")
         {

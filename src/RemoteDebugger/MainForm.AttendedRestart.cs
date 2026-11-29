@@ -14,13 +14,19 @@ public sealed partial class MainForm
 
     private async Task OpenAttendedRestartAsync(string machine)
     {
+        var target = client;
         try
         {
-            var target = client ?? throw new InvalidOperationException(UiText.ConnectBeforeAction);
+            if (target == null) throw new InvalidOperationException(UiText.ConnectBeforeAction);
             var heartbeat = await target.HeartbeatAsync(default);
-            if (!string.Equals(heartbeat.Str("machine"), machine, StringComparison.OrdinalIgnoreCase) ||
-                !heartbeat.GetProperty("session").GetProperty("connected").GetBoolean())
+            if (!ReferenceEquals(target, client)) return;
+            if (!string.Equals(heartbeat.Str("machine"), machine, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(UiText.ConnectBeforeAction);
+            if (!heartbeat.GetProperty("session").GetProperty("connected").GetBoolean())
+            {
+                await TerminateControllerSessionAsync(remoteSessionEnded: true);
+                return;
+            }
             // Only the current saved, authenticated target participates in this GUI launch.
             if (!heartbeat.GetProperty("binaryMatched").GetBoolean() || !Safety.Equal(heartbeat.Str("agentBinarySha256"), ExecutableIdentity.Sha256))
             {
@@ -36,6 +42,12 @@ public sealed partial class MainForm
             powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(1); StartHeartbeat(); RefreshControllerControls();
             await RequestRemotePowerAsync(true, attended: true);
+        }
+        catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "session_ended")
+        {
+            if (!ReferenceEquals(target, client)) return;
+            diagnostics.Record("attended_restart_session_ended", DiagnosticContext(), ex.Code);
+            await TerminateControllerSessionAsync(remoteSessionEnded: true);
         }
         catch (Exception ex) { Forms.MessageBox.Show(this, ex.Message, "Remote Debugger", Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Error); }
     }
