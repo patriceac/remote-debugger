@@ -75,25 +75,27 @@ public static class Native
     // Inspect identity and focus only. Windows owns and validates the field contents.
     internal static (string Field, bool LockScreen) RestartSignInStatus(JsonElement request)
     {
-        if (!UnattendedSupport.IsWorker || !request.TryGetProperty("restartPin", out var pin) ||
+        if (!UnattendedSupport.IsWorker || UnattendedSupport.DesktopPending || !request.TryGetProperty("restartPin", out var pin) ||
             pin.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return ("", false);
         if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => RestartSignInStatus(request));
         try
         {
+            var field = AutomationElement.FocusedElement;
+            if (field?.Current.IsPassword != true)
+            {
+                // Winlogon can draw its lock backdrop without a foreground LockApp window.
+                var focusedControl = field?.Current.ControlType;
+                return ("", focusedControl != ControlType.Edit);
+            }
+            if (!field.Current.IsEnabled || !field.Current.HasKeyboardFocus) return ("", false);
             GetWindowThreadProcessId(GetForegroundWindow(), out uint foreground);
-            if (foreground == 0) return ("", false);
+            if (foreground == 0 || field.Current.ProcessId != foreground) return ("", false);
             using var process = Process.GetProcessById((int)foreground);
-            string? path = process.MainModule?.FileName;
-            if (string.Equals(path, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                @"SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"), StringComparison.OrdinalIgnoreCase)) return ("", true);
-            if (!string.Equals(path, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"), StringComparison.OrdinalIgnoreCase)) return ("", false);
+            if (!string.Equals(process.MainModule?.FileName, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"), StringComparison.OrdinalIgnoreCase)) return ("", false);
             using var logon = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI");
             using var tiles = logon?.OpenSubKey("UserTile");
             string sid = request.Str("restartAccountSid");
             if (!MatchesRestartSignInTile(sid, logon?.GetValue("SelectedUserSID") as string, tiles?.GetValue(sid) as string, pin.GetBoolean()))
-                return ("", false);
-            var field = AutomationElement.FocusedElement;
-            if (field == null || !field.Current.IsPassword || !field.Current.IsEnabled || !field.Current.HasKeyboardFocus || field.Current.ProcessId != foreground)
                 return ("", false);
             return (Safety.Hash($"{process.Id}/{process.StartTime.ToUniversalTime().Ticks}/{string.Join(".", field.GetRuntimeId())}"), false);
         }

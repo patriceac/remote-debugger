@@ -1070,7 +1070,9 @@ public sealed partial class AgentServer : IDisposable
             while (desktopTransport != null && restartAuthorization != null && !DesktopCapture.UserDesktopIsActive)
                 await Task.Delay(100, ct);
             BitmapCaptureResult firstResult;
-            try { firstResult = DesktopCapture.CaptureBitmap(monitor, previousFingerprint: null, captureBuffer); }
+            // Hand off the first frame before initializing desktop duplication.
+            var firstBuffer = desktopTransport != null && restartAuthorization != null ? null : captureBuffer;
+            try { firstResult = DesktopCapture.CaptureBitmap(monitor, previousFingerprint: null, firstBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
             previousFingerprint = firstResult.Fingerprint;
             if (firstResult.Capture is not { } first)
@@ -1100,7 +1102,7 @@ public sealed partial class AgentServer : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
-                if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending)
+                if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending && !DesktopCapture.SignInDesktopIsActive)
                 {
                     await ContinueDesktopScreenAsync(tls, request, acknowledgements, ct);
                     return;
