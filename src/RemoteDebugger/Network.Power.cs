@@ -27,7 +27,8 @@ public sealed partial class AgentServer
                     return Reply.Failure(request.Id, "resume_denied", "Restart reconnect authorization is invalid or expired.");
                 // The ticket remains usable until the controller acknowledges a fresh, controllable desktop.
                 resumeAccepted = true; session.Observe();
-                return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched });
+                if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, ct);
+                return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched, signedOut = UnattendedSupport.IsWorker });
             }
             if (request.Operation == "power.ready")
             {
@@ -73,20 +74,24 @@ public sealed partial class AgentServer
             if (request.Operation != "power.issue") throw new ArgumentException("Unsupported power operation.");
             if (PowerRestartArmed || PowerShutdownArmed) throw new InvalidOperationException("A power request is already active.");
             string action = request.Args.Str("action"), id = request.Args.Str("operationId");
-            (string Ticket, DateTimeOffset ExpiresUtc)? reconnect = null;
+            (string Ticket, RestartAuthorization Authorization)? reconnect = null;
             try
             {
                 if (action == "restart")
                 {
                     lock (authLock) reconnect = restartStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, id);
-                    restartStore.RegisterStartup(); session.AwaitRestart(reconnect.Value.ExpiresUtc);
+                    restartStore.RegisterStartup(); session.AwaitRestart(reconnect.Value.Authorization.ExpiresUtc);
                 }
-                var issued = await SupportPlatform.BrokerCallAsync("power.issue", request.Args, ct);
+                var issued = await SupportPlatform.BrokerCallAsync("power.issue", new
+                {
+                    operationId = id, action, oneTimeLogin = request.Args.TryGetProperty("oneTimeLogin", out var once) && once.ValueKind == JsonValueKind.True,
+                    password = request.Args.Str("password"), restart = reconnect?.Authorization
+                }, ct);
                 powerOperationId = id;
                 PowerRestartArmed = action == "restart"; PowerShutdownArmed = action == "shutdown";
                 Operations.Clipboard?.Pause();
                 Operations.Diagnostics.PlannedExit(new(Environment.MachineName, "agent", typeof(AgentServer).Assembly.GetName().Version?.ToString() ?? ""));
-                return Reply.Success(request.Id, new { issued, reconnectTicket = reconnect?.Ticket, reconnectExpiresUtc = reconnect?.ExpiresUtc });
+                return Reply.Success(request.Id, new { issued, reconnectTicket = reconnect?.Ticket, reconnectExpiresUtc = reconnect?.Authorization.ExpiresUtc });
             }
             catch
             {

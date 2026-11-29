@@ -93,17 +93,18 @@ public sealed partial class MainForm
     }
 
     private async Task AttendSignInAsync(RemoteClient original, RemoteClient login, PowerPreflight before,
-        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime)
+        RestartCredential credential, PowerProgressForm progress, CancellationTokenSource lifetime, bool continuous = false)
     {
         var ct = lifetime.Token;
 
-        await login.PreferDirectAtSessionStartAsync(ct);
+        if (!continuous) await login.PreferDirectAtSessionStartAsync(ct);
         ct.ThrowIfCancellationRequested();
         if (!ReferenceEquals(client, original) || terminating) throw new OperationCanceledException(ct);
         bool pin = credential.SavedPin;
         string ChooseField() => UiText.Format(UiText.Get("AttendedChooseField"), before.Account, UiText.Get(pin ? "AttendedPin" : "AttendedPassword"));
         restartSignInInstruction = ChooseField;
-        client = login; sessionGeneration++; selectingSignInField = true; heartbeatHealthy = true;
+        if (!continuous) { client = login; sessionGeneration++; }
+        selectingSignInField = true; heartbeatHealthy = true;
         SelectControllerPage(1); progress.Hide();
         restartWithApproval.Text = UiText.Cancel; restartWithApproval.Enabled = true;
         _ = StartStreamAsync();
@@ -127,7 +128,7 @@ public sealed partial class MainForm
                 try { field = await ReadSignInFieldAsync(login, ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or RemoteOperationException or System.Net.Sockets.SocketException)
                 { break; } // The user may have signed in directly in the viewer.
-                if (liveStream != null && login.ScreenRoute == "Relay" && RemoteClient.IsLanAddress(login.Connection.DirectHost))
+                if (!continuous && liveStream != null && login.ScreenRoute == "Relay" && RemoteClient.IsLanAddress(login.Connection.DirectHost))
                 {
                     StopStream(() => UiText.ReconnectingStream);
                     await login.CloseInputChannelAsync();
@@ -218,13 +219,16 @@ public sealed partial class MainForm
             selectingSignInField = false;
             restartSignInInstruction = null;
             restartWithApproval.Text = UiText.Get("AttendedAction");
-            if (ReferenceEquals(client, login))
+            if (!continuous && ReferenceEquals(client, login))
             {
                 StopStream(() => UiText.RestoringSupport); InvalidateInputSession();
                 heartbeatHealthy = liveFrameFresh = false; sessionGeneration++; client = original;
             }
-            await login.CloseInputChannelAsync(); await login.CloseHeartbeatChannelAsync();
-            if (!progress.IsDisposed && !ct.IsCancellationRequested) progress.Show(this);
+            if (!continuous)
+            {
+                await login.CloseInputChannelAsync(); await login.CloseHeartbeatChannelAsync();
+                if (!progress.IsDisposed && !ct.IsCancellationRequested) progress.Show(this);
+            }
             RefreshFooter(); RefreshPowerControls();
         }
     }

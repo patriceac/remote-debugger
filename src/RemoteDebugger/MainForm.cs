@@ -883,6 +883,7 @@ public sealed partial class MainForm : Forms.Form
         // revoked state. Dispose that instance before starting a fresh one so
         // a new pairing grant/code is created and the relay becomes reachable
         // again without user interaction.
+        if (ended.UsesDesktopTransport) await UnattendedSupport.ReleaseDesktopAsync();
         agent = null;
         agentIdle = false;
         CurrentPairingCode = null;
@@ -912,7 +913,7 @@ public sealed partial class MainForm : Forms.Form
                 agentNetworkPrepared = true;
             }
             ApplyPlatformStatus(status);
-            if (status.Available && status.FirewallReady)
+            if (status.Available && status.FirewallReady && !preparing.UsesDesktopTransport)
                 await UnattendedSupport.ConfigureAsync(root, preparing.SupportEnabled);
             if (startupPreparationError != null)
                 ShowSetupNotice(() => UiText.InstalledStartupFailedPrefix + startupPreparationError);
@@ -1738,11 +1739,39 @@ public sealed partial class MainForm : Forms.Form
                 if (!heartbeatHealthy) { await Task.Delay(250, lifetime.Token); continue; }
                 try
                 {
+                    bool presentedSignIn = false;
                     await target.StreamAdaptiveAsync(frame =>
                     {
-                        if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && generation == sessionGeneration && ReferenceEquals(target, client) && supportSession) Present(frame);
+                        if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && generation == sessionGeneration &&
+                            ReferenceEquals(target, client) && supportSession && (!frame.SignedOut || !target.ScreenSwitchingDesktop))
+                        {
+                            if (!frame.SignedOut && target.SignInDesktopInput)
+                            {
+                                if (restartDesktopFrame != null) selectingSignInField = false;
+                                else target.SignInDesktopInput = false;
+                                target.ScreenSwitchingDesktop = false;
+                                ReleaseHeldInputForCurrentSession();
+                            }
+                            Present(frame);
+                            if (!frame.SignedOut) restartDesktopFrame?.TrySetResult();
+                            else if (restartDesktopFrame != null && !presentedSignIn)
+                            {
+                                presentedSignIn = true;
+                                diagnostics.Record("restart_sign_in_frame", DiagnosticContext());
+                            }
+                        }
+                        else frame.Dispose();
                         return Task.CompletedTask;
-                    }, (codec, reason) => SetStreamCodec(codec, reason), StreamPolicy.MaximumFps, MonitorValue(), 300, lifetime.Token, economyPreferred);
+                    }, (codec, reason) => SetStreamCodec(codec, reason), StreamPolicy.MaximumFps, MonitorValue(), 300, lifetime.Token, economyPreferred,
+                        desktopSwitching: () => PostUi(() =>
+                        {
+                            if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
+                            liveFrameFresh = false;
+                            liveBadge.Visible = false;
+                            ReleaseHeldInputForCurrentSession();
+                            RefreshInputStatus();
+                            diagnostics.Record("desktop_handoff_started", DiagnosticContext());
+                        }));
                 }
                 catch (Exception ex) when (!lifetime.IsCancellationRequested && IsRecoverableStreamFailure(ex))
                 {
@@ -1902,9 +1931,11 @@ public sealed partial class MainForm : Forms.Form
         QueueInput(new { kind = "text", text = remoteText.Text });
     }
 
-    private bool CanSendFocusedInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) && supportSession && heartbeatHealthy && !trayVisible && liveFrameFresh;
+    private bool CanSendFocusedInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) &&
+        supportSession && heartbeatHealthy && !trayVisible && liveFrameFresh && client?.ScreenSwitchingDesktop != true;
 
-    private bool CanSendInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) && inputState.CanSend(supportSession && heartbeatHealthy && !trayVisible, liveFrameFresh, screen.ContainsFocus && Forms.Form.ActiveForm == this);
+    private bool CanSendInput() => CanSendFocusedInput() &&
+        inputState.CanSend(true, true, screen.ContainsFocus && Forms.Form.ActiveForm == this);
 
     private void RefreshInputStatus()
     {
@@ -1923,6 +1954,7 @@ public sealed partial class MainForm : Forms.Form
         string kind = Json.Element(value).Str("kind");
         if ((clientUpdateBusy || powerBusy && !selectingSignInField) && kind != "release") { applied?.TrySetResult(false); return; }
         if (kind == "release") { ReleaseHeldInputForCurrentSession(); return; }
+        if (target.ScreenSwitchingDesktop) { applied?.TrySetResult(false); return; }
         if (!inputQueue.TryWrite(kind, new QueuedInput(target, sessionGeneration, value, applied)))
         {
             applied?.TrySetResult(false);
@@ -2015,7 +2047,8 @@ public sealed partial class MainForm : Forms.Form
             string kind = Json.Element(item.Payload).Str("kind");
             var batch = new List<QueuedInput> { item };
             if (kind is not ("release" or "secureAttention"))
-                batch.AddRange(inputQueue.TakePending(15, next => next.Generation == item.Generation && ReferenceEquals(next.Client, item.Client)));
+                batch.AddRange(inputQueue.TakePending(15, next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
+                    ReferenceEquals(next.Client, item.Client)));
             bool onlyMoves = batch.All(value => Json.Element(value.Payload).Str("kind") == "move");
             if (!onlyMoves) { await Task.WhenAll(moves); moves.Clear(); }
             while (moves.TryPeek(out var completed) && completed.IsCompleted) { await moves.Dequeue(); }
@@ -2030,12 +2063,13 @@ public sealed partial class MainForm : Forms.Form
             var item = batch[0];
             RemoteClient target = item.Client;
             bool release = Json.Element(item.Payload).Str("kind") == "release";
-            if (!supportSession || item.Generation != sessionGeneration || !ReferenceEquals(target, client) || !release && inputState.Suspended)
+            if (!supportSession || item.Generation != sessionGeneration || !ReferenceEquals(target, client) ||
+                target.ScreenSwitchingDesktop || !release && inputState.Suspended)
             { foreach (var queued in batch) queued.Applied?.TrySetResult(false); return; }
             try
             {
                 object payload = batch.Count == 1 ? item.Payload : new { kind = "batch", events = batch.Select(value => value.Payload).ToArray() };
-                var reply = RemoteClient.Require(await target.SendInputAsync(payload));
+                var reply = RemoteClient.Require(await target.SendInputAsync(payload, fromSignInDesktop: item.SignInDesktop));
                 bool applied = !reply.TryGetProperty("applied", out var accepted) || accepted.ValueKind != JsonValueKind.False;
                 foreach (var queued in batch) queued.Applied?.TrySetResult(applied);
                 if (!release) inputBlockMessage = null;
@@ -2613,7 +2647,10 @@ public sealed partial class MainForm : Forms.Form
     private static Icon LoadApplicationIcon() { using Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("RemoteDebugger.Assets.RemoteDebugger.ico") ?? throw new InvalidOperationException("The application icon resource is missing."); using var icon = new Icon(stream); return (Icon)icon.Clone(); }
     private void PostUi(Action callback) { if (IsDisposed || !IsHandleCreated) return; try { BeginInvoke(callback); } catch (InvalidOperationException) { } }
 
-    private sealed record QueuedInput(RemoteClient Client, int Generation, object Payload, TaskCompletionSource<bool>? Applied = null);
+    private sealed record QueuedInput(RemoteClient Client, int Generation, object Payload, TaskCompletionSource<bool>? Applied = null)
+    {
+        public bool SignInDesktop { get; } = Client.SignInDesktopInput;
+    }
     private sealed record MonitorChoice(int Index, Func<string> Name) { public override string ToString() => Name(); }
     public static readonly Dictionary<string, string> Templates = new()
     {

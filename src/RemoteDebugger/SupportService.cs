@@ -73,6 +73,7 @@ internal sealed class SupportBrokerHost : IDisposable
         updates = new PrivilegedUpdateManager(configuration, lifetime, unattended.LaunchReplacement);
         unattended.UpdateActive = () => updates.HasActiveWork;
         power = new PrivilegedPowerManager(configuration, lifetime, () => unattended.Enabled);
+        unattended.ReturningRestart = power.ReturningRestart;
     }
 
     public void Start()
@@ -151,6 +152,7 @@ internal sealed class SupportBrokerHost : IDisposable
                     {
                         "unattended.configure" => unattended.Configure(caller, request.Args),
                         "unattended.claim" => unattended.Claim(caller),
+                        "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller),
                         "unattended.attach" => unattended.Attach(caller, request.Args),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),

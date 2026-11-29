@@ -16,9 +16,9 @@ public sealed class SupportSession(TimeProvider? clock = null)
     private long? disconnected;
     private DateTimeOffset? startedUtc, disconnectUtc;
     private DateTimeOffset? restartDeadline;
-    public void Pair(bool binaryMatched)
+    public void Pair(bool binaryMatched, DateTimeOffset? existingStart = null)
     {
-        lock (sync) { paired = true; ended = false; matched = binaryMatched; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = time.GetUtcNow(); }
+        lock (sync) { paired = true; ended = false; matched = binaryMatched; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = existingStart ?? time.GetUtcNow(); }
     }
     public void Observe()
     {

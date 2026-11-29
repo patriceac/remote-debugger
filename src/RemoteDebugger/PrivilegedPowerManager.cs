@@ -17,7 +17,8 @@ internal sealed record CancelledRestart(string OperationId, string SignInGrantHa
     internal bool Revokes(DesktopHandoff handoff) => Safety.Equal(handoff.GrantHash, SignInGrantHash);
 }
 internal sealed record PowerJournal(string Id, string UserSid, string BootId, string Action, DateTimeOffset ExpiresUtc,
-    DateTimeOffset CountdownEndUtc, bool OneTimeLogin, int ServiceStart, SavedLogonValue[] Values, bool Issued = false);
+    DateTimeOffset CountdownEndUtc, bool OneTimeLogin, int ServiceStart, SavedLogonValue[] Values, bool Issued = false,
+    RestartAuthorization? Restart = null);
 
 /// <summary>Owned by the signed SYSTEM broker. Secrets never enter its journal or command line.</summary>
 internal sealed class PrivilegedPowerManager(SupportConfiguration configuration, CancellationToken lifetime, Func<bool>? signedOutSupport = null)
@@ -32,6 +33,15 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private readonly object gate = new();
     private PowerJournal? journal;
     public bool HasActiveWork { get { lock (gate) return journal != null; } }
+
+    internal RestartAuthorization? ReturningRestart()
+    {
+        lock (gate)
+            return journal?.Restart is { } restart && journal.Issued && journal.Action == "restart" &&
+                journal.UserSid == configuration.RegisteredUserSid && restart.BootId != WindowsBootIdentity.Current &&
+                restart.ExpiresUtc > DateTimeOffset.UtcNow && Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)
+                ? restart : null;
+    }
     public void Stop(bool windowsShutdown)
     {
         lock (gate)
@@ -160,7 +170,15 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Windows sign-in configuration is unavailable.");
         var values = once ? LogonNames.Select(name => SaveValue(key, name)).ToArray() : [];
         int startMode = OwnServiceStart();
-        journal = new(id, caller.UserSid, WindowsBootIdentity.Read(), action, now.AddHours(1), now.AddSeconds(10), once, startMode, values);
+        string boot = WindowsBootIdentity.Read();
+        var restart = args.TryGetProperty("restart", out var authorization) && authorization.ValueKind == JsonValueKind.Object
+            ? authorization.Deserialize<RestartAuthorization>(Json.Options) : null;
+        if (restart != null && (action != "restart" || restart.OperationId != id || restart.BootId != boot ||
+            restart.ExpiresUtc <= now || restart.ExpiresUtc > now.AddHours(1) ||
+            !PairingExchange.ValidHash(restart.TicketHash) || !PairingExchange.ValidHash(restart.GrantHash) ||
+            !PairingExchange.ValidHash(restart.ControllerHash) || !Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)))
+            throw new InvalidDataException("Invalid restart authorization.");
+        journal = new(id, caller.UserSid, boot, action, now.AddHours(1), now.AddSeconds(10), once, startMode, values, Restart: restart);
         Save(); // Write the recovery journal before changing either the service or Winlogon.
         string recoveryPath = JournalPath + ".recovery";
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(recoveryPath, SupportPlatformPaths.StateDirectory, File.Exists(recoveryPath));

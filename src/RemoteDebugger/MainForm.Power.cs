@@ -9,6 +9,7 @@ public sealed partial class MainForm
     private readonly Forms.Button restartRemote = RailSubButton(() => UiText.RestartRemotePc, "restartRemotePc");
     private readonly Forms.Button restartWithApproval = RailSubButton(() => UiText.Get("AttendedAction"), "restartWithApproval");
     private bool selectingSignInField;
+    private TaskCompletionSource? restartDesktopFrame;
     private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.ShutdownRemotePc, "shutdownRemotePc");
     private CancellationTokenSource? powerLifetime;
     private bool powerBusy;
@@ -39,6 +40,8 @@ public sealed partial class MainForm
         if (!restartRemote.Enabled || client is not { } target) return;
         powerBusy = true; RefreshControllerControls();
         using var lifetime = new CancellationTokenSource(); powerLifetime = lifetime;
+        var priorLan = RemoteClient.IsLanAddress(target.Connection.DirectHost)
+            ? new DirectEndpoint(target.Connection.DirectHost, target.Connection.DirectPort) : null;
         string id = Guid.NewGuid().ToString("N"), password = "";
         RemoteClient? signInClient = null, signInProbe = null;
         bool requested = false, paused = false, restored = false, once = false, automatic = false;
@@ -110,11 +113,18 @@ public sealed partial class MainForm
             var signIn = RestartSignInCheck.Waiting;
             while (!lifetime.IsCancellationRequested)
             {
-                bool agentReturned = false;
+                bool agentReturned = false, continuing = false;
                 try
                 {
-                    _ = RemoteClient.Require(await target.CallAsync("power.resume", new { ticket }, lifetime.Token, seconds: 8));
+                    var resumed = RemoteClient.Require(await target.CallAsync("power.resume", new { ticket }, lifetime.Token, seconds: 8));
                     agentReturned = true;
+                    if (resumed.TryGetProperty("signedOut", out var signedOut) && signedOut.ValueKind == JsonValueKind.True)
+                    {
+                        continuing = true;
+                        await CompleteRestartInViewerAsync(target, priorLan, preflight, credential, progress, lifetime);
+                        restored = true;
+                        return;
+                    }
                     var heartbeat = await target.HeartbeatAsync(lifetime.Token);
                     if (!heartbeat.TryGetProperty("binaryMatched", out var matched) || matched.ValueKind != JsonValueKind.True)
                         throw new InvalidOperationException("The returning agent identity does not match.");
@@ -133,7 +143,7 @@ public sealed partial class MainForm
                     return;
                 }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { throw; }
-                catch (Exception)
+                catch (Exception) when (!continuing)
                 {
                     await target.CloseHeartbeatChannelAsync();
                     if (credential != null && !agentReturned && signIn == RestartSignInCheck.Waiting)
@@ -202,6 +212,69 @@ public sealed partial class MainForm
             if (paused && !restored && ReferenceEquals(client, target) && supportSession && !terminating)
             { StartHeartbeat(); _ = StartStreamAsync(); }
             RefreshControllerControls(); RefreshClipboardSharing();
+        }
+    }
+
+    private async Task CompleteRestartInViewerAsync(RemoteClient target, DirectEndpoint? priorLan, PowerPreflight before,
+        RestartCredential? credential, PowerProgressForm progress, CancellationTokenSource lifetime)
+    {
+        var ct = lifetime.Token;
+        if (priorLan == null || !await target.TryPreferDirectAsync([priorLan], ct, retryFailedRoutes: true))
+            await target.PreferDirectAtSessionStartAsync(ct);
+        if (credential != null)
+        {
+            var current = RemoteClient.Require(await target.CallAsync("power.preflight", ct: ct, seconds: 8)).Deserialize<PowerPreflight>(Json.Options);
+            if (CheckRestartSignIn(before, current, true) != RestartSignInCheck.Ready) credential = null;
+        }
+
+        target.SignInDesktopInput = true;
+        var firstDesktopFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        restartDesktopFrame = firstDesktopFrame;
+        try
+        {
+            selectingSignInField = true;
+            heartbeatHealthy = true;
+            restartWithApproval.Text = UiText.Cancel;
+            progress.SetStage(3, UiText.WindowsNeedsSignInOrUnlock);
+            progress.Hide();
+            StartHeartbeat();
+            SelectControllerPage(1);
+            _ = StartStreamAsync();
+            if (credential != null) await AttendSignInAsync(target, target, before, credential, progress, lifetime, continuous: true);
+            await firstDesktopFrame.Task.WaitAsync(ct);
+
+            // No input queued on Winlogon may be sent to the new desktop.
+            selectingSignInField = false;
+            ReleaseHeldInputForCurrentSession();
+            target.SignInDesktopInput = false;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    RemoteClient.Require(await target.SendInputAsync(new { kind = "release" }, ct, seconds: 10));
+                    RemoteClient.Require(await target.CallAsync("power.ready", ct: ct, seconds: 10));
+                    break;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && (ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException ||
+                    ex is RemoteOperationException { Code: "sign_in_pending" or "input_blocked" or "cancelled_or_timeout" }))
+                {
+                    await Task.Delay(500, ct);
+                }
+            }
+            inputState.Released();
+            clientUpToDate = true;
+            progress.Complete(UiText.DesktopReady);
+            progress.CloseAfterOperation();
+            diagnostics.Record("restart_desktop_ready", DiagnosticContext());
+            SetFooterMessage(() => UiText.DesktopReady); RefreshFooter();
+        }
+        finally
+        {
+            restartDesktopFrame = null;
+            selectingSignInField = false;
+            target.SignInDesktopInput = false;
+            restartWithApproval.Text = UiText.Get("AttendedAction");
         }
     }
 

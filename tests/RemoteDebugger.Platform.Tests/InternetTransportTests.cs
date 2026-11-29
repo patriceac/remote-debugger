@@ -784,6 +784,102 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
+    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ct = deadline.Token;
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port, opens = 0;
+            var client = new RemoteClient(new Connection("127.0.0.1", port, new string('a', 64), "token"), async (_, token) =>
+            {
+                Interlocked.Increment(ref opens);
+                var tcp = new TcpClient();
+                await tcp.ConnectAsync(IPAddress.Loopback, port, token);
+                return tcp.GetStream();
+            });
+            var signInPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var desktopPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var signIn = new DesktopGeometry(0, 0, 32, 32, "sign-in");
+            var desktop = new DesktopGeometry(0, 0, 48, 32, "desktop");
+            string id = "";
+            bool switching = false;
+
+            async Task ServeAsync()
+            {
+                using var tcp = await listener.AcceptTcpClientAsync(ct);
+                using var stream = tcp.GetStream();
+                var request = await Wire.ReadAsync<Request>(stream, ct);
+                await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true }), ct);
+                await FrameAsync(signIn);
+                await signInPresented.Task.WaitAsync(ct);
+                await ControlAsync(new { type = "desktop_switching" });
+                await ControlAsync(new { type = "stream_geometry", codec = "jpeg", geometry = desktop, signedOut = false });
+                await FrameAsync(desktop);
+                await desktopPresented.Task.WaitAsync(ct);
+
+                async Task ControlAsync(object value)
+                {
+                    await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0,
+                        JsonSerializer.SerializeToUtf8Bytes(value, Json.Options)), ct);
+                    Assert.Equal(-1, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence"));
+                }
+                async Task FrameAsync(DesktopGeometry geometry)
+                {
+                    using var image = new System.Drawing.Bitmap(geometry.Width, geometry.Height);
+                    using var bytes = new MemoryStream();
+                    image.Save(bytes, System.Drawing.Imaging.ImageFormat.Jpeg);
+                    await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Jpeg, 0, DateTimeOffset.UtcNow, 0, bytes.ToArray()), ct);
+                    Assert.Equal(0, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence", -1));
+                }
+            }
+
+            var server = ServeAsync();
+            await Assert.ThrowsAsync<EndOfStreamException>(() => client.StreamAdaptiveAsync(frame =>
+            {
+                using (frame)
+                {
+                    if (frame.SignedOut)
+                    {
+                        Assert.Equal(signIn, frame.Geometry);
+                        id = client.ScreenTransportId;
+                        Assert.NotEmpty(id);
+                        signInPresented.SetResult();
+                    }
+                    else
+                    {
+                        Assert.True(switching);
+                        Assert.Equal(desktop, frame.Geometry);
+                        Assert.Equal(id, client.ScreenTransportId);
+                        Assert.Equal("Direct LAN", client.ScreenRoute);
+                        desktopPresented.SetResult();
+                    }
+                }
+                return Task.CompletedTask;
+            }, null, ct: ct, desktopSwitching: () => switching = true));
+            await server;
+            Assert.Equal(1, opens);
+        }
+        finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task QueuedSignInInputKeepsItsDesktopMarkerOnTheSameInputChannel()
+    {
+        var stream = new ScriptedInputStream();
+        var client = new RemoteClient(new Connection("127.0.0.1", 45832, new string('a', 64), "token"), (_, _) => Task.FromResult<Stream>(stream));
+        await client.SendInputAsync(new { kind = "keyDown", virtualKey = 13 }, fromSignInDesktop: true);
+        await client.SendInputAsync(new { kind = "release" }, fromSignInDesktop: false);
+        Assert.Collection(stream.Requests,
+            open => Assert.Equal("ui.input.open", open.Operation),
+            before => Assert.True(before.SignInDesktop),
+            after => Assert.False(after.SignInDesktop));
+        await client.CloseInputChannelAsync();
+    }
+
+    [Fact]
     public async Task FailedInputTransportIsDiscardedBeforeTheNextRequestReopensIt()
     {
         var failed = new ScriptedInputStream { FailAfterRequests = 2 };

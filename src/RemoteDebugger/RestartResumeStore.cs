@@ -19,14 +19,15 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
     internal const string RunOnceName = "RemoteDebuggerResumeSupport";
     private const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 
-    public (string Ticket, DateTimeOffset ExpiresUtc) Create(string grant, string controller, string binary, string? operationId = null)
+    public (string Ticket, RestartAuthorization Authorization) Create(string grant, string controller, string binary, string? operationId = null)
     {
         if (!PairingExchange.ValidHash(grant) || !PairingExchange.ValidHash(controller) || !PairingExchange.ValidHash(binary))
             throw new ArgumentException("Invalid restart session identity.");
         string ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var expires = time.GetUtcNow().AddHours(1);
-        Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires, operationId), Json.Options));
-        return (ticket, expires);
+        var authorization = new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires, operationId);
+        Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(authorization, Json.Options));
+        return (ticket, authorization);
     }
 
     public RestartAuthorization? Restore(string binary, string? cancelledOperation = null)

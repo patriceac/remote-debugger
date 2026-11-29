@@ -26,7 +26,9 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
 }
 
 internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, string ControllerHash, string BinaryHash,
-    DateTimeOffset ExpiresUtc, bool UpdateOnly);
+    DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null);
+
+internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess);
 
 internal static class UnattendedSupport
 {
@@ -35,6 +37,12 @@ internal static class UnattendedSupport
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
     internal static DesktopHandoff? PendingHandoff { get; private set; }
+    private static DesktopTransport? pendingTransport;
+    private static DesktopTransport? desktop;
+    private static bool desktopPending;
+    internal static DesktopTransport? Desktop => Volatile.Read(ref desktop);
+    internal static bool DesktopPending => Volatile.Read(ref desktopPending);
+    internal static RestartAuthorization? ReturningRestart { get; private set; }
     internal static string? CancelledRestartId { get; private set; }
     internal static DesktopHandoff? TakeHandoff()
     {
@@ -42,6 +50,11 @@ internal static class UnattendedSupport
         PendingHandoff = null;
         return saved;
     }
+
+    internal static DesktopTransport? TakeDesktopTransport() => Interlocked.Exchange(ref pendingTransport, null);
+
+    internal static async Task ReleaseDesktopAsync(CancellationToken ct = default) =>
+        await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { }, ct);
 
     internal static async Task ConfigureAsync(string root, bool enabled, CancellationToken ct = default)
         => await SupportPlatform.BrokerCallAsync("unattended.configure", CreateProfile(root, enabled), ct);
@@ -65,8 +78,13 @@ internal static class UnattendedSupport
             CancelledRestartId = result.TryGetProperty("cancelledRestartId", out var cancelled) ? cancelled.GetString() : null;
             PendingHandoff = result.TryGetProperty("handoff", out var value) && value.ValueKind == JsonValueKind.Object
                 ? value.Deserialize<DesktopHandoff>(Json.Options) : null;
+            pendingTransport = result.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object
+                ? transport.Deserialize<DesktopTransport>(Json.Options) : null;
             if (new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root))
+            {
                 await ConfigureAsync(root, false, ct);
+                pendingTransport = null;
+            }
         }
         catch (RemoteOperationException ex) when (ex.Code == "broker_invalid_request") { }
     }
@@ -81,7 +99,10 @@ internal static class UnattendedSupport
         try
         {
             // Only the exact process started by the protected service may attach.
-            await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
+            var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
+            if (!initial.GetProperty("active").GetBoolean()) return 0;
+            if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
+                ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
             IsWorker = true;
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
             agent = new AgentServer(Root, reuseInvitation: true);
@@ -96,8 +117,7 @@ internal static class UnattendedSupport
                 await Task.Delay(1000, lifetime.Token);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = agent.DesktopHandoff() }, timeout.Token);
-                if (!state.GetProperty("active").GetBoolean()) break;
+                if (!await PublishHandoffAsync(agent, timeout.Token)) break;
             }
             return 0;
         }
@@ -119,6 +139,16 @@ internal static class UnattendedSupport
             agent?.Dispose();
         }
     }
+
+    internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
+    {
+        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = agent.DesktopHandoff() }, ct);
+        if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
+            Volatile.Write(ref desktopPending, true);
+        if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
+            Volatile.Write(ref desktop, transport.Deserialize<DesktopTransport>(Json.Options));
+        return state.GetProperty("active").GetBoolean();
+    }
 }
 
 internal sealed class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime) : IDisposable
@@ -130,7 +160,10 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private int disposed;
     private int stopping;
     private DesktopHandoff? handoff;
+    private DesktopTransport? desktopTransport;
+    private bool desktopStarted;
     internal Func<bool> UpdateActive { get; set; } = () => false;
+    internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
     internal bool Enabled => profile?.Enabled == true;
 
     internal void Initialize()
@@ -170,7 +203,14 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         updated = updated with { RegisteredUserSid = caller.UserSid };
         lock (sync)
         {
+            if (!updated.Enabled && !Enabled || updated.Enabled && profile is { Enabled: true } current &&
+                updated.Internet == current.Internet && updated.RegisteredUserSid == current.RegisteredUserSid &&
+                string.Equals(updated.DesktopRoot, current.DesktopRoot, StringComparison.OrdinalIgnoreCase) &&
+                updated.Certificate!.AsSpan().SequenceEqual(current.Certificate) &&
+                updated.Invitation!.AsSpan().SequenceEqual(current.Invitation))
+                return new { enabled = updated.Enabled };
             StopWorker();
+            handoff = null;
             SecureStateDirectory();
             // All credentials are re-encrypted for SYSTEM under a SYSTEM/admin-only ACL.
             Vault.Save(UnattendedSupport.ProfilePath, JsonSerializer.SerializeToUtf8Bytes(updated, Json.Options));
@@ -192,23 +232,53 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         lock (sync)
         {
             if (UpdateActive()) throw new InvalidOperationException("An unattended update is still finishing. Retry when it completes.");
-            StopWorker();
             var cancelled = PrivilegedPowerManager.ReadCancelledRestart();
             var saved = handoff;
             if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
+            var console = InteractiveProcessLauncher.ConsoleSession();
+            if (saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow &&
+                workerIdentity is { } owner && worker is { HasExited: false } &&
+                console.UserSid == configuration.RegisteredUserSid && console.Id == caller.SessionId && console.Id == owner.SessionId)
+            {
+                if (desktopTransport is { } claimed && claimed.DesktopProcess != caller)
+                    throw new UnauthorizedAccessException("A different desktop process owns this handoff.");
+                var transport = desktopTransport ?? new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
+                    Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), owner.ProcessId, caller);
+                Volatile.Write(ref desktopTransport, transport);
+                desktopStarted = true;
+                return new { released = false, handoff = saved, desktopTransport = transport, cancelledRestartId = cancelled?.OperationId };
+            }
+            StopWorker();
             handoff = null;
             return new { released = true, handoff = saved, cancelledRestartId = cancelled?.OperationId };
+        }
+    }
+
+    internal object ReleaseDesktop(VerifiedProcessIdentity caller)
+    {
+        lock (sync)
+        {
+            if (desktopTransport == null) return new { released = true };
+            if (desktopTransport?.DesktopProcess != caller) throw new UnauthorizedAccessException("This desktop does not own the handoff.");
+            StopWorker();
+            handoff = null;
+            return new { released = true };
         }
     }
 
     internal object Attach(VerifiedProcessIdentity caller, JsonElement args)
     {
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
-        if (args.TryGetProperty("handoff", out var value))
+        bool publishing = args.TryGetProperty("handoff", out var value);
+        if (publishing)
             Volatile.Write(ref handoff, value.ValueKind == JsonValueKind.Object ? value.Deserialize<DesktopHandoff>(Json.Options) : null);
         var console = InteractiveProcessLauncher.ConsoleSession();
-        return new { active = Volatile.Read(ref stopping) == 0 &&
-            ShouldRun(profile?.Enabled == true, console.Id, console.UserSid) && console.Id == caller.SessionId };
+        bool signedOut = ShouldRun(Enabled, console.Id, console.UserSid);
+        bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid;
+        bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
+        return new { active, desktopPending = active && returning,
+            desktopTransport = active && returning ? Volatile.Read(ref desktopTransport) : null,
+            restart = active && signedOut && !publishing ? ReturningRestart() : null };
     }
 
     internal int LaunchReplacement(int sessionId, IReadOnlyList<string> arguments)
@@ -227,6 +297,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     {
         Volatile.Write(ref stopping, 0);
         handoff = null;
+        desktopStarted = false;
         int pid = InteractiveProcessLauncher.StartUnattendedAgent(sessionId, arguments);
         worker = Process.GetProcessById(pid);
         workerIdentity = ProcessIdentity.Capture(pid);
@@ -248,12 +319,17 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                         bool run = ShouldRun(profile?.Enabled == true, console.Id, console.UserSid);
                         if (!UpdateActive())
                         {
-                            bool handoff = worker != null && !run && console.UserSid == configuration.RegisteredUserSid;
-                            if (worker != null && (!run || worker.HasExited || workerIdentity?.SessionId != console.Id)) StopWorker();
+                            bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid &&
+                                workerIdentity?.SessionId == console.Id;
+                            if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||
+                                !run && !returning || run && desktopStarted || !DesktopIsAlive())) StopWorker();
                             if (run && worker == null) LaunchWorker(console.Id, ["--unattended-agent"]);
-                            if (handoff)
+                            if (returning && !desktopStarted)
+                            {
+                                desktopStarted = true;
                                 InteractiveProcessLauncher.Start(console.Id, configuration.RegisteredUserSid,
                                     configuration.RegisteredApplicationPath, ["--startup", "--data-root", profile!.DesktopRoot], SupportPlatformPaths.ProductDirectory);
+                            }
                         }
                     }
                 }
@@ -262,6 +338,17 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private bool DesktopIsAlive()
+    {
+        if (desktopTransport is not { } transport) return true;
+        try
+        {
+            using var process = Process.GetProcessById(transport.DesktopProcess.ProcessId);
+            return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == transport.DesktopProcess.StartTicks;
+        }
+        catch (ArgumentException) { return false; }
     }
 
     private static void SecureStateDirectory()
@@ -291,6 +378,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         }
         catch (InvalidOperationException) { }
         worker.Dispose(); worker = null; workerIdentity = null;
+        Volatile.Write(ref desktopTransport, null);
     }
 
     public void Dispose()

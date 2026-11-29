@@ -182,7 +182,7 @@ public sealed partial class AgentServer : IDisposable
 {
     private readonly object transportLock = new();
     private TcpListener listener;
-    private UdpClient discovery;
+    private UdpClient? discovery;
     private bool privateNetworkEnabled;
     private long transportGeneration;
     private readonly X509Certificate2 certificate;
@@ -259,12 +259,16 @@ public sealed partial class AgentServer : IDisposable
             resumed = resumeStore.Restore(launchArguments[resumeIndex + 1]);
         if (launchArguments.Contains("--resume-restart") || launchArguments.Contains("--startup"))
             restartAuthorization = restartStore.Restore(ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
+        if (UnattendedSupport.IsWorker) restartAuthorization = UnattendedSupport.ReturningRestart;
         if (!supportEnabled) { resumed = null; restartAuthorization = null; }
         var handoff = UnattendedSupport.TakeHandoff();
         bool restoreDesktop = supportEnabled && handoff != null && handoff.ExpiresUtc > DateTimeOffset.UtcNow &&
             handoff.ExpiresUtc <= DateTimeOffset.UtcNow.AddMinutes(10) && Safety.Equal(handoff.Fingerprint, Fingerprint) &&
             Safety.Equal(handoff.BinaryHash, ExecutableIdentity.Sha256) && PairingExchange.ValidHash(handoff.GrantHash) &&
             PairingExchange.ValidHash(handoff.ControllerHash);
+        desktopTransport = UnattendedSupport.TakeDesktopTransport();
+        if (desktopTransport != null && !restoreDesktop)
+            throw new UnauthorizedAccessException("The registered desktop handoff does not match this support session.");
         if (resumed != null)
         {
             tokenHash = resumed.GrantHash; controllerBinaryHash = resumed.ControllerHash;
@@ -274,13 +278,16 @@ public sealed partial class AgentServer : IDisposable
         else if (restartAuthorization is { } restart)
         {
             tokenHash = restart.GrantHash; controllerBinaryHash = restart.ControllerHash;
-            session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
-            session.AwaitRestart(restart.ExpiresUtc); session.Disconnect();
+            resumeAccepted = restoreDesktop && Safety.Equal(handoff!.GrantHash, restart.GrantHash) &&
+                Safety.Equal(handoff.AcceptedRestartTicketHash ?? "", restart.TicketHash);
+            session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), resumeAccepted ? handoff!.StartedUtc : null);
+            session.AwaitRestart(restart.ExpiresUtc);
+            if (!resumeAccepted) session.Disconnect();
         }
         else if (restoreDesktop)
         {
             tokenHash = handoff!.GrantHash; controllerBinaryHash = handoff.ControllerHash; updateOnly = handoff.UpdateOnly;
-            session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
+            session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), handoff.StartedUtc);
         }
         else { resumeStore.Clear(); restartStore.Clear(); }
         ownsMaintenance = maintenance == null;
@@ -301,16 +308,18 @@ public sealed partial class AgentServer : IDisposable
             if (Interlocked.CompareExchange(ref terminating, 2, 0) != 0) return;
             Dispose(); TerminationRequested?.Invoke(AgentStopReason.UpdateReplacement);
         };
-        privateNetworkEnabled = !loopbackOnly;
+        privateNetworkEnabled = !loopbackOnly || desktopTransport != null;
         listener = new TcpListener(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, port);
-        discovery = new UdpClient(new IPEndPoint(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, Discovery.Port));
+        if (desktopTransport == null)
+            discovery = new UdpClient(new IPEndPoint(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, Discovery.Port));
         if (enableInternet && InternetSettings.Load(root) is { } internetSettings)
             Internet = new InternetAgent(root, internetSettings, reuseInvitation || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
     }
     internal DesktopHandoff? DesktopHandoff()
     {
-        lock (authLock) return supportEnabled && Paired && Session.HasPaired
-            ? new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddMinutes(10), updateOnly)
+        lock (authLock) return supportEnabled && Paired && Session.HasPaired && (restartAuthorization == null || resumeAccepted)
+            ? new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddMinutes(10), updateOnly,
+                resumeAccepted ? restartAuthorization?.TicketHash : null, Session.StartedUtc)
             : null;
     }
     public void Start()
@@ -325,14 +334,25 @@ public sealed partial class AgentServer : IDisposable
                 if (Internet != null) Pairing.OpenPrivate(Internet.AuthenticationSecret);
                 else Pairing.Open();
             }
-            listener.Start();
             Volatile.Write(ref started, 1);
-            StartTransportLoopsLocked();
+            if (desktopTransport is { } desktop)
+            {
+                Volatile.Write(ref listening, 1);
+                _ = Task.Run(() => AcceptDesktopAsync(desktop));
+            }
+            else
+            {
+                listener.Start();
+                StartTransportLoopsLocked();
+            }
         }
         _ = Task.Run(WatchSessionAsync);
         Status?.Invoke("Agent ready for pairing; access is visible in this window.");
-        Internet?.SetEnabled(SupportEnabled);
-        Internet?.Start();
+        if (desktopTransport == null)
+        {
+            Internet?.SetEnabled(SupportEnabled);
+            Internet?.Start();
+        }
         _ = Task.Run(() => StartMaintenanceAsync());
     }
 
@@ -392,7 +412,7 @@ public sealed partial class AgentServer : IDisposable
 
             Volatile.Write(ref listening, 0);
             try { listener.Stop(); } catch (SocketException) { }
-            try { discovery.Dispose(); } catch { }
+            try { discovery?.Dispose(); } catch { }
 
             try
             {
@@ -444,7 +464,7 @@ public sealed partial class AgentServer : IDisposable
     private void StartTransportLoopsLocked()
     {
         TcpListener activeListener = listener;
-        UdpClient activeDiscovery = discovery;
+        UdpClient activeDiscovery = discovery!;
         long generation = ++transportGeneration;
         Volatile.Write(ref listening, 1);
         _ = Task.Run(() => AcceptAsync(activeListener, generation));
@@ -474,6 +494,7 @@ public sealed partial class AgentServer : IDisposable
                     catch (Exception ex) when (!stop.IsCancellationRequested) { Status?.Invoke("Support permission cleanup failed: " + ex.Message); }
                 }
                 if (securityCandidate is { Promoted: false } candidate && candidate.Expires <= DateTimeOffset.UtcNow) candidate.Agent.Dispose();
+                if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
                 if (session.ShouldExit)
                 {
                     if (updateOnly && updates.PendingExitPlan == null) { ReleaseUpdateSession(); continue; }
@@ -505,7 +526,9 @@ public sealed partial class AgentServer : IDisposable
             await CancelPlannedPowerAsync(deadline.Token);
             // Retain the listener in an unauthorized idle state so the
             // controller can distinguish termination from a temporary outage.
-            Revoke(); Volatile.Write(ref terminating, 2); TerminationRequested?.Invoke(AgentStopReason.SupportEnded);
+            Revoke();
+            if (desktopTransport != null) await UnattendedSupport.ReleaseDesktopAsync(deadline.Token);
+            Volatile.Write(ref terminating, 2); TerminationRequested?.Invoke(AgentStopReason.SupportEnded);
         }
         finally { updateGate.Release(); }
     }
@@ -610,30 +633,32 @@ public sealed partial class AgentServer : IDisposable
         if (Volatile.Read(ref disposed) != 0 || !slots.Wait(0)) return;
         await ServeAsync(transport);
     }
-    private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null)
+    private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null, bool localDesktop = false)
     {
         CancellationToken permission;
         bool allowedAtAccept;
         lock (authLock) { allowedAtAccept = SupportEnabled; permission = allowedAtAccept ? supportLifetime.Token : CancellationToken.None; }
-        bool persistentInput = false;
+        Request? inputOpen = null;
         CancellationTokenRegistration persistentInputGrant = default;
-        bool persistentUpdate = false;
+        Request? updateOpen = null;
         CancellationTokenRegistration persistentUpdateGrant = default;
         bool persistentHeartbeat = false;
         CancellationTokenRegistration heartbeatGrant = default;
         bool persistentCommand = false;
         CancellationTokenRegistration commandGrant = default;
-        using (var tls = new SslStream(transport, true, (_, peer, _, _) => UpdateAdminStore.IsControllerCertificate(peer)))
+        using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) => UpdateAdminStore.IsControllerCertificate(peer)))
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, permission))
         {
             timeout.CancelAfter(TimeSpan.FromMinutes(6));
             try
             {
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token); handshake.CancelAfter(10000);
-                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
-                    ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    ClientCertificateRequired = true, AllowRenegotiation = false
-                }, handshake.Token);
+                if (encrypted != null)
+                    await encrypted.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
+                        ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        ClientCertificateRequired = true, AllowRenegotiation = false
+                    }, handshake.Token);
+                var tls = (Stream?)encrypted ?? transport;
                 if (transport is WebSocketStream relay) relay.EnableWriteBuffering();
                 var r = await Wire.ReadAsync<Request>(tls, handshake.Token);
                 while (true)
@@ -645,7 +670,18 @@ public sealed partial class AgentServer : IDisposable
                     }
                     if (candidate != null && !candidate.Promoted)
                     {
-                        await ServeSecurityCandidateAsync(tls, r, candidate, timeout.Token);
+                        await ServeSecurityCandidateAsync(encrypted!, r, candidate, timeout.Token);
+                        return;
+                    }
+                    if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending &&
+                        (UnattendedSupport.Desktop != null || r.Operation is not ("power.cancelWait" or "session.heartbeat" or "screen.refresh")))
+                    {
+                        // The next complete request is still on the same outer
+                        // channel. Reopen ordered input/update only on the pipe.
+                        timeout.CancelAfter(TimeSpan.FromHours(12));
+                        if (persistentHeartbeat && r.Operation == "session.heartbeat")
+                            r = r with { Args = Json.Element(new { keepAlive = true }) };
+                        await ForwardDesktopAsync(tls, r, inputOpen ?? updateOpen, timeout.Token);
                         return;
                     }
                     Reply reply;
@@ -680,6 +716,7 @@ public sealed partial class AgentServer : IDisposable
                                     session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
                                 }
                             }, handshake.Token);
+                            if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
                             _ = Task.Run(() => StartMaintenanceAsync()); Status?.Invoke("Controller paired. Synchronizing the support session.");
                         }
                         finally { pairingSlot.Release(); }
@@ -735,6 +772,11 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (resumePending && r.Operation is not ("update.open" or "update.resume" or "update.cancel" or "update.status" or "power.resume" or "power.cancelWait" or "session.end" or "revoke"))
                             reply = Reply.Failure(r.Id, "resume_required", "Present the bounded reconnect ticket before resuming support.");
+                        else if (UnattendedSupport.IsWorker && restartAuthorization != null && r.Operation is not
+                            ("power.resume" or "power.preflight" or "power.cancelWait" or "session.end" or "session.disconnect" or "revoke" or
+                            "session.heartbeat" or "connection.candidates" or "status" or "monitors" or "screenshot" or "screen.stream" or
+                            "screen.refresh" or "ui.input.open" or "ui.input"))
+                            reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
                         else if (r.Operation == "screen.refresh")
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
@@ -788,9 +830,9 @@ public sealed partial class AgentServer : IDisposable
                             // for the ordered update transfer. Tie its lifetime to
                             // the support grant and extend the normal short RPC
                             // timeout while chunks are being acknowledged.
-                            if (!persistentUpdate)
+                            if (updateOpen == null)
                             {
-                                persistentUpdate = true;
+                                updateOpen = r;
                                 persistentUpdateGrant = grant.Register(timeout.Cancel);
                             }
                             timeout.CancelAfter(TimeSpan.FromHours(12));
@@ -856,7 +898,7 @@ public sealed partial class AgentServer : IDisposable
                                 updates.NotifyReplySent(r, reply);
                             }
                             finally { updateGate.Release(); }
-                            if (persistentUpdate || (persistentCommand && reply.Ok)) { r = await Wire.ReadAsync<Request>(tls, timeout.Token); continue; }
+                            if (updateOpen != null || (persistentCommand && reply.Ok)) { r = await Wire.ReadAsync<Request>(tls, timeout.Token); continue; }
                             return;
                         }
                         else if (r.Operation == "connection.candidates")
@@ -876,14 +918,16 @@ public sealed partial class AgentServer : IDisposable
                             // ordered mouse/keyboard requests. Tie its lifetime to the
                             // support grant so revocation closes the stream and releases
                             // any native input that may still be held.
-                            if (!persistentInput)
+                            if (inputOpen == null)
                             {
-                                persistentInput = true;
+                                inputOpen = r;
                                 persistentInputGrant = grant.Register(timeout.Cancel);
                             }
                             timeout.CancelAfter(TimeSpan.FromHours(12));
                             reply = Reply.Success(r.Id, new { ready = true, inputBatches = true });
                         }
+                        else if (r.Operation == "ui.input" && r.SignInDesktop && !UnattendedSupport.IsWorker)
+                            reply = Reply.Success(r.Id, new { sent = false, applied = false });
                         else if (r.Operation == "security.stage")
                         {
                             await updateGate.WaitAsync(timeout.Token);
@@ -919,7 +963,13 @@ public sealed partial class AgentServer : IDisposable
                             await Operations.TransferAsync(tls, r, session.Observe, transferGrant.Token);
                             return;
                         }
-                        else if (r.Operation == "screen.stream") { using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant); await StreamAsync(tls, r, streamGrant.Token); return; }
+                        else if (r.Operation == "screen.stream")
+                        {
+                            if (UnattendedSupport.IsWorker) timeout.CancelAfter(TimeSpan.FromHours(1));
+                            using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
+                            await StreamAsync(tls, r, streamGrant.Token);
+                            return;
+                        }
                         else if (r.Operation == "cancel") { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
                         else if ((r.Operation is "maintenance.session" or "maintenance.elevated") && !Operations.Maintenance.Enabled)
                             reply = Reply.Failure(r.Id, "maintenance_disabled", MaintenanceSession.DisabledMessage);
@@ -934,7 +984,8 @@ public sealed partial class AgentServer : IDisposable
                         }
                     }
                     await Wire.WriteAsync(tls, reply with { KeepAlive = persistentCommand && reply.Ok && r.Operation != "session.disconnect" }, timeout.Token);
-                    if (r.Operation == "session.disconnect" || (!reply.Ok && (persistentHeartbeat || persistentCommand)) || (!persistentInput && !persistentUpdate && !persistentHeartbeat && !persistentCommand)) return;
+                    if (r.Operation == "session.disconnect" || (!reply.Ok && (persistentHeartbeat || persistentCommand)) ||
+                        (inputOpen == null && updateOpen == null && !persistentHeartbeat && !persistentCommand)) return;
                     r = await Wire.ReadAsync<Request>(tls, timeout.Token);
                 }
             }
@@ -946,14 +997,16 @@ public sealed partial class AgentServer : IDisposable
                 persistentUpdateGrant.Dispose();
                 heartbeatGrant.Dispose();
                 commandGrant.Dispose();
-                if (persistentInput) { Operations.Maintenance.EndInput(); Native.ReleaseAllInput(); }
+                if (inputOpen != null) { Operations.Maintenance.EndInput(); Native.ReleaseAllInput(); }
                 slots.Release();
             }
         }
     }
-    private async Task StreamAsync(SslStream tls, Request request, CancellationToken ct)
+    private async Task StreamAsync(Stream tls, Request request, CancellationToken ct)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct); cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 300))); running[request.Id] = cts;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (!UnattendedSupport.IsWorker) cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 300)));
+        running[request.Id] = cts;
         if (request.Args.Str("codec") == "auto") { await StreamAdaptiveAsync(tls, request, cts.Token); return; }
         await using var acknowledgements = new StreamAcknowledgements(tls, cts.Token, session.Observe);
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps)); long sequence = 0; string? previousFingerprint = null;
@@ -964,6 +1017,17 @@ public sealed partial class AgentServer : IDisposable
         {
             while (!cts.IsCancellationRequested)
             {
+                if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending)
+                {
+                    await acknowledgements.DrainAsync();
+                    await ForwardDesktopAsync(tls, request, null, cts.Token);
+                    return;
+                }
+                if (UnattendedSupport.IsWorker && !DesktopCapture.SignInDesktopIsActive)
+                {
+                    await Task.Delay(100, cts.Token);
+                    continue;
+                }
                 await acknowledgements.ObserveAsync();
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 long currentEpoch = Volatile.Read(ref captureEpoch);
@@ -985,7 +1049,7 @@ public sealed partial class AgentServer : IDisposable
         catch (Exception ex) when (ex is not (IOException or OperationCanceledException)) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); }
         finally { running.TryRemove(request.Id, out _); Native.ReleaseAllInput(); Status?.Invoke("Live screen stream ended."); }
     }
-    private async Task StreamAdaptiveAsync(SslStream tls, Request request, CancellationToken ct)
+    private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct)
     {
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps));
         int monitor = request.Args.Int("monitor"); int maxWidth = request.Args.Int("maxWidth", 1920); int quality = request.Args.Int("quality", 65);
@@ -997,6 +1061,13 @@ public sealed partial class AgentServer : IDisposable
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
+            while (UnattendedSupport.IsWorker && !DesktopCapture.SignInDesktopIsActive)
+            {
+                if (UnattendedSupport.DesktopPending) { await ForwardDesktopAsync(tls, request, null, ct); return; }
+                await Task.Delay(100, ct);
+            }
+            while (desktopTransport != null && restartAuthorization != null && !DesktopCapture.UserDesktopIsActive)
+                await Task.Delay(100, ct);
             BitmapCaptureResult firstResult;
             try { firstResult = DesktopCapture.CaptureBitmap(monitor, previousFingerprint: null, captureBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
@@ -1017,7 +1088,8 @@ public sealed partial class AgentServer : IDisposable
                     }
                     catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
                 }
-                var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name, capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry });
+                var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
+                    capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker });
                 await Wire.WriteAsync(tls, start, ct);
                 Status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
                 await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct);
@@ -1027,11 +1099,27 @@ public sealed partial class AgentServer : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
+                if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending)
+                {
+                    await ContinueDesktopScreenAsync(tls, request, acknowledgements, ct);
+                    return;
+                }
+                if (UnattendedSupport.IsWorker && !DesktopCapture.SignInDesktopIsActive)
+                {
+                    await Task.Delay(100, ct);
+                    continue;
+                }
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 await acknowledgements.ObserveAsync();
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; }
-                var capture = DesktopCapture.CaptureBitmap(monitor, previousFingerprint, captureBuffer);
+                BitmapCaptureResult capture;
+                try { capture = DesktopCapture.CaptureBitmap(monitor, previousFingerprint, captureBuffer); }
+                catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    await Task.Delay(100, ct);
+                    continue;
+                }
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Capture is not { } current)
                 {
@@ -1074,10 +1162,14 @@ public sealed partial class AgentServer : IDisposable
         public DesktopGeometry? Geometry;
     }
 
-    private async Task SendAdaptiveFrameAsync(SslStream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
+    private async Task SendAdaptiveFrameAsync(Stream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
     {
         if (state.Geometry != null && state.Geometry != capture.Geometry)
-            throw new IOException("Display layout changed; reopen the stream to negotiate its geometry.");
+        {
+            if (!UnattendedSupport.IsWorker) throw new IOException("Display layout changed; reopen the stream to negotiate its geometry.");
+            state.Encoder?.Dispose(); state.Encoder = null; state.Codec = "jpeg";
+            await SendStreamControlAsync(tls, state.Acknowledgements, new { type = "stream_geometry", codec = state.Codec, geometry = capture.Geometry, signedOut = true }, ct);
+        }
         state.Geometry = capture.Geometry;
         byte[]? bytes = null; StreamPacketKind kind = StreamPacketKind.Jpeg; double encodeMs = capture.TotalCaptureMs;
         if (state.Codec == "h264" && state.Encoder != null)
@@ -1110,14 +1202,17 @@ public sealed partial class AgentServer : IDisposable
         await state.Acknowledgements.AddAsync(sequence);
     }
 
-    private async Task SendCodecChangeAsync(SslStream tls, AdaptiveStreamState state, CancellationToken ct)
+    private async Task SendCodecChangeAsync(Stream tls, AdaptiveStreamState state, CancellationToken ct)
+        => await SendStreamControlAsync(tls, state.Acknowledgements, new { type = "codec_changed", codec = state.Codec, reason = state.FallbackReason }, ct);
+
+    private async Task SendStreamControlAsync(Stream tls, StreamAcknowledgements acknowledgements, object control, CancellationToken ct)
     {
-        await state.Acknowledgements.DrainAsync();
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "codec_changed", codec = state.Codec, reason = state.FallbackReason }, Json.Options);
+        await acknowledgements.DrainAsync();
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(control, Json.Options);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
         using var ackTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct); ackTimeout.CancelAfter(5000);
         var ack = await Wire.ReadAsync<JsonElement>(tls, ackTimeout.Token);
-        if (ack.Long("sequence", -1) != -1) throw new InvalidDataException("Invalid codec change acknowledgement.");
+        if (ack.Long("sequence", 0) != -1) throw new InvalidDataException("Invalid stream control acknowledgement.");
         session.Observe();
     }
 
@@ -1157,7 +1252,7 @@ public sealed partial class AgentServer : IDisposable
     public void Dispose()
     {
         TcpListener activeListener;
-        UdpClient activeDiscovery;
+        UdpClient? activeDiscovery;
         lock (transportLock)
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
@@ -1170,7 +1265,7 @@ public sealed partial class AgentServer : IDisposable
         if (ownsMaintenance) Operations.Maintenance.Dispose(); else Operations.Maintenance.End();
         Native.ReleaseAllInput();
         try { activeListener.Stop(); } catch { }
-        try { activeDiscovery.Dispose(); } catch { }
+        try { activeDiscovery?.Dispose(); } catch { }
         updates.Dispose();
         Operations.Clipboard?.Dispose();
         Operations.Resources.Dispose();
@@ -1194,6 +1289,10 @@ public sealed partial class RemoteClient
     private int legacyUpdateOperations;
     public Connection Connection { get; private set; }
     internal JsonElement StreamNegotiation { get; private set; }
+    internal bool SignInDesktopInput { get; set; }
+    internal bool ScreenSwitchingDesktop { get; set; }
+    internal string ScreenTransportId { get; private set; } = "";
+    internal string HeartbeatTransportId => heartbeatChannel?.Id ?? "";
     internal string AdminRoot { get; set; } = Vault.DefaultRoot;
     public static string DefaultPath => Path.Combine(Vault.DefaultRoot, "controller.connection");
     public RemoteClient(Connection connection) : this(connection, transportFactory: null) { }
@@ -1364,9 +1463,10 @@ public sealed partial class RemoteClient
         var request = new Request(id ?? Guid.NewGuid().ToString(), Connection.Token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, controllerBinarySha256);
         return await commands.CallAsync(request, timeout.Token, Connection).ConfigureAwait(false);
     }
-    public async Task<Reply> SendInputAsync(object? args = null, CancellationToken ct = default, int? seconds = null)
+    public async Task<Reply> SendInputAsync(object? args = null, CancellationToken ct = default, int? seconds = null, bool? fromSignInDesktop = null)
     {
         RequireController();
+        bool signInDesktop = fromSignInDesktop ?? SignInDesktopInput;
         int inputSeconds = seconds ?? SupportOperationTimeouts.InputSeconds(Json.Element(args ?? new { }).Str("kind"));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(inputSeconds, 1, 300)));
@@ -1392,12 +1492,12 @@ public sealed partial class RemoteClient
                     Reply? last = null;
                     foreach (var item in payload.GetProperty("events").EnumerateArray())
                     {
-                        last = await (await channel.BeginCallAsync("ui.input", item, timeout.Token, inputSeconds).ConfigureAwait(false)).ConfigureAwait(false);
+                        last = await (await channel.BeginCallAsync("ui.input", item, timeout.Token, inputSeconds, signInDesktop).ConfigureAwait(false)).ConfigureAwait(false);
                         if (!last.Ok) break;
                     }
                     return last ?? throw new ArgumentException("Empty input batch.");
                 }
-                reply = await channel.BeginCallAsync("ui.input", args, timeout.Token, inputSeconds).ConfigureAwait(false);
+                reply = await channel.BeginCallAsync("ui.input", args, timeout.Token, inputSeconds, signInDesktop).ConfigureAwait(false);
             }
             finally { inputGate.Release(); }
             return await reply.ConfigureAwait(false);
@@ -1546,6 +1646,7 @@ public sealed partial class RemoteClient
     }
     private sealed class PersistentChannel(Stream stream, string token, string binarySha256, string openOperation) : IAsyncDisposable
     {
+        public string Id { get; } = Guid.NewGuid().ToString("N");
         private readonly Stream stream = stream;
         private readonly string token = token;
         private readonly string binarySha256 = binarySha256;
@@ -1566,12 +1667,13 @@ public sealed partial class RemoteClient
             => await SendAsync(operation, args is JsonElement e ? e : Json.Element(args ?? new { }), ct, seconds, binaryChunk).ConfigureAwait(false);
         // Writes are serialized by inputGate; replies remain in order while up to four
         // requests are in flight. A failed read poisons this channel, never replaying input.
-        public async Task<Task<Reply>> BeginCallAsync(string operation, object? args, CancellationToken ct, int seconds)
+        public async Task<Task<Reply>> BeginCallAsync(string operation, object? args, CancellationToken ct, int seconds, bool signInDesktop)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
             ct.ThrowIfCancellationRequested();
             if (readTail.IsFaulted || readTail.IsCanceled) await readTail.ConfigureAwait(false);
-            var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, binarySha256);
+            var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }),
+                seconds, binarySha256, SignInDesktop: signInDesktop);
             await Wire.WriteAsync(stream, request, ct).ConfigureAwait(false);
             var reply = ReadReplyAsync(readTail, request.Id, ct);
             readTail = reply;
@@ -1607,21 +1709,28 @@ public sealed partial class RemoteClient
             (publish, receiveToken) => ReceiveFramesAsync(publish, fps, monitor, seconds, receiveToken), present, ct);
     }
 
-    internal async Task StreamAdaptiveAsync(Func<DecodedStreamFrame, Task> present, Action<string, string?>? codecChanged, int fps = StreamPolicy.MaximumFps, int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false)
+    internal async Task StreamAdaptiveAsync(Func<DecodedStreamFrame, Task> present, Action<string, string?>? codecChanged, int fps = StreamPolicy.MaximumFps,
+        int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null)
     {
         await LatestFrameStream.RunAsync<DecodedStreamFrame>(
-            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy), present, ct);
+            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
     }
 
-    private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds, CancellationToken ct, bool relayEconomy)
+    private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
+        CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         await using var tls = await OpenTransportAsync(connecting.Token, route => ScreenRoute = route);
         var settings = StreamPolicy.ViewingSettings(relayEconomy && ScreenRoute == "Relay");
-        await Wire.WriteAsync(tls, new Request(Guid.NewGuid().ToString(), Connection.Token, "screen.stream", Json.Element(new { codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor, maxWidth = settings.MaxWidth, quality = settings.Quality }), seconds, controllerBinarySha256), ct);
+        string transportId = Guid.NewGuid().ToString("N");
+        ScreenSwitchingDesktop = false;
+        await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new { codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor, maxWidth = settings.MaxWidth, quality = settings.Quality }), seconds, controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
+        ScreenTransportId = transportId;
         StreamNegotiation = start.Data.Clone();
+        bool signedOut = start.Data.TryGetProperty("signedOut", out var signedOutValue) && signedOutValue.ValueKind == JsonValueKind.True;
+        if (signedOut) SignInDesktopInput = true;
         string codec = start.Data.Str("codec", "jpeg");
         var geometry = start.Data.TryGetProperty("geometry", out var geometryValue) ? geometryValue.Deserialize<DesktopGeometry>(Json.Options) : null;
         if (geometry == null) throw new InvalidDataException("Missing stream geometry.");
@@ -1637,8 +1746,21 @@ public sealed partial class RemoteClient
                 {
                     var control = JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options);
                     string type = control.Str("type");
-                    if (type == "codec_changed")
+                    if (type == "desktop_switching")
                     {
+                        ScreenSwitchingDesktop = true;
+                        desktopSwitching?.Invoke();
+                        await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
+                        continue;
+                    }
+                    if (type is "codec_changed" or "stream_geometry")
+                    {
+                        if (type == "stream_geometry")
+                        {
+                            geometry = control.GetProperty("geometry").Deserialize<DesktopGeometry>(Json.Options)
+                                ?? throw new InvalidDataException("Missing replacement desktop geometry.");
+                            signedOut = control.GetProperty("signedOut").GetBoolean();
+                        }
                         codec = control.Str("codec", "jpeg");
                         decoder?.Dispose(); decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
                         codecChanged?.Invoke(codec, control.Str("reason"));
@@ -1667,7 +1789,12 @@ public sealed partial class RemoteClient
                     }
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
                     await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
-                    if (image != null) { publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs, packet.Payload.Length, bitmapPool)); image = null; }
+                    if (image != null)
+                    {
+                        publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs,
+                            packet.Payload.Length, bitmapPool) { SignedOut = signedOut });
+                        image = null;
+                    }
                 }
                 finally { if (image != null) bitmapPool.Return(image); }
             }

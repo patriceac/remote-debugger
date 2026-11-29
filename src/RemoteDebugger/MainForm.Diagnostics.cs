@@ -13,7 +13,8 @@ public sealed partial class MainForm
         typeof(MainForm).Assembly.GetName().Version?.ToString() ?? "", sessionGeneration.ToString(), client?.ActiveRoute ?? "",
         supportSession && heartbeatHealthy, liveFrameFresh, inputState.Enabled, inputState.Suspended,
         screen.ContainsFocus && ContainsFocus,
-        lastPresentedAt == default ? null : Math.Max(0, (DateTimeOffset.UtcNow - lastPresentedAt).TotalMilliseconds));
+        lastPresentedAt == default ? null : Math.Max(0, (DateTimeOffset.UtcNow - lastPresentedAt).TotalMilliseconds),
+        client?.ScreenRoute ?? "", client?.ScreenTransportId ?? "", client?.HeartbeatTransportId ?? "");
 
     private void RecordIncident(string name, Exception exception)
     {

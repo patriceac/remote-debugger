@@ -79,6 +79,7 @@ public static class DesktopCapture
     }
     public static object State() { var state = ReadDesktopState(); return new { inputDesktop = state.Input, threadDesktop = state.Thread, available = state.Available }; }
     internal static bool UserDesktopIsActive => ReadDesktopState() is { Available: true, Input: "Default" };
+    internal static bool SignInDesktopIsActive => ReadDesktopState().Input.Equals("Winlogon", StringComparison.OrdinalIgnoreCase);
     internal static bool IsAvailable => ReadDesktopState().Available;
     internal static bool IsDefaultDesktop => ReadDesktopState().Thread.Equals("Default", StringComparison.OrdinalIgnoreCase);
     public static void RequireDesktop()

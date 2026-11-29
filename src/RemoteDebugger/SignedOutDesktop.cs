@@ -32,6 +32,8 @@ internal static class SignedOutDesktop
                 desktop = OpenInputDesktop(0, false, 0x01FF);
                 if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Win32Exception(Marshal.GetLastWin32Error());
                 bound = true;
+                if (UnattendedSupport.IsWorker && (DesktopCapture.IsDefaultDesktop || !DesktopCapture.SignInDesktopIsActive))
+                    throw new InputBlockedException("Waiting for the registered Windows desktop agent.");
                 result = action();
             }
             catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }

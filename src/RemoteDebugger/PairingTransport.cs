@@ -78,7 +78,7 @@ internal static class PairingTransport
             throw new AuthenticationException("Pairing channel authentication failed.");
         return target with { Fingerprint = fingerprint, Token = token };
     }
-    public static async Task<(string Token, string ControllerHash)> AcceptAsync(SslStream tls, Request request,
+    public static async Task<(string Token, string ControllerHash)> AcceptAsync(Stream tls, Request request,
         PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct)
     {
         if (request.Args.Str("protocol") != PairingExchange.Protocol || !PairingExchange.ValidHash(request.Args.Str("binarySha256")))
