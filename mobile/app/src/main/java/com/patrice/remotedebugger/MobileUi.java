@@ -15,6 +15,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.function.Consumer;
+
 final class MobileUi {
     static final int BACK = 0xff101217, BAR = 0xff191d25, EDGE = 0xff303744, TEXT = 0xffedf1f7;
     static final int MUTED = 0xffa6b4c8, BLUE = 0xff7eb6ff, GREEN = 0xff64d9ad;
@@ -62,12 +64,27 @@ final class MobileUi {
     }
 
     View iconButton(String name, String description, Runnable click) {
+        return iconButton(name, description, 25, click);
+    }
+
+    private View iconButton(String name, String description, int size, Runnable click) {
         var container = new android.widget.FrameLayout(context);
         var icon = new Icon(name, TEXT);
-        container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(25), dp(25), Gravity.CENTER));
+        container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
         container.setContentDescription(description);
         action(container, click);
         return container;
+    }
+
+    LinearLayout phoneNavigation(Consumer<String> navigate, Runnable exitFullScreen) {
+        var bar = row();
+        bar.setBackgroundColor(BACK);
+        bar.addView(iconButton("Back chevron", "Back", 20, () -> navigate.accept("back")), new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(iconButton("Home", "Home", 20, () -> navigate.accept("home")), new LinearLayout.LayoutParams(0, FILL, 1));
+        var tasks = iconButton("Tasks", "Tasks", 20, () -> navigate.accept("overview"));
+        tasks.setOnLongClickListener(view -> { exitFullScreen.run(); return true; });
+        bar.addView(tasks, new LinearLayout.LayoutParams(0, FILL, 1));
+        return bar;
     }
 
     View icon(String name, int color) { return new Icon(name, color); }
@@ -197,6 +214,9 @@ final class MobileUi {
                 case "More" -> { for (int y : new int[]{5, 12, 19}) c.drawCircle(12, y, 0.9f, p); }
                 case "Next" -> poly(c, 9, 6, 15, 12, 9, 18);
                 case "Back" -> { poly(c, 12, 5, 5, 12, 12, 19); poly(c, 5, 12, 21, 12); }
+                case "Back chevron" -> poly(c, 17, 3, 7, 12, 17, 21);
+                case "Home" -> c.drawCircle(12, 12, 9.5f, p);
+                case "Tasks" -> c.drawRoundRect(3, 3, 21, 21, 2, 2, p);
                 case "Close" -> { poly(c, 6, 6, 18, 18); poly(c, 6, 18, 18, 6); }
                 case "Receive" -> {
                     poly(c, 3, 13, 3, 20, 21, 20, 21, 13);

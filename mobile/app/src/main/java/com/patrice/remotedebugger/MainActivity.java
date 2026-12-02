@@ -108,7 +108,9 @@ public final class MainActivity extends Activity {
         root = ui.column();
         root.setBackgroundColor(BACK);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            int safeArea = WindowInsets.Type.displayCutout();
+            if (!fullScreen || !phoneTarget()) safeArea |= WindowInsets.Type.systemBars();
+            Insets system = insets.getInsets(safeArea);
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
             boolean showing = insets.isVisible(WindowInsets.Type.ime());
             if (imeVisible && !showing) hideKeyboard();
@@ -189,8 +191,8 @@ public final class MainActivity extends Activity {
             main.post(pulse);
             if (session != null) loadWorkspace(session);
         }
-        fullScreen = false;
         page = destination;
+        setFullScreen(destination == 1 && phoneTarget());
         render();
     }
 
@@ -565,6 +567,7 @@ public final class MainActivity extends Activity {
         if (session != current) return;
         hideKeyboard();
         keyboard = null;
+        setFullScreen(false);
         session = null;
         stopViewer();
         io.execute(current::pause);
@@ -572,13 +575,13 @@ public final class MainActivity extends Activity {
         paused = false;
         preferences.edit().remove("paused").apply();
         workspace.reset();
-        fullScreen = false;
         render();
     }
 
     private void screen() {
         var layout = ui.column();
         body.addView(layout, new FrameLayout.LayoutParams(FILL, FILL));
+        screenName = screenStatus = statusDot = null;
         if (session != null && !fullScreen) {
             var strip = ui.row();
             strip.setBackgroundColor(BAR);
@@ -607,12 +610,17 @@ public final class MainActivity extends Activity {
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
         layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
         ui.divider(layout);
-        var bar = ui.row();
-        bar.setBackgroundColor(BAR);
-        bar.addView(ui.toolbar("Keyboard", "Keyboard", this::keyboard), new LinearLayout.LayoutParams(0, FILL, 1));
-        bar.addView(ui.toolbar("Fit", "Fit", desktop::fit), new LinearLayout.LayoutParams(0, FILL, 1));
-        bar.addView(ui.toolbar("More", "More", this::screenOptions), new LinearLayout.LayoutParams(0, FILL, 1));
-        layout.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
+        if (fullScreen && phoneTarget()) {
+            layout.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
+                    new LinearLayout.LayoutParams(FILL, ui.dp(48)));
+        } else {
+            var bar = ui.row();
+            bar.setBackgroundColor(BAR);
+            bar.addView(ui.toolbar("Keyboard", "Keyboard", this::keyboard), new LinearLayout.LayoutParams(0, FILL, 1));
+            bar.addView(ui.toolbar("Fit", "Fit", desktop::fit), new LinearLayout.LayoutParams(0, FILL, 1));
+            bar.addView(ui.toolbar("More", "More", this::screenOptions), new LinearLayout.LayoutParams(0, FILL, 1));
+            layout.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
+        }
         startViewer();
     }
 
@@ -755,7 +763,7 @@ public final class MainActivity extends Activity {
                 remoteInput ? "View only" : "Enable input", "Disconnect"};
         new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
             switch (n) {
-                case 0, 1, 2, 3, 4 -> sendInput(Wire.json("kind", "system", "action", actions[n].toLowerCase(java.util.Locale.ROOT).replace(' ', '_')));
+                case 0, 1, 2, 3, 4 -> sendPhoneSystemAction(actions[n].toLowerCase(java.util.Locale.ROOT).replace(' ', '_'));
                 case 5 -> toggleFullScreen();
                 case 6 -> screenshot();
                 case 7 -> { remoteInput = !remoteInput; desktop.control(remoteInput); if (!remoteInput) hideKeyboard(); restartViewer(); }
@@ -765,20 +773,29 @@ public final class MainActivity extends Activity {
         }).show();
     }
 
+    private void sendPhoneSystemAction(String action) { sendInput(Wire.json("kind", "system", "action", action)); }
+
     private void restartViewer() { stopViewer(); if (desktop != null) desktop.clear(); startViewer(); }
 
     private void toggleFullScreen() {
         hideKeyboard();
         stopViewer();
-        fullScreen = !fullScreen;
-        var controller = getWindow().getInsetsController();
+        setFullScreen(!fullScreen);
+        render();
+    }
+
+    private void setFullScreen(boolean enabled) {
+        if (fullScreen == enabled) return;
+        fullScreen = enabled;
+        var window = getWindow();
+        if (phoneTarget()) window.setDecorFitsSystemWindows(!enabled);
+        var controller = window.getInsetsController();
         if (controller != null) {
-            if (fullScreen) {
+            if (enabled) {
                 controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 controller.hide(WindowInsets.Type.systemBars());
             } else controller.show(WindowInsets.Type.systemBars());
         }
-        render();
     }
 
     private void monitors() {
