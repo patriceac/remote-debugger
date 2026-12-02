@@ -174,7 +174,7 @@ final class PhoneReceiver implements Closeable {
                 }
                 try { reply(output, id, Wire.json("token", token, "proof", exchange.proof("agent", token), "platform", PLATFORM,
                         "touch", allowTouch && PhoneTouch.ready())); }
-                catch (Exception error) { grant = null; throw error; }
+                catch (Exception error) { grant = null; ended.run(); throw error; }
             }
         } finally {
             pairing = false;
@@ -267,7 +267,7 @@ final class PhoneReceiver implements Closeable {
                         case "monitors" -> { var display = layout(); reply(output, id, new JSONArray().put(Wire.json("index", 0, "primary", true,
                                 "x", 0, "y", 0, "width", display.width(), "height", display.height()))); }
                         case "screen.refresh" -> reply(output, id, Wire.json("ready", true));
-                        case "screenshot" -> reply(output, id, screenshot(frame(active, certificate)));
+                        case "screenshot" -> reply(output, id, screenshot(frame(active, certificate), 0));
                         case "screen.stream" -> { stream(id, args, active, certificate, input, output); return; }
                         case "ui.input.open" -> {
                             controls = new PhoneTouch.Input(); persistent = true;
@@ -305,8 +305,8 @@ final class PhoneReceiver implements Closeable {
         throw new Refused("screen_unavailable", "The Android screen is unavailable.");
     }
 
-    private static JSONObject screenshot(PhoneCapture.Frame frame) {
-        return Wire.json("sequence", 0, "capturedUtc", Instant.ofEpochMilli(frame.captured()).toString(),
+    private static JSONObject screenshot(PhoneCapture.Frame frame, long sequence) {
+        return Wire.json("sequence", sequence, "capturedUtc", Instant.ofEpochMilli(frame.captured()).toString(),
                 "geometry", frame.geometry().json(), "encodedWidth", frame.width(), "encodedHeight", frame.height(),
                 "captureEncodeMs", 0, "mime", "image/jpeg", "data", Wire.base64(frame.jpeg()));
     }
@@ -315,18 +315,20 @@ final class PhoneReceiver implements Closeable {
                         DataInputStream input, DataOutputStream output) throws Exception {
         var current = frame(active, certificate);
         var display = current.geometry();
-        reply(output, id, Wire.json("type", "stream_started", "codec", "jpeg", "geometry", display.json(), "signedOut", false));
+        boolean adaptive = "auto".equals(args.optString("codec"));
+        if (adaptive) reply(output, id, Wire.json("type", "stream_started", "codec", "jpeg", "geometry", display.json(), "signedOut", false));
         long sequence = 0;
         int interval = 1000 / Math.max(1, Math.min(12, args.optInt("fps", 12)));
         while (permitted(active, certificate)) {
             current = frame(active, certificate);
-            if (!display.equals(current.geometry())) {
+            if (adaptive && !display.equals(current.geometry())) {
                 display = current.geometry();
                 Wire.writePacket(output, 3, -1, current.captured(), Wire.utf8(Wire.json("type", "stream_geometry", "codec", "jpeg",
                         "geometry", display.json(), "signedOut", false).toString()));
                 acknowledge(input, -1);
             }
-            Wire.writePacket(output, 1, sequence, current.captured(), current.jpeg());
+            if (adaptive) Wire.writePacket(output, 1, sequence, current.captured(), current.jpeg());
+            else reply(output, id, screenshot(current, sequence));
             acknowledge(input, sequence++);
             lastContact = SystemClock.elapsedRealtime();
             Thread.sleep(interval);
