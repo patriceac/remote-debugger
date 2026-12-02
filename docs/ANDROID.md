@@ -29,9 +29,12 @@ to renew it.
 
 ## Use the controller
 
-- **Screen** opens the live JPEG stream. Tap or drag for mouse input,
-  long-press for a right-click, and use two fingers to zoom and pan. The
-  toolbar gives you text input, keyboard shortcuts, monitor selection,
+- **Screen** opens the live JPEG stream. Pinch to zoom and drag with two
+  fingers to pan. Slide one finger to move the cursor and the view follows
+  it at the edges. Tap to click, hold to right-click, or tap twice to
+  double-click. To select an area, move the cursor to a corner, tap once,
+  then immediately touch again and drag. Lift to release the selection.
+  The toolbar gives you text input, keyboard shortcuts, monitor selection,
   screenshots, and manual clipboard sharing.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again

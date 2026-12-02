@@ -7,8 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
-[xml]$build = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw
-$version = [string]$build.Project.PropertyGroup.Version
+$version = (Get-Content -LiteralPath (Join-Path $mobile 'version.txt') -Raw).Trim()
 $apksigner = Join-Path $SdkRoot 'build-tools/36.0.0/apksigner.bat'
 if (!(Test-Path -LiteralPath $apksigner -PathType Leaf)) { throw 'Android SDK build tools 36.0.0 are required.' }
 $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool.exe' } else { (Get-Command keytool.exe).Source }

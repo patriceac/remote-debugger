@@ -4,11 +4,15 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PointF;
 import android.graphics.RectF;
 import android.view.GestureDetector;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -17,13 +21,19 @@ import java.util.function.Consumer;
 
 final class DesktopView extends View {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path cursorShape = new Path();
     private final Consumer<JSONObject> input;
     private final GestureDetector taps;
     private final ScaleGestureDetector pinch;
+    private final int touchSlop;
+    private static final long MOVE_INTERVAL_MS = 35;
     private Bitmap frame;
     private SupportClient.Geometry geometry;
     private float zoom = 1, panX, panY, lastFocusX, lastFocusY;
-    private boolean multiTouch, dragging, controlling = true;
+    private float touchX, touchY;
+    private boolean multiTouch, moving, doubleTap, longPressed, dragging, controlling = true;
+    private PointF cursor;
     private Point last;
     private long lastMove;
 
@@ -35,52 +45,43 @@ final class DesktopView extends View {
         setBackgroundColor(0xff000000);
         setContentDescription("Live Windows desktop");
         setFocusable(true);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        cursorShape.moveTo(0, 0);
+        cursorShape.lineTo(0, 17);
+        cursorShape.lineTo(5, 12);
+        cursorShape.lineTo(9, 20);
+        cursorShape.lineTo(12, 18);
+        cursorShape.lineTo(8, 11);
+        cursorShape.lineTo(15, 11);
+        cursorShape.close();
         taps = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                if (!multiTouch && controlling) { click(point(e.getX(), e.getY()), "left", 1); performClick(); }
+                if (!multiTouch && controlling && !moving) {
+                    click(cursorAt(e.getX(), e.getY(), e.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 1);
+                    performClick();
+                }
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) {
-                if (!multiTouch && controlling) click(point(e.getX(), e.getY()), "left", 2);
+                doubleTap = true;
                 return true;
             }
             @Override public void onLongPress(MotionEvent e) {
-                if (!multiTouch && controlling && !dragging) click(point(e.getX(), e.getY()), "right", 1);
-            }
-            @Override public boolean onScroll(MotionEvent down, MotionEvent move, float distanceX, float distanceY) {
-                if (multiTouch || !controlling || down == null) return true;
-                Point next = point(move.getX(), move.getY());
-                if (!dragging) {
-                    last = point(down.getX(), down.getY());
-                    if (last == null || next == null) return true;
-                    input.accept(pointer("down", last, "left", 0));
-                    dragging = true;
+                if (!multiTouch && controlling && !doubleTap && !moving) {
+                    longPressed = true;
+                    click(cursorAt(e.getX(), e.getY(), e.isFromSource(InputDevice.SOURCE_MOUSE)), "right", 1);
                 }
-                long now = android.os.SystemClock.uptimeMillis();
-                if (next != null && now - lastMove >= 35) {
-                    input.accept(pointer("move", next, "left", 0));
-                    last = next;
-                    lastMove = now;
-                }
-                return true;
             }
         });
         pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScaleBegin(ScaleGestureDetector d) {
-                lastFocusX = d.getFocusX(); lastFocusY = d.getFocusY();
-                return true;
-            }
             @Override public boolean onScale(ScaleGestureDetector d) {
                 float next = Math.min(7, Math.max(1, zoom * d.getScaleFactor()));
                 float factor = next / zoom;
                 float cx = getWidth() / 2f, cy = getHeight() / 2f;
-                panX = (cx + panX - lastFocusX) * factor + d.getFocusX() - cx;
-                panY = (cy + panY - lastFocusY) * factor + d.getFocusY() - cy;
-                lastFocusX = d.getFocusX(); lastFocusY = d.getFocusY();
+                panX += (cx + panX - d.getFocusX()) * (factor - 1);
+                panY += (cy + panY - d.getFocusY()) * (factor - 1);
                 zoom = next;
-                clampPan();
-                invalidate();
                 return true;
             }
         });
@@ -88,10 +89,12 @@ final class DesktopView extends View {
     }
 
     void setFrame(Bitmap bitmap, SupportClient.Geometry layout) {
-        if (geometry != null && !geometry.layout().equals(layout.layout())) {
+        if (geometry != null && !geometry.equals(layout)) {
             if (dragging) input.accept(Wire.json("kind", "release"));
             dragging = false;
             last = null;
+            cursor = null;
+            multiTouch = true;
             fit();
         }
         frame = bitmap;
@@ -104,31 +107,131 @@ final class DesktopView extends View {
         geometry = null;
         dragging = false;
         last = null;
+        cursor = null;
+        multiTouch = true;
         fit();
     }
 
     void fit() { zoom = 1; panX = panY = 0; invalidate(); }
 
     void control(boolean enabled) {
-        if (!enabled) releaseDrag(null);
+        if (!enabled) {
+            releaseDrag();
+            multiTouch = true;
+        }
         controlling = enabled;
+        invalidate();
     }
 
     @Override public boolean performClick() { return super.performClick(); }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (frame != null) canvas.drawBitmap(frame, null, rectangle(zoom, panX, panY), paint);
+        if (frame == null) return;
+        RectF draw = rectangle(zoom, panX, panY);
+        canvas.drawBitmap(frame, null, draw, paint);
+        if (cursor == null || !controlling) return;
+        PointF at = projectCursor(draw);
+        canvas.save();
+        canvas.translate(at.x, at.y);
+        float density = getResources().getDisplayMetrics().density;
+        canvas.scale(density, density);
+        cursorPaint.setStyle(Paint.Style.FILL);
+        cursorPaint.setColor(0xfffafafa);
+        canvas.drawPath(cursorShape, cursorPaint);
+        cursorPaint.setStyle(Paint.Style.STROKE);
+        cursorPaint.setStrokeWidth(1.3f);
+        cursorPaint.setColor(0xff151515);
+        canvas.drawPath(cursorShape, cursorPaint);
+        canvas.restore();
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) multiTouch = false;
-        if (action == MotionEvent.ACTION_POINTER_DOWN) { multiTouch = true; releaseDrag(null); }
+        if (action == MotionEvent.ACTION_DOWN) {
+            multiTouch = moving = doubleTap = longPressed = false;
+            touchX = event.getX();
+            touchY = event.getY();
+            lastMove = event.getEventTime() - MOVE_INTERVAL_MS;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) { multiTouch = true; releaseDrag(); }
+        // Move the viewport with the fingers even before the scale detector starts a pinch.
+        trackFingerCenter(event, action);
         pinch.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_MOVE && (event.getPointerCount() > 1 || pinch.isInProgress())) {
+            clampPan();
+            invalidate();
+        }
         taps.onTouchEvent(event);
-        if (action == MotionEvent.ACTION_UP) releaseDrag(point(event.getX(), event.getY()));
-        if (action == MotionEvent.ACTION_CANCEL) releaseDrag(null);
+        if (!multiTouch && controlling && !longPressed && !pinch.isInProgress()) {
+            if (action == MotionEvent.ACTION_MOVE || (action == MotionEvent.ACTION_UP && moving)) moveCursor(event);
+            if (action == MotionEvent.ACTION_UP && doubleTap && !moving)
+                click(cursorAt(touchX, touchY, event.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 2);
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) releaseDrag();
         return true;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        multiTouch = true;
+        releaseDrag();
+        super.onDetachedFromWindow();
+    }
+
+    private void moveCursor(MotionEvent event) {
+        float dx = event.getX() - touchX, dy = event.getY() - touchY;
+        if (!moving) {
+            boolean mouse = event.isFromSource(InputDevice.SOURCE_MOUSE);
+            if (dx * dx + dy * dy <= touchSlop * touchSlop || cursorAt(touchX, touchY, mouse) == null) return;
+            moving = true;
+            if (doubleTap || mouse) {
+                dragging = true;
+                input.accept(pointer("down", cursorPoint(), "left", 0));
+            }
+        }
+        RectF draw = rectangle(zoom, panX, panY);
+        cursor.x = clamp(cursor.x + dx * geometry.width() / draw.width(), geometry.x(), geometry.x() + geometry.width() - 1);
+        cursor.y = clamp(cursor.y + dy * geometry.height() / draw.height(), geometry.y(), geometry.y() + geometry.height() - 1);
+        touchX = event.getX();
+        touchY = event.getY();
+        if (zoom > 1) {
+            PointF at = projectCursor(draw);
+            float margin = 24 * getResources().getDisplayMetrics().density;
+            float xMargin = Math.min(margin, getWidth() / 4f), yMargin = Math.min(margin, getHeight() / 4f);
+            panX += clamp(at.x, xMargin, getWidth() - xMargin) - at.x;
+            panY += clamp(at.y, yMargin, getHeight() - yMargin) - at.y;
+            clampPan();
+        }
+        invalidate();
+
+        Point at = cursorPoint();
+        long time = event.getEventTime();
+        boolean finalMove = event.getActionMasked() == MotionEvent.ACTION_UP && !dragging;
+        if (!at.equals(last) && (time - lastMove >= MOVE_INTERVAL_MS || finalMove)) {
+            input.accept(pointer("move", at, "left", 0));
+            last = at;
+            lastMove = time;
+        }
+    }
+
+    private void trackFingerCenter(MotionEvent event, int action) {
+        int lifted = action == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1;
+        int active = event.getPointerCount() - (lifted < 0 ? 0 : 1);
+        if (active < 2) return;
+
+        float x = 0, y = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (i == lifted) continue;
+            x += event.getX(i);
+            y += event.getY(i);
+        }
+        x /= active;
+        y /= active;
+        if (action == MotionEvent.ACTION_MOVE && zoom > 1) {
+            panX += x - lastFocusX;
+            panY += y - lastFocusY;
+        }
+        lastFocusX = x;
+        lastFocusY = y;
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent event) {
@@ -142,15 +245,15 @@ final class DesktopView extends View {
 
     void scroll(int delta) {
         if (!controlling || geometry == null) return;
-        Point where = last != null ? last : point(getWidth() / 2f, getHeight() / 2f);
+        Point where = cursorAt(getWidth() / 2f, getHeight() / 2f, false);
         if (where != null) input.accept(pointer("wheel", where, "left", delta));
     }
 
-    private void releaseDrag(Point position) {
+    private void releaseDrag() {
         if (!dragging) return;
         dragging = false;
-        Point at = position == null ? last : position;
-        if (at != null) input.accept(pointer("up", at, "left", 0));
+        last = cursorPoint();
+        input.accept(last == null ? Wire.json("kind", "release") : pointer("up", last, "left", 0));
     }
 
     private void click(Point point, String button, int count) {
@@ -162,10 +265,32 @@ final class DesktopView extends View {
             actions.put(pointer("up", point, button, 0));
         }
         input.accept(Wire.json("kind", "batch", "events", actions));
+        invalidate();
     }
 
     private static JSONObject pointer(String kind, Point at, String button, int delta) {
         return Wire.json("kind", kind, "x", at.x(), "y", at.y(), "layoutId", at.layout(), "button", button, "delta", delta);
+    }
+
+    private Point cursorAt(float x, float y, boolean direct) {
+        if (geometry == null || frame == null) return null;
+        if (cursor != null && !direct) {
+            PointF at = projectCursor(rectangle(zoom, panX, panY));
+            if (at.x >= 0 && at.x < getWidth() && at.y >= 0 && at.y < getHeight()) return cursorPoint();
+        }
+        Point at = point(x, y);
+        if (at != null) cursor = new PointF(at.x(), at.y());
+        return at;
+    }
+
+    private Point cursorPoint() {
+        return cursor == null || geometry == null ? null :
+                new Point((int) Math.floor(cursor.x), (int) Math.floor(cursor.y), geometry.layout());
+    }
+
+    private PointF projectCursor(RectF draw) {
+        return new PointF(draw.left + (cursor.x - geometry.x()) * draw.width() / geometry.width(),
+                draw.top + (cursor.y - geometry.y()) * draw.height() / geometry.height());
     }
 
     private Point point(float x, float y) {
@@ -187,7 +312,9 @@ final class DesktopView extends View {
     private void clampPan() {
         RectF centered = rectangle(zoom, 0, 0);
         float h = Math.max(0, (centered.width() - getWidth()) / 2), v = Math.max(0, (centered.height() - getHeight()) / 2);
-        panX = Math.max(-h, Math.min(h, panX));
-        panY = Math.max(-v, Math.min(v, panY));
+        panX = clamp(panX, -h, h);
+        panY = clamp(panY, -v, v);
     }
+
+    private static float clamp(float value, float low, float high) { return Math.max(low, Math.min(high, value)); }
 }
