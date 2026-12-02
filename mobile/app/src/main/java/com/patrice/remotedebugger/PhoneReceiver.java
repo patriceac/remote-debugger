@@ -50,7 +50,7 @@ final class PhoneReceiver implements Closeable {
     static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     static final int DISCOVERY_PORT = 45833;
     private static final String CAPTURE_DENIED = "screen_sharing_not_approved";
-    private static final long IDLE_MS = 30000;
+    static final long IDLE_MS = 30_000;
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
             "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screenshot", "ui.input.open", "ui.input");
 

@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -65,6 +66,7 @@ public final class MainActivity extends Activity {
     private String connectionStatus = "Connecting…", pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
     private int page, monitor;
+    private long lastSessionContact;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private MobileUi ui;
@@ -135,6 +137,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        lastSessionContact = SystemClock.elapsedRealtime();
         touchSetup.startVisit();
         PhoneReceiveService.listen(receiverListener);
         PhoneReceiveService.setVisible(true);
@@ -184,6 +187,7 @@ public final class MainActivity extends Activity {
         if (page == 1) { hideKeyboard(); stopViewer(); }
         if (destination == 1 && paused) {
             paused = false;
+            lastSessionContact = SystemClock.elapsedRealtime();
             preferences.edit().remove("paused").apply();
             connectionStatus = "Reconnecting…";
             main.removeCallbacks(pulse);
@@ -474,6 +478,7 @@ public final class MainActivity extends Activity {
 
     private void useSession(SupportClient.Session connected) {
         session = connected;
+        lastSessionContact = SystemClock.elapsedRealtime();
         monitor = 0;
         pcName = connected.peer().name();
         paused = preferences.getBoolean("paused", false);
@@ -500,11 +505,16 @@ public final class MainActivity extends Activity {
     private void pulse() {
         if (!foreground || isDestroyed()) return;
         var current = session;
-        if (current != null && !heartbeatPending && !paused) {
+        if (phoneTarget() && !paused && !busy && SystemClock.elapsedRealtime() - lastSessionContact >= PhoneReceiver.IDLE_MS) {
+            clearSession(current);
+            if (page != 0) select(0);
+            refresh();
+        } else if (current != null && !heartbeatPending && !paused) {
             heartbeatPending = true;
             async(() -> Wire.object(current.heartbeat.call("session.heartbeat", Wire.json())), data -> {
                 heartbeatPending = false;
                 if (session != current || !foreground || paused) return;
+                lastSessionContact = SystemClock.elapsedRealtime();
                 pcName = data.optString("machine", current.peer().name());
                 setStatus("Connected");
                 if (page == 1) startViewer();
@@ -663,6 +673,7 @@ public final class MainActivity extends Activity {
         Preview frame = pending.getAndSet(null);
         if (frame == null) return;
         if (frame.task() != viewerTask || desktop == null) { frame.bitmap().recycle(); return; }
+        lastSessionContact = SystemClock.elapsedRealtime();
         desktop.setFrame(frame.bitmap(), frame.layout());
         screenHint.setVisibility(View.GONE);
     }
