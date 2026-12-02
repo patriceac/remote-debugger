@@ -875,7 +875,9 @@ public final class MainActivity extends Activity {
         var controller = window.getInsetsController();
         if (controller != null) {
             if (enabled) {
-                controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                // Keep Android's Back gesture active while the phone viewer hides the system bars.
+                controller.setSystemBarsBehavior(phoneTarget() ? android.view.WindowInsetsController.BEHAVIOR_DEFAULT
+                        : android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 controller.hide(WindowInsets.Type.systemBars());
             } else controller.show(WindowInsets.Type.systemBars());
         }
