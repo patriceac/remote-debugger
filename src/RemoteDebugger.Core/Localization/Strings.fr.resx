@@ -1011,7 +1011,7 @@ Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les application
   <data name="ConnectionSettings" xml:space="preserve"><value>Paramètres de connexion</value></data>
   <data name="ConnectionWakeSection" xml:space="preserve"><value>Réveil réseau</value></data>
   <data name="ConnectionWakeComputer" xml:space="preserve"><value>Réveiller</value></data>
-  <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Retirer l’ordinateur…</value></data>
+  <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Retirer l’appareil</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Retirer l’ordinateur</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Retirer {0} de la liste des ordinateurs sur ce PC ?</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Les paramètres et le réveil sont indisponibles pendant cette opération.</value></data>

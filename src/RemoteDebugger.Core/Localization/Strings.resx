@@ -1011,7 +1011,7 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="ConnectionSettings" xml:space="preserve"><value>Connection settings</value></data>
   <data name="ConnectionWakeSection" xml:space="preserve"><value>Wake-on-LAN</value></data>
   <data name="ConnectionWakeComputer" xml:space="preserve"><value>Wake computer</value></data>
-  <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Remove computer…</value></data>
+  <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Remove device</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Remove computer</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Remove {0} from the Computers list on this PC?</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Settings and wake actions are unavailable during this operation.</value></data>
