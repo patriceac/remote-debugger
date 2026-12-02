@@ -305,32 +305,32 @@ final class SupportWorkspace {
                 new String[]{"Send from phone", "Send through this PC", "This PC’s network adapters"};
         new AlertDialog.Builder(app).setTitle("Wake on LAN").setItems(actions, (d, n) -> {
             if (n == 2) query("Network adapters", "wake.info", Wire.json());
-            else wakeForm(n == 1);
+            else wakeForm(n == 1, null);
         }).show();
     }
 
-    private void wakeForm(boolean throughPc) {
+    void wakeForm(boolean throughPc, PhoneComputers.Wake saved) {
         var fields = ui.column();
         var mac = app.field("MAC address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         var address = app.field("Destination address (optional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         var port = app.field("UDP port", InputType.TYPE_CLASS_NUMBER);
-        mac.setText(preferences.getString("wake-mac", ""));
-        address.setText(preferences.getString("wake-destination", ""));
-        port.setText(preferences.getString("wake-port", "9"));
+        mac.setText(saved == null ? preferences.getString("wake-mac", "") : saved.macAddress());
+        address.setText(saved == null ? preferences.getString("wake-destination", "") : saved.destination());
+        port.setText(saved == null ? preferences.getString("wake-port", "9") : Integer.toString(saved.port()));
         fields.addView(mac); fields.addView(address); fields.addView(port);
         app.form("Wake on LAN", fields, "Send", () -> {
             String device = MainActivity.value(mac), destination = MainActivity.value(address);
             int udp = Integer.parseInt(MainActivity.value(port));
             if (udp < 1 || udp > 65535) throw new IllegalArgumentException("Enter a valid UDP port.");
-            Runnable saved = () -> {
+            Runnable sent = () -> {
                 preferences.edit().putString("wake-mac", device).putString("wake-destination", destination)
                         .putString("wake-port", Integer.toString(udp)).apply();
                 app.toast("Wake packet sent");
             };
-            if (throughPc) app.rpc("wake", Wire.json("macAddress", device, "destination", destination, "port", udp), reply -> saved.run());
+            if (throughPc) app.rpc("wake", Wire.json("macAddress", device, "destination", destination, "port", udp), reply -> sent.run());
             else {
                 var client = app.currentClient();
-                if (client != null) app.async(() -> { client.wake(device, destination, udp); return null; }, ignored -> saved.run());
+                if (client != null) app.async(() -> { client.wake(device, destination, udp); return null; }, ignored -> sent.run());
             }
         });
     }

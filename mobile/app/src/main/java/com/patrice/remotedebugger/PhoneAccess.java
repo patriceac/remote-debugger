@@ -28,6 +28,7 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 import javax.crypto.Cipher;
@@ -58,7 +59,8 @@ final class PhoneAccess {
         }
     }
 
-    record Identity(PrivateKey signingKey, X509Certificate certificate, JSONObject credential, Relay relay) {
+    record Identity(PrivateKey signingKey, X509Certificate certificate, JSONObject credential, Relay relay,
+                    List<PhoneComputers.Saved> computers) {
         long expires() { return credential.optLong("expiresUnix"); }
 
         String sign(String nonce, String target, String operation, String binary) throws Exception {
@@ -194,7 +196,7 @@ final class PhoneAccess {
                 throw new IOException("Invalid private relay settings.");
             relay = new Relay(origin, access, pairing);
         } else if (!binding.isEmpty()) throw new IOException("The phone access file is missing its private relay settings.");
-        return new Identity((PrivateKey) store.getKey(SIGNING, null), cert, credential, relay);
+        return new Identity((PrivateKey) store.getKey(SIGNING, null), cert, credential, relay, PhoneComputers.read(data.optJSONArray("computers")));
     }
 
     synchronized void save(String name, byte[] data) throws Exception {

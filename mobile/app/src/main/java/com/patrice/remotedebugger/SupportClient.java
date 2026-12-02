@@ -419,7 +419,7 @@ final class SupportClient {
         return id.matches("[0-9A-F]{16}") ? id : "";
     }
 
-    private static String name(String value) {
+    static String name(String value) {
         return value.length() > 128 || value.chars().anyMatch(Character::isISOControl) ? "" : value.trim();
     }
 }

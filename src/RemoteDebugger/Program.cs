@@ -145,8 +145,11 @@ public static class Program
                 var phone = JsonSerializer.Deserialize<MobileEnrollmentRequest>(await File.ReadAllBytesAsync(path, ct.Token), Json.Options)
                     ?? throw new InvalidDataException("Invalid phone enrollment request.");
                 var enrollment = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).EnrollMobile(phone);
+                byte[] file = JsonSerializer.SerializeToUtf8Bytes(enrollment, Json.Options);
+                if (file.Length > MobileEnrollment.MaximumBytes)
+                    throw new InvalidDataException("The phone access file exceeds the Android import limit.");
                 await using var output = new FileStream(destination, FileMode.CreateNew);
-                await JsonSerializer.SerializeAsync(output, enrollment, Json.Options, ct.Token);
+                await output.WriteAsync(file, ct.Token);
                 Console.WriteLine(Json.Text(new { ok = true }));
                 return 0;
             }

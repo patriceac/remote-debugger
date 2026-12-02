@@ -17,8 +17,11 @@ public sealed class MobileControllerTests
         var now = DateTimeOffset.UtcNow;
         var publicKey = Convert.ToBase64String(phone.ExportSubjectPublicKeyInfo());
         var request = new MobileEnrollmentRequest(publicKey, Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()));
-        var issued = MobileEnrollment.Create(request, authority, new { privateSetup = "fixture" }, Safety.Hash("scope"), now);
+        var pc = new MobileComputer("Fixture-PC", Safety.Hash("computer"), "192.0.2.12", 45832, "1234567890ABCDEF",
+            "fixture.example", 45833, new MobileWakeSettings("001122334455", "", 9));
+        var issued = MobileEnrollment.Create(request, authority, new { privateSetup = "fixture" }, Safety.Hash("scope"), now, [pc]);
         Assert.DoesNotContain("fixture", Json.Text(issued));
+        Assert.DoesNotContain(pc.Name, Json.Text(issued));
         Assert.True(authority.VerifyData(issued.SignedMessage(), Convert.FromBase64String(issued.Signature), HashAlgorithmName.SHA256));
         Assert.False(authority.VerifyData((issued with { Ciphertext = "modified" }).SignedMessage(), Convert.FromBase64String(issued.Signature), HashAlgorithmName.SHA256));
 
@@ -37,6 +40,7 @@ public sealed class MobileControllerTests
         Assert.Null(MobileController.FromCertificate(cert, now.AddDays(91), trusted));
         Assert.Null(MobileController.FromCertificate(cert, now));
         Assert.Equal("fixture", data.GetProperty("internet").Str("privateSetup"));
+        Assert.Equal(pc, data.GetProperty("computers")[0].Deserialize<MobileComputer>(Json.Options));
 
         var changed = new CertificateRequest("CN=Another phone", authority, HashAlgorithmName.SHA256);
         changed.CertificateExtensions.Add(cert.Extensions[MobileController.CertificateExtension]!);

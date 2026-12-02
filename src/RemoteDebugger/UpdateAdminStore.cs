@@ -71,7 +71,26 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         using var authority = Open();
         var internet = InternetSettings.Load(root);
         var relayBinding = internet == null ? "" : Safety.Hash(internet.AccessKey.ToUpperInvariant());
-        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow);
+        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow, PhoneComputers());
+    }
+
+    private MobileComputer[] PhoneComputers()
+    {
+        string path = Path.Combine(root, "devices.dpapi");
+        if (!File.Exists(path)) return [];
+        var saved = JsonSerializer.Deserialize<List<MainForm.FleetDevice>>(Vault.Read(path), Json.Options) ?? [];
+        return saved.Where(device => !device.Peer.IsAndroid && PairingExchange.ValidHash(device.Peer.Fingerprint))
+            .Select(device =>
+            {
+                var peer = device.Peer;
+                var direct = device.KnownDirectAddress;
+                var wan = DeviceWanAddress.Load(root, peer.Fingerprint);
+                var wake = DeviceWakeSettings.Load(root, peer.Fingerprint);
+                string invitation = peer.SupportId.Length > 0 ? InternetSettings.SessionId(peer.SupportId) : "";
+                return new MobileComputer(peer.Name, peer.Fingerprint, direct?.Host ?? "", direct?.Port ?? 45832, invitation,
+                    wan?.Host ?? "", wan?.Port ?? 45832,
+                    wake == null ? null : new MobileWakeSettings(wake.MacAddress, wake.Destination, wake.Port));
+            }).ToArray();
     }
 
     // Existing duplex streams must lose authority too, even while no new RPC is sent.

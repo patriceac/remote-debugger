@@ -6,6 +6,9 @@ using System.Text.Json;
 namespace RemoteDebugger.Core;
 
 public sealed record MobileEnrollmentRequest(string PublicKey, string EncryptionKey);
+public sealed record MobileComputer(string Name, string Fingerprint, string Host, int Port, string Invitation,
+    string WanHost, int WanPort, MobileWakeSettings? Wake);
+public sealed record MobileWakeSettings(string MacAddress, string Destination, int Port);
 public sealed record MobileEnrollmentEnvelope(string Format, string EphemeralKey, string Nonce, string Ciphertext, string Signature)
 {
     public byte[] SignedMessage() => Encoding.UTF8.GetBytes($"{Format}|{EphemeralKey}|{Nonce}|{Ciphertext}");
@@ -17,7 +20,7 @@ public static class MobileEnrollment
     public const int MaximumBytes = 8192;
 
     public static MobileEnrollmentEnvelope Create(MobileEnrollmentRequest phone, ECDsa authority,
-        object? internetSettings, string relayBinding, DateTimeOffset now)
+        object? internetSettings, string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers = null)
     {
         if (phone.PublicKey == phone.EncryptionKey) throw new CryptographicException("Phone keys must have separate purposes.");
         using var receiver = ECDiffieHellman.Create();
@@ -36,7 +39,8 @@ public static class MobileEnrollment
         {
             credential,
             certificate = Convert.ToBase64String(certificate.RawData),
-            internet = internetSettings
+            internet = internetSettings,
+            computers
         }, Json.Options);
         using var ephemeral = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         byte[] context = Context(phone);

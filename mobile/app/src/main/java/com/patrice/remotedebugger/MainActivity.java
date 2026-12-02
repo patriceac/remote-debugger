@@ -295,6 +295,8 @@ public final class MainActivity extends Activity {
         async(() -> new SupportClient(this, loaded), ready -> {
             identity = loaded;
             client = ready;
+            peers = List.of();
+            refreshing = false;
             notice = "";
             armReceiver();
             refresh();
@@ -315,17 +317,20 @@ public final class MainActivity extends Activity {
             receiveButton(layout);
             return;
         }
-        layout.addView(ui.text("Available", 17, MUTED, true));
+        layout.addView(ui.text(identity.computers().isEmpty() ? "Available" : "Your computers", 17, MUTED, true));
         ui.space(layout, 14);
         ui.divider(layout);
         if (session != null) {
             ui.item(layout, "Computers", pcName.isEmpty() ? session.peer().name() : pcName, connectionStatus, () -> select(1));
         }
-        for (var peer : peers) {
+        var computers = PhoneComputers.merge(identity.computers(), peers);
+        for (var item : computers) {
+            var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
-            ui.item(layout, "Computers", peer.name(), peer.route(), () -> connectOptions(peer));
+            ui.item(layout, "Computers", peer.name(), item.online() ? peer.route() : "Offline",
+                    () -> connectOptions(peer, item.wake(), item.online()));
         }
-        if (session == null && peers.isEmpty()) {
+        if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
             layout.addView(ui.text(refreshing ? "Looking for computers…" : "No available computers", 16, MUTED, false));
         }
@@ -352,7 +357,7 @@ public final class MainActivity extends Activity {
         async(target::discover, discovered -> {
             if (target != client) return;
             refreshing = false;
-            peers = discovered.peers().stream().map(this::knownAddress).collect(java.util.stream.Collectors.toList());
+            peers = discovered.peers();
             notice = discovered.notice();
             if (page == 0) render();
         }, error -> {
@@ -364,7 +369,8 @@ public final class MainActivity extends Activity {
     }
 
     private SupportClient.Peer knownAddress(SupportClient.Peer peer) {
-        String value = preferences.getString("wan-" + peer.fingerprint(), "");
+        String value = preferences.getString("wan-" + peer.fingerprint(), null);
+        if (value == null) return peer;
         if (value.isBlank()) return peer.withWan("", SupportClient.DEFAULT_PORT);
         try {
             var address = SupportClient.Address.parse(value);
@@ -372,22 +378,24 @@ public final class MainActivity extends Activity {
         } catch (IllegalArgumentException e) { return peer; }
     }
 
-    private void connectOptions(SupportClient.Peer peer) {
+    private void connectOptions(SupportClient.Peer peer, PhoneComputers.Wake wake, boolean online) {
         if (session != null || busy) { toast("End the current support session before connecting to another PC."); return; }
         if (identity.relay() != null && !peer.invitation().isEmpty()) {
-            new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(peer.route())
-                    .setPositiveButton("Connect", (d, n) -> pair(peer, ""))
-                    .setNeutralButton("WAN address", (d, n) -> wanAddress(peer))
-                    .setNegativeButton("Cancel", null).show();
+            var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(online ? peer.route() : "Offline")
+                    .setPositiveButton("Connect", (d, n) -> pair(peer, "", !online))
+                    .setNegativeButton("Cancel", null);
+            if (!online && wake != null) dialog.setNeutralButton("Wake", (d, n) -> workspace.wakeForm(false, wake));
+            else dialog.setNeutralButton("WAN address", (d, n) -> wanAddress(peer));
+            dialog.show();
         } else {
             EditText code = field("Six-digit pairing code", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-            form(peer.name(), code, "Connect", () -> pair(peer, value(code)));
+            form(peer.name(), code, "Connect", () -> pair(peer, value(code), !online));
         }
     }
 
     private void wanAddress(SupportClient.Peer peer) {
         EditText address = field("Hostname or IPv4, optional port", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(preferences.getString("wan-" + peer.fingerprint(), ""));
+        address.setText(peer.wanHost().isEmpty() ? "" : peer.wanHost() + ":" + peer.wanPort());
         form("WAN address", address, "Save", () -> {
             if (!value(address).isEmpty()) SupportClient.Address.parse(value(address));
             preferences.edit().putString("wan-" + peer.fingerprint(), value(address)).apply();
@@ -417,13 +425,25 @@ public final class MainActivity extends Activity {
     }
 
     private void pair(SupportClient.Peer peer, String code) {
+        pair(peer, code, false);
+    }
+
+    private void pair(SupportClient.Peer peer, String code, boolean rediscover) {
         if (busy || client == null || session != null) return;
         busy = true;
         var current = client;
         connectionStatus = "Connecting…";
         var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage("Connecting…").setCancelable(false).show();
         async(() -> {
-            var connected = current.pair(peer, code);
+            var route = peer;
+            if (rediscover) {
+                for (var candidate : current.discover().peers()) {
+                    if (!candidate.fingerprint().equals(peer.fingerprint())) continue;
+                    route = knownAddress(PhoneComputers.withSavedWan(candidate, peer));
+                    break;
+                }
+            }
+            var connected = current.pair(route, code);
             try { access.save("session", Wire.utf8(connected.saved().toString())); }
             catch (Exception storageError) {
                 try { connected.call("session.end", Wire.json()); } catch (Exception ignored) {}

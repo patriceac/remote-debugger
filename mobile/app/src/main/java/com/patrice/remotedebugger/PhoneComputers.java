@@ -1,0 +1,60 @@
+package com.patrice.remotedebugger;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+
+final class PhoneComputers {
+    record Wake(String macAddress, String destination, int port) {}
+    record Saved(SupportClient.Peer peer, Wake wake) {}
+    record Item(SupportClient.Peer peer, Wake wake, boolean online) {}
+
+    static List<Saved> read(JSONArray rows) throws IOException, JSONException {
+        if (rows == null) return List.of();
+        var saved = new LinkedHashMap<String, Saved>();
+        for (int i = 0; i < rows.length(); i++) {
+            var data = rows.getJSONObject(i);
+            var peer = SupportClient.Peer.from(data);
+            String name = SupportClient.name(peer.name());
+            String fingerprint = peer.fingerprint().toUpperCase(Locale.ROOT);
+            if (name.isEmpty() || !Wire.hashValue(fingerprint))
+                throw new IOException("The access file contains an invalid computer.");
+            address(peer.host(), peer.port());
+            address(peer.wanHost(), peer.wanPort());
+            var endpoint = new SupportClient.Peer(name, peer.host(), peer.port(), fingerprint,
+                    SupportClient.invitation(peer.invitation()), peer.wanHost(), peer.wanPort());
+            var wake = data.optJSONObject("wake");
+            saved.put(fingerprint, new Saved(endpoint, wake == null ? null : new Wake(
+                    wake.getString("macAddress"), wake.getString("destination"), wake.getInt("port"))));
+        }
+        return List.copyOf(saved.values());
+    }
+
+    private static void address(String host, int port) {
+        if (!host.isEmpty()) SupportClient.Address.parse(host + ":" + port);
+    }
+
+    static SupportClient.Peer withSavedWan(SupportClient.Peer live, SupportClient.Peer saved) {
+        return live.wanHost().isEmpty() ? live.withWan(saved.wanHost(), saved.wanPort()) : live;
+    }
+
+    static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered) {
+        var live = new LinkedHashMap<String, SupportClient.Peer>();
+        for (var peer : discovered) live.put(peer.fingerprint(), peer);
+        var result = new ArrayList<Item>();
+        for (var computer : saved) {
+            var peer = live.remove(computer.peer().fingerprint());
+            boolean online = peer != null;
+            result.add(new Item(online ? withSavedWan(peer, computer.peer()) : computer.peer(), computer.wake(), online));
+        }
+        for (var peer : live.values()) result.add(new Item(peer, null, true));
+        result.sort(Comparator.comparing(Item::online).reversed().thenComparing(item -> item.peer().name(), String.CASE_INSENSITIVE_ORDER));
+        return result;
+    }
+}

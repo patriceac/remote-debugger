@@ -18,8 +18,11 @@ both devices when the receiving device is a phone.
 
 3. Copy the resulting access file back to the phone and choose **Settings**
    then **Import phone access**. Refresh **Computers** to find PCs with
-   support enabled. Use the Windows pairing code for a LAN-only PC or the
-   private support ID when entering a private PC's address manually.
+   support enabled. The access file also brings over the Windows controller's
+   saved PC list and configured connection addresses. Saved PCs stay listed
+   while offline. Select an offline PC and choose **Wake** to open its saved
+   Wake on LAN settings. Use the Windows pairing code for a LAN-only PC or
+   the private support ID when entering a private PC's address manually.
 
 The access file is signed by the Windows controller and encrypted to the
 phone's enrollment key. Android Keystore protects the phone's support key
