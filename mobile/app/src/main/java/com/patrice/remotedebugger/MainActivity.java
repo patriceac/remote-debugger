@@ -16,7 +16,6 @@ import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.EditText;
@@ -70,7 +69,8 @@ public final class MainActivity extends Activity {
     private LinearLayout root, appBar, navBar;
     private FrameLayout body;
     private DesktopView desktop;
-    private KeyboardPanel keyboard;
+    private RemoteKeyboard keyboard;
+    private boolean imeVisible;
     private TextView screenName, screenStatus, screenHint, statusDot;
     private Output saveOutput;
     private Consumer<Uri> uploadPicked;
@@ -102,6 +102,9 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            boolean showing = insets.isVisible(WindowInsets.Type.ime());
+            if (imeVisible && !showing) hideKeyboard();
+            imeVisible = showing;
             root.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
             navBar.setVisibility(ime.bottom > system.bottom || fullScreen ? View.GONE : View.VISIBLE);
             return WindowInsets.CONSUMED;
@@ -130,6 +133,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        hideKeyboard();
         main.removeCallbacks(pulse);
         stopViewer();
         var target = session;
@@ -463,17 +467,16 @@ public final class MainActivity extends Activity {
             ui.divider(layout);
         }
         var picture = new FrameLayout(this);
-        desktop = new DesktopView(this, this::sendInput);
+        desktop = new DesktopView(this, this::sendPointerInput);
         desktop.control(remoteInput);
         picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
+        keyboard = new RemoteKeyboard(this, this::sendTypingInput);
+        picture.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
         screenHint = ui.text(session == null ? "Connect to a Windows PC to view its screen." : "Waiting for the Windows screen…", 16, MUTED, false);
         screenHint.setGravity(Gravity.CENTER);
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
         layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
-        if (keyboard == null) keyboard = new KeyboardPanel(ui, preferences, this::sendTypingInput, this::sendDraft);
-        if (keyboard.getParent() instanceof ViewGroup parent) parent.removeView(keyboard);
-        layout.addView(keyboard, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.divider(layout);
         var bar = ui.row();
         bar.setBackgroundColor(BAR);
@@ -542,20 +545,17 @@ public final class MainActivity extends Activity {
     private void resetInputQueue() {
         inputEpoch++;
         inputIo.getQueue().clear();
-        if (keyboard != null) keyboard.cancelSend();
+        if (keyboard != null) keyboard.resetContext();
     }
 
-    private void sendInput(JSONObject input) { sendInput(input, null); }
-
-    private boolean sendInput(JSONObject input, Runnable delivered) {
+    private void sendInput(JSONObject input) {
         var target = session;
-        if (target == null || !remoteInput || !foreground || page != 1) return false;
+        if (target == null || !remoteInput || !foreground || page != 1) return;
         int epoch = inputEpoch;
         Runnable send = () -> {
             if (target != session || epoch != inputEpoch) return;
             try {
                 target.input.call("ui.input", input);
-                if (delivered != null) main.post(delivered);
             } catch (Exception e) {
                 main.post(() -> {
                     if (target == session && epoch == inputEpoch) {
@@ -567,23 +567,22 @@ public final class MainActivity extends Activity {
         };
         try {
             inputIo.execute("move".equals(input.optString("kind")) ? new InputQueue.Move(send, target, epoch) : send);
-            return true;
         } catch (java.util.concurrent.RejectedExecutionException overflow) {
             resetInputQueue();
             io.execute(target.input::close);
-            return false;
         }
+    }
+
+    private void sendPointerInput(JSONObject input) {
+        var kind = input.optString("kind");
+        if (keyboard != null && keyboard.getVisibility() == View.VISIBLE && (kind.equals("batch") || kind.equals("up")))
+            keyboard.resetContext();
+        sendInput(input);
     }
 
     private void sendTypingInput(JSONObject input) {
         if (desktop != null) desktop.revealTypingTarget();
         sendInput(input);
-    }
-
-    private boolean sendDraft(String text, Runnable delivered) {
-        if (paused || busy) return false;
-        if (desktop != null) desktop.revealTypingTarget();
-        return sendInput(Wire.json("kind", "text", "text", text), delivered);
     }
 
     private void keyboard() {
@@ -661,6 +660,7 @@ public final class MainActivity extends Activity {
         String[] keys = {"Enter", "Tab", "Esc", "Backspace", "Delete", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+Z", "Alt+Tab", "Win+E", "Ctrl+Alt+Del"};
         int[][] virtualKeys = {{13}, {9}, {27}, {8}, {46}, {17, 65}, {17, 67}, {17, 86}, {17, 90}, {18, 9}, {91, 69}};
         new AlertDialog.Builder(this).setTitle("Keyboard shortcuts").setItems(keys, (d, choice) -> {
+            if (keyboard != null) keyboard.resetContext();
             if (choice >= virtualKeys.length) { sendInput(Wire.json("kind", "secureAttention")); return; }
             var batch = new JSONArray();
             int[] selected = virtualKeys[choice];

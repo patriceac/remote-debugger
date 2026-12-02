@@ -35,10 +35,10 @@ to renew it.
   double-click. To select an area, move the cursor to a corner, tap once,
   then immediately touch again and drag. Lift to release the selection.
   Click the Windows text area, then open **Keyboard**. The zoomed view
-  pans to keep that spot visible. **Live** sends input as you type.
-  **Compose** accepts swipe typing and voice dictation from the phone's
-  keyboard. Edit the draft on the phone and tap **Send** to type it into
-  the focused Windows app. The toolbar also offers keyboard shortcuts,
+  pans to keep that spot visible. The phone's keyboard sends text, swipe
+  typing, and voice dictation directly to the focused Windows app. Slide
+  on the keyboard's spacebar to move the Windows caret left or right.
+  The toolbar also offers keyboard shortcuts,
   monitor selection, screenshots, and manual clipboard sharing.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again
