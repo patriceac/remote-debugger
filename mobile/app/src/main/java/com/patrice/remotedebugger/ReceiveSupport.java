@@ -7,20 +7,29 @@ import android.graphics.drawable.ColorDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import static com.patrice.remotedebugger.MobileUi.*;
 
 final class ReceiveSupport {
     static final int CAPTURE_REQUEST = 5, NOTICE_PERMISSION = 6;
     private static final int RED = 0xffff6d72, TEAL = 0xff15c7b5;
+    private static final long AUTO_HIDE_MS = 8_000;
     private final MainActivity activity;
     private final MobileUi ui;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable countdown = this::updateCountdown;
     private Dialog notice;
-    private String noticed = "";
+    private long noticedAt;
+    private TextView countdownText;
+    private View countdownFill, countdownTrack;
 
     ReceiveSupport(MainActivity activity, MobileUi ui) { this.activity = activity; this.ui = ui; }
 
@@ -91,16 +100,20 @@ final class ReceiveSupport {
 
     void showNotice() {
         var state = PhoneReceiveService.state();
-        if (state.controller().isEmpty()) { noticed = ""; dismissNotice(); return; }
-        if (state.controller().equals(noticed)) return;
-        noticed = state.controller();
-        dismissNotice();
+        long connectedAt = state.connectedAt();
+        if (connectedAt == noticedAt) return;
+        noticedAt = connectedAt;
+        stopShowingNotice();
+        if (connectedAt == 0 || remainingMillis(connectedAt, SystemClock.elapsedRealtime()) == 0) return;
+
         notice = new Dialog(activity);
-        var surface = new FrameLayout(activity);
+        var surface = ui.column();
         surface.setBackground(ui.shape(BAR, EDGE, 11));
         surface.setClipToOutline(true);
-        var accent = new View(activity); accent.setBackgroundColor(TEAL);
-        surface.addView(accent, new FrameLayout.LayoutParams(ui.dp(4), FILL, Gravity.START));
+        var accent = ui.shape(TEAL, 0, 0);
+        accent.setSize(ui.dp(4), 1);
+        surface.setForeground(accent);
+        surface.setForegroundGravity(Gravity.START | Gravity.FILL_VERTICAL);
         var content = ui.column();
         content.setPadding(ui.dp(19), ui.dp(11), ui.dp(10), ui.dp(10));
         var top = ui.row();
@@ -112,24 +125,76 @@ final class ReceiveSupport {
         var message = ui.text(PhoneReceiveService.description(state), 16, TEXT, false);
         message.setPadding(0, ui.dp(8), ui.dp(13), ui.dp(8));
         content.addView(message);
-        var actions = ui.row(); actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        action(actions, "View session", BLUE, () -> { dismissNotice(); activity.openReceiveSupport(); });
-        action(actions, "Stop sharing", RED, () -> { dismissNotice(); PhoneReceiveService.stop(activity); });
+        var actions = ui.row();
+        action(actions, "View session", BLUE, 0, () -> { dismissNotice(); activity.openReceiveSupport(); });
+        action(actions, "Stop sharing", RED, 32, () -> { stopShowingNotice(); PhoneReceiveService.stop(activity); });
         content.addView(actions);
-        surface.addView(content, new FrameLayout.LayoutParams(FILL, WRAP));
+        surface.addView(content, new LinearLayout.LayoutParams(FILL, WRAP));
+        boolean autoHide = PhoneReceiveService.sessionNotificationEnabled(activity);
+        if (autoHide) {
+            countdownText = ui.text("", 13, MUTED, false);
+            content.addView(countdownText, new LinearLayout.LayoutParams(FILL, WRAP));
+            var track = new FrameLayout(activity);
+            track.setBackgroundColor(EDGE);
+            countdownTrack = track;
+            countdownFill = new View(activity);
+            countdownFill.setBackgroundColor(TEAL);
+            countdownFill.setPivotX(0);
+            track.addView(countdownFill, new FrameLayout.LayoutParams(FILL, FILL));
+            surface.addView(track, new LinearLayout.LayoutParams(FILL, ui.dp(4)));
+        }
         notice.setContentView(surface);
         notice.show();
-        notice.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        notice.getWindow().setLayout(Math.min(ui.dp(440), activity.getResources().getDisplayMetrics().widthPixels - ui.dp(32)), WRAP);
+        var window = notice.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setLayout(Math.min(ui.dp(440), activity.getResources().getDisplayMetrics().widthPixels - ui.dp(32)), WRAP);
+        var placement = window.getAttributes();
+        placement.y = Math.min(ui.dp(48), activity.getResources().getDisplayMetrics().heightPixels / 16);
+        window.setAttributes(placement);
+        if (autoHide) updateCountdown();
     }
 
-    private void action(LinearLayout row, String label, int tint, Runnable run) {
+    static long remainingMillis(long connectedAt, long now) {
+        return Math.max(0, AUTO_HIDE_MS - Math.max(0, now - connectedAt));
+    }
+
+    private void updateCountdown() {
+        if (PhoneReceiveService.state().connectedAt() != noticedAt || activity.isFinishing() || activity.isDestroyed()) return;
+        long remaining = remainingMillis(noticedAt, SystemClock.elapsedRealtime());
+        if (remaining == 0) {
+            if (PhoneReceiveService.hasSessionNotification(activity)) {
+                dismissNotice();
+                activity.moveTaskToBack(true);
+            } else if (countdownText != null) {
+                countdownText.setVisibility(View.GONE);
+                countdownTrack.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (countdownText != null) {
+            countdownText.setText("App hides in " + ((remaining + 999) / 1000) + " s");
+            countdownFill.setScaleX((float) remaining / AUTO_HIDE_MS);
+        }
+        main.postDelayed(countdown, Math.min(50, remaining));
+    }
+
+    private void action(LinearLayout row, String label, int tint, int inset, Runnable run) {
         var text = ui.text(label, 16, tint, true);
         text.setGravity(Gravity.CENTER);
-        text.setPadding(ui.dp(14), 0, ui.dp(14), 0);
         text.setOnClickListener(v -> run.run());
-        row.addView(text, new LinearLayout.LayoutParams(WRAP, ui.dp(43)));
+        var layout = new LinearLayout.LayoutParams(WRAP, ui.dp(43));
+        layout.setMarginStart(ui.dp(inset));
+        row.addView(text, layout);
     }
 
-    void dismissNotice() { if (notice != null) { notice.dismiss(); notice = null; } }
+    void stopShowingNotice() {
+        main.removeCallbacks(countdown);
+        dismissNotice();
+    }
+
+    private void dismissNotice() {
+        if (notice != null) { notice.dismiss(); notice = null; }
+        countdownText = null;
+        countdownFill = countdownTrack = null;
+    }
 }

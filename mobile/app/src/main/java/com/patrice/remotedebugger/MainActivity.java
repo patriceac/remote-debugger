@@ -156,7 +156,7 @@ public final class MainActivity extends Activity {
         foreground = false;
         if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
         PhoneReceiveService.setVisible(false);
-        receiverUi.dismissNotice();
+        receiverUi.stopShowingNotice();
         touchSetup.dismiss();
         hideKeyboard();
         main.removeCallbacks(pulse);

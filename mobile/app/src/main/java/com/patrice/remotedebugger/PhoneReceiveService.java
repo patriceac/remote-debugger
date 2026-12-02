@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -27,12 +28,13 @@ public final class PhoneReceiveService extends Service {
     private static final String LISTEN = "listen", START = "start-sharing", STOP = "stop-sharing", PROJECTION = "projection";
     private static final String SHARING = "phone-sharing", CONTROLLER = "phone-controller";
     private static final int SHARING_NOTIFICATION = 401, CONTROLLER_NOTIFICATION = 402;
-    private static volatile State state = new State(false, false, false, false, "", "", "");
+    private static volatile State state = new State(false, false, false, false, "", "", "", 0);
     private static Runnable listener;
     private static PhoneReceiveService running;
     private static boolean visible;
 
-    record State(boolean listening, boolean sharing, boolean pendingCapture, boolean relay, String address, String controller, String error) {}
+    record State(boolean listening, boolean sharing, boolean pendingCapture, boolean relay, String address, String controller,
+                 String error, long connectedAt) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService network = Executors.newSingleThreadExecutor();
@@ -40,7 +42,8 @@ public final class PhoneReceiveService extends Service {
     private PhoneReceiver receiver;
     private CompletableFuture<Boolean> consent;
     private boolean listening, closed;
-    private String displayedController = "", error = "";
+    private String error = "";
+    private long connectedAt;
 
     static State state() { return state; }
     static void listen(Runnable callback) { listener = callback; }
@@ -153,6 +156,21 @@ public final class PhoneReceiveService extends Service {
         return value.controller() + (PhoneTouch.ready() ? " is viewing and controlling this phone." : " is viewing this phone.");
     }
 
+    static boolean sessionNotificationEnabled(Context context) {
+        var notices = context.getSystemService(NotificationManager.class);
+        var channel = notices.getNotificationChannel(CONTROLLER);
+        return notices.areNotificationsEnabled() && channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    static boolean hasSessionNotification(Context context) {
+        var notices = context.getSystemService(NotificationManager.class);
+        if (!notices.areNotificationsEnabled()) return false;
+        for (var notice : notices.getActiveNotifications()) {
+            if (notice.getId() == CONTROLLER_NOTIFICATION) return true;
+        }
+        return false;
+    }
+
     private Notification notice(String channel, String title, String detail) {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         var view = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class).setAction(VIEW_SESSION)
@@ -168,14 +186,17 @@ public final class PhoneReceiveService extends Service {
     private void publish() {
         if (closed) return;
         var host = receiver;
+        String controller = host == null ? "" : host.controller();
+        boolean connected = capture != null && !controller.isEmpty();
+        boolean newlyConnected = connected && connectedAt == 0;
+        if (!connected) connectedAt = 0;
+        else if (newlyConnected) connectedAt = SystemClock.elapsedRealtime();
         var snapshot = new State(listening, capture != null, consent != null && !consent.isDone(), host != null && host.relayReady(),
-                host == null ? "" : host.endpoint(), host == null ? "" : host.controller(), error);
+                host == null ? "" : host.endpoint(), controller, error, connectedAt);
         state = snapshot;
-        if (!snapshot.controller().isEmpty() && !snapshot.controller().equals(displayedController)) {
-            displayedController = snapshot.controller();
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
-                getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
-                        notice(CONTROLLER, PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", description(snapshot)));
+        if (newlyConnected && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
+                    notice(CONTROLLER, PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", description(snapshot)));
         }
         if (listener != null) listener.run();
     }
@@ -190,7 +211,7 @@ public final class PhoneReceiveService extends Service {
         getSystemService(NotificationManager.class).cancel(CONTROLLER_NOTIFICATION);
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (running == this) running = null;
-        state = new State(false, false, false, false, "", "", error);
+        state = new State(false, false, false, false, "", "", error, 0);
         if (listener != null) listener.run();
     }
 
