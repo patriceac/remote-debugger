@@ -52,7 +52,7 @@ public sealed partial class AgentServer
                     if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
                         throw new InvalidOperationException("This computer is in use. Retry its update after the current session ends.");
                     string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                    tokenHash = Safety.Hash(token); controllerBinaryHash = request.BinarySha256!;
+                    tokenHash = Safety.Hash(token); controllerBinaryHash = request.BinarySha256!; controllerMobileKey = null;
                     updateOnly = true; grantLifetime.Cancel(); grantLifetime = new();
                     updates.ResetControllerSynchronization();
                     session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
@@ -89,7 +89,7 @@ public sealed partial class AgentServer
 
     private void ReleaseUpdateSessionUnsafe()
     {
-        tokenHash = ""; controllerBinaryHash = ""; updateOnly = false;
+        tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; updateOnly = false;
         grantLifetime.Cancel(); grantLifetime = new(); resumeStore.Clear(); resumed = null;
         Operations.Maintenance.End(); updates.ResetControllerSynchronization();
         session.ResetForPairing();

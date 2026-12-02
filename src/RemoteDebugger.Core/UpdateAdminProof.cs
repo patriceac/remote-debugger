@@ -31,6 +31,15 @@ public static class UpdateAdminProof
         { throw new UnauthorizedAccessException("This computer is not an authorized update administrator."); }
     }
 
+    public static void VerifyMobile(string proof, string nonce, string target, string operation, string binary,
+        MobileController delegation, DateTimeOffset now)
+    {
+        if (operation is not ("support.discover" or "support.relay"))
+            throw new UnauthorizedAccessException("Phone authorization permits discovery and support only.");
+        using var key = delegation.Verify(now);
+        Verify(proof, nonce, target, operation, binary, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
+    }
+
     private static byte[] Message(string nonce, string target, string operation, string binary)
     {
         UpdatePolicy.ValidateSha256(nonce, "update challenge");

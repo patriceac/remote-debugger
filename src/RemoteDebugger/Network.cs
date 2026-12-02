@@ -42,7 +42,7 @@ public static class Discovery
 {
     public const int Port = 45833;
     public const string Query = "REMOTEDEBUGGER_DISCOVER_V2";
-    internal sealed record Authorization(string Nonce, string Binary, string Proof);
+    internal sealed record Authorization(string Nonce, string Binary, string Proof, MobileController? Mobile = null);
     internal static string Identity => Safety.Hash(Query);
     public static async Task<List<Peer>> FindAsync(int milliseconds = 2500, CancellationToken ct = default, string? controllerRoot = null)
     {
@@ -196,6 +196,7 @@ public sealed partial class AgentServer : IDisposable
     private readonly string authPath;
     private string tokenHash = "";
     private string controllerBinaryHash = "";
+    private string? controllerMobileKey;
     private bool updateOnly;
     private readonly SupportSession session = new();
     private readonly SessionResumeStore resumeStore;
@@ -294,7 +295,7 @@ public sealed partial class AgentServer : IDisposable
         ownsMaintenance = maintenance == null;
         Operations = new Operations(root, maintenance);
         if (!UnattendedSupport.IsWorker)
-            Operations.Clipboard = new DesktopClipboard(() => Session.Connected && Session.BinaryMatched && !stop.IsCancellationRequested);
+            Operations.Clipboard = new DesktopClipboard(() => Session.Connected && Session.Ready && !stop.IsCancellationRequested);
         Operations.Maintenance.SetEnabled(supportEnabled);
         updates = new AgentUpdateService(root, (context, ct) =>
         {
@@ -318,7 +319,7 @@ public sealed partial class AgentServer : IDisposable
     }
     internal DesktopHandoff? DesktopHandoff()
     {
-        lock (authLock) return supportEnabled && Paired && Session.HasPaired && (restartAuthorization == null || resumeAccepted)
+        lock (authLock) return supportEnabled && Paired && controllerMobileKey == null && Session.HasPaired && (restartAuthorization == null || resumeAccepted)
             ? new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddMinutes(10), updateOnly,
                 resumeAccepted ? restartAuthorization?.TicketHash : null, Session.StartedUtc)
             : null;
@@ -535,7 +536,7 @@ public sealed partial class AgentServer : IDisposable
     }
     public void Revoke()
     {
-        lock (authLock) { tokenHash = ""; controllerBinaryHash = ""; grantLifetime.Cancel(); grantLifetime = new(); Pairing.Close(); }
+        lock (authLock) { tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; grantLifetime.Cancel(); grantLifetime = new(); Pairing.Close(); }
         foreach (var job in running.Values) job.Cancel();
         Native.ReleaseAllInput();
         Operations.Maintenance.End(); requests.Clear();
@@ -570,14 +571,17 @@ public sealed partial class AgentServer : IDisposable
                 {
                     var proof = JsonSerializer.Deserialize<Discovery.Authorization>(r.Buffer, Json.Options);
                     if (proof == null || proof.Nonce != pending.Nonce) continue;
-                    UpdateAdminProof.Verify(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "");
+                    if (proof.Mobile == null)
+                        UpdateAdminProof.Verify(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "");
+                    else
+                        UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow);
                     challenges.Remove(endpoint);
                     if (!SupportEnabled) continue;
                     await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(
                         new { nonce = pending.Nonce, peer = new Peer(Environment.MachineName, "", Port, Fingerprint, Internet?.SupportId ?? "") }, Json.Options),
                         r.RemoteEndPoint, stop.Token);
                 }
-                catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException) { }
+                catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException or CryptographicException or FormatException) { }
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
@@ -647,7 +651,13 @@ public sealed partial class AgentServer : IDisposable
         CancellationTokenRegistration heartbeatGrant = default;
         bool persistentCommand = false;
         CancellationTokenRegistration commandGrant = default;
-        using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) => UpdateAdminStore.IsControllerCertificate(peer)))
+        MobileController? mobile = null;
+        using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) =>
+        {
+            if (UpdateAdminStore.IsControllerCertificate(peer)) return true;
+            mobile = MobileController.FromCertificate(peer, DateTimeOffset.UtcNow);
+            return mobile != null;
+        }))
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, permission))
         {
             timeout.CancelAfter(TimeSpan.FromMinutes(6));
@@ -660,6 +670,13 @@ public sealed partial class AgentServer : IDisposable
                         ClientCertificateRequired = true, AllowRenegotiation = false
                     }, handshake.Token);
                 var tls = (Stream?)encrypted ?? transport;
+                using var expiry = new CancellationTokenSource();
+                using var expiryLink = expiry.Token.Register(timeout.Cancel);
+                if (mobile != null)
+                {
+                    double remaining = mobile.ExpiresUnix - DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    expiry.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(remaining, 0, 86400)));
+                }
                 if (transport is WebSocketStream relay) relay.EnableWriteBuffering();
                 var r = await Wire.ReadAsync<Request>(tls, handshake.Token);
                 while (true)
@@ -667,6 +684,13 @@ public sealed partial class AgentServer : IDisposable
                     if (!allowedAtAccept || !SupportEnabled)
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this computer."), timeout.Token);
+                        return;
+                    }
+                    if (mobile != null && (!MobileController.Allows(r.Operation) || UnattendedSupport.IsWorker || candidate is { Promoted: false }))
+                    {
+                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "mobile_unavailable", UnattendedSupport.IsWorker
+                            ? "Phone support requires a signed-in Windows desktop."
+                            : "This operation requires a Windows controller."), timeout.Token);
                         return;
                     }
                     if (candidate != null && !candidate.Promoted)
@@ -710,27 +734,35 @@ public sealed partial class AgentServer : IDisposable
                                 lock (authLock)
                                 {
                                     if (!SupportEnabled) throw new AuthenticationException("Receiving support is disabled on this computer.");
+                                    if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The computer is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
+                                    controllerMobileKey = mobile?.PublicKey;
                                     updateOnly = false;
                                     updates.ResetControllerSynchronization();
                                     foreach (var job in running.Values) job.Cancel(); requests.Clear();
-                                    session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
+                                    session.Pair(mobile == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), mobileController: mobile != null);
                                 }
                             }, handshake.Token);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
-                            _ = Task.Run(() => StartMaintenanceAsync()); Status?.Invoke("Controller paired. Synchronizing the support session.");
+                            _ = Task.Run(() => StartMaintenanceAsync()); Status?.Invoke(mobile == null
+                                ? "Controller paired. Synchronizing the support session." : "Phone controller paired.");
                         }
                         finally { pairingSlot.Release(); }
                         return;
                     }
                     else
                     {
-                        bool authorized; CancellationToken grant; lock (authLock) { authorized = SupportEnabled && tokenHash.Length != 0 && Safety.Equal(tokenHash, Safety.Hash(r.Token ?? "")); grant = grantLifetime.Token; }
+                        bool authorized; CancellationToken grant; lock (authLock)
+                        {
+                            authorized = SupportEnabled && tokenHash.Length != 0 && Safety.Equal(tokenHash, Safety.Hash(r.Token ?? "")) &&
+                                controllerMobileKey == mobile?.PublicKey;
+                            grant = grantLifetime.Token;
+                        }
                         if (authorized && !PairingExchange.ValidHash(r.BinarySha256)) authorized = false;
                         if (authorized && Volatile.Read(ref terminating) != 0) authorized = false;
                         if (authorized && !Safety.Equal(controllerBinaryHash, r.BinarySha256!.ToUpperInvariant()))
                         {
-                            if (updateOnly) { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Update authorization is bound to one executable."), timeout.Token); return; }
+                            if (updateOnly || mobile != null) { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Authorization is bound to the paired controller build."), timeout.Token); return; }
                             await updateGate.WaitAsync(timeout.Token);
                             try
                             {
@@ -904,7 +936,7 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (r.Operation == "connection.candidates")
                             reply = Reply.Success(r.Id, new { candidates = DirectEndpoints() });
-                        else if (!Session.BinaryMatched && r.Operation is not ("status" or "maintenance.status" or "cancel"))
+                        else if (!Session.Ready && r.Operation is not ("status" or "maintenance.status" or "cancel"))
                             reply = Reply.Failure(r.Id, "binary_mismatch", "Synchronize the agent with the controller executable before starting support.");
                         else if (r.Operation.StartsWith("power.", StringComparison.Ordinal))
                         {
@@ -949,7 +981,7 @@ public sealed partial class AgentServer : IDisposable
                                 await Wire.WriteAsync(tls, Reply.Success(r.Id, new { released = true }), timeout.Token);
                                 lock (authLock)
                                 {
-                                    tokenHash = ""; controllerBinaryHash = ""; grantLifetime.Cancel(); grantLifetime = new();
+                                    tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; grantLifetime.Cancel(); grantLifetime = new();
                                     foreach (var job in running.Values) job.Cancel(); requests.Clear();
                                     Operations.Maintenance.End(); updates.ResetControllerSynchronization();
                                     session.ResetForPairing(); Pairing.OpenPrivate(Internet!.AuthenticationSecret);

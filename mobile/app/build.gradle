@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application' version '8.9.1'
+}
+
+def releaseVersion = (file('../../Directory.Build.props').text =~ /<Version>([0-9.]+)<\/Version>/)[0][1]
+def versionParts = releaseVersion.tokenize('.').collect { it.toInteger() }
+
+android {
+    namespace 'com.patrice.remotedebugger'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.patrice.remotedebugger'
+        minSdk 33
+        targetSdk 36
+        versionCode versionParts[0] * 1000000 + versionParts[1] * 1000 + versionParts[2]
+        versionName releaseVersion
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging {
+        resources.excludes += ['META-INF/versions/**', 'META-INF/DEPENDENCIES', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA']
+    }
+    buildTypes {
+        release { minifyEnabled true }
+    }
+}
+
+dependencies {
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250107'
+}

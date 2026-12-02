@@ -1,7 +1,11 @@
 namespace RemoteDebugger.Core;
 
 public sealed record SupportSessionSnapshot(bool Connected, bool HasPaired, DateTimeOffset? DisconnectDeadlineUtc,
-    string State, bool BinaryMatched, DateTimeOffset? StartedUtc);
+    string State, bool BinaryMatched, DateTimeOffset? StartedUtc)
+{
+    public bool MobileController { get; init; }
+    public bool Ready => BinaryMatched || MobileController;
+}
 
 /// <summary>One logical session across many RPC sockets and rolling screen streams.</summary>
 public sealed class SupportSession(TimeProvider? clock = null)
@@ -11,14 +15,14 @@ public sealed class SupportSession(TimeProvider? clock = null)
     public static readonly TimeSpan DisconnectGrace = TimeSpan.FromMinutes(10);
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly object sync = new();
-    private bool paired, matched, ended;
+    private bool paired, matched, mobile, ended;
     private long lastSeen;
     private long? disconnected;
     private DateTimeOffset? startedUtc, disconnectUtc;
     private DateTimeOffset? restartDeadline;
-    public void Pair(bool binaryMatched, DateTimeOffset? existingStart = null)
+    public void Pair(bool binaryMatched, DateTimeOffset? existingStart = null, bool mobileController = false)
     {
-        lock (sync) { paired = true; ended = false; matched = binaryMatched; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = existingStart ?? time.GetUtcNow(); }
+        lock (sync) { paired = true; ended = false; matched = binaryMatched; mobile = mobileController; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = existingStart ?? time.GetUtcNow(); }
     }
     public void Observe()
     {
@@ -39,10 +43,10 @@ public sealed class SupportSession(TimeProvider? clock = null)
     {
         lock (sync) { if (paired && !ended && disconnected == null) { disconnected = time.GetTimestamp(); disconnectUtc = time.GetUtcNow(); } }
     }
-    public void End() { lock (sync) { ended = true; paired = false; matched = false; } }
+    public void End() { lock (sync) { ended = true; paired = false; matched = false; mobile = false; } }
     public void ResetForPairing()
     {
-        lock (sync) { paired = false; matched = false; ended = false; disconnected = null; disconnectUtc = null; startedUtc = null; restartDeadline = null; }
+        lock (sync) { paired = false; matched = false; mobile = false; ended = false; disconnected = null; disconnectUtc = null; startedUtc = null; restartDeadline = null; }
     }
     private void DetectDisconnect()
     {
@@ -63,8 +67,8 @@ public sealed class SupportSession(TimeProvider? clock = null)
             lock (sync)
             {
                 DetectDisconnect(); bool expired = IsExpired(); bool connected = paired && !ended && disconnected == null;
-                string state = ended || expired ? "ended" : !paired ? "pairing" : !connected ? "reconnecting" : matched ? "connected" : "synchronizing";
-                return new(connected, paired, restartDeadline ?? disconnectUtc + DisconnectGrace, state, matched, startedUtc);
+                string state = ended || expired ? "ended" : !paired ? "pairing" : !connected ? "reconnecting" : matched || mobile ? "connected" : "synchronizing";
+                return new(connected, paired, restartDeadline ?? disconnectUtc + DisconnectGrace, state, matched, startedUtc) { MobileController = mobile };
             }
         }
     }

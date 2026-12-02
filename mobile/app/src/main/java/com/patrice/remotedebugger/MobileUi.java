@@ -1,0 +1,228 @@
+package com.patrice.remotedebugger;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+final class MobileUi {
+    static final int BACK = 0xff101217, BAR = 0xff191d25, EDGE = 0xff303744, TEXT = 0xffedf1f7;
+    static final int MUTED = 0xffa6b4c8, BLUE = 0xff7eb6ff, GREEN = 0xff64d9ad;
+    static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    final Context context;
+    MobileUi(Context context) { this.context = context; }
+
+    int dp(float v) { return Math.round(v * context.getResources().getDisplayMetrics().density); }
+    LinearLayout column() { var v = new LinearLayout(context); v.setOrientation(LinearLayout.VERTICAL); return v; }
+    LinearLayout row() { var v = new LinearLayout(context); v.setGravity(Gravity.CENTER_VERTICAL); return v; }
+
+    TextView text(String value, int size, int color, boolean bold) {
+        var v = new TextView(context);
+        v.setText(value);
+        v.setTextColor(color);
+        v.setTextSize(size);
+        v.setIncludeFontPadding(false);
+        if (bold) v.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return v;
+    }
+
+    void divider(LinearLayout parent) {
+        var line = new View(context); line.setBackgroundColor(EDGE);
+        parent.addView(line, new LinearLayout.LayoutParams(FILL, dp(1)));
+    }
+
+    void space(LinearLayout parent, int size) { parent.addView(new View(context), new LinearLayout.LayoutParams(FILL, dp(size))); }
+
+    LinearLayout content(ViewGroup parent) {
+        var scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        parent.addView(scroll, new ViewGroup.LayoutParams(FILL, FILL));
+        var layout = column();
+        layout.setPadding(dp(16), dp(12), dp(16), dp(20));
+        scroll.addView(layout, new ScrollView.LayoutParams(FILL, WRAP));
+        return layout;
+    }
+
+    void title(LinearLayout parent, String label, String action, Runnable onClick) {
+        var row = row(); row.setMinimumHeight(dp(52));
+        row.addView(text(label, 29, TEXT, true), new LinearLayout.LayoutParams(0, WRAP, 1));
+        if (action != null) row.addView(iconButton(action, action, onClick), new LinearLayout.LayoutParams(dp(42), dp(48)));
+        parent.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));
+    }
+
+    View iconButton(String name, String description, Runnable click) {
+        var container = new android.widget.FrameLayout(context);
+        var icon = new Icon(name, TEXT);
+        container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(25), dp(25), Gravity.CENTER));
+        container.setContentDescription(description);
+        action(container, click);
+        return container;
+    }
+
+    View nav(String icon, String name, boolean active, Runnable click) {
+        var layout = column(); layout.setGravity(Gravity.CENTER);
+        var pill = new android.widget.FrameLayout(context);
+        if (active) pill.setBackground(shape(BLUE, 0, 20));
+        var glyph = new Icon(icon, active ? BACK : TEXT);
+        pill.addView(glyph, new android.widget.FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        layout.addView(pill, new LinearLayout.LayoutParams(dp(64), dp(30)));
+        TextView label = text(name, 13, active ? BLUE : TEXT, active);
+        label.setGravity(Gravity.CENTER);
+        var labelParams = new LinearLayout.LayoutParams(FILL, WRAP); labelParams.topMargin = dp(4);
+        layout.addView(label, labelParams);
+        layout.setSelected(active);
+        layout.setContentDescription(name);
+        action(layout, click);
+        return layout;
+    }
+
+    View toolbar(String icon, String name, Runnable click) {
+        var layout = column(); layout.setGravity(Gravity.CENTER);
+        layout.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(22), dp(22)));
+        TextView value = text(name, 13, TEXT, false);
+        var spec = new LinearLayout.LayoutParams(WRAP, WRAP); spec.topMargin = dp(4);
+        layout.addView(value, spec);
+        layout.setContentDescription(name);
+        action(layout, click);
+        return layout;
+    }
+
+    void item(LinearLayout target, String icon, String label, String detail, Runnable click) {
+        var row = row();
+        row.setMinimumHeight(dp(detail == null ? 48 : 65));
+        row.setPadding(dp(6), dp(8), dp(4), dp(8));
+        row.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        var words = column();
+        words.addView(text(label, 18, TEXT, true));
+        if (detail != null) {
+            space(words, 4);
+            words.addView(text(detail, 15, MUTED, false));
+        }
+        var params = new LinearLayout.LayoutParams(0, WRAP, 1); params.setMargins(dp(20), 0, dp(8), 0);
+        row.addView(words, params);
+        row.addView(new Icon("Next", MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        row.setContentDescription(detail == null ? label : label + ", " + detail);
+        action(row, click);
+        target.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));
+        divider(target);
+    }
+
+    TextView button(String label, Runnable click) {
+        var button = text(label, 16, BLUE, true);
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(42));
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setBackground(shape(BACK, BLUE, 8));
+        action(button, click);
+        return button;
+    }
+
+    GradientDrawable shape(int color, int stroke, int radius) {
+        var background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radius));
+        if (stroke != 0) background.setStroke(dp(1), stroke);
+        return background;
+    }
+
+    private void action(View view, Runnable click) {
+        view.setFocusable(true);
+        view.setForeground(new RippleDrawable(ColorStateList.valueOf(0x337eb6ff), null, shape(0xffffffff, 0, 8)));
+        view.setOnClickListener(v -> click.run());
+    }
+
+    private final class Icon extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final String name;
+        Icon(String name, int color) {
+            super(context);
+            this.name = name;
+            p.setColor(color);
+            p.setStrokeWidth(1.7f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setStyle(Paint.Style.STROKE);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            c.save();
+            c.scale(getWidth() / 24f, getHeight() / 24f);
+            switch (name) {
+                case "Computers", "Screen" -> {
+                    c.drawRoundRect(2, 4, 22, 17, 1.5f, 1.5f, p);
+                    poly(c, 12, 17, 12, 21); poly(c, 7, 21, 17, 21);
+                }
+                case "Files" -> poly(c, 2, 5, 9, 5, 11, 7, 22, 7, 22, 20, 2, 20, 2, 5);
+                case "Refresh" -> {
+                    c.drawArc(3, 3, 21, 21, 193, 142, false, p);
+                    c.drawArc(3, 3, 21, 21, 13, 142, false, p);
+                    poly(c, 21, 4, 21, 8, 17, 8); poly(c, 3, 20, 3, 16, 7, 16);
+                }
+                case "Keyboard" -> {
+                    c.drawRoundRect(2, 5, 22, 19, 2, 2, p);
+                    for (int y : new int[]{9, 12}) for (int x : new int[]{6, 10, 14, 18}) c.drawPoint(x, y, p);
+                    poly(c, 8, 16, 16, 16);
+                }
+                case "Fit" -> {
+                    poly(c, 9, 3, 3, 3, 3, 9); poly(c, 15, 3, 21, 3, 21, 9);
+                    poly(c, 3, 15, 3, 21, 9, 21); poly(c, 21, 15, 21, 21, 15, 21);
+                }
+                case "More" -> { for (int y : new int[]{5, 12, 19}) c.drawCircle(12, y, 0.9f, p); }
+                case "Next" -> poly(c, 9, 6, 15, 12, 9, 18);
+                case "System" -> {
+                    c.drawRoundRect(6, 6, 18, 18, 1, 1, p); c.drawRect(9, 9, 15, 15, p);
+                    for (int x : new int[]{8, 12, 16}) {
+                        poly(c, x, 3, x, 6); poly(c, x, 18, x, 21);
+                        poly(c, 3, x, 6, x); poly(c, 18, x, 21, x);
+                    }
+                }
+                case "Processes" -> {
+                    for (int y : new int[]{5, 12, 19}) { c.drawCircle(4, y, 1, p); poly(c, 8, y, 21, y); }
+                }
+                case "Network" -> {
+                    c.drawCircle(12, 4, 2, p); c.drawRect(2, 16, 7, 21, p); c.drawRect(17, 16, 22, 21, p);
+                    poly(c, 12, 6, 12, 11); poly(c, 5, 16, 5, 11, 19, 11, 19, 16);
+                }
+                case "Event logs" -> {
+                    c.drawRoundRect(5, 4, 19, 22, 1, 1, p);
+                    c.drawRoundRect(9, 2, 15, 6, 1, 1, p);
+                    for (int y : new int[]{10, 14, 18}) poly(c, 8, y, 16, y);
+                }
+                case "Wake on LAN" -> { c.drawArc(3, 3, 21, 21, -48, 276, false, p); poly(c, 12, 2, 12, 11); }
+                case "Tools" -> {
+                    poly(c, 4, 3, 8, 7, 6, 9, 2, 5, 2, 9, 5, 12, 9, 12, 18, 21, 21, 18, 12, 9, 12, 5, 9, 2, 4, 3);
+                    poly(c, 13, 8, 19, 2, 22, 5, 16, 11); poly(c, 7, 15, 2, 20, 5, 22, 10, 17);
+                }
+                case "Settings", "Services" -> {
+                    var gear = new Path();
+                    for (int i = 0; i < 32; i++) {
+                        double a = Math.PI * i / 16;
+                        float radius = i % 4 == 1 || i % 4 == 2 ? 10 : 8;
+                        float x = 12 + radius * (float) Math.cos(a), y = 12 + radius * (float) Math.sin(a);
+                        if (i == 0) gear.moveTo(x, y); else gear.lineTo(x, y);
+                    }
+                    gear.close(); c.drawPath(gear, p); c.drawCircle(12, 12, 3.2f, p);
+                }
+                default -> poly(c, 6, 2, 15, 2, 19, 6, 19, 22, 6, 22, 6, 2);
+            }
+            c.restore();
+        }
+        private void poly(Canvas c, float... xy) {
+            var path = new Path(); path.moveTo(xy[0], xy[1]);
+            for (int i = 2; i < xy.length; i += 2) path.lineTo(xy[i], xy[i + 1]);
+            c.drawPath(path, p);
+        }
+    }
+}

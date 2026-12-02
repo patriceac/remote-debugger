@@ -24,3 +24,9 @@ relay/.wrangler/
 relay/dist/
 relay/.dev.vars*
 *.rdrelay
+*.rdphone
+*.rdphone-request
+*.jks
+mobile/.gradle/
+mobile/**/build/
+mobile/local.properties

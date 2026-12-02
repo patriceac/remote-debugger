@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const key = "a".repeat(64), owner = "b".repeat(64);
 const fixturePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6MIKQCb9hd+6mwrTH6xla5DJkkCUn/dWn2VfBTxwQIyhRANCAATX0gmmV4xFew1daC+Co6KDNU443W146jewsX4zt8+cvaRsBZductNpiUvi+Klznv4SUzfSQHZuDzhehgNZZzZn";
-async function signedHeaders(url: string, credential = key, time = Math.floor(Date.now() / 1000).toString()) {
+const toBase64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const authority = () => crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePrivateKey), c => c.charCodeAt(0)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+async function signedHeaders(url: string, credential = key, time = Math.floor(Date.now() / 1000).toString(), sender?: CryptoKey) {
   const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
   const nonce = crypto.randomUUID().replaceAll("-", "").repeat(2).toUpperCase();
   const path = new URL(url).pathname + new URL(url).search;
   const message = `RemoteDebugger.UpdateAdmin.v1|${nonce}|${await digest(credential.toUpperCase())}|support.relay|${await digest(time + "\n" + path)}`;
-  const signer = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePrivateKey), c => c.charCodeAt(0)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const signer = sender ?? await authority();
   const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signer, new TextEncoder().encode(message)));
   return { Authorization: `Bearer ${credential}`, "X-Controller-Time": time, "X-Controller-Nonce": nonce, "X-Controller-Proof": btoa(String.fromCharCode(...signature)) };
 }
@@ -39,6 +41,27 @@ async function connect(room: string, action: string, ownerKey?: string, name?: s
 afterEach(() => { for (const ws of sockets.splice(0)) ws.close(); });
 
 describe("private encrypted transport relay", () => {
+  it("accepts only current phone proofs with a signed, matching relay scope", async () => {
+    const url = "https://relay/v1/clients";
+    const phone = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const publicKey = toBase64(await crypto.subtle.exportKey("spki", phone.publicKey));
+    const relayBinding = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key.toUpperCase()))),
+      b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const root = await authority();
+    async function request(expiresUnix: number, scope = relayBinding, sender = phone.privateKey) {
+      const signature = toBase64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, root,
+        new TextEncoder().encode(`RemoteDebugger.MobileController.v1|${publicKey}|${expiresUnix}|${scope}`)));
+      const delegation = btoa(JSON.stringify({ publicKey, expiresUnix, relayBinding: scope, signature }));
+      const headers = { ...await signedHeaders(url, key, undefined, sender), "X-Controller-Delegation": delegation };
+      return SELF.fetch(url, { headers });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    expect((await request(now + 600)).status).toBe(200);
+    expect((await request(now - 1)).status).toBe(403);
+    expect((await request(now + 600, "A".repeat(64))).status).toBe(403);
+    expect((await request(now + 600, relayBinding, root)).status).toBe(403);
+  });
+
   it("requires controller proof and rejects replay, expired, and differently bound requests", async () => {
     const url = "https://relay/v1/clients";
     expect((await SELF.fetch(url, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(403);

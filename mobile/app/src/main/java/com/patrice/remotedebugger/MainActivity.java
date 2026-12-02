@@ -1,0 +1,887 @@
+package com.patrice.remotedebugger;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import static com.patrice.remotedebugger.MobileUi.*;
+
+public final class MainActivity extends Activity {
+    private static final String[] TABS = {"Computers", "Screen", "Files", "Tools"};
+    private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newFixedThreadPool(4);
+    private final ExecutorService screenIo = Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor inputIo = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64));
+    private final AtomicReference<Preview> pending = new AtomicReference<>();
+    private final AtomicBoolean presentQueued = new AtomicBoolean();
+    private final Runnable pulse = this::pulse;
+    private PhoneAccess access;
+    private PhoneAccess.Identity identity;
+    private SupportClient client;
+    private SupportWorkspace workspace;
+    private SharedPreferences preferences;
+    private volatile SupportClient.Session session;
+    private List<SupportClient.Peer> peers = List.of();
+    private String connectionStatus = "Connecting…", pcName = "", notice = "", workspacePath = "";
+    private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
+    private int page, monitor;
+    private volatile int inputEpoch;
+    private volatile SupportClient.Task viewerTask;
+    private MobileUi ui;
+    private LinearLayout root, appBar, navBar, keyboard;
+    private FrameLayout body;
+    private DesktopView desktop;
+    private EditText typing;
+    private TextView screenName, screenStatus, screenHint, statusDot;
+    private Output saveOutput;
+    private Consumer<Uri> uploadPicked;
+    private volatile String clipboardSession = "";
+    private long clipboardVersion;
+
+    record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout) {}
+    interface Work<T> { T run() throws Exception; }
+    interface Output { void write(Uri target) throws Exception; }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setNavigationBarContrastEnforced(false);
+        setRecentsScreenshotEnabled(false);
+        preferences = getSharedPreferences("preferences", MODE_PRIVATE);
+        economy = preferences.getBoolean("economy", true);
+        access = new PhoneAccess(this);
+        ui = new MobileUi(this);
+        workspace = new SupportWorkspace(this, ui, preferences);
+        installLayout();
+        render();
+        loadAccess();
+    }
+
+    private void installLayout() {
+        root = ui.column();
+        root.setBackgroundColor(BACK);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            root.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
+            navBar.setVisibility(ime.bottom > system.bottom || fullScreen ? View.GONE : View.VISIBLE);
+            return WindowInsets.CONSUMED;
+        });
+        appBar = ui.row();
+        appBar.setBackgroundColor(BAR);
+        appBar.setPadding(ui.dp(19), 0, ui.dp(9), 0);
+        appBar.addView(ui.text(getString(R.string.app_name), 21, TEXT, true), new LinearLayout.LayoutParams(0, WRAP, 1));
+        appBar.addView(ui.iconButton("Settings", "Settings", this::settings), new LinearLayout.LayoutParams(ui.dp(44), ui.dp(50)));
+        root.addView(appBar, new LinearLayout.LayoutParams(FILL, ui.dp(52)));
+        body = new FrameLayout(this);
+        root.addView(body, new LinearLayout.LayoutParams(FILL, 0, 1));
+        navBar = ui.row();
+        navBar.setBackgroundColor(BAR);
+        root.addView(navBar, new LinearLayout.LayoutParams(FILL, ui.dp(73)));
+        setContentView(root);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        foreground = true;
+        main.removeCallbacks(pulse);
+        main.post(pulse);
+        if (page == 1) startViewer();
+    }
+
+    @Override protected void onStop() {
+        foreground = false;
+        main.removeCallbacks(pulse);
+        stopViewer();
+        var target = session;
+        if (target != null) io.execute(target::pause);
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        workspace.shutdown();
+        io.shutdown();
+        inputIo.shutdownNow();
+        screenIo.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (fullScreen) toggleFullScreen();
+        else if (page != 0) select(0);
+        else super.onBackPressed();
+    }
+
+    private void select(int destination) {
+        if (destination == page) return;
+        if (page == 1) { hideKeyboard(); stopViewer(); }
+        if (destination == 1 && paused) {
+            paused = false;
+            preferences.edit().remove("paused").apply();
+            connectionStatus = "Reconnecting…";
+            main.removeCallbacks(pulse);
+            main.post(pulse);
+            if (session != null) loadWorkspace(session);
+        }
+        fullScreen = false;
+        page = destination;
+        render();
+    }
+
+    void render() {
+        navBar.removeAllViews();
+        for (int i = 0; i < TABS.length; i++) {
+            final int destination = i;
+            navBar.addView(ui.nav(TABS[i], TABS[i], page == i, () -> select(destination)), new LinearLayout.LayoutParams(0, FILL, 1));
+        }
+        appBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
+        navBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
+        body.removeAllViews();
+        desktop = null;
+        switch (page) {
+            case 0 -> computers();
+            case 1 -> screen();
+            case 2 -> workspace.files(body);
+            case 3 -> workspace.tools(body);
+            default -> throw new IllegalStateException("Unknown page.");
+        }
+        root.requestApplyInsets();
+    }
+
+    private void loadAccess() {
+        async(() -> {
+            var stored = access.load();
+            if (stored == null) return null;
+            return stored;
+        }, loaded -> {
+            if (loaded != null) activate(loaded, true);
+        }, error -> { notice = "Phone access needs renewal. Open Settings to import a new access file."; if (page == 0) render(); });
+    }
+
+    private void activate(PhoneAccess.Identity loaded, boolean restore) {
+        async(() -> new SupportClient(this, loaded), ready -> {
+            identity = loaded;
+            client = ready;
+            notice = "";
+            refresh();
+            if (restore) async(() -> ready.restore(access.read("session")), saved -> {
+                if (saved != null && ready == client && session == null && !busy) useSession(saved);
+            }, error -> access.clearSession());
+        });
+    }
+
+    private void computers() {
+        var layout = ui.content(body);
+        ui.title(layout, "Computers", "Refresh", this::refresh);
+        ui.space(layout, 12);
+        if (client == null) {
+            layout.addView(ui.text(notice.isEmpty() ? "Enroll this phone to connect to your Windows PCs." : notice, 16, MUTED, false));
+            ui.space(layout, 21);
+            layout.addView(ui.button("Set up phone access", this::settings), new LinearLayout.LayoutParams(FILL, WRAP));
+            return;
+        }
+        layout.addView(ui.text("Available", 17, MUTED, true));
+        ui.space(layout, 14);
+        ui.divider(layout);
+        if (session != null) {
+            ui.item(layout, "Computers", pcName.isEmpty() ? session.peer().name() : pcName, connectionStatus, () -> select(1));
+        }
+        for (var peer : peers) {
+            if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
+            ui.item(layout, "Computers", peer.name(), peer.route(), () -> connectOptions(peer));
+        }
+        if (session == null && peers.isEmpty()) {
+            ui.space(layout, 16);
+            layout.addView(ui.text(refreshing ? "Looking for computers…" : "No available computers", 16, MUTED, false));
+        }
+        if (!notice.isEmpty()) {
+            ui.space(layout, 12);
+            layout.addView(ui.text(notice, 14, MUTED, false));
+        }
+        ui.space(layout, 24);
+        layout.addView(ui.button("Connect by address", this::manualAddress), new LinearLayout.LayoutParams(FILL, WRAP));
+    }
+
+    private void refresh() {
+        if (client == null) { settings(); return; }
+        if (refreshing) return;
+        var target = client;
+        refreshing = true;
+        if (page == 0) render();
+        async(target::discover, discovered -> {
+            if (target != client) return;
+            refreshing = false;
+            peers = discovered.peers().stream().map(this::knownAddress).collect(java.util.stream.Collectors.toList());
+            notice = discovered.notice();
+            if (page == 0) render();
+        }, error -> {
+            if (target != client) return;
+            refreshing = false;
+            notice = message(error);
+            if (page == 0) render();
+        });
+    }
+
+    private SupportClient.Peer knownAddress(SupportClient.Peer peer) {
+        String value = preferences.getString("wan-" + peer.fingerprint(), "");
+        if (value.isBlank()) return peer.withWan("", SupportClient.DEFAULT_PORT);
+        try {
+            var address = SupportClient.Address.parse(value);
+            return peer.withWan(address.host(), address.port());
+        } catch (IllegalArgumentException e) { return peer; }
+    }
+
+    private void connectOptions(SupportClient.Peer peer) {
+        if (session != null || busy) { toast("End the current support session before connecting to another PC."); return; }
+        if (identity.relay() != null && !peer.invitation().isEmpty()) {
+            new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(peer.route())
+                    .setPositiveButton("Connect", (d, n) -> pair(peer, ""))
+                    .setNeutralButton("WAN address", (d, n) -> wanAddress(peer))
+                    .setNegativeButton("Cancel", null).show();
+        } else {
+            EditText code = field("Six-digit pairing code", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+            form(peer.name(), code, "Connect", () -> pair(peer, value(code)));
+        }
+    }
+
+    private void wanAddress(SupportClient.Peer peer) {
+        EditText address = field("Hostname or IPv4, optional port", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setText(preferences.getString("wan-" + peer.fingerprint(), ""));
+        form("WAN address", address, "Save", () -> {
+            if (!value(address).isEmpty()) SupportClient.Address.parse(value(address));
+            preferences.edit().putString("wan-" + peer.fingerprint(), value(address)).apply();
+            refresh();
+        });
+    }
+
+    private void manualAddress() {
+        if (session != null || busy) { toast("End the current support session before connecting to another PC."); return; }
+        var fields = ui.column();
+        EditText host = field("PC address or support ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText credentials = field("Pairing code or private support ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        fields.addView(host);
+        fields.addView(credentials);
+        form("Connect by address", fields, "Connect", () -> {
+            String addr = value(host);
+            if (addr.regionMatches(true, 0, "RD-", 0, 3)) {
+                String id = SupportClient.invitation(addr);
+                if (id.isEmpty() || identity.relay() == null) throw new IllegalArgumentException("A valid support ID and private relay access are required.");
+                pair(new SupportClient.Peer(addr, "", SupportClient.DEFAULT_PORT, "", id, "", SupportClient.DEFAULT_PORT), "");
+            } else {
+                var endpoint = SupportClient.Address.parse(addr);
+                String code = value(credentials), id = SupportClient.invitation(code);
+                pair(new SupportClient.Peer(endpoint.host(), endpoint.host(), endpoint.port(), "", id, "", SupportClient.DEFAULT_PORT), code);
+            }
+        });
+    }
+
+    private void pair(SupportClient.Peer peer, String code) {
+        if (busy || client == null || session != null) return;
+        busy = true;
+        var current = client;
+        connectionStatus = "Connecting…";
+        var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage("Connecting…").setCancelable(false).show();
+        async(() -> {
+            var connected = current.pair(peer, code);
+            try { access.save("session", Wire.utf8(connected.saved().toString())); }
+            catch (Exception storageError) {
+                try { connected.call("session.end", Wire.json()); } catch (Exception ignored) {}
+                throw storageError;
+            }
+            return connected;
+        }, connected -> {
+            dialog.dismiss();
+            busy = false;
+            useSession(connected);
+            select(1);
+        }, error -> {
+            dialog.dismiss();
+            busy = false;
+            showError("Connection failed", error);
+        });
+    }
+
+    private void useSession(SupportClient.Session connected) {
+        session = connected;
+        monitor = 0;
+        pcName = connected.peer().name();
+        paused = preferences.getBoolean("paused", false);
+        connectionStatus = paused ? "Disconnected · Reconnect" : "Connecting…";
+        clipboardSession = "";
+        clipboardVersion = 0;
+        workspacePath = "";
+        workspace.reset();
+        if (page == 0) render();
+        main.removeCallbacks(pulse);
+        main.post(pulse);
+        if (!paused) loadWorkspace(connected);
+    }
+
+    private void loadWorkspace(SupportClient.Session connected) {
+        async(() -> Wire.object(connected.call("status", Wire.json())), result -> {
+            if (session != connected) return;
+            workspacePath = result.optString("workspace");
+            if (page == 2) render();
+        }, ignored -> {});
+    }
+
+    private void pulse() {
+        if (!foreground || isDestroyed()) return;
+        var current = session;
+        if (current != null && !heartbeatPending && !paused) {
+            heartbeatPending = true;
+            async(() -> Wire.object(current.heartbeat.call("session.heartbeat", Wire.json())), data -> {
+                heartbeatPending = false;
+                if (session != current || !foreground || paused) return;
+                pcName = data.optString("machine", current.peer().name());
+                setStatus("Connected");
+                if (page == 1) startViewer();
+            }, error -> {
+                heartbeatPending = false;
+                if (session != current || !foreground || paused) return;
+                if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
+                    clearSession(current);
+                    toast(message(error));
+                } else setStatus("Reconnecting…");
+            });
+        }
+        main.postDelayed(pulse, 5000);
+    }
+
+    private void setStatus(String status) {
+        if (status.equals(connectionStatus) && (screenName == null || pcName.equals(screenName.getText().toString()))) return;
+        connectionStatus = status;
+        if (page == 0) render();
+        else if (page == 1 && session != null && screenName != null) updateStrip();
+    }
+
+    private void updateStrip() {
+        boolean connected = "Connected".equals(connectionStatus);
+        screenName.setText(pcName);
+        screenStatus.setText(connectionStatus);
+        screenStatus.setTextColor(connected ? GREEN : MUTED);
+        statusDot.setBackground(ui.shape(connected ? GREEN : MUTED, 0, 12));
+    }
+
+    void endSupport() {
+        var current = session;
+        if (current == null || busy) { toast("Connect to a PC first."); return; }
+        new AlertDialog.Builder(this).setTitle("End support on " + pcName + "?")
+                .setMessage("The PC will become available for a new support session.")
+                .setNegativeButton("Cancel", null).setPositiveButton("End support", (d, n) -> {
+                    busy = true;
+                    stopViewer();
+                    async(() -> current.call("session.end", Wire.json()), ignored -> {
+                        busy = false;
+                        clearSession(current);
+                        select(0);
+                        refresh();
+                    }, error -> {
+                        busy = false;
+                        if (error instanceof SupportClient.Rejected r && "access_denied".equals(r.code)) {
+                            clearSession(current);
+                            select(0);
+                            refresh();
+                        } else {
+                            showError("Could not end support", error);
+                            if (page == 1) startViewer();
+                        }
+                    });
+                }).show();
+    }
+
+    private void clearSession(SupportClient.Session current) {
+        if (session != current) return;
+        session = null;
+        stopViewer();
+        io.execute(current::pause);
+        access.clearSession();
+        paused = false;
+        preferences.edit().remove("paused").apply();
+        workspace.reset();
+        fullScreen = false;
+        render();
+    }
+
+    private void screen() {
+        var layout = ui.column();
+        body.addView(layout, new FrameLayout.LayoutParams(FILL, FILL));
+        if (session != null && !fullScreen) {
+            var strip = ui.row();
+            strip.setBackgroundColor(BAR);
+            strip.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+            statusDot = ui.text("", 1, TEXT, false);
+            strip.addView(statusDot, new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12)));
+            screenName = ui.text("", 16, TEXT, true);
+            var nameSpec = new LinearLayout.LayoutParams(0, WRAP, 1); nameSpec.leftMargin = ui.dp(10);
+            strip.addView(screenName, nameSpec);
+            screenStatus = ui.text("", 15, GREEN, false);
+            strip.addView(screenStatus);
+            updateStrip();
+            layout.addView(strip, new LinearLayout.LayoutParams(FILL, ui.dp(39)));
+            ui.divider(layout);
+        }
+        var picture = new FrameLayout(this);
+        desktop = new DesktopView(this, this::sendInput);
+        desktop.control(remoteInput);
+        picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
+        screenHint = ui.text(session == null ? "Connect to a Windows PC to view its screen." : "Waiting for the Windows screen…", 16, MUTED, false);
+        screenHint.setGravity(Gravity.CENTER);
+        screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
+        picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
+        layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
+        keyboard = ui.row();
+        keyboard.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        keyboard.setBackgroundColor(BAR);
+        typing = field("Type on PC", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        typing.setSingleLine(true);
+        typing.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        typing.setOnEditorActionListener((v, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_NULL && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                sendText(); return true;
+            }
+            return false;
+        });
+        keyboard.addView(typing, new LinearLayout.LayoutParams(0, ui.dp(49), 1));
+        keyboard.addView(ui.button("Send", this::sendText));
+        keyboard.setVisibility(View.GONE);
+        layout.addView(keyboard, new LinearLayout.LayoutParams(FILL, WRAP));
+        ui.divider(layout);
+        var bar = ui.row();
+        bar.setBackgroundColor(BAR);
+        bar.addView(ui.toolbar("Keyboard", "Keyboard", this::keyboard), new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(ui.toolbar("Fit", "Fit", desktop::fit), new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(ui.toolbar("More", "More", this::screenOptions), new LinearLayout.LayoutParams(0, FILL, 1));
+        layout.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
+        startViewer();
+    }
+
+    private void startViewer() {
+        var target = session;
+        if (!foreground || page != 1 || target == null || viewerTask != null || busy || paused) return;
+        var task = new SupportClient.Task();
+        viewerTask = task;
+        int selected = monitor;
+        boolean limited = economy;
+        screenIo.execute(() -> {
+            try {
+                target.stream(task, selected, limited, (jpeg, geometry) -> decodePreview(task, jpeg, geometry));
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (viewerTask != task || task.cancelled) return;
+                    if (screenHint != null && screenHint.getVisibility() == View.VISIBLE)
+                        screenHint.setText("Waiting for the Windows screen…");
+                });
+            } finally {
+                main.post(() -> {
+                    if (viewerTask != task) return;
+                    viewerTask = null;
+                    main.postDelayed(this::startViewer, 1200);
+                });
+            }
+        });
+    }
+
+    private void decodePreview(SupportClient.Task task, byte[] jpeg, SupportClient.Geometry geometry) {
+        if (viewerTask != task || task.cancelled) return;
+        Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        if (bitmap == null) return;
+        Preview prior = pending.getAndSet(new Preview(task, bitmap, geometry));
+        if (prior != null) prior.bitmap().recycle();
+        if (presentQueued.compareAndSet(false, true)) main.post(this::showPreview);
+    }
+
+    private void showPreview() {
+        presentQueued.set(false);
+        Preview frame = pending.getAndSet(null);
+        if (frame == null) return;
+        if (frame.task() != viewerTask || desktop == null) { frame.bitmap().recycle(); return; }
+        desktop.setFrame(frame.bitmap(), frame.layout());
+        screenHint.setVisibility(View.GONE);
+    }
+
+    private void stopViewer() {
+        var old = viewerTask;
+        viewerTask = null;
+        if (old != null) io.execute(old::close);
+        var current = session;
+        if (current != null) io.execute(current.input::close);
+        inputEpoch++;
+        inputIo.getQueue().clear();
+        Preview last = pending.getAndSet(null);
+        if (last != null) last.bitmap().recycle();
+    }
+
+    private void sendInput(JSONObject input) {
+        var target = session;
+        if (target == null || !remoteInput || !foreground || page != 1) return;
+        int epoch = inputEpoch;
+        try {
+            inputIo.execute(() -> {
+                if (target != session || epoch != inputEpoch) return;
+                try { target.input.call("ui.input", input); }
+                catch (Exception e) {
+                    main.post(() -> {
+                        if (target == session && epoch == inputEpoch) {
+                            inputEpoch++;
+                            inputIo.getQueue().clear();
+                            toast(message(e));
+                        }
+                    });
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException overflow) {
+            inputEpoch++;
+            inputIo.getQueue().clear();
+            io.execute(target.input::close);
+        }
+    }
+
+    private void keyboard() {
+        if (session == null || !remoteInput) { toast("Enable remote input to type on the PC."); return; }
+        if (keyboard.getVisibility() == View.VISIBLE) { hideKeyboard(); return; }
+        keyboard.setVisibility(View.VISIBLE);
+        typing.requestFocus();
+        typing.post(() -> getSystemService(InputMethodManager.class).showSoftInput(typing, InputMethodManager.SHOW_IMPLICIT));
+    }
+
+    private void hideKeyboard() {
+        if (keyboard == null || typing == null) return;
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(typing.getWindowToken(), 0);
+        typing.setText("");
+        keyboard.setVisibility(View.GONE);
+    }
+
+    private void sendText() {
+        String value = typing.getText().toString();
+        if (!value.isEmpty()) { sendInput(Wire.json("kind", "text", "text", value)); typing.setText(""); }
+    }
+
+    private void screenOptions() {
+        if (session == null) { toast("Connect to a PC first."); return; }
+        String[] actions = {"Choose monitor", fullScreen ? "Exit full screen" : "Full screen", "Refresh screen", "Save screenshot",
+                "Keyboard shortcuts", "Scroll up", "Scroll down", remoteInput ? "View only" : "Enable input",
+                "Send phone clipboard", "Copy from PC", "Disconnect"};
+        new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
+            switch (n) {
+                case 0 -> monitors();
+                case 1 -> toggleFullScreen();
+                case 2 -> rpc("screen.refresh", Wire.json(), ignored -> {});
+                case 3 -> screenshot();
+                case 4 -> shortcuts();
+                case 5 -> desktop.scroll(480);
+                case 6 -> desktop.scroll(-480);
+                case 7 -> { remoteInput = !remoteInput; desktop.control(remoteInput); if (!remoteInput) hideKeyboard(); restartViewer(); }
+                case 8 -> sendClipboard();
+                case 9 -> readClipboard();
+                case 10 -> disconnect();
+                default -> { }
+            }
+        }).show();
+    }
+
+    private void restartViewer() { stopViewer(); if (desktop != null) desktop.clear(); startViewer(); }
+
+    private void toggleFullScreen() {
+        hideKeyboard();
+        stopViewer();
+        fullScreen = !fullScreen;
+        var controller = getWindow().getInsetsController();
+        if (controller != null) {
+            if (fullScreen) {
+                controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else controller.show(WindowInsets.Type.systemBars());
+        }
+        render();
+    }
+
+    private void monitors() {
+        rpc("monitors", Wire.json(), answer -> {
+            if (!(answer instanceof JSONArray list)) return;
+            var values = new ArrayList<Integer>();
+            var options = new ArrayList<String>();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject entry = list.optJSONObject(i);
+                if (entry == null) continue;
+                int id = entry.optInt("index");
+                values.add(id);
+                options.add("Display " + (id + 1) + " · " + entry.optInt("width") + "×" + entry.optInt("height"));
+            }
+            values.add(-1);
+            options.add("All displays");
+            new AlertDialog.Builder(this).setTitle("Monitor").setSingleChoiceItems(options.toArray(String[]::new), values.indexOf(monitor),
+                    (dialog, index) -> { dialog.dismiss(); monitor = values.get(index); restartViewer(); }).show();
+        });
+    }
+
+    private void shortcuts() {
+        if (!remoteInput) return;
+        String[] keys = {"Enter", "Tab", "Esc", "Backspace", "Delete", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+Z", "Alt+Tab", "Win+E", "Ctrl+Alt+Del"};
+        int[][] virtualKeys = {{13}, {9}, {27}, {8}, {46}, {17, 65}, {17, 67}, {17, 86}, {17, 90}, {18, 9}, {91, 69}};
+        new AlertDialog.Builder(this).setTitle("Keyboard shortcuts").setItems(keys, (d, choice) -> {
+            if (choice >= virtualKeys.length) { sendInput(Wire.json("kind", "secureAttention")); return; }
+            var batch = new JSONArray();
+            int[] selected = virtualKeys[choice];
+            for (int key : selected) batch.put(Wire.json("kind", "keyDown", "virtualKey", key));
+            for (int i = selected.length - 1; i >= 0; i--) batch.put(Wire.json("kind", "keyUp", "virtualKey", selected[i]));
+            sendInput(Wire.json("kind", "batch", "events", batch));
+        }).show();
+    }
+
+    private void screenshot() {
+        rpc("screenshot", Wire.json("monitor", monitor, "maxWidth", 1920, "quality", 90), answer -> {
+            if (answer instanceof JSONObject image) {
+                byte[] jpeg = Wire.unbase64(image.optString("data"));
+                saveAs("RemoteDebugger-" + System.currentTimeMillis() + ".jpg", "image/jpeg", target -> {
+                    try (var stream = getContentResolver().openOutputStream(target)) {
+                        if (stream == null) throw new IOException("Could not open the selected location.");
+                        stream.write(jpeg);
+                    }
+                });
+            }
+        });
+    }
+
+    private void disconnect() {
+        var target = session;
+        if (target == null) return;
+        paused = true;
+        stopViewer();
+        async(() -> {
+            target.pause();
+            return target.call("session.disconnect", Wire.json());
+        }, result -> {
+            preferences.edit().putBoolean("paused", true).apply();
+            setStatus("Disconnected · Reconnect");
+            select(0);
+        }, error -> {
+            paused = false;
+            showError("Could not disconnect", error);
+            startViewer();
+        });
+    }
+
+    private String clipboardId(SupportClient.Session target) throws Exception {
+        if (clipboardSession.isEmpty()) {
+            var reply = Wire.object(target.call("clipboard.begin", Wire.json()));
+            clipboardSession = reply.optString("session");
+            if (clipboardSession.isEmpty()) throw new IOException("Could not start clipboard sharing.");
+        }
+        return clipboardSession;
+    }
+
+    private void readClipboard() {
+        var target = session;
+        if (target == null) return;
+        async(() -> Wire.object(target.call("clipboard.read", Wire.json("session", clipboardId(target), "after", 0))), result -> {
+            if (session != target) return;
+            var change = result.optJSONObject("change");
+            if (change == null) { toast("Copy text on the PC, then choose Copy from PC again."); return; }
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Remote Debugger", change.optString("text")));
+            toast("Copied from " + pcName);
+        });
+    }
+
+    private void sendClipboard() {
+        var target = session;
+        var clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+        if (target == null || clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) { toast("The phone clipboard has no text."); return; }
+        String text = clip.getItemAt(0).getText().toString();
+        if (text.length() > 512 * 1024) { toast("Clipboard text is too large."); return; }
+        long version = ++clipboardVersion;
+        async(() -> target.call("clipboard.write", Wire.json("session", clipboardId(target), "version", version, "text", text)),
+                answer -> { if (session == target) toast("Sent to " + pcName); });
+    }
+
+    private void settings() {
+        var layout = ui.column();
+        layout.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(6));
+        String status = identity == null ? "This phone needs Windows controller approval." :
+                "Phone authorized until " + DateTimeFormatter.ofPattern("d MMM yyyy").withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(identity.expires()));
+        layout.addView(ui.text(status, 15, MUTED, false));
+        ui.space(layout, 12);
+        var dialog = new AlertDialog.Builder(this).setTitle("Settings").setView(layout).setPositiveButton("Done", null).create();
+        ui.item(layout, "Files", "Create enrollment request", null, () -> { dialog.dismiss(); chooseExport(); });
+        ui.item(layout, "Files", "Import phone access", null, () -> {
+            if (session != null || busy) { toast("End support before changing phone access."); return; }
+            dialog.dismiss();
+            openDocument(IMPORT_ACCESS);
+        });
+        ui.item(layout, "Network", "Relay economy mode", economy ? "On" : "Off", () -> {
+            economy = !economy;
+            preferences.edit().putBoolean("economy", economy).apply();
+            if (page == 1) restartViewer();
+            dialog.dismiss(); settings();
+        });
+        if (identity != null) ui.item(layout, "Settings", "Forget phone access", null, () -> {
+            if (session != null || busy) { toast("End support before removing phone access."); return; }
+            dialog.dismiss();
+            new AlertDialog.Builder(this).setTitle("Forget phone access?").setMessage("You'll need a new enrollment to connect again.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Forget", (d, n) -> async(() -> { access.forget(); return null; }, result -> {
+                        identity = null; client = null; peers = List.of(); notice = ""; refreshing = false; render();
+                    })).show();
+        });
+        dialog.show();
+    }
+
+    private void chooseExport() {
+        async(access::request, bytes -> {
+            saveOutput = uri -> {
+                try (var stream = getContentResolver().openOutputStream(uri)) {
+                    if (stream == null) throw new IOException("Could not create the request.");
+                    stream.write(bytes);
+                }
+            };
+            createDocument(EXPORT_ACCESS, "RemoteDebugger.rdphone-request", "application/octet-stream");
+        });
+    }
+
+    private void openDocument(int request) {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), request);
+    }
+
+    void chooseUpload(Consumer<Uri> action) {
+        uploadPicked = action;
+        openDocument(PICK_UPLOAD);
+    }
+
+    void saveAs(String name, String type, Output output) {
+        saveOutput = output;
+        createDocument(SAVE_OUTPUT, name, type);
+    }
+
+    private void createDocument(int request, String name, String type) {
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(type).putExtra(Intent.EXTRA_TITLE, name), request);
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
+        switch (requestCode) {
+            case EXPORT_ACCESS, SAVE_OUTPUT -> {
+                var action = saveOutput;
+                saveOutput = null;
+                if (uri != null && action != null) async(() -> { action.write(uri); return null; },
+                        ignored -> toast(requestCode == EXPORT_ACCESS ? "Enrollment request saved" : "Saved"));
+            }
+            case IMPORT_ACCESS -> {
+                if (uri == null) return;
+                async(() -> {
+                    try (var stream = getContentResolver().openInputStream(uri)) {
+                        if (stream == null) throw new IOException("Could not read the access file.");
+                        return access.enroll(stream.readNBytes(PhoneAccess.MAX_ENROLLMENT + 1));
+                    }
+                }, loaded -> { activate(loaded, false); toast("Phone access approved"); });
+            }
+            case PICK_UPLOAD -> {
+                var action = uploadPicked;
+                uploadPicked = null;
+                if (uri != null && action != null) action.accept(uri);
+            }
+            default -> { }
+        }
+    }
+
+    SupportClient.Session currentSession() { return paused ? null : session; }
+    SupportClient currentClient() { return client; }
+    String pcName() { return pcName; }
+    String workspacePath() { return workspacePath; }
+    boolean showingFiles() { return page == 2; }
+
+    void rpc(String operation, JSONObject args, Consumer<Object> received) {
+        var target = currentSession();
+        if (target == null) { toast("Connect to a PC first."); return; }
+        async(() -> target.call(operation, args), result -> { if (target == session) received.accept(result); });
+    }
+
+    <T> void async(Work<T> work, Consumer<T> success) { async(work, success, problem -> showError("Remote Debugger", problem)); }
+
+    <T> void async(Work<T> work, Consumer<T> success, Consumer<Exception> failure) {
+        io.execute(() -> {
+            try {
+                T result = work.run();
+                main.post(() -> { if (!isDestroyed()) try { success.accept(result); } catch (RuntimeException e) { failure.accept(e); } });
+            } catch (Exception error) { main.post(() -> { if (!isDestroyed()) failure.accept(error); }); }
+        });
+    }
+
+    EditText field(String hint, int inputType) {
+        var value = new EditText(this);
+        value.setHint(hint);
+        value.setTextSize(16);
+        value.setInputType(inputType);
+        return value;
+    }
+
+    static String value(EditText field) { return field.getText().toString().trim(); }
+
+    void form(String title, View content, String action, Runnable accepted) {
+        var layout = ui.column();
+        layout.setPadding(ui.dp(22), ui.dp(9), ui.dp(22), 0);
+        layout.addView(content, new LinearLayout.LayoutParams(FILL, WRAP));
+        var dialog = new AlertDialog.Builder(this).setTitle(title).setView(layout)
+                .setNegativeButton("Cancel", null).setPositiveButton(action, null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try { accepted.run(); dialog.dismiss(); }
+            catch (IllegalArgumentException error) { toast(message(error)); }
+        }));
+        dialog.show();
+    }
+
+    void showError(String title, Exception error) {
+        if (!isDestroyed() && !isFinishing()) new AlertDialog.Builder(this).setTitle(title).setMessage(message(error)).setPositiveButton("OK", null).show();
+    }
+
+    private static String message(Exception error) {
+        if (error instanceof javax.net.ssl.SSLException || error instanceof java.io.EOFException)
+            return "The connection closed. Check the pairing code and that the Windows PC is running Remote Debugger 0.6.40 or later.";
+        String message = error.getMessage();
+        return message == null || message.isBlank() ? "The operation could not be completed." : message;
+    }
+
+    void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
+}

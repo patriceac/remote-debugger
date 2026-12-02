@@ -137,6 +137,19 @@ public static class Program
         try
         {
             string verb = args.FirstOrDefault() ?? "help", config = Option("--connection", RemoteClient.DefaultPath);
+            if (verb == "mobile-enroll")
+            {
+                string path = Option("--request"), destination = Option("--file");
+                if (new FileInfo(path).Length > MobileEnrollment.MaximumBytes)
+                    throw new InvalidDataException("Phone enrollment request is too large.");
+                var phone = JsonSerializer.Deserialize<MobileEnrollmentRequest>(await File.ReadAllBytesAsync(path, ct.Token), Json.Options)
+                    ?? throw new InvalidDataException("Invalid phone enrollment request.");
+                var enrollment = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).EnrollMobile(phone);
+                await using var output = new FileStream(destination, FileMode.CreateNew);
+                await JsonSerializer.SerializeAsync(output, enrollment, Json.Options, ct.Token);
+                Console.WriteLine(Json.Text(new { ok = true }));
+                return 0;
+            }
             if (verb == "wake")
             {
                 new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).RequireController();

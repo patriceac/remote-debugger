@@ -22,6 +22,24 @@ const hash = async (value: string) => hex(await crypto.subtle.digest("SHA-256", 
 const equalSecret = (left: string, right?: string) => !!right && left.length === right.length &&
   crypto.subtle.timingSafeEqual(new TextEncoder().encode(left), new TextEncoder().encode(right));
 
+const bytes = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+const text = (value: string) => new TextEncoder().encode(value);
+const controllerKey = (publicKey: string) =>
+  crypto.subtle.importKey("spki", bytes(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+const verifyController = (key: CryptoKey, signature: string, message: string) =>
+  crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, bytes(signature), text(message));
+
+async function delegatedKey(header: string, authority: CryptoKey, relayBinding: string): Promise<CryptoKey | null> {
+  if (header.length > 1024) return null;
+  const { publicKey, expiresUnix, relayBinding: binding, signature } = JSON.parse(new TextDecoder().decode(bytes(header)));
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof publicKey !== "string" || publicKey.length !== 124 ||
+    !Number.isSafeInteger(expiresUnix) || expiresUnix <= now || expiresUnix > now + 90 * 86400 + 300 ||
+    binding !== relayBinding || typeof signature !== "string" || signature.length !== 88) return null;
+  const message = `RemoteDebugger.MobileController.v1|${publicKey}|${expiresUnix}|${binding}`;
+  return await verifyController(authority, signature, message) ? controllerKey(publicKey) : null;
+}
+
 async function authorizeController(request: Request, env: RelayEnv, credential: string, scope: string): Promise<boolean> {
   const time = request.headers.get("X-Controller-Time") ?? "";
   const nonce = request.headers.get("X-Controller-Nonce") ?? "";
@@ -31,10 +49,11 @@ async function authorizeController(request: Request, env: RelayEnv, credential: 
     const url = new URL(request.url);
     const target = (await hash(credential.toUpperCase())).toUpperCase();
     const binary = (await hash(time + "\n" + url.pathname + url.search)).toUpperCase();
-    const bytes = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt(0));
-    const key = await crypto.subtle.importKey("spki", bytes(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const message = new TextEncoder().encode(`RemoteDebugger.UpdateAdmin.v1|${nonce.toUpperCase()}|${target}|support.relay|${binary}`);
-    if (!await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, bytes(proof), message)) return false;
+    const authority = await controllerKey(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey);
+    const delegation = request.headers.get("X-Controller-Delegation");
+    const key = delegation == null ? authority : await delegatedKey(delegation, authority, target);
+    const message = `RemoteDebugger.UpdateAdmin.v1|${nonce.toUpperCase()}|${target}|support.relay|${binary}`;
+    if (!key || !await verifyController(key, proof, message)) return false;
     return await env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).consumeControllerNonce(nonce.toUpperCase(), Number(time) * 1000 + 60000);
   } catch { return false; }
 }
@@ -43,7 +62,7 @@ export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1 });
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 1 });
     const authorization = request.headers.get("Authorization") ?? "";
     const credential = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
     if (!validKey(credential)) return new Response("Unauthorized", { status: 401 });
@@ -69,6 +88,7 @@ export default {
     // Overwrite any caller-supplied scope. Old installers cannot discover or
     // open channels to a protected registration, even if they know its ID.
     const forwarded = new Request(request);
+    forwarded.headers.delete("X-Controller-Delegation");
     forwarded.headers.set("X-Access-Scope", scope);
     forwarded.headers.set("X-Controller-Verified", controllerRequest ? "true" : "false");
     return env.SESSIONS.getByName(parts[3]).fetch(forwarded);

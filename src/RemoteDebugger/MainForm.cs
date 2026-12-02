@@ -1137,7 +1137,7 @@ public sealed partial class MainForm : Forms.Form
             agentSessionNote.SetText(() => UiText.CommandsDisabledUntilVersions);
             return;
         }
-        if (session.Connected && session.BinaryMatched)
+        if (session.Connected && session.Ready)
         {
             CurrentPairingCode = null; pairingCountdownText.SetText(() => UiText.CodeConsumed); if (transfer == null) pairingCountdown.Value = 0; string duration = session.StartedUtc is { } started ? FormatDuration(DateTimeOffset.UtcNow - started) : UiText.JustNow; agentPairCode.SetText(() => UiText.ControllerConnected); agentState.SetText(() => UiText.Format(UiText.ConnectedDuration, duration)); agentSessionNote.SetText(() => UiText.AuthenticatedControllerNote);
             if (transfer != null)
@@ -1199,10 +1199,10 @@ public sealed partial class MainForm : Forms.Form
         }
 
         bool updateOngoing = onAgent && agent != null && IsOngoingUpdate(agent.UpdateProgress);
-        bool connected = onAgent ? agent?.Session is { Connected: true, BinaryMatched: true } && !updateOngoing : heartbeatHealthy && supportSession && !clientUpdateBusy;
+        bool connected = onAgent ? agent?.Session is { Connected: true, Ready: true } && !updateOngoing : heartbeatHealthy && supportSession && !clientUpdateBusy;
         bool reconnecting = onAgent ? agent?.Session.State == "reconnecting" : supportSession && !heartbeatHealthy && !clientUpdateBusy;
         bool pairing = onController && pairingBusy && !synchronizingAgent;
-        bool synchronizing = onAgent && (agent?.Session is { Connected: true, BinaryMatched: false } || updateOngoing) ||
+        bool synchronizing = onAgent && (agent?.Session is { Connected: true, Ready: false } || updateOngoing) ||
             onController && ((pairingBusy && synchronizingAgent) || clientUpdateBusy);
         statusPill.BackColor = connected ? ConnectedBack : reconnecting ? Color.FromArgb(255, 244, 222) : Color.FromArgb(237, 241, 244);
         statusDot.ForeColor = connected ? Color.FromArgb(50, 137, 91) : reconnecting ? WarningText : SecondaryText;
@@ -1296,14 +1296,14 @@ public sealed partial class MainForm : Forms.Form
     }
 
     internal static bool ShouldShowConnectionNotice(SupportSessionSnapshot? session, DateTimeOffset? notifiedSession,
-        bool updateOngoing) => session is { Connected: true, BinaryMatched: true, StartedUtc: { } started }
+        bool updateOngoing) => session is { Connected: true, Ready: true, StartedUtc: { } started }
             && started != notifiedSession && !updateOngoing;
 
     private void UpdateSupportConnectionNotice()
     {
         var session = agent?.Session;
         bool updateOngoing = agent != null && IsOngoingUpdate(agent.UpdateProgress);
-        if (session is not { Connected: true, BinaryMatched: true } || updateOngoing || agentIdle || terminating || quitting)
+        if (session is not { Connected: true, Ready: true } || updateOngoing || agentIdle || terminating || quitting)
         {
             connectionNotice?.Close();
             return;

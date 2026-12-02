@@ -66,6 +66,14 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
+    public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone)
+    {
+        using var authority = Open();
+        var internet = InternetSettings.Load(root);
+        var relayBinding = internet == null ? "" : Safety.Hash(internet.AccessKey.ToUpperInvariant());
+        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow);
+    }
+
     // Existing duplex streams must lose authority too, even while no new RPC is sent.
     public async void WatchAuthority(Stream stream)
     {
