@@ -33,7 +33,7 @@ final class MobileFiles {
                 for (int count; (count = source.read(buffer)) != -1;) {
                     job.check();
                     length += count;
-                    if (length > MAX_BYTES) throw new IOException("Remote Debugger transfers files up to 16 GiB.");
+                    if (length > MAX_BYTES) throw new UiError.Io(R.string.file_too_large);
                     output.write(buffer, 0, count);
                     digest.update(buffer, 0, count);
                 }
@@ -49,7 +49,7 @@ final class MobileFiles {
                 var start = session.request(channel, "file.upload", Wire.json("transfer", transfer), 120);
                 var offer = Wire.object(start.data());
                 long offset = offer.optLong("offset", -1);
-                if (offset < 0 || offset > length || offer.optLong("size", -1) != length) throw new IOException("Invalid upload offset.");
+                if (offset < 0 || offset > length || offer.optLong("size", -1) != length) throw new UiError.Io(R.string.invalid_upload_offset);
                 input.seek(offset);
                 progress.report(offset, length);
                 while (offset < length) {
@@ -63,11 +63,11 @@ final class MobileFiles {
                     }
                     channel.output.flush();
                     Object ack = Wire.read(channel.input);
-                    if (!(ack instanceof Number n) || n.longValue() != offset) throw new IOException("Invalid upload acknowledgment.");
+                    if (!(ack instanceof Number n) || n.longValue() != offset) throw new UiError.Io(R.string.invalid_upload_ack);
                     progress.report(offset, length);
                 }
                 var result = Wire.object(SupportClient.readReply(channel, start.id()).data());
-                if (!sha.equalsIgnoreCase(result.optString("sha256"))) throw new IOException("The remote device did not confirm the uploaded file checksum.");
+                if (!sha.equalsIgnoreCase(result.optString("sha256"))) throw new UiError.Io(R.string.upload_checksum_unconfirmed);
             } finally { job.detach(channel); }
         } finally { Files.deleteIfExists(temporary); }
     }
@@ -88,7 +88,7 @@ final class MobileFiles {
             String sha = offer.optString("sha256");
             if (!Wire.hashValue(sha) || size < 0 || size > MAX_BYTES || received < 0 || received > size ||
                     (received != 0 && (received != offset || !sha.equals(current))))
-                throw new IOException("Invalid download metadata.");
+                throw new UiError.Io(R.string.invalid_download_metadata);
             output.setLength(received);
             output.seek(received);
             Files.write(checksum.toPath(), Wire.utf8(sha));
@@ -109,7 +109,7 @@ final class MobileFiles {
             var ended = Wire.object(SupportClient.readReply(channel, start.id()).data());
             if (!ended.optBoolean("verified") || !sha.equals(ended.optString("sha256")) || !sha.equals(hashFile(part, job))) {
                 result.remove();
-                throw new IOException("Downloaded data did not match the remote device's checksum.");
+                throw new UiError.Io(R.string.download_checksum_mismatch);
             }
             return result;
         } finally { job.detach(channel); }
@@ -126,7 +126,7 @@ final class MobileFiles {
 
     static String target(String directory, String name) {
         if (name.isBlank() || name.equals(".") || name.equals("..") || name.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*") || name.endsWith(".") || name.endsWith(" "))
-            throw new IllegalArgumentException("The selected file's name is invalid on Windows.");
+            throw new UiError.Input(R.string.invalid_windows_filename);
         if (directory.isBlank()) return name;
         return directory.endsWith("\\") ? directory + name : directory + "\\" + name;
     }

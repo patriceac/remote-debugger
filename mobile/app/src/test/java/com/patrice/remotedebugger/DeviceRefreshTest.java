@@ -42,7 +42,7 @@ public class DeviceRefreshTest {
         assertFalse(loading.performClick());
         assertEquals(1, taps.get());
 
-        assertEquals("Refreshing devices", loading.getContentDescription());
+        assertEquals(ui.context.getString(R.string.refreshing_devices), loading.getContentDescription());
         assertEquals(Animation.INFINITE, loading.getChildAt(0).getAnimation().getRepeatCount());
     }
 }

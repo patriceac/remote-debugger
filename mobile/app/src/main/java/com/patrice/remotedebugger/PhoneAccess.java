@@ -115,7 +115,7 @@ final class PhoneAccess {
         if (key.isEmpty() || !key.equals(credential.optString("publicKey")) || expires <= now || expires > now + 90 * 86400L + 300 ||
                 (!binding.isEmpty() && !Wire.hashValue(binding)) ||
                 !verify(DELEGATION + "|" + key + "|" + expires + "|" + binding, credential.optString("signature")))
-            throw new IOException("Phone controller authorization is invalid or expired.");
+            throw new UiError.Io(R.string.phone_authorization_invalid);
         return key;
     }
 
@@ -129,14 +129,14 @@ final class PhoneAccess {
     }
 
     synchronized Identity enroll(byte[] envelope) throws Exception {
-        if (envelope.length > MAX_ENROLLMENT) throw new IOException("The phone access file is too large.");
+        if (envelope.length > MAX_ENROLLMENT) throw new UiError.Io(R.string.access_file_too_large);
         var document = new JSONObject(new String(envelope, java.nio.charset.StandardCharsets.UTF_8));
-        if (!ENROLLMENT.equals(document.optString("format"))) throw new IOException("Choose a Remote Debugger phone access file.");
+        if (!ENROLLMENT.equals(document.optString("format"))) throw new UiError.Io(R.string.choose_access_file);
         String ephemeral = document.getString("ephemeralKey"), iv = document.getString("nonce"), ciphertext = document.getString("ciphertext");
         if (!verify(ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext, document.getString("signature")))
-            throw new IOException("This phone access file was not signed by your Windows controller.");
+            throw new UiError.Io(R.string.access_file_not_signed);
         KeyStore store = keys();
-        if (!store.containsAlias(SIGNING) || !store.containsAlias(EXCHANGE)) throw new IOException("Create an enrollment request on this phone first.");
+        if (!store.containsAlias(SIGNING) || !store.containsAlias(EXCHANGE)) throw new UiError.Io(R.string.enrollment_request_required);
         byte[] context = Wire.utf8(ENROLLMENT + "|" + publicKey(store, SIGNING) + "|" + publicKey(store, EXCHANGE));
         KeyAgreement agreement = KeyAgreement.getInstance("ECDH", PROVIDER);
         agreement.init(store.getKey(EXCHANGE, null));
@@ -150,7 +150,7 @@ final class PhoneAccess {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             byte[] nonce = Wire.unbase64(iv);
-            if (nonce.length != 12) throw new IOException("Invalid phone access file.");
+            if (nonce.length != 12) throw new UiError.Io(R.string.invalid_phone_access_file);
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
             cipher.updateAAD(context);
             plaintext = cipher.doFinal(Wire.unbase64(ciphertext));
@@ -178,7 +178,7 @@ final class PhoneAccess {
         var authority = decodeKey(AUTHORITY);
         cert.verify(authority);
         String publicKey = publicKey(store, SIGNING);
-        if (!publicKey.equals(Wire.base64(cert.getPublicKey().getEncoded()))) throw new IOException("This access file belongs to another phone.");
+        if (!publicKey.equals(Wire.base64(cert.getPublicKey().getEncoded()))) throw new UiError.Io(R.string.access_for_other_phone);
         byte[] extension = ASN1OctetString.getInstance(cert.getExtensionValue(EXTENSION)).getOctets();
         byte[] signed = ASN1OctetString.getInstance(extension).getOctets();
         var credential = new JSONObject(new String(signed, java.nio.charset.StandardCharsets.UTF_8));
@@ -193,9 +193,9 @@ final class PhoneAccess {
                     origin.getRawQuery() != null || origin.getRawFragment() != null ||
                     (!origin.getRawPath().isEmpty() && !"/".equals(origin.getRawPath())) ||
                     !Wire.hashValue(access) || !Wire.hashValue(pairing) || !binding.equals(Wire.hash(access.toUpperCase(Locale.ROOT))))
-                throw new IOException("Invalid private relay settings.");
+                throw new UiError.Io(R.string.invalid_private_relay_settings);
             relay = new Relay(origin, access, pairing);
-        } else if (!binding.isEmpty()) throw new IOException("The phone access file is missing its private relay settings.");
+        } else if (!binding.isEmpty()) throw new UiError.Io(R.string.missing_private_relay_settings);
         return new Identity((PrivateKey) store.getKey(SIGNING, null), cert, credential, relay, PhoneComputers.read(data.optJSONArray("computers")));
     }
 
@@ -211,14 +211,14 @@ final class PhoneAccess {
         cipher.init(Cipher.ENCRYPT_MODE, (SecretKey) keys.getKey(STORAGE, null));
         cipher.updateAAD(Wire.utf8(name));
         if (!encrypted.edit().putString(name, Wire.base64(cipher.getIV()) + "." + Wire.base64(cipher.doFinal(data))).commit())
-            throw new IOException("Could not save phone access.");
+            throw new UiError.Io(R.string.save_phone_access_failed);
     }
 
     synchronized byte[] read(String name) throws Exception {
         String value = encrypted.getString(name, null);
         if (value == null) return null;
         String[] parts = value.split("\\.", -1);
-        if (parts.length != 2) throw new IOException("Invalid saved phone access.");
+        if (parts.length != 2) throw new UiError.Io(R.string.invalid_saved_phone_access);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, keys().getKey(STORAGE, null), new GCMParameterSpec(128, Wire.unbase64(parts[0])));
         cipher.updateAAD(Wire.utf8(name));
@@ -228,13 +228,13 @@ final class PhoneAccess {
     synchronized void clearSession() { encrypted.edit().remove("session").apply(); }
 
     synchronized void forget() throws Exception {
-        if (!encrypted.edit().clear().commit()) throw new IOException("Could not clear phone access.");
+        if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
         KeyStore store = keys();
         for (String alias : new String[]{SIGNING, EXCHANGE, STORAGE}) store.deleteEntry(alias);
     }
 
     private static PublicKey decodeKey(String value) throws Exception {
-        if (value.length() != 124) throw new IOException("Invalid enrollment key.");
+        if (value.length() != 124) throw new UiError.Io(R.string.invalid_enrollment_key);
         return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Wire.unbase64(value)));
     }
 
@@ -246,7 +246,7 @@ final class PhoneAccess {
 
     private static String publicKey(KeyStore keys, String alias) throws Exception {
         var certificate = keys.getCertificate(alias);
-        if (certificate == null) throw new IOException("The phone enrollment keys are missing.");
+        if (certificate == null) throw new UiError.Io(R.string.enrollment_keys_missing);
         return Wire.base64(certificate.getPublicKey().getEncoded());
     }
 

@@ -94,16 +94,16 @@ public final class PhoneReceiveService extends Service {
 
     private void startCapture(Intent intent) {
         var notices = getSystemService(NotificationManager.class);
-        notices.createNotificationChannel(new NotificationChannel(SHARING, "Phone screen sharing", NotificationManager.IMPORTANCE_LOW));
-        notices.createNotificationChannel(new NotificationChannel(CONTROLLER, "Remote control connected", NotificationManager.IMPORTANCE_HIGH));
+        notices.createNotificationChannel(new NotificationChannel(SHARING, getString(R.string.phone_screen_sharing_channel), NotificationManager.IMPORTANCE_LOW));
+        notices.createNotificationChannel(new NotificationChannel(CONTROLLER, getString(R.string.remote_control_connected_channel), NotificationManager.IMPORTANCE_HIGH));
         try {
-            startForeground(SHARING_NOTIFICATION, notice(SHARING, "Sharing this phone", "Waiting for an enrolled controller"),
+            startForeground(SHARING_NOTIFICATION, notice(SHARING, getString(R.string.sharing_this_phone), getString(R.string.waiting_for_enrolled_controller)),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             if (consent == null || consent.isDone()) { finish(); return; }
             Intent consent = intent.getParcelableExtra(PROJECTION, Intent.class);
-            if (consent == null) throw new IllegalStateException("Android screen sharing permission is missing.");
+            if (consent == null) throw new IllegalStateException(getString(R.string.projection_permission_missing));
             var projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, consent);
-            if (projection == null) throw new IllegalStateException("Android could not share this screen.");
+            if (projection == null) throw new IllegalStateException(getString(R.string.projection_unavailable));
             capture = new PhoneCapture(this, projection, () -> main.post(this::finish));
             this.consent.complete(true);
             this.consent = null;
@@ -114,7 +114,7 @@ public final class PhoneReceiveService extends Service {
     private void prepare() {
         try {
             var enrolled = new PhoneAccess(this).load();
-            if (enrolled == null || enrolled.relay() == null) throw new IllegalStateException("Set up private phone access first.");
+            if (enrolled == null || enrolled.relay() == null) throw new IllegalStateException(getString(R.string.set_up_private_access_first));
             var result = new PhoneReceiver(deviceName(), true, getSystemService(ConnectivityManager.class), enrolled.relay(),
                     () -> { var current = capture; return current == null ? null : current.latest(); },
                     () -> { var current = capture; return current == null ? null : current.geometry(); },
@@ -143,7 +143,7 @@ public final class PhoneReceiveService extends Service {
     }
 
     private void failed(Exception problem) {
-        error = problem.getMessage() == null ? "The phone could not start sharing." : problem.getMessage();
+        error = UiError.message(this, problem, R.string.phone_sharing_failed);
         finish();
     }
 
@@ -152,8 +152,9 @@ public final class PhoneReceiveService extends Service {
         stopSelf();
     }
 
-    static String description(State value) {
-        return value.controller() + (PhoneTouch.ready() ? " is viewing and controlling this phone." : " is viewing this phone.");
+    static String description(Context context, State value) {
+        return context.getString(PhoneTouch.ready() ? R.string.controller_viewing_and_controlling : R.string.controller_viewing,
+                value.controller());
     }
 
     static boolean sessionNotificationEnabled(Context context) {
@@ -179,8 +180,8 @@ public final class PhoneReceiveService extends Service {
         return new Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(detail)
                 .setStyle(new Notification.BigTextStyle().bigText(detail)).setContentIntent(view).setOngoing(true)
                 .setCategory(Notification.CATEGORY_STATUS).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .addAction(new Notification.Action.Builder(null, "View session", view).build())
-                .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build()).build();
+                .addAction(new Notification.Action.Builder(null, getString(R.string.view_session), view).build())
+                .addAction(new Notification.Action.Builder(null, getString(R.string.stop_sharing), stop).build()).build();
     }
 
     private void publish() {
@@ -196,7 +197,8 @@ public final class PhoneReceiveService extends Service {
         state = snapshot;
         if (newlyConnected && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
-                    notice(CONTROLLER, PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", description(snapshot)));
+                    notice(CONTROLLER, getString(PhoneTouch.ready() ? R.string.remote_control_active : R.string.phone_screen_shared),
+                            description(this, snapshot)));
         }
         if (listener != null) listener.run();
     }

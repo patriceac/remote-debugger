@@ -2,6 +2,10 @@
 
 Remote Debugger uses Android 13 or later. Android can control authorized Windows or Android devices over LAN, a saved WAN address, or the private relay. It can also receive support from enrolled Windows or Android controllers. Use Remote Debugger 0.6.40 or later on a Windows receiver and 0.6.45 or later on both devices for an Android receiver.
 
+Remote Debugger follows your preferred Android language and falls back to English
+(United States) when no preferred language is supported. To select English
+(United States) or French (France), open **Android Settings → Apps → Remote Debugger → Language**.
+
 ## Set up the phone
 
 1. Install the signed Android APK. In Remote Debugger, open **Settings** and

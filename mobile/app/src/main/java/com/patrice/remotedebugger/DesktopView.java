@@ -56,7 +56,7 @@ final class DesktopView extends View {
         super(context);
         this.input = input;
         setBackgroundColor(0xff000000);
-        setContentDescription("Live Windows desktop");
+        setContentDescription(context.getString(R.string.live_windows_desktop));
         setFocusable(true);
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         cursorShape.moveTo(0, 0);
@@ -128,7 +128,7 @@ final class DesktopView extends View {
     void fit() { zoom = 1; panX = panY = 0; invalidate(); }
     void touchTarget(boolean touch) {
         touchTarget = touch;
-        setContentDescription(touch ? "Live Android screen" : "Live Windows desktop");
+        setContentDescription(getContext().getString(touch ? R.string.live_android_screen : R.string.live_windows_desktop));
     }
 
     void keyboardVisible(boolean visible) {

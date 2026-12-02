@@ -61,8 +61,10 @@ final class MobileUi {
         return layout;
     }
 
-    void title(LinearLayout parent, String label, String action, Runnable onClick) {
-        title(parent, label, action == null ? null : iconButton(action, action, onClick));
+    String[] strings(int... resources) {
+        String[] labels = new String[resources.length];
+        for (int i = 0; i < resources.length; i++) labels[i] = context.getString(resources[i]);
+        return labels;
     }
 
     void title(LinearLayout parent, String label, View action) {
@@ -73,9 +75,9 @@ final class MobileUi {
     }
 
     View refreshButton(boolean refreshing, Runnable refresh) {
-        if (!refreshing) return iconButton("Refresh", "Refresh", refresh);
+        if (!refreshing) return iconButton("Refresh", context.getString(R.string.refresh), refresh);
         var container = new FrameLayout(context);
-        container.setContentDescription("Refreshing devices");
+        container.setContentDescription(context.getString(R.string.refreshing_devices));
         var spinner = new Icon("Refreshing", BLUE);
         container.addView(spinner, new FrameLayout.LayoutParams(dp(25), dp(25), Gravity.CENTER));
         if (ValueAnimator.areAnimatorsEnabled()) {
@@ -108,9 +110,9 @@ final class MobileUi {
     LinearLayout phoneNavigation(Consumer<String> navigate, Runnable exitFullScreen) {
         var bar = row();
         bar.setBackgroundColor(BACK);
-        bar.addView(iconButton("Back chevron", "Back", 20, () -> navigate.accept("back")), new LinearLayout.LayoutParams(0, FILL, 1));
-        bar.addView(iconButton("Home", "Home", 20, () -> navigate.accept("home")), new LinearLayout.LayoutParams(0, FILL, 1));
-        var tasks = iconButton("Tasks", "Tasks", 20, () -> navigate.accept("overview"));
+        bar.addView(iconButton("Back chevron", context.getString(R.string.back), 20, () -> navigate.accept("back")), new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(iconButton("Home", context.getString(R.string.home), 20, () -> navigate.accept("home")), new LinearLayout.LayoutParams(0, FILL, 1));
+        var tasks = iconButton("Tasks", context.getString(R.string.tasks), 20, () -> navigate.accept("overview"));
         tasks.setOnLongClickListener(view -> { exitFullScreen.run(); return true; });
         bar.addView(tasks, new LinearLayout.LayoutParams(0, FILL, 1));
         return bar;
@@ -125,8 +127,8 @@ final class MobileUi {
         result.setBackground(shape(BACK, BLUE, 8));
         result.addView(icon("Receive", BLUE), new LinearLayout.LayoutParams(dp(23), dp(23)));
         var label = new LinearLayout.LayoutParams(WRAP, WRAP); label.leftMargin = dp(10);
-        result.addView(text("Receive support", 16, BLUE, true), label);
-        result.setContentDescription("Receive support");
+        result.addView(text(context.getString(R.string.receive_support), 16, BLUE, true), label);
+        result.setContentDescription(context.getString(R.string.receive_support));
         action(result, click);
         return result;
     }
@@ -177,7 +179,7 @@ final class MobileUi {
         var params = new LinearLayout.LayoutParams(0, WRAP, 1); params.setMargins(dp(20), 0, dp(8), 0);
         row.addView(words, params);
         if (more == null) row.addView(new Icon("Next", MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
-        else row.addView(iconButton("More", "Actions for " + label, 20, more), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        else row.addView(iconButton("More", context.getString(R.string.actions_for_device, label), 20, more), new LinearLayout.LayoutParams(dp(48), dp(48)));
         row.setContentDescription(detail == null ? label : label + ", " + detail);
         action(row, click);
         target.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));

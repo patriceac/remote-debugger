@@ -39,48 +39,49 @@ final class ReceiveSupport {
         var header = ui.row();
         var backSpec = new LinearLayout.LayoutParams(ui.dp(37), ui.dp(52));
         backSpec.leftMargin = -ui.dp(8);
-        header.addView(ui.iconButton("Back", "Back", activity::closeReceiveSupport), backSpec);
-        header.addView(ui.text("Receive support", 26, TEXT, true));
+        header.addView(ui.iconButton("Back", activity.getString(R.string.back), activity::closeReceiveSupport), backSpec);
+        header.addView(ui.text(activity.getString(R.string.receive_support), 26, TEXT, true));
         content.addView(header, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.space(content, 22);
-        content.addView(ui.text(PhoneReceiveService.deviceName(), 25, TEXT, true));
+        String name = Build.MODEL == null || Build.MODEL.isBlank() ? activity.getString(R.string.android_phone) : Build.MODEL;
+        content.addView(ui.text(name, 25, TEXT, true));
         ui.space(content, 7);
         var status = ui.row();
         var dot = new View(activity);
         dot.setBackground(ui.shape(state.listening() ? GREEN : MUTED, 0, 8));
         var dotSpec = new LinearLayout.LayoutParams(ui.dp(13), ui.dp(13)); dotSpec.rightMargin = ui.dp(11);
         status.addView(dot, dotSpec);
-        status.addView(ui.text(!state.controller().isEmpty() ? "Connected to " + state.controller()
-                : state.pendingCapture() ? "Waiting for Android screen sharing"
-                : state.listening() ? "Waiting for a controller" : "Ready to share", 17, TEXT, false));
+        status.addView(ui.text(!state.controller().isEmpty() ? activity.getString(R.string.connected_to_controller, state.controller())
+                : activity.getString(state.pendingCapture() ? R.string.waiting_for_android_sharing
+                : state.listening() ? R.string.waiting_for_controller : R.string.ready_to_share), 17, TEXT, false));
         content.addView(status, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.space(content, 17);
         ui.divider(content);
         if (state.listening()) {
-            line(content, "Local address", state.address().isEmpty() ? "Unavailable" : state.address(), TEXT);
-            line(content, "Private relay", state.relay() ? "Ready" : "Connecting…", BLUE);
+            line(content, activity.getString(R.string.local_address), state.address().isEmpty() ? activity.getString(R.string.unavailable) : state.address(), TEXT);
+            line(content, activity.getString(R.string.private_relay), activity.getString(state.relay() ? R.string.ready : R.string.connecting), BLUE);
             ui.space(content, 12); ui.divider(content);
         }
         boolean touch = PhoneTouch.ready();
-        line(content, "Screen sharing", state.sharing() ? "On" : "Off", state.sharing() ? GREEN : MUTED);
-        line(content, "Touch control", touch ? "On" : "Off", touch ? GREEN : MUTED);
+        line(content, activity.getString(R.string.screen_sharing), activity.getString(state.sharing() ? R.string.on : R.string.off), state.sharing() ? GREEN : MUTED);
+        line(content, activity.getString(R.string.touch_control), activity.getString(touch ? R.string.on : R.string.off), touch ? GREEN : MUTED);
         if (!state.error().isEmpty()) {
             ui.space(content, 12);
             content.addView(ui.text(state.error(), 15, RED, false));
         }
         ui.space(content, 24);
         if (enrolled && !touch) {
-            content.addView(ui.button("Enable touch control", activity::openTouchSetup),
+            content.addView(ui.button(activity.getString(R.string.enable_touch_control), activity::openTouchSetup),
                     new LinearLayout.LayoutParams(FILL, WRAP));
             ui.space(content, 10);
         }
         if (state.listening()) {
-            var stop = ui.button("Stop sharing", () -> PhoneReceiveService.stop(activity));
+            var stop = ui.button(activity.getString(R.string.stop_sharing), () -> PhoneReceiveService.stop(activity));
             stop.setTextColor(RED); stop.setBackground(ui.shape(BACK, RED, 8));
             content.addView(stop, new LinearLayout.LayoutParams(FILL, WRAP));
         } else if (enrolled) {
-            content.addView(ui.button("Start sharing", activity::enableReceiver), new LinearLayout.LayoutParams(FILL, WRAP));
-        } else content.addView(ui.button("Set up phone access", activity::settings), new LinearLayout.LayoutParams(FILL, WRAP));
+            content.addView(ui.button(activity.getString(R.string.start_sharing), activity::enableReceiver), new LinearLayout.LayoutParams(FILL, WRAP));
+        } else content.addView(ui.button(activity.getString(R.string.set_up_phone_access), activity::settings), new LinearLayout.LayoutParams(FILL, WRAP));
     }
 
     private void line(LinearLayout content, String label, String value, int ink) {
@@ -119,15 +120,15 @@ final class ReceiveSupport {
         var top = ui.row();
         top.addView(ui.icon("Devices", TEXT), new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
         var title = new LinearLayout.LayoutParams(0, WRAP, 1); title.leftMargin = ui.dp(11);
-        top.addView(ui.text(PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", 19, TEXT, true), title);
-        top.addView(ui.iconButton("Close", "Dismiss notice", this::dismissNotice), new LinearLayout.LayoutParams(ui.dp(34), ui.dp(42)));
+        top.addView(ui.text(activity.getString(PhoneTouch.ready() ? R.string.remote_control_active : R.string.phone_screen_shared), 19, TEXT, true), title);
+        top.addView(ui.iconButton("Close", activity.getString(R.string.dismiss_notice), this::dismissNotice), new LinearLayout.LayoutParams(ui.dp(34), ui.dp(42)));
         content.addView(top);
-        var message = ui.text(PhoneReceiveService.description(state), 16, TEXT, false);
+        var message = ui.text(PhoneReceiveService.description(activity, state), 16, TEXT, false);
         message.setPadding(0, ui.dp(8), ui.dp(13), ui.dp(8));
         content.addView(message);
         var actions = ui.row();
-        action(actions, "View session", BLUE, 0, () -> { dismissNotice(); activity.openReceiveSupport(); });
-        action(actions, "Stop sharing", RED, 32, () -> { stopShowingNotice(); PhoneReceiveService.stop(activity); });
+        action(actions, activity.getString(R.string.view_session), BLUE, 0, () -> { dismissNotice(); activity.openReceiveSupport(); });
+        action(actions, activity.getString(R.string.stop_sharing), RED, 32, () -> { stopShowingNotice(); PhoneReceiveService.stop(activity); });
         content.addView(actions);
         surface.addView(content, new LinearLayout.LayoutParams(FILL, WRAP));
         boolean autoHide = PhoneReceiveService.sessionNotificationEnabled(activity);
@@ -172,7 +173,7 @@ final class ReceiveSupport {
             return;
         }
         if (countdownText != null) {
-            countdownText.setText("App hides in " + ((remaining + 999) / 1000) + " s");
+            countdownText.setText(activity.getString(R.string.app_hides_in_seconds, (remaining + 999) / 1000));
             countdownFill.setScaleX((float) remaining / AUTO_HIDE_MS);
         }
         main.postDelayed(countdown, Math.min(50, remaining));

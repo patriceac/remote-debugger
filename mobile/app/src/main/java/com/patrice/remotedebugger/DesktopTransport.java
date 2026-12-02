@@ -78,7 +78,7 @@ final class DesktopTransport {
         Socket raw = null;
         try {
             if (host.isEmpty()) {
-                if (identity.relay() == null || invitation.isEmpty()) throw new IOException("Private relay access is unavailable.");
+                if (identity.relay() == null || invitation.isEmpty()) throw new UiError.Io(R.string.relay_access_unavailable);
                 relay = new RelayPipe(http, relayRequest("/v1/sessions/" + invitation + "/connect"), true);
                 raw = relay.open();
             } else {
@@ -93,8 +93,8 @@ final class DesktopTransport {
             var tls = (SSLSocket) context.getSocketFactory().createSocket(raw, DESKTOP_HOST, port, true);
             tls.setEnabledProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
             try { tls.startHandshake(); }
-            catch (javax.net.ssl.SSLException e) { throw new IOException("TLS handshake failed: " + e.getMessage(), e); }
-            if (verifier.fingerprint == null) throw new IOException("The remote device could not verify its identity.");
+            catch (javax.net.ssl.SSLException e) { throw new UiError.Io(R.string.tls_handshake_failed, e, e.getMessage()); }
+            if (verifier.fingerprint == null) throw new UiError.Io(R.string.remote_identity_unverified);
             return new Channel(tls, verifier.fingerprint, relay);
         } catch (Exception e) {
             close(relay);
@@ -107,11 +107,11 @@ final class DesktopTransport {
         if (identity.relay() == null) return new JSONArray();
         try (Response response = http.newCall(relayRequest("/v1/clients")).execute()) {
             if (!response.isSuccessful() || response.body() == null)
-                throw new IOException("Private relay returned HTTP " + response.code() + ". Check that it supports phone controllers.");
+                throw new UiError.Io(R.string.relay_http_error, response.code());
             byte[] body = response.body().byteStream().readNBytes(16385);
-            if (body.length > 16384) throw new IOException("The private relay returned an invalid device list.");
+            if (body.length > 16384) throw new UiError.Io(R.string.invalid_relay_device_list);
             var result = new JSONArray(new String(body, java.nio.charset.StandardCharsets.UTF_8));
-            if (result.length() > 32) throw new IOException("The private relay returned an invalid device list.");
+            if (result.length() > 32) throw new UiError.Io(R.string.invalid_relay_device_list);
             return result;
         }
     }
@@ -182,7 +182,7 @@ final class DesktopTransport {
 
         Socket open() throws Exception {
             if (!ready.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) || !accepted || closed)
-                throw new IOException("Private relay session is unavailable.");
+                throw new UiError.Io(R.string.relay_session_unavailable);
             InetAddress local = InetAddress.getByName("127.0.0.1");
             try (ServerSocket listener = new ServerSocket(0, 1, local)) {
                 listener.setSoTimeout(2000);
@@ -213,7 +213,7 @@ final class DesktopTransport {
                     }
                     long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (websocket.queueSize() > 2L * 1024 * 1024 && !closed) {
-                        if (System.nanoTime() >= until) throw new IOException("Private relay send queue timed out.");
+                        if (System.nanoTime() >= until) throw new UiError.Io(R.string.relay_send_timeout);
                         Thread.sleep(10);
                     }
                     if (!websocket.send(ByteString.of(buffer, 0, count))) break;

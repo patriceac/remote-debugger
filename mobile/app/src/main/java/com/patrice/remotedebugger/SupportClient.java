@@ -33,6 +33,7 @@ final class SupportClient {
     private static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     private static final int DISCOVERY_PORT = 45833;
     static final int DEFAULT_PORT = 45832;
+    private final Context context;
     private final PhoneAccess.Identity identity;
     private final DesktopTransport transport;
     private final ConnectivityManager networks;
@@ -42,7 +43,9 @@ final class SupportClient {
         Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort) {
             this(name, host, port, fingerprint, invitation, wanHost, wanPort, "");
         }
-        String route() { return !host.isEmpty() ? "Local network" : !wanHost.isEmpty() ? "Direct address · Private relay" : "Private relay"; }
+        int routeLabel() {
+            return !host.isEmpty() ? R.string.local_network : !wanHost.isEmpty() ? R.string.direct_address_relay : R.string.private_relay;
+        }
         JSONObject json() { return Wire.json("name", name, "host", host, "port", port, "fingerprint", fingerprint, "invitation", invitation,
                 "wanHost", wanHost, "wanPort", wanPort, "platform", platform); }
         static Peer from(JSONObject data) {
@@ -59,11 +62,11 @@ final class SupportClient {
             String[] parts = raw.trim().split(":", -1);
             if (parts.length > 2 || parts[0].length() > 253 ||
                     !parts[0].matches("(?i)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?"))
-                throw new IllegalArgumentException("Enter a Windows hostname or IPv4 address.");
+                throw new UiError.Input(R.string.invalid_host);
             int port;
             try { port = parts.length == 2 ? Integer.parseInt(parts[1]) : DEFAULT_PORT; }
-            catch (NumberFormatException e) { throw new IllegalArgumentException("Enter a valid TCP port."); }
-            if (port < 1 || port > 65535) throw new IllegalArgumentException("Enter a valid TCP port.");
+            catch (NumberFormatException e) { throw new UiError.Input(R.string.invalid_tcp_port); }
+            if (port < 1 || port > 65535) throw new UiError.Input(R.string.invalid_tcp_port);
             return new Address(parts[0], port);
         }
     }
@@ -71,7 +74,7 @@ final class SupportClient {
     record Geometry(int x, int y, int width, int height, String layout) {
         static Geometry parse(JSONObject value) throws IOException {
             if (value == null || value.optInt("width") <= 0 || value.optInt("height") <= 0 || value.optString("layoutId").isEmpty())
-                throw new IOException("The remote device did not provide its display layout.");
+                throw new UiError.Io(R.string.missing_display_layout);
             return new Geometry(value.optInt("x"), value.optInt("y"), value.optInt("width"), value.optInt("height"), value.optString("layoutId"));
         }
     }
@@ -111,7 +114,7 @@ final class SupportClient {
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "fps", low ? 3 : 24, "maxWidth", low ? 1280 : 1920, "monitor", monitor, "quality", low ? 68 : 82), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
-                    throw new IOException("The remote device could not start a compatible screen stream.");
+                    throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);
                 Geometry layout = Geometry.parse(accepted.optJSONObject("geometry"));
                 while (!task.cancelled) {
@@ -119,7 +122,7 @@ final class SupportClient {
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
                         layout = screenControl(control, layout);
-                    } else if (packet.kind() != 1) throw new IOException("Unsupported screen format.");
+                    } else if (packet.kind() != 1) throw new UiError.Io(R.string.unsupported_screen_format);
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));
                     if (packet.kind() == 1) sink.frame(packet.payload(), layout);
                 }
@@ -138,12 +141,12 @@ final class SupportClient {
                     if (channel == null) {
                         var next = open();
                         channel = next;
-                        if (current != generation) throw new IOException("This support view is paused.");
+                        if (current != generation) throw new UiError.Io(R.string.support_view_paused);
                         var started = request(next, opener, opener.equals("session.heartbeat") ? Wire.json("keepAlive", true) : Wire.json(), 10);
                         if (opener.equals(operation)) return started.data();
                     }
                     var active = channel;
-                    if (active == null) throw new IOException("This support view is paused.");
+                    if (active == null) throw new UiError.Io(R.string.support_view_paused);
                     return request(active, operation, args, 10).data();
                 } catch (Exception e) { close(); throw e; }
             }
@@ -160,7 +163,11 @@ final class SupportClient {
     static Geometry screenControl(JSONObject control, Geometry layout) throws IOException {
         return switch (control.optString("type")) {
             case PhoneReceiver.SESSION_ENDED -> throw new Rejected(PhoneReceiver.SESSION_ENDED, control.optString("message"));
-            case "stream_error" -> throw new IOException(control.optString("message", "The Windows screen is unavailable."));
+            case "stream_error" -> {
+                String detail = control.optString("message");
+                if (detail.isBlank()) throw new UiError.Io(R.string.windows_screen_unavailable);
+                throw new IOException(detail);
+            }
             case "stream_geometry" -> Geometry.parse(control.optJSONObject("geometry"));
             default -> layout;
         };
@@ -171,11 +178,11 @@ final class SupportClient {
         volatile boolean cancelled;
         private Closeable channel;
         synchronized void attach(Closeable connection) throws IOException {
-            if (cancelled) throw new IOException("Cancelled.");
+            if (cancelled) throw new UiError.Io(R.string.cancelled);
             channel = connection;
         }
         synchronized void detach(Closeable connection) { if (channel == connection) channel = null; }
-        void check() throws IOException { if (cancelled) throw new IOException("Cancelled."); }
+        void check() throws IOException { if (cancelled) throw new UiError.Io(R.string.cancelled); }
         @Override public synchronized void close() {
             cancelled = true;
             DesktopTransport.close(channel);
@@ -192,6 +199,7 @@ final class SupportClient {
     record Reply(String id, Object data) {}
 
     SupportClient(Context context, PhoneAccess.Identity identity) throws Exception {
+        this.context = context.getApplicationContext();
         this.identity = identity;
         transport = new DesktopTransport(identity);
         networks = context.getSystemService(ConnectivityManager.class);
@@ -217,33 +225,33 @@ final class SupportClient {
     Session pair(Peer peer, String code) throws Exception {
         String secret = !peer.invitation().isEmpty() && identity.relay() != null ? identity.relay().secret(peer.invitation()) : code;
         if (secret == null || (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)))
-            throw new IllegalArgumentException("Enter the six-digit code shown on the Windows device.");
+            throw new UiError.Input(R.string.invalid_pairing_code);
         Route opened = openRoute(peer, new java.util.HashMap<>(), name -> {});
-        String phase = "the initial pairing request";
+        int phase = R.string.initial_pairing_request;
         try (var channel = opened.channel(); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
                     "controllerName", PhoneReceiveService.deviceName(), "round", exchange.round1()), "", 30);
-            phase = "pairing challenge validation";
+            phase = R.string.pairing_challenge_validation;
             exchange.accept1(Wire.object(first.data()));
             Wire.write(channel.output, exchange.round2());
             exchange.accept2(Wire.object(Wire.read(channel.input)));
-            phase = "pairing code confirmation";
+            phase = R.string.pairing_code_confirmation;
             Wire.write(channel.output, exchange.round3());
             exchange.accept3(Wire.object(Wire.read(channel.input)));
             Wire.write(channel.output, Wire.json("proof", exchange.proof("controller", "")));
-            phase = "session authorization";
+            phase = R.string.session_authorization;
             if (PhoneReceiver.PLATFORM.equals(peer.platform())) channel.timeout(60000);
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
-            if (!exchange.verifies(grant.optString("proof"), token)) throw new IOException("The remote device could not verify the pairing code or private access.");
+            if (!exchange.verifies(grant.optString("proof"), token)) throw new UiError.Io(R.string.pairing_verification_failed);
             Session session = new Session(peer.paired(channel.fingerprint, grant.optString("platform")), token);
             session.activeRoute = opened.name();
             if (PhoneReceiver.PLATFORM.equals(session.peer.platform()) && "Private relay".equals(opened.name()) && peer.wanHost().isEmpty())
                 session = discoverPhoneWan(session, token);
             return session;
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
-            throw new IOException("The remote device closed the connection during " + phase + ". Verify that support is enabled and the remote device is running a compatible release.", e);
+            throw new UiError.Io(R.string.pairing_connection_closed, e, context.getString(phase));
         }
     }
 
@@ -269,8 +277,8 @@ final class SupportClient {
 
     static Reply readReply(DesktopTransport.Channel channel, String id) throws Exception {
         JSONObject reply = Wire.object(Wire.read(channel.input));
-        if (!id.equals(reply.optString("id"))) throw new IOException("The remote device returned an unexpected response ID.");
-        if (!reply.optBoolean("ok")) throw new Rejected(reply.optString("error"), reply.optString("message", "The remote device rejected this request."));
+        if (!id.equals(reply.optString("id"))) throw new UiError.Io(R.string.unexpected_response_id);
+        if (!reply.optBoolean("ok")) throw new Rejected(reply.optString("error"), reply.optString("message"));
         return new Reply(id, reply.opt("data"));
     }
 
@@ -301,7 +309,7 @@ final class SupportClient {
             }
         }
         if (failure != null) throw failure;
-        throw new IOException("No connection route is available.");
+        throw new UiError.Io(R.string.no_connection_route);
     }
 
     Discovery discover() throws Exception {
@@ -319,7 +327,7 @@ final class SupportClient {
                         peers.add(new Peer(name, "", DEFAULT_PORT, fingerprint, id, "", DEFAULT_PORT,
                                 name.endsWith(PhoneReceiver.RELAY_NAME_SUFFIX) ? PhoneReceiver.PLATFORM : ""));
                 }
-            } catch (Exception e) { notice = e.getMessage() == null ? "Private relay is offline." : e.getMessage(); }
+            } catch (Exception e) { notice = UiError.message(context, e, R.string.relay_is_offline); }
             return new Discovery(peers, notice);
         });
         List<Peer> local;
@@ -405,7 +413,7 @@ final class SupportClient {
 
     void wake(String mac, String destination, int port) throws Exception {
         if (!mac.matches("(?i)([a-f0-9]{2}[:-]){5}[a-f0-9]{2}|[a-f0-9]{12}") || port < 1 || port > 65535)
-            throw new IllegalArgumentException("Enter a MAC address and a valid UDP port.");
+            throw new UiError.Input(R.string.invalid_wake_parameters);
         byte[] address = Wire.unhex(mac.replace(":", "").replace("-", ""));
         byte[] packet = new byte[102];
         Arrays.fill(packet, 0, 6, (byte) 255);

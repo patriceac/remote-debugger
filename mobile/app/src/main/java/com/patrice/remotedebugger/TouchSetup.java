@@ -100,7 +100,7 @@ final class TouchSetup {
             icon = check;
         }
         header.addView(icon, new LinearLayout.LayoutParams(ui.dp(29), ui.dp(29)));
-        var title = ui.text(enabled ? "Touch control is on" : "Set up touch control", 21, TEXT, true);
+        var title = ui.text(activity.getString(enabled ? R.string.touch_control_on : R.string.set_up_touch_control), 21, TEXT, true);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setAccessibilityHeading(true);
         var titleSpec = new LinearLayout.LayoutParams(0, WRAP, 1);
@@ -108,26 +108,25 @@ final class TouchSetup {
         header.addView(title, titleSpec);
         content.addView(header, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.space(content, 13);
-        paragraph(content, enabled ? "Enrolled devices can now control this phone while you share it."
-                : "Let enrolled devices tap, swipe and type while you share this phone.");
+        paragraph(content, activity.getString(enabled ? R.string.touch_control_confirmed : R.string.touch_control_intro));
         if (!enabled) {
             ui.space(content, 13);
             String service = activity.getString(R.string.receive_touch);
-            String instruction = "In Accessibility, turn on " + service + ", then return here.";
+            String instruction = activity.getString(R.string.touch_control_instruction, service);
             var emphasis = new SpannableString(instruction);
             int start = instruction.indexOf(service);
             emphasis.setSpan(new StyleSpan(Typeface.BOLD), start, start + service.length(), SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE);
             paragraph(content, emphasis);
         }
         ui.space(content, enabled ? 20 : 19);
-        var primary = ui.button(enabled ? "Done" : "Open Accessibility", enabled ? this::dismiss : this::openSettings);
+        var primary = ui.button(activity.getString(enabled ? R.string.done : R.string.open_accessibility), enabled ? this::dismiss : this::openSettings);
         primary.setMinimumHeight(ui.dp(42));
         primary.setTextColor(ACTION);
         primary.setBackground(ui.shape(SURFACE, ACTION, 8));
         content.addView(primary, new LinearLayout.LayoutParams(FILL, WRAP));
         if (!enabled) {
             ui.space(content, 4);
-            var later = ui.button("Later", this::dismiss);
+            var later = ui.button(activity.getString(R.string.later), this::dismiss);
             later.setTextColor(ACTION);
             later.setBackground(null);
             content.addView(later, new LinearLayout.LayoutParams(FILL, WRAP));
@@ -160,7 +159,7 @@ final class TouchSetup {
             preferences.edit().putBoolean(REQUESTED, true).apply();
             dismiss();
         } catch (ActivityNotFoundException unavailable) {
-            activity.toast("Open Accessibility in Android Settings to enable touch control.");
+            activity.toast(activity.getString(R.string.accessibility_settings_hint));
         }
     }
 
