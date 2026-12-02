@@ -42,6 +42,7 @@ final class PhoneAccess {
     private static final String SIGNING = "remote-debugger-controller";
     private static final String EXCHANGE = "remote-debugger-enrollment";
     private static final String STORAGE = "remote-debugger-storage";
+    private static final String RECEIVER = "remote-debugger-receiver";
     private static final String ENROLLMENT = "RemoteDebugger.MobileEnrollment.v1";
     private static final String DELEGATION = "RemoteDebugger.MobileController.v1";
     private static final String EXTENSION = "1.3.6.1.4.1.57264.45832.1";
@@ -67,6 +68,53 @@ final class PhoneAccess {
                     target + "|" + operation + "|" + binary));
             return Wire.base64(rawSignature(signature.sign()));
         }
+    }
+
+    record ReceiverIdentity(PrivateKey key, X509Certificate certificate) {
+        String fingerprint() throws Exception { return Wire.hex(Wire.sha256(certificate.getEncoded())); }
+    }
+
+    static synchronized ReceiverIdentity receiverIdentity() throws Exception {
+        var store = keys();
+        ensureKey(store, RECEIVER, KeyProperties.PURPOSE_SIGN);
+        return new ReceiverIdentity((PrivateKey) store.getKey(RECEIVER, null), (X509Certificate) store.getCertificate(RECEIVER));
+    }
+
+    static String controllerKey(X509Certificate certificate, String relayBinding) throws Exception {
+        certificate.checkValidity();
+        String key = Wire.base64(certificate.getPublicKey().getEncoded());
+        if (key.equals(AUTHORITY)) return key;
+        certificate.verify(decodeKey(AUTHORITY));
+        byte[] extension = certificate.getExtensionValue(EXTENSION);
+        if (extension == null || extension.length > 1024) throw new IOException("Missing phone controller authorization.");
+        var wrapped = ASN1OctetString.getInstance(extension).getOctets();
+        var credential = new JSONObject(new String(ASN1OctetString.getInstance(wrapped).getOctets(), java.nio.charset.StandardCharsets.UTF_8));
+        return verifiedNetworkDelegation(key, credential, relayBinding);
+    }
+
+    static boolean verifyControllerProof(JSONObject claim, String nonce, String target, String relayBinding) throws Exception {
+        String binary = claim.optString("binary");
+        if (!Wire.hashValue(binary) || !nonce.equals(claim.optString("nonce"))) return false;
+        var delegation = claim.optJSONObject("mobile");
+        String key = delegation == null ? AUTHORITY : verifiedNetworkDelegation(delegation.optString("publicKey"), delegation, relayBinding);
+        return verify(key, "RemoteDebugger.UpdateAdmin.v1|" + nonce + "|" + target + "|support.discover|" + binary.toUpperCase(Locale.ROOT),
+                claim.optString("proof"));
+    }
+
+    private static String verifiedNetworkDelegation(String key, JSONObject credential, String relayBinding) throws Exception {
+        if (!relayBinding.equals(credential.optString("relayBinding")))
+            throw new IOException("This phone is enrolled in a different private network.");
+        return verifiedDelegation(key, credential);
+    }
+
+    private static String verifiedDelegation(String key, JSONObject credential) throws Exception {
+        long expires = credential.optLong("expiresUnix"), now = Instant.now().getEpochSecond();
+        String binding = credential.optString("relayBinding");
+        if (key.isEmpty() || !key.equals(credential.optString("publicKey")) || expires <= now || expires > now + 90 * 86400L + 300 ||
+                (!binding.isEmpty() && !Wire.hashValue(binding)) ||
+                !verify(DELEGATION + "|" + key + "|" + expires + "|" + binding, credential.optString("signature")))
+            throw new IOException("Phone controller authorization is invalid or expired.");
+        return key;
     }
 
     PhoneAccess(Context context) { encrypted = context.getSharedPreferences("private-access", Context.MODE_PRIVATE); }
@@ -132,12 +180,8 @@ final class PhoneAccess {
         byte[] extension = ASN1OctetString.getInstance(cert.getExtensionValue(EXTENSION)).getOctets();
         byte[] signed = ASN1OctetString.getInstance(extension).getOctets();
         var credential = new JSONObject(new String(signed, java.nio.charset.StandardCharsets.UTF_8));
-        long expires = credential.getLong("expiresUnix");
-        long now = Instant.now().getEpochSecond();
         String binding = credential.getString("relayBinding");
-        if (!publicKey.equals(credential.optString("publicKey")) || expires <= now || expires > now + 90 * 86400L + 300 ||
-                !verify(DELEGATION + "|" + publicKey + "|" + expires + "|" + binding, credential.getString("signature")))
-            throw new IOException("Phone authorization is invalid or expired.");
+        verifiedDelegation(publicKey, credential);
         Relay relay = null;
         JSONObject settings = data.optJSONObject("internet");
         if (settings != null) {
@@ -231,12 +275,16 @@ final class PhoneAccess {
     }
 
     private static boolean verify(String message, String signature) throws Exception {
+        return verify(AUTHORITY, message, signature);
+    }
+
+    private static boolean verify(String key, String message, String signature) throws Exception {
         byte[] raw = Wire.unbase64(signature);
         if (raw.length != 64) return false;
         var r = new ASN1Integer(new BigInteger(1, raw, 0, 32));
         var s = new ASN1Integer(new BigInteger(1, raw, 32, 32));
         var verifier = Signature.getInstance("SHA256withECDSA");
-        verifier.initVerify(decodeKey(AUTHORITY));
+        verifier.initVerify(decodeKey(key));
         verifier.update(Wire.utf8(message));
         return verifier.verify(new DERSequence(new ASN1Integer[]{r, s}).getEncoded());
     }

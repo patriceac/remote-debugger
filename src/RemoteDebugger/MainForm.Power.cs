@@ -26,7 +26,7 @@ public sealed partial class MainForm
 
     private void RefreshPowerControls()
     {
-        restartRemote.Visible = shutdownRemote.Visible = rolePages.SelectedIndex == 1 && supportSession;
+        restartRemote.Visible = shutdownRemote.Visible = rolePages.SelectedIndex == 1 && supportSession && client?.Connection.IsAndroid != true;
         restartRemote.Enabled = shutdownRemote.Enabled = supportSession && heartbeatHealthy && !powerBusy && !clientUpdateBusy &&
             !pairingBusy && !terminating && action == null && fileTransferLifetime == null;
         if (selectingSignInField) restartRemote.Enabled = true;

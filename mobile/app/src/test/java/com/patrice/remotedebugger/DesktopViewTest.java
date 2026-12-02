@@ -125,6 +125,18 @@ public class DesktopViewTest {
         assertTrue(remoteInput.isEmpty());
     }
 
+    @Test public void controllingAPhoneSendsBothFingersAsOneRemoteGesture() throws Exception {
+        view.touchTarget(true);
+        RectF original = drawBounds();
+        pinch();
+        assertEquals(original, drawBounds());
+        assertEquals(List.of("touch"), kinds());
+        var strokes = remoteInput.get(0).getJSONArray("strokes");
+        assertEquals(2, strokes.length());
+        assertEquals(260, strokes.getJSONObject(0).getJSONArray("points").getJSONArray(0).getInt(0));
+        assertEquals(540, strokes.getJSONObject(1).getJSONArray("points").getJSONArray(0).getInt(0));
+    }
+
     @Test public void holdRightClicksAndTwoStationaryTapsDoubleClick() throws Exception {
         touch(ACTION_DOWN, 200, 150);
         advance(ViewConfiguration.getLongPressTimeout());

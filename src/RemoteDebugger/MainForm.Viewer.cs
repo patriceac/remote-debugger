@@ -90,7 +90,12 @@ public sealed partial class MainForm
             if (e.KeyCode != Forms.Keys.Enter || e.Modifiers != Forms.Keys.None) return;
             e.SuppressKeyPress = true; QueueFocusedText();
         };
-        secureAttention.Click += (_, _) => { if (CanSendFocusedInput()) QueueInput(new { kind = "secureAttention" }); };
+        secureAttention.Click += (_, _) =>
+        {
+            if (!CanSendFocusedInput()) return;
+            if (client?.Connection.IsAndroid == true) ShowPhoneNavigation();
+            else QueueInput(new { kind = "secureAttention" });
+        };
         fullScreenButton.Click += (_, _) => SetFullScreen(true);
         exitFullScreen.Click += (_, _) => SetFullScreen(false);
         fullScreenEndSupport.Click += async (_, _) => await TerminateSupportAsync();
@@ -109,12 +114,24 @@ public sealed partial class MainForm
         relayEconomy.Checked = applicable && economyPreferred;
         updatingEconomy = false;
         secureAttention.Enabled = CanSendFocusedInput();
+        secureAttention.SetText(() => client?.Connection.IsAndroid == true ? "Phone controls" : "Ctrl+Alt+Del");
         fullScreenButton.Enabled = supportSession && liveFrameFresh;
         string devicePrefix = (remoteDeviceName.Length > 0 ? remoteDeviceName : selectedPeer?.Name ?? client?.Connection.Host ?? "") + " · ";
         fullScreenStatus.RouteTextOffset = devicePrefix.Length;
         fullScreenStatus.Text = devicePrefix + streamStatus.Text;
         if (fullScreenHost != null && !supportSession) SetFullScreen(false);
         RefreshFullScreenToolbar();
+    }
+
+    private void ShowPhoneNavigation()
+    {
+        var menu = new Forms.ContextMenuStrip();
+        AppTheme.ConfigureMenu(menu);
+        foreach (var (label, action) in new[] { ("Back", "back"), ("Home", "home"), ("Overview", "overview"),
+                     ("Notifications", "notifications"), ("Quick settings", "quick_settings") })
+            menu.Items.Add(label, null, (_, _) => { if (CanSendFocusedInput()) QueueInput(new { kind = "system", action }); });
+        menu.Closed += (_, _) => menu.Dispose();
+        menu.Show(secureAttention, 0, secureAttention.Height);
     }
 
     private void RefreshFullScreenToolbar()
@@ -203,7 +220,7 @@ public sealed partial class MainForm
         screen.Focus();
     }
 
-    private bool CanRefreshResourcesAutomatically() => supportSession && heartbeatHealthy && rolePages.SelectedIndex == 1 &&
+    private bool CanRefreshResourcesAutomatically() => supportSession && heartbeatHealthy && client?.Connection.IsAndroid != true && rolePages.SelectedIndex == 1 &&
         !clientUpdateBusy && !powerBusy && !terminating && !trayVisible && WindowState != Forms.FormWindowState.Minimized &&
         IsDirectResourceRoute(client?.ActiveRoute);
 

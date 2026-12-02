@@ -31,7 +31,8 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         return clients.Select(c =>
         {
             string supportId = DisplayId(SessionId(c.Id));
-            return new Peer(c.Name, supportId, 443, PairingExchange.ValidHash(c.Fingerprint) ? c.Fingerprint.ToUpperInvariant() : "", supportId);
+            string platform = c.Name.EndsWith(" (Android)", StringComparison.Ordinal) ? "android" : "";
+            return new Peer(c.Name, supportId, 443, PairingExchange.ValidHash(c.Fingerprint) ? c.Fingerprint.ToUpperInvariant() : "", supportId, platform);
         }).ToList();
     }
 
@@ -114,11 +115,12 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
 
     internal static Connection Target(Peer peer, string root)
     {
-        if (peer.SupportId.Length == 0 || IsSupportId(peer.Host)) return Target(peer.Host, peer.Port, peer.Fingerprint, root);
+        if (peer.SupportId.Length == 0 || IsSupportId(peer.Host))
+            return Target(peer.Host, peer.Port, peer.Fingerprint, root) with { Platform = peer.Platform };
         var settings = Load(root);
-        return settings == null ? new(peer.Host, peer.Port, peer.Fingerprint, "")
+        return settings == null ? new(peer.Host, peer.Port, peer.Fingerprint, "", Platform: peer.Platform)
             : new(peer.SupportId, 443, peer.Fingerprint, "", settings.RelayUrl, settings.AccessKey, peer.Host, peer.Port,
-                DeviceWanAddress.Load(root, peer.Fingerprint));
+                DeviceWanAddress.Load(root, peer.Fingerprint), peer.Platform);
     }
 
     internal ClientWebSocket Socket(string? sessionKey = null)

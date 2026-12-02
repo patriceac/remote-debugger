@@ -90,13 +90,15 @@ public sealed partial class MainForm
         RefreshPowerControls();
         RefreshConnectionPresentation();
         if (synchronizingAgent || clientUpdateBusy) peers.Invalidate();
-        navScreen.Enabled = navProcesses.Enabled = navFiles.Enabled = navDiagnostics.Enabled = CanUseControllerWorkspace(supportSession, terminating);
+        bool phone = client?.Connection.IsAndroid == true;
+        navScreen.Enabled = CanUseControllerWorkspace(supportSession, terminating);
+        navProcesses.Enabled = navFiles.Enabled = navDiagnostics.Enabled = navScreen.Enabled && !phone;
         if (executeButton == null) return;
         var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFilePath != null);
         pairButton.Enabled = host.Enabled = code.Enabled = state.CanPair;
         peers.Enabled = !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
         pairButton.SetText(() => pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : UiText.Connect);
-        updateClientButton.Visible = supportSession || clientUpdateBusy;
+        updateClientButton.Visible = (supportSession || clientUpdateBusy) && !phone;
         updateClientButton.Enabled = isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;
         updateClientButton.SetText(() => clientUpdateBusy ? UiText.Synchronizing : clientUpToDate ? UiText.ClientUpToDate : UiText.UpdateClient);
         updateAllDevices.Enabled = FleetBusy || isUpdateAdmin && !NewerDeviceKnown && !fleetRefreshing && !pairingBusy && !clientUpdateBusy && !terminating && action == null && fleet.Values.Any(d => d.Online && d.State is "available" or "legacy" or "failed");

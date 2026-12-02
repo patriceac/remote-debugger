@@ -70,6 +70,21 @@ final class MobileUi {
         return container;
     }
 
+    View icon(String name, int color) { return new Icon(name, color); }
+
+    View receiveButton(Runnable click) {
+        var result = row();
+        result.setGravity(Gravity.CENTER);
+        result.setMinimumHeight(dp(42));
+        result.setBackground(shape(BACK, BLUE, 8));
+        result.addView(icon("Receive", BLUE), new LinearLayout.LayoutParams(dp(23), dp(23)));
+        var label = new LinearLayout.LayoutParams(WRAP, WRAP); label.leftMargin = dp(10);
+        result.addView(text("Receive support", 16, BLUE, true), label);
+        result.setContentDescription("Receive support");
+        action(result, click);
+        return result;
+    }
+
     View nav(String icon, String name, boolean active, Runnable click) {
         var layout = column(); layout.setGravity(Gravity.CENTER);
         var pill = new android.widget.FrameLayout(context);
@@ -181,6 +196,12 @@ final class MobileUi {
                 }
                 case "More" -> { for (int y : new int[]{5, 12, 19}) c.drawCircle(12, y, 0.9f, p); }
                 case "Next" -> poly(c, 9, 6, 15, 12, 9, 18);
+                case "Back" -> { poly(c, 12, 5, 5, 12, 12, 19); poly(c, 5, 12, 21, 12); }
+                case "Close" -> { poly(c, 6, 6, 18, 18); poly(c, 6, 18, 18, 6); }
+                case "Receive" -> {
+                    poly(c, 3, 13, 3, 20, 21, 20, 21, 13);
+                    poly(c, 12, 3, 12, 15); poly(c, 7, 10, 12, 15, 17, 10);
+                }
                 case "System" -> {
                     c.drawRoundRect(6, 6, 18, 18, 1, 1, p); c.drawRect(9, 9, 15, 15, p);
                     for (int x : new int[]{8, 12, 16}) {

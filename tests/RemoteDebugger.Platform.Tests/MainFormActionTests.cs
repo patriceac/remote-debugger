@@ -6,6 +6,18 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class MainFormActionTests
 {
+    [Fact]
+    public void PhoneCompatibilityRequiresTheAuthenticatedPlatformWhileWindowsStillRequiresAMatchingBuild()
+    {
+        var windows = new Connection("target", 45832, "", "");
+        var phone = windows with { Platform = "android" };
+        var ready = Json.Element(new { platform = "android", session = new { ready = true } });
+        Assert.True(RemoteClient.CompatibleTarget(phone, ready));
+        Assert.False(RemoteClient.CompatibleTarget(windows, ready));
+        Assert.False(RemoteClient.CompatibleTarget(phone, Json.Element(new { binaryMatched = true })));
+        Assert.True(RemoteClient.CompatibleTarget(windows, Json.Element(new { binaryMatched = true })));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

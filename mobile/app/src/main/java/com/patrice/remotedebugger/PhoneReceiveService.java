@@ -1,0 +1,201 @@
+package com.patrice.remotedebugger;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.media.projection.MediaProjectionManager;
+import android.net.ConnectivityManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+public final class PhoneReceiveService extends Service {
+    static final String VIEW_SESSION = "com.patrice.remotedebugger.VIEW_PHONE_SUPPORT";
+    private static final String LISTEN = "listen", START = "start-sharing", STOP = "stop-sharing", PROJECTION = "projection";
+    private static final String SHARING = "phone-sharing", CONTROLLER = "phone-controller";
+    private static final int SHARING_NOTIFICATION = 401, CONTROLLER_NOTIFICATION = 402;
+    private static volatile State state = new State(false, false, false, false, "", "", "");
+    private static Runnable listener;
+    private static PhoneReceiveService running;
+    private static boolean visible;
+
+    record State(boolean listening, boolean sharing, boolean pendingCapture, boolean relay, String address, String controller, String error) {}
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService network = Executors.newSingleThreadExecutor();
+    private volatile PhoneCapture capture;
+    private PhoneReceiver receiver;
+    private CompletableFuture<Boolean> consent;
+    private boolean listening, closed;
+    private String displayedController = "", error = "";
+
+    static State state() { return state; }
+    static void listen(Runnable callback) { listener = callback; }
+    static String deviceName() { return Build.MODEL == null || Build.MODEL.isBlank() ? "Android phone" : Build.MODEL; }
+
+    static void setVisible(boolean value) {
+        visible = value;
+        var host = running;
+        if (host == null) return;
+        if (host.receiver != null) host.receiver.setVisible(value);
+        if (!value && host.capture == null && host.consent == null) host.finish();
+    }
+
+    static void arm(Context context) {
+        if (visible && running == null)
+            context.startService(new Intent(context, PhoneReceiveService.class).setAction(LISTEN));
+    }
+
+    static void captureResult(Context context, Intent projection) {
+        var host = running;
+        if (host == null || host.consent == null || host.consent.isDone()) return;
+        if (projection == null) { host.consent.complete(false); return; }
+        context.startForegroundService(new Intent(context, PhoneReceiveService.class).setAction(START).putExtra(PROJECTION, projection));
+    }
+
+    static void stop(Context context) {
+        if (running != null) running.finish();
+        else context.stopService(new Intent(context, PhoneReceiveService.class));
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null || STOP.equals(intent.getAction())) finish();
+        else if (LISTEN.equals(intent.getAction()) && !listening) {
+            if (!visible || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                finish();
+            } else {
+                running = this;
+                listening = true;
+                network.execute(this::prepare);
+                publish();
+            }
+        } else if (START.equals(intent.getAction())) startCapture(intent);
+        return START_NOT_STICKY;
+    }
+
+    private void startCapture(Intent intent) {
+        var notices = getSystemService(NotificationManager.class);
+        notices.createNotificationChannel(new NotificationChannel(SHARING, "Phone screen sharing", NotificationManager.IMPORTANCE_LOW));
+        notices.createNotificationChannel(new NotificationChannel(CONTROLLER, "Remote control connected", NotificationManager.IMPORTANCE_HIGH));
+        try {
+            startForeground(SHARING_NOTIFICATION, notice(SHARING, "Sharing this phone", "Waiting for an enrolled controller"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            if (consent == null || consent.isDone()) { finish(); return; }
+            Intent consent = intent.getParcelableExtra(PROJECTION, Intent.class);
+            if (consent == null) throw new IllegalStateException("Android screen sharing permission is missing.");
+            var projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, consent);
+            if (projection == null) throw new IllegalStateException("Android could not share this screen.");
+            capture = new PhoneCapture(this, projection, () -> main.post(this::finish));
+            this.consent.complete(true);
+            this.consent = null;
+            publish();
+        } catch (RuntimeException problem) { failed(problem); }
+    }
+
+    private void prepare() {
+        try {
+            var enrolled = new PhoneAccess(this).load();
+            if (enrolled == null || enrolled.relay() == null) throw new IllegalStateException("Set up private phone access first.");
+            var result = new PhoneReceiver(deviceName(), true, getSystemService(ConnectivityManager.class), enrolled.relay(),
+                    () -> { var current = capture; return current == null ? null : current.latest(); },
+                    () -> { var current = capture; return current == null ? null : current.geometry(); },
+                    this::authorizeCapture, () -> main.post(this::publish), () -> main.post(this::finish));
+            main.post(() -> {
+                if (closed || !visible) { result.close(); return; }
+                receiver = result;
+                result.start();
+                publish();
+            });
+        } catch (Exception problem) { main.post(() -> { if (!closed) failed(problem); }); }
+    }
+
+    private boolean authorizeCapture() {
+        var approval = new CompletableFuture<Boolean>();
+        main.post(() -> {
+            if (closed || !visible || approval.isDone()) { approval.complete(false); return; }
+            consent = approval;
+            publish();
+        });
+        boolean approved = false;
+        try { approved = approval.get(45, TimeUnit.SECONDS); }
+        catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        catch (Exception expired) { approval.complete(false); }
+        if (!approved) main.post(() -> { if (consent == approval) finish(); });
+        return approved;
+    }
+
+    private void failed(Exception problem) {
+        error = problem.getMessage() == null ? "The phone could not start sharing." : problem.getMessage();
+        finish();
+    }
+
+    private void finish() {
+        close();
+        stopSelf();
+    }
+
+    static String description(State value) {
+        return value.controller() + (PhoneTouch.ready() ? " is viewing and controlling this phone." : " is viewing this phone.");
+    }
+
+    private Notification notice(String channel, String title, String detail) {
+        int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+        var view = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class).setAction(VIEW_SESSION)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), flags);
+        var stop = PendingIntent.getService(this, 2, new Intent(this, PhoneReceiveService.class).setAction(STOP), flags);
+        return new Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(detail)
+                .setStyle(new Notification.BigTextStyle().bigText(detail)).setContentIntent(view).setOngoing(true)
+                .setCategory(Notification.CATEGORY_STATUS).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .addAction(new Notification.Action.Builder(null, "View session", view).build())
+                .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build()).build();
+    }
+
+    private void publish() {
+        if (closed) return;
+        var host = receiver;
+        var snapshot = new State(listening, capture != null, consent != null && !consent.isDone(), host != null && host.relayReady(),
+                host == null ? "" : host.endpoint(), host == null ? "" : host.controller(), error);
+        state = snapshot;
+        if (!snapshot.controller().isEmpty() && !snapshot.controller().equals(displayedController)) {
+            displayedController = snapshot.controller();
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+                getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
+                        notice(CONTROLLER, PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", description(snapshot)));
+        }
+        if (listener != null) listener.run();
+    }
+
+    private void close() {
+        if (closed) return;
+        closed = true;
+        if (consent != null) consent.complete(false);
+        if (receiver != null) receiver.close();
+        if (capture != null) capture.close();
+        network.shutdownNow();
+        getSystemService(NotificationManager.class).cancel(CONTROLLER_NOTIFICATION);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (running == this) running = null;
+        state = new State(false, false, false, false, "", "", error);
+        if (listener != null) listener.run();
+    }
+
+    @Override public void onDestroy() {
+        close();
+        super.onDestroy();
+    }
+}

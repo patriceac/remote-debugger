@@ -30,7 +30,7 @@ internal static class PairingTransport
             foreach (var endpoint in RemoteClient.PreferredDirectEndpoints(target))
             {
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attempt.CancelAfter(TimeSpan.FromSeconds(5));
+                attempt.CancelAfter(TimeSpan.FromSeconds(target.IsAndroid ? 60 : 5));
                 try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token).ConfigureAwait(false); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or AuthenticationException or OperationCanceledException)
                 {
@@ -45,9 +45,12 @@ internal static class PairingTransport
     private static async Task<Connection> PairOnceAsync(Connection target, string code, string controllerRoot, CancellationToken ct)
     {
         if (!PairingExchange.ValidSecret(code)) throw new ArgumentException("Invalid pairing secret.");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct); deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(target.IsAndroid ? 60 : 30));
+        using var connect = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        if (target.DirectHost.Length > 0) connect.CancelAfter(TimeSpan.FromSeconds(5));
         using var controllerCertificate = new UpdateAdminStore(controllerRoot).CreateClientCertificate();
-        await using var transport = await ConnectionTransport.OpenAsync(target, deadline.Token, controllerRoot).ConfigureAwait(false);
+        await using var transport = await ConnectionTransport.OpenAsync(target, connect.Token, controllerRoot).ConfigureAwait(false);
         string fingerprint = "";
         // This channel is provisional until the code exchange confirms its actual
         // certificate. No reusable credential or plaintext pairing code is sent.
@@ -68,7 +71,9 @@ internal static class PairingTransport
             throw new AuthenticationException("The selected PC identity changed. Refresh discovery and pair again.");
         using var exchange = new PairingExchange("controller", code, fingerprint, ExecutableIdentity.Sha256);
         string id = Guid.NewGuid().ToString();
-        await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", Json.Element(new { protocol = PairingExchange.Protocol, binarySha256 = ExecutableIdentity.Sha256, round = exchange.Round1() })), deadline.Token).ConfigureAwait(false);
+        string binary = ExecutableIdentity.Sha256;
+        await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", Json.Element(new { protocol = PairingExchange.Protocol,
+            binarySha256 = binary, controllerName = Environment.MachineName, round = exchange.Round1() }), BinarySha256: binary), deadline.Token).ConfigureAwait(false);
         var one = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
         exchange.ReceiveRound1(one.Deserialize<PakeMessage>(Json.Options)!);
         await Wire.WriteAsync(tls, exchange.Round2(), deadline.Token).ConfigureAwait(false);
@@ -80,7 +85,7 @@ internal static class PairingTransport
         string token = grant.Str("token");
         if (!PairingExchange.ValidHash(token) || !exchange.VerifyProof(grant.Str("proof"), "agent", token))
             throw new AuthenticationException("Pairing channel authentication failed.");
-        return target with { Fingerprint = fingerprint, Token = token };
+        return target with { Fingerprint = fingerprint, Token = token, Platform = grant.Str("platform") == "android" ? "android" : "" };
     }
     public static async Task<(string Token, string ControllerHash)> AcceptAsync(Stream tls, Request request,
         PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct)

@@ -38,15 +38,19 @@ final class SupportClient {
     private final ConnectivityManager networks;
     private final String binary;
 
-    record Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort) {
+    record Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort, String platform) {
+        Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort) {
+            this(name, host, port, fingerprint, invitation, wanHost, wanPort, "");
+        }
         String route() { return !host.isEmpty() ? "Local network" : !wanHost.isEmpty() ? "Direct address · Private relay" : "Private relay"; }
-        JSONObject json() { return Wire.json("name", name, "host", host, "port", port, "fingerprint", fingerprint, "invitation", invitation, "wanHost", wanHost, "wanPort", wanPort); }
+        JSONObject json() { return Wire.json("name", name, "host", host, "port", port, "fingerprint", fingerprint, "invitation", invitation,
+                "wanHost", wanHost, "wanPort", wanPort, "platform", platform); }
         static Peer from(JSONObject data) {
             return new Peer(data.optString("name"), data.optString("host"), data.optInt("port", DEFAULT_PORT), data.optString("fingerprint"),
-                    data.optString("invitation"), data.optString("wanHost"), data.optInt("wanPort", DEFAULT_PORT));
+                    data.optString("invitation"), data.optString("wanHost"), data.optInt("wanPort", DEFAULT_PORT), data.optString("platform"));
         }
-        Peer withFingerprint(String value) { return new Peer(name, host, port, value, invitation, wanHost, wanPort); }
-        Peer withWan(String host, int port) { return new Peer(name, this.host, this.port, fingerprint, invitation, host, port); }
+        Peer paired(String fingerprint, String platform) { return new Peer(name, host, port, fingerprint, invitation, wanHost, wanPort, platform); }
+        Peer withWan(String host, int port) { return new Peer(name, this.host, this.port, fingerprint, invitation, host, port, platform); }
     }
 
     record Discovery(List<Peer> peers, String notice) {}
@@ -211,7 +215,8 @@ final class SupportClient {
         String phase = "the initial pairing request";
         try (var channel = opened.channel(); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
-            var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary, "round", exchange.round1()), "", 30);
+            var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
+                    "controllerName", PhoneReceiveService.deviceName(), "round", exchange.round1()), "", 30);
             phase = "pairing challenge validation";
             exchange.accept1(Wire.object(first.data()));
             Wire.write(channel.output, exchange.round2());
@@ -221,15 +226,31 @@ final class SupportClient {
             exchange.accept3(Wire.object(Wire.read(channel.input)));
             Wire.write(channel.output, Wire.json("proof", exchange.proof("controller", "")));
             phase = "session authorization";
+            if (PhoneReceiver.PLATFORM.equals(peer.platform())) channel.timeout(60000);
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
             if (!exchange.verifies(grant.optString("proof"), token)) throw new IOException("The PC did not prove the pairing code or private access.");
-            Session session = new Session(peer.withFingerprint(channel.fingerprint), token);
+            Session session = new Session(peer.paired(channel.fingerprint, grant.optString("platform")), token);
             session.activeRoute = opened.name();
+            if (PhoneReceiver.PLATFORM.equals(session.peer.platform()) && "Private relay".equals(opened.name()) && peer.wanHost().isEmpty())
+                session = discoverPhoneWan(session, token);
             return session;
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
             throw new IOException("The PC closed the connection during " + phase + ". Verify that support is enabled and the PC is running a phone-compatible release.", e);
         }
+    }
+
+    private Session discoverPhoneWan(Session session, String token) {
+        try {
+            var wan = Wire.object(session.call("connection.candidates", Wire.json())).optJSONObject("wan");
+            if (wan == null) return session;
+            String host = wan.optString("host");
+            int port = wan.optInt("port");
+            if (!PhoneRelay.publicIpv4(host) || port < 1 || port > 65535) return session;
+            var direct = new Session(session.peer.withWan(host, port), token);
+            direct.call("status", Wire.json());
+            return direct;
+        } catch (Exception unavailable) { return session; }
     }
 
     private Reply exchange(DesktopTransport.Channel channel, String operation, JSONObject args, String token, int seconds) throws Exception {
@@ -288,7 +309,8 @@ final class SupportClient {
                     String name = name(data.optString("name"));
                     String id = invitation(data.optString("id"));
                     if (!name.isEmpty() && !id.isEmpty() && Wire.hashValue(fingerprint))
-                        peers.add(new Peer(name, "", DEFAULT_PORT, fingerprint, id, "", DEFAULT_PORT));
+                        peers.add(new Peer(name, "", DEFAULT_PORT, fingerprint, id, "", DEFAULT_PORT,
+                                name.endsWith(PhoneReceiver.RELAY_NAME_SUFFIX) ? PhoneReceiver.PLATFORM : ""));
                 }
             } catch (Exception e) { notice = e.getMessage() == null ? "Private relay is offline." : e.getMessage(); }
             return new Discovery(peers, notice);
@@ -299,7 +321,7 @@ final class SupportClient {
         var merged = new LinkedHashMap<String, Peer>();
         for (Peer peer : local) merged.put(peer.fingerprint(), peer);
         for (Peer peer : remote.peers()) merged.merge(peer.fingerprint(), peer, (direct, fallback) ->
-                new Peer(direct.name(), direct.host(), direct.port(), direct.fingerprint(), fallback.invitation(), "", DEFAULT_PORT));
+                new Peer(direct.name(), direct.host(), direct.port(), direct.fingerprint(), fallback.invitation(), "", DEFAULT_PORT, direct.platform()));
         var sorted = new ArrayList<>(merged.values());
         sorted.sort(Comparator.comparing(Peer::name, String.CASE_INSENSITIVE_ORDER));
         return new Discovery(sorted, remote.notice());
@@ -343,7 +365,8 @@ final class SupportClient {
                         String name = name(info.optString("name"));
                         int port = info.optInt("port");
                         if (!Wire.hashValue(fp) || name.isEmpty() || port < 1 || port > 65535) continue;
-                        peers.put(fp, new Peer(name, endpoint.getAddress().getHostAddress(), port, fp, invitation(info.optString("supportId")), "", DEFAULT_PORT));
+                        peers.put(fp, new Peer(name, endpoint.getAddress().getHostAddress(), port, fp,
+                                invitation(info.optString("supportId")), "", DEFAULT_PORT, info.optString("platform")));
                     }
                 } catch (org.json.JSONException | IllegalArgumentException ignored) {}
             }

@@ -69,6 +69,17 @@ final class Wire {
         return new Packet(kind, sequence, payload);
     }
 
+    static void writePacket(DataOutputStream output, int kind, long sequence, long captured, byte[] payload) throws IOException {
+        if (payload.length > MAX_FRAME - PACKET_HEADER) throw new IOException("Invalid screen packet size.");
+        output.writeInt(PACKET_HEADER + payload.length);
+        output.writeByte(kind);
+        output.writeLong(sequence);
+        output.writeLong(captured);
+        output.writeDouble(0);
+        output.write(payload);
+        output.flush();
+    }
+
     private static int frameSize(DataInputStream input, int minimum) throws IOException {
         int length = input.readInt();
         if (length < minimum || length > MAX_FRAME) throw new IOException("Invalid message size.");

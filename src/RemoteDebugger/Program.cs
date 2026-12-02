@@ -354,7 +354,12 @@ public static class Program
         JsonElement heartbeat = await remote.HeartbeatAsync(ct);
         bool connected = heartbeat.TryGetProperty("session", out var session) &&
             session.TryGetProperty("connected", out var connectedValue) && connectedValue.GetBoolean();
-        bool matched = heartbeat.TryGetProperty("binaryMatched", out var matchedValue) && matchedValue.GetBoolean();
+        bool matched = RemoteClient.CompatibleTarget(remote.Connection, heartbeat);
+        if (remote.Connection.IsAndroid)
+        {
+            if (!connected || !matched) throw new IOException("The Android support session is not ready.");
+            return;
+        }
         if (connected && !matched)
             await SupportPlatform.SynchronizeAgentAsync(remote, ct);
     }

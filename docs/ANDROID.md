@@ -1,9 +1,9 @@
 # Remote Debugger for Android
 
-The Android controller connects directly to authorized Windows PCs over LAN,
-a saved WAN address, or the private relay. Use Android 13 or later and
-Remote Debugger 0.6.40 or later on the receiving PC. The relay needs the
-matching Worker release for phone discovery and connections.
+Remote Debugger uses Android 13 or later. Android can control authorized
+Windows PCs over LAN, a saved WAN address, or the private relay. Use
+Remote Debugger 0.6.40 or later on a receiving PC and 0.6.45 or later on
+both devices when the receiving device is a phone.
 
 ## Set up the phone
 
@@ -51,10 +51,37 @@ to renew it.
   the Windows agent's reconnect grace period. **End support** revokes the
   session immediately. Leaving the app pauses the screen and input.
 
-The phone acts as a controller for a signed-in Windows desktop. Windows
-continues to provide receiving mode, fleet and platform updates, native
-debugger attachment and dumps, administrator command execution, and
-restart and Windows sign-in recovery.
+## Receive support on a phone
+
+For initial setup, open **Computers → Receive support** on the phone.
+Enable **Remote Debugger touch control** in Android Accessibility for taps,
+swipes and typing. Tap **Start sharing** and allow notifications.
+
+After setup, open Remote Debugger on the phone. An enrolled Windows or
+Android controller can select the phone from **Take control** or
+**Computers**. Approve Android's screen-sharing prompt when it appears.
+The phone shows the connected controller and a notification with
+**Stop sharing**. Either Stop sharing action ends the connection. Android's
+screen-sharing indicator can also stop it. Leaving the app closes reception
+while the phone is idle. An active session can continue across apps and ends
+when the Remote Debugger task is closed.
+
+Receiving uses the existing private setup unlocked by the desktop setup
+password. Each controller proves possession of its enrolled key over TLS
+and completes the same private pairing exchange as desktop support. An
+Android controller's enrollment must belong to this private network. The
+setup password itself is used to unlock the desktop profile locally.
+
+When controlling a phone from another phone, use taps and multi-finger
+gestures on the remote screen. Swipe inward from a screen edge for Back,
+up from the bottom for Home or hold for Overview, and down from the top
+for Notifications. Two fingers from the top open Quick settings. The
+viewer menu also exposes these Android controls.
+
+The controllers first try a Wi-Fi route. On a relay connection they look
+up the phone's public IPv4 address, then try the phone directly on TCP
+45832. Routers that block incoming traffic may need a port mapping. The
+private relay can carry the connection when direct access is unavailable.
 
 ## Build a signed APK
 

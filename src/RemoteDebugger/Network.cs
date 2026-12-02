@@ -25,7 +25,10 @@ public static class Vault
     }
     public static byte[] Read(string path) => ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
 }
-public sealed record Peer(string Name, string Host, int Port, string Fingerprint, string SupportId = "");
+public sealed record Peer(string Name, string Host, int Port, string Fingerprint, string SupportId = "", string Platform = "")
+{
+    internal bool IsAndroid => Platform == "android";
+}
 public sealed record DirectEndpoint(string Host, int Port);
 public sealed record Connection(
     string Host,
@@ -36,7 +39,11 @@ public sealed record Connection(
     string RelayAccessKey = "",
     string DirectHost = "",
     int DirectPort = 0,
-    DirectEndpoint? WanEndpoint = null);
+    DirectEndpoint? WanEndpoint = null,
+    string Platform = "")
+{
+    internal bool IsAndroid => Platform == "android";
+}
 
 public static class Discovery
 {
@@ -1352,6 +1359,10 @@ public sealed partial class RemoteClient
         if (discoverRoutes) new UpdateAdminStore(AdminRoot).RequireController();
     }
     public void Save(string? path = null) => Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(Connection, Json.Options));
+    internal static bool CompatibleTarget(Connection target, JsonElement heartbeat) => target.IsAndroid
+        ? heartbeat.Str("platform") == "android" && heartbeat.TryGetProperty("session", out var session) &&
+          session.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True
+        : heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True;
     public async Task PairAsync(string code, CancellationToken ct = default)
     {
         RequireController();
@@ -1374,6 +1385,12 @@ public sealed partial class RemoteClient
     {
         if (Connection.RelayUrl.Length == 0) return [];
         var data = Require(await CallAsync("connection.candidates", ct: ct, seconds: 10).ConfigureAwait(false));
+        var target = Connection;
+        if (target.IsAndroid && target.WanEndpoint == null && data.TryGetProperty("wan", out var discovered) &&
+            discovered.Deserialize<DirectEndpoint>(Json.Options) is { } wan && wan.Port is > 0 and < 65536 &&
+            IPAddress.TryParse(wan.Host, out var address) && address.AddressFamily == AddressFamily.InterNetwork &&
+            !IPAddress.IsLoopback(address) && !IsLanAddress(wan.Host) && ReferenceEquals(target, Connection))
+            Connection = target with { WanEndpoint = wan };
         if (!data.TryGetProperty("candidates", out var candidates)) return [];
         return candidates.Deserialize<List<DirectEndpoint>>(Json.Options)?
             .Where(candidate => IsLanAddress(candidate.Host) && candidate.Port is > 0 and < 65536)

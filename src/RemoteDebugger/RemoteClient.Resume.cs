@@ -19,7 +19,7 @@ public sealed partial class RemoteClient
         // instead of starting another exchange against that closed gate.
         Connection target = Connection;
         bool resumed = false;
-        Connection = target with { Token = saved.Token };
+        Connection = target with { Token = saved.Token, Platform = saved.Platform };
         if (target.DirectHost.Length == 0 && IsLanAddress(saved.DirectHost) && saved.DirectPort is > 0 and < 65536)
             Connection = Connection with { DirectHost = saved.DirectHost, DirectPort = saved.DirectPort };
         try

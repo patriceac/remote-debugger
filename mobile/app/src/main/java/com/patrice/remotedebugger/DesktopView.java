@@ -17,6 +17,8 @@ import android.view.ViewConfiguration;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.function.Consumer;
 
 final class DesktopView extends View {
@@ -34,11 +36,21 @@ final class DesktopView extends View {
     private float touchX, touchY;
     private boolean multiTouch, moving, doubleTap, longPressed, dragging, controlling = true;
     private boolean keyboardVisible;
+    private boolean touchTarget;
+    private final LinkedHashMap<Integer, PhoneStroke> phoneStrokes = new LinkedHashMap<>();
+    private long phoneGestureStart;
+    private String phoneGestureLayout = "";
     private PointF cursor;
     private Point last, typingTarget;
     private long lastMove;
 
     record Point(int x, int y, String layout) {}
+    private static final class PhoneStroke {
+        final ArrayList<Point> points = new ArrayList<>();
+        final long start;
+        long end = -1;
+        PhoneStroke(long start) { this.start = start; }
+    }
 
     DesktopView(Context context, Consumer<JSONObject> input) {
         super(context);
@@ -59,7 +71,7 @@ final class DesktopView extends View {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
                 if (!multiTouch && controlling && !moving) {
-                    click(cursorAt(e.getX(), e.getY(), e.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 1);
+                    click(cursorAt(e.getX(), e.getY(), touchTarget || e.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 1);
                     performClick();
                 }
                 return true;
@@ -71,7 +83,7 @@ final class DesktopView extends View {
             @Override public void onLongPress(MotionEvent e) {
                 if (!multiTouch && controlling && !doubleTap && !moving) {
                     longPressed = true;
-                    click(cursorAt(e.getX(), e.getY(), e.isFromSource(InputDevice.SOURCE_MOUSE)), "right", 1);
+                    click(cursorAt(e.getX(), e.getY(), touchTarget || e.isFromSource(InputDevice.SOURCE_MOUSE)), "right", 1);
                 }
             }
         });
@@ -114,6 +126,10 @@ final class DesktopView extends View {
     }
 
     void fit() { zoom = 1; panX = panY = 0; invalidate(); }
+    void touchTarget(boolean touch) {
+        touchTarget = touch;
+        setContentDescription(touch ? "Live Android screen" : "Live Windows desktop");
+    }
 
     void keyboardVisible(boolean visible) {
         keyboardVisible = visible;
@@ -159,7 +175,7 @@ final class DesktopView extends View {
         if (frame == null) return;
         RectF draw = rectangle(zoom, panX, panY);
         canvas.drawBitmap(frame, null, draw, paint);
-        if (cursor == null || !controlling) return;
+        if (cursor == null || !controlling || touchTarget) return;
         PointF at = projectCursor(draw);
         canvas.save();
         canvas.translate(at.x, at.y);
@@ -176,6 +192,7 @@ final class DesktopView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (touchTarget && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return phoneTouch(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             multiTouch = moving = doubleTap = longPressed = false;
@@ -195,10 +212,56 @@ final class DesktopView extends View {
         if (!multiTouch && controlling && !longPressed && !pinch.isInProgress()) {
             if (action == MotionEvent.ACTION_MOVE || (action == MotionEvent.ACTION_UP && moving)) moveCursor(event);
             if (action == MotionEvent.ACTION_UP && doubleTap && !moving)
-                click(cursorAt(touchX, touchY, event.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 2);
+                click(cursorAt(touchX, touchY, touchTarget || event.isFromSource(InputDevice.SOURCE_MOUSE)), "left", 2);
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) releaseDrag();
         return true;
+    }
+
+    private boolean phoneTouch(MotionEvent event) {
+        int action = event.getActionMasked(), changed = event.getActionIndex();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) phoneStrokes.clear();
+        if (action == MotionEvent.ACTION_CANCEL || !controlling || geometry == null || frame == null) return true;
+        long time = event.getEventTime();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (point(event.getX(), event.getY()) == null) return true;
+            phoneGestureStart = time;
+            phoneGestureLayout = geometry.layout();
+        }
+        if (!geometry.layout().equals(phoneGestureLayout)) { phoneStrokes.clear(); return true; }
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
+                (action == MotionEvent.ACTION_DOWN || !phoneStrokes.isEmpty()) && phoneStrokes.size() < PhoneGestures.MAX_STROKES)
+            phoneStrokes.put(event.getPointerId(changed), new PhoneStroke(time));
+
+        RectF draw = rectangle(zoom, panX, panY);
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            var stroke = phoneStrokes.get(event.getPointerId(i));
+            if (stroke == null || stroke.end >= 0) continue;
+            int x = (int) clamp((event.getX(i) - draw.left) * geometry.width() / draw.width(), 0, geometry.width() - 1);
+            int y = (int) clamp((event.getY(i) - draw.top) * geometry.height() / draw.height(), 0, geometry.height() - 1);
+            var position = new Point(geometry.x() + x, geometry.y() + y, phoneGestureLayout);
+            int last = stroke.points.size() - 1;
+            if (last < 0 || !position.equals(stroke.points.get(last))) {
+                if (stroke.points.size() < PhoneGestures.MAX_POINTS) stroke.points.add(position);
+                else stroke.points.set(last, position);
+            }
+            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && i == changed) stroke.end = time;
+        }
+        if (action == MotionEvent.ACTION_UP && !phoneStrokes.isEmpty()) sendPhoneGesture(time);
+        return true;
+    }
+
+    private void sendPhoneGesture(long time) {
+        var strokes = new JSONArray();
+        for (var stroke : phoneStrokes.values()) {
+            var points = new JSONArray();
+            for (var point : stroke.points) points.put(new JSONArray().put(point.x()).put(point.y()));
+            long start = Math.min(1000, stroke.start - phoneGestureStart);
+            long duration = Math.max(40, Math.min(1000, (stroke.end < 0 ? time : stroke.end) - stroke.start));
+            strokes.put(Wire.json("start", start, "duration", duration, "points", points));
+        }
+        phoneStrokes.clear();
+        input.accept(Wire.json("kind", "touch", "layoutId", phoneGestureLayout, "strokes", strokes));
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -210,7 +273,7 @@ final class DesktopView extends View {
     private void moveCursor(MotionEvent event) {
         float dx = event.getX() - touchX, dy = event.getY() - touchY;
         if (!moving) {
-            boolean mouse = event.isFromSource(InputDevice.SOURCE_MOUSE);
+            boolean mouse = touchTarget || event.isFromSource(InputDevice.SOURCE_MOUSE);
             if (dx * dx + dy * dy <= touchSlop * touchSlop || cursorAt(touchX, touchY, mouse) == null) return;
             moving = true;
             if (doubleTap || mouse) {

@@ -1,5 +1,6 @@
 package com.patrice.remotedebugger;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -66,6 +67,9 @@ public final class MainActivity extends Activity {
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private MobileUi ui;
+    private ReceiveSupport receiverUi;
+    private boolean receivingPage;
+    private boolean capturePrompt;
     private LinearLayout root, appBar, navBar;
     private FrameLayout body;
     private DesktopView desktop;
@@ -90,9 +94,10 @@ public final class MainActivity extends Activity {
         economy = preferences.getBoolean("economy", true);
         access = new PhoneAccess(this);
         ui = new MobileUi(this);
+        receiverUi = new ReceiveSupport(this, ui);
         workspace = new SupportWorkspace(this, ui, preferences);
         installLayout();
-        render();
+        if (PhoneReceiveService.VIEW_SESSION.equals(getIntent().getAction())) openReceiveSupport(); else render();
         loadAccess();
     }
 
@@ -126,6 +131,10 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        PhoneReceiveService.listen(this::receiverChanged);
+        PhoneReceiveService.setVisible(true);
+        armReceiver();
+        receiverChanged();
         main.removeCallbacks(pulse);
         main.post(pulse);
         if (page == 1) startViewer();
@@ -133,6 +142,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        PhoneReceiveService.listen(null);
+        PhoneReceiveService.setVisible(false);
+        receiverUi.dismissNotice();
         hideKeyboard();
         main.removeCallbacks(pulse);
         stopViewer();
@@ -151,11 +163,16 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (fullScreen) toggleFullScreen();
+        else if (receivingPage) closeReceiveSupport();
         else if (page != 0) select(0);
         else super.onBackPressed();
     }
 
     private void select(int destination) {
+        if (receivingPage) {
+            receivingPage = false;
+            if (destination == page) { render(); return; }
+        }
         if (destination == page) return;
         if (page == 1) { hideKeyboard(); stopViewer(); }
         if (destination == 1 && paused) {
@@ -182,13 +199,78 @@ public final class MainActivity extends Activity {
         body.removeAllViews();
         desktop = null;
         switch (page) {
-            case 0 -> computers();
+            case 0 -> {
+                if (receivingPage) receiverUi.render(body, identity != null && identity.relay() != null);
+                else computers();
+            }
             case 1 -> screen();
-            case 2 -> workspace.files(body);
-            case 3 -> workspace.tools(body);
+            case 2 -> { if (phoneTarget()) phoneFiles(); else workspace.files(body); }
+            case 3 -> { if (phoneTarget()) phoneTools(); else workspace.tools(body); }
             default -> throw new IllegalStateException("Unknown page.");
         }
         root.requestApplyInsets();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (PhoneReceiveService.VIEW_SESSION.equals(intent.getAction())) openReceiveSupport();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (receivingPage) render();
+    }
+
+    void openReceiveSupport() {
+        if (page != 0) select(0);
+        receivingPage = true;
+        render();
+    }
+
+    void closeReceiveSupport() { receivingPage = false; render(); }
+
+    private void receiverChanged() {
+        if (!foreground || isFinishing() || isDestroyed()) return;
+        if (receivingPage) render();
+        receiverUi.showNotice();
+        if (PhoneReceiveService.state().pendingCapture() && !capturePrompt) {
+            capturePrompt = true;
+            receiverUi.requestCapture();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == ReceiveSupport.NOTICE_PERMISSION) armReceiver();
+    }
+
+    void enableReceiver() {
+        preferences.edit().putBoolean("receiveSupportEnabled", true).apply();
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ReceiveSupport.NOTICE_PERMISSION);
+        else armReceiver();
+    }
+
+    private void armReceiver() {
+        if (foreground && identity != null && identity.relay() != null
+                && preferences.getBoolean("receiveSupportEnabled", false)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+            PhoneReceiveService.arm(this);
+    }
+
+    private boolean phoneTarget() { return session != null && PhoneReceiver.PLATFORM.equals(session.peer().platform()); }
+
+    private void phoneFiles() {
+        var content = ui.content(body);
+        ui.title(content, "Files", null, null);
+        content.addView(ui.text("Open files on the phone from Screen.", 16, MUTED, false));
+    }
+
+    private void phoneTools() {
+        var content = ui.content(body);
+        ui.title(content, "Tools", null, null);
+        content.addView(ui.button("End support", this::endSupport), new LinearLayout.LayoutParams(FILL, WRAP));
     }
 
     private void loadAccess() {
@@ -206,6 +288,7 @@ public final class MainActivity extends Activity {
             identity = loaded;
             client = ready;
             notice = "";
+            armReceiver();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
                 if (saved != null && ready == client && session == null && !busy) useSession(saved);
@@ -221,6 +304,7 @@ public final class MainActivity extends Activity {
             layout.addView(ui.text(notice.isEmpty() ? "Enroll this phone to connect to your Windows PCs." : notice, 16, MUTED, false));
             ui.space(layout, 21);
             layout.addView(ui.button("Set up phone access", this::settings), new LinearLayout.LayoutParams(FILL, WRAP));
+            receiveButton(layout);
             return;
         }
         layout.addView(ui.text("Available", 17, MUTED, true));
@@ -243,6 +327,12 @@ public final class MainActivity extends Activity {
         }
         ui.space(layout, 24);
         layout.addView(ui.button("Connect by address", this::manualAddress), new LinearLayout.LayoutParams(FILL, WRAP));
+        receiveButton(layout);
+    }
+
+    private void receiveButton(LinearLayout layout) {
+        ui.space(layout, 14);
+        layout.addView(ui.receiveButton(this::openReceiveSupport), new LinearLayout.LayoutParams(FILL, WRAP));
     }
 
     private void refresh() {
@@ -361,6 +451,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadWorkspace(SupportClient.Session connected) {
+        if (phoneTarget()) return;
         async(() -> Wire.object(connected.call("status", Wire.json())), result -> {
             if (session != connected) return;
             workspacePath = result.optString("workspace");
@@ -469,10 +560,11 @@ public final class MainActivity extends Activity {
         var picture = new FrameLayout(this);
         desktop = new DesktopView(this, this::sendPointerInput);
         desktop.control(remoteInput);
+        desktop.touchTarget(phoneTarget());
         picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
         keyboard = new RemoteKeyboard(this, this::sendTypingInput);
         picture.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
-        screenHint = ui.text(session == null ? "Connect to a Windows PC to view its screen." : "Waiting for the Windows screen…", 16, MUTED, false);
+        screenHint = ui.text(session == null ? "Connect to a device to view its screen." : "Waiting for the remote screen…", 16, MUTED, false);
         screenHint.setGravity(Gravity.CENTER);
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
@@ -501,7 +593,7 @@ public final class MainActivity extends Activity {
                 main.post(() -> {
                     if (viewerTask != task || task.cancelled) return;
                     if (screenHint != null && screenHint.getVisibility() == View.VISIBLE)
-                        screenHint.setText("Waiting for the Windows screen…");
+                        screenHint.setText("Waiting for the remote screen…");
                 });
             } finally {
                 main.post(() -> {
@@ -575,7 +667,7 @@ public final class MainActivity extends Activity {
 
     private void sendPointerInput(JSONObject input) {
         var kind = input.optString("kind");
-        if (keyboard != null && keyboard.getVisibility() == View.VISIBLE && (kind.equals("batch") || kind.equals("up")))
+        if (keyboard != null && keyboard.getVisibility() == View.VISIBLE && (kind.equals("batch") || kind.equals("up") || kind.equals("touch")))
             keyboard.resetContext();
         sendInput(input);
     }
@@ -599,6 +691,7 @@ public final class MainActivity extends Activity {
 
     private void screenOptions() {
         if (session == null) { toast("Connect to a PC first."); return; }
+        if (phoneTarget()) { phoneScreenOptions(); return; }
         String[] actions = {"Choose monitor", fullScreen ? "Exit full screen" : "Full screen", "Refresh screen", "Save screenshot",
                 "Keyboard shortcuts", "Scroll up", "Scroll down", remoteInput ? "View only" : "Enable input",
                 "Send phone clipboard", "Copy from PC", "Disconnect"};
@@ -615,6 +708,21 @@ public final class MainActivity extends Activity {
                 case 8 -> sendClipboard();
                 case 9 -> readClipboard();
                 case 10 -> disconnect();
+                default -> { }
+            }
+        }).show();
+    }
+
+    private void phoneScreenOptions() {
+        String[] actions = {"Back", "Home", "Overview", "Notifications", "Quick settings", fullScreen ? "Exit full screen" : "Full screen", "Save screenshot",
+                remoteInput ? "View only" : "Enable input", "Disconnect"};
+        new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
+            switch (n) {
+                case 0, 1, 2, 3, 4 -> sendInput(Wire.json("kind", "system", "action", actions[n].toLowerCase(java.util.Locale.ROOT).replace(' ', '_')));
+                case 5 -> toggleFullScreen();
+                case 6 -> screenshot();
+                case 7 -> { remoteInput = !remoteInput; desktop.control(remoteInput); if (!remoteInput) hideKeyboard(); restartViewer(); }
+                case 8 -> disconnect();
                 default -> { }
             }
         }).show();
@@ -736,7 +844,7 @@ public final class MainActivity extends Activity {
                 answer -> { if (session == target) toast("Sent to " + pcName); });
     }
 
-    private void settings() {
+    void settings() {
         var layout = ui.column();
         layout.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(6));
         String status = identity == null ? "This phone needs Windows controller approval." :
@@ -800,6 +908,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode == ReceiveSupport.CAPTURE_REQUEST) {
+            capturePrompt = false;
+            try { PhoneReceiveService.captureResult(this, resultCode == RESULT_OK ? result : null); }
+            catch (RuntimeException error) { PhoneReceiveService.stop(this); showError("Could not share the phone", error); }
+            return;
+        }
         Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
         switch (requestCode) {
             case EXPORT_ACCESS, SAVE_OUTPUT -> {

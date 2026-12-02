@@ -63,7 +63,7 @@ public sealed partial class MainForm
         foreach (var peer in discoveredPeers)
         {
             string key = DeviceKey(peer);
-            string state = isUpdateAdmin ? "checking" : "unknown";
+            string state = peer.IsAndroid ? "phone" : isUpdateAdmin ? "checking" : "unknown";
             fleet[key] = fleet.TryGetValue(key, out var previous)
                 ? previous.Observe(peer) with { Online = true, State = state, Detail = "" }
                 : new(peer, Online: true, State: state);
@@ -96,6 +96,7 @@ public sealed partial class MainForm
 
     private string FleetState(FleetDevice device) => device.State switch
     {
+        "phone" => UiText.Available,
         "current" => UiText.ClientUpToDate, "newer" or "conflict" => UiText.UpdateControllerFirst,
         "available" => UiText.UpdateAvailable, "offline" => UiText.DeviceOffline,
         "legacy" => UiText.InitialUpdateRequired, "busy" => UiText.DeviceInUse,
@@ -125,7 +126,7 @@ public sealed partial class MainForm
     {
         if (!PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing) return;
         fleetRefreshing = true;
-        var targets = directTargets ?? fleet.Values.Where(device => device.Online).ToArray();
+        var targets = (directTargets ?? fleet.Values.Where(device => device.Online).ToArray()).Where(device => !device.Peer.IsAndroid).ToArray();
         foreach (var device in targets)
             RecordDevice(device with { State = "checking", Percent = 0, Detail = "" });
         RefreshControllerControls();

@@ -16,17 +16,22 @@ import java.util.UUID;
 final class PairExchange implements AutoCloseable {
     static final String PROTOCOL = "RemoteDebugger.Pair.JPAKE.v2";
     private final JPAKEParticipant participant;
-    private final String fingerprint, binary;
+    private final String fingerprint, binary, peerRole;
     private String peer;
     private BigInteger material;
     private byte[] key;
 
     PairExchange(String secret, String fingerprint, String binary) {
-        if (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)) throw new IllegalArgumentException("Invalid Windows pairing code.");
+        this("controller", secret, fingerprint, binary);
+    }
+
+    PairExchange(String role, String secret, String fingerprint, String binary) {
+        if (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)) throw new IllegalArgumentException("Invalid pairing code.");
         this.fingerprint = fingerprint;
         this.binary = binary;
+        peerRole = "controller".equals(role) ? "agent" : "controller";
         char[] password = secret.toCharArray();
-        try { participant = new JPAKEParticipant("controller-" + UUID.randomUUID().toString().replace("-", ""), password); }
+        try { participant = new JPAKEParticipant(role + "-" + UUID.randomUUID().toString().replace("-", ""), password); }
         finally { Arrays.fill(password, '\0'); }
     }
 
@@ -80,15 +85,18 @@ final class PairExchange implements AutoCloseable {
     }
 
     boolean verifies(String proof, String token) throws Exception {
-        return Wire.hashValue(proof) && Wire.hashValue(token) &&
-                MessageDigest.isEqual(Wire.utf8(proof("agent", token)), Wire.utf8(proof));
+        return Wire.hashValue(token) && verifies(proof, "agent", token);
+    }
+
+    boolean verifies(String proof, String role, String token) throws Exception {
+        return Wire.hashValue(proof) && MessageDigest.isEqual(Wire.utf8(proof(role, token)), Wire.utf8(proof));
     }
 
     private BigInteger[] decode(JSONObject frame, int count) throws Exception {
         String identity = frame.getString("participantId");
         var values = frame.getJSONArray("values");
-        if (!identity.matches("agent-[a-fA-F0-9]{32}") || (peer != null && !peer.equals(identity)) || values.length() != count)
-            throw new IOException("The Windows pairing identity changed.");
+        if (!identity.matches(peerRole + "-[a-fA-F0-9]{32}") || (peer != null && !peer.equals(identity)) || values.length() != count)
+            throw new IOException("The pairing identity changed.");
         peer = identity;
         BigInteger[] decoded = new BigInteger[count];
         for (int i = 0; i < count; i++) {

@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Remote Debugger</string>
+    <string name="receive_touch">Remote Debugger touch control</string>
+    <string name="receive_touch_description">Lets enrolled devices tap, swipe and type while you share your phone through Remote Debugger.</string>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">#101217</item>

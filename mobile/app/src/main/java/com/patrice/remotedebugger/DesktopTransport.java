@@ -167,7 +167,7 @@ final class DesktopTransport {
     }
 
     // Conscrypt needs a real socket. The loopback pair carries only the inner TLS records.
-    private static final class RelayPipe extends WebSocketListener implements Closeable {
+    static final class RelayPipe extends WebSocketListener implements Closeable {
         private final CountDownLatch ready = new CountDownLatch(1);
         private final ArrayBlockingQueue<ByteString> received = new ArrayBlockingQueue<>(128);
         private final WebSocket websocket;

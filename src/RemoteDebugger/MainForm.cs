@@ -1477,7 +1477,8 @@ public sealed partial class MainForm : Forms.Form
             string privateSupportId = selectedPeer?.SupportId ?? "";
             if (PrivateInternet && privateSupportId.Length == 0 && InternetSettings.IsSupportId(targetAddress)) privateSupportId = targetAddress;
             if (PrivateInternet && privateSupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
-            pairedClient = new RemoteClient(InternetSettings.Target(new Peer(selectedPeer?.Name ?? targetAddress, targetAddress, targetPort, selectedFingerprint, privateSupportId), root))
+            pairedClient = new RemoteClient(InternetSettings.Target(new Peer(selectedPeer?.Name ?? targetAddress,
+                targetAddress, targetPort, selectedFingerprint, privateSupportId, selectedPeer?.Platform ?? ""), root))
                 { AdminRoot = root, RouteFailed = RecordRouteFailure };
             client = pairedClient; connectionState.SetText(() => UiText.Pairing); SetFooterMessage(() => UiText.Pairing); UpdateHeader(); RefreshFooter();
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
@@ -1524,11 +1525,12 @@ public sealed partial class MainForm : Forms.Form
     private async Task SynchronizeClientAsync(RemoteClient target, int generation, CancellationToken ct)
     {
         var heartbeat = await target.HeartbeatAsync(ct);
-        if (heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True)
+        if (RemoteClient.CompatibleTarget(target.Connection, heartbeat))
         {
             if (generation == operationGeneration && ReferenceEquals(target, client)) clientUpToDate = true;
             return;
         }
+        if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
         var progress = new Progress<AgentUpdateProgress>(value =>
         {
             if (!IsDisposed && generation == operationGeneration && ReferenceEquals(target, client) && (pairingBusy || clientUpdateBusy))
@@ -1695,6 +1697,12 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             if (client == null) return;
+            if (client.Connection.IsAndroid)
+            {
+                if (liveStream == null) _ = StartStreamAsync();
+                await LoadMonitorsAsync(generation);
+                return;
+            }
             _ = RememberConnectedWakeAdapterAsync(client);
             if (liveStream == null) _ = StartStreamAsync();
             var resourcesTask = RefreshResourcesAsync(); var monitorsTask = LoadMonitorsAsync(generation); currentDirectory = ""; fileDirectory.SetText(""); var filesTask = BrowseFilesAsync(); await Task.WhenAll(resourcesTask, monitorsTask, filesTask); if (generation != operationGeneration) return; SetFooterDetail(() => UiText.MeasurementsFilesLoaded); RefreshFooter();
@@ -1741,10 +1749,11 @@ public sealed partial class MainForm : Forms.Form
             {
                 var heartbeat = await target.HeartbeatAsync(ct);
                 bool sessionConnected = heartbeat.TryGetProperty("session", out var session) && session.TryGetProperty("connected", out var connected) && connected.GetBoolean();
-                bool binaryMatched = heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.GetBoolean();
+                bool compatible = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
                 if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
-                heartbeatHealthy = sessionConnected && binaryMatched;
-                clientUpToDate = binaryMatched;
+                heartbeatHealthy = sessionConnected && compatible;
+                clientUpToDate = compatible;
+                phoneInputAllowed = !target.Connection.IsAndroid || heartbeat.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
                 if (!heartbeatHealthy)
                 {
                     liveFrameFresh = false;
@@ -2004,7 +2013,10 @@ public sealed partial class MainForm : Forms.Form
         QueueInput(new { kind = "text", text = remoteText.Text });
     }
 
+    private bool phoneInputAllowed = true;
+
     private bool CanSendFocusedInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) &&
+        phoneInputAllowed &&
         supportSession && heartbeatHealthy && !trayVisible && liveFrameFresh && client?.ScreenSwitchingDesktop != true;
 
     private bool CanSendInput() => CanSendFocusedInput() &&
