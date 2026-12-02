@@ -266,7 +266,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
-        renderTimer.Tick += (_, _) => RefreshUiState();
+        renderTimer.Tick += (_, _) => { RefreshUiState(); RefreshDiscoveryIfDue(); };
         Load += (_, _) =>
         {
             RestoreWindowPlacement();
@@ -281,8 +281,8 @@ public sealed partial class MainForm : Forms.Form
         Shown += (_, _) => { diagnostics.BeginRun(DiagnosticContext()); diagnosticRunStarted = true; };
         FormClosing += MainFormClosing;
         FormClosed += (_, _) => DisposeResources();
-        Resize += (_, _) => { UpdateMinimizedViewing(); RefreshDiscoveryOnOpen(); };
-        VisibleChanged += (_, _) => RefreshDiscoveryOnOpen();
+        Resize += (_, _) => { UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
+        VisibleChanged += (_, _) => RefreshDiscoveryIfDue();
         ResumeLayout(true);
     }
 
@@ -629,7 +629,7 @@ public sealed partial class MainForm : Forms.Form
     private void WireEvents()
     {
         roleAgent.Click += (_, _) => SelectRole(0);
-        roleController.Click += async (_, _) => { SelectRole(1); await ResumeSavedSupportAsync(); RefreshDiscoveryOnOpen(); };
+        roleController.Click += async (_, _) => { SelectRole(1); await ResumeSavedSupportAsync(); RefreshDiscoveryIfDue(); };
         navConnection.Click += (_, _) => SelectControllerPage(0); navScreen.Click += (_, _) => SelectControllerPage(1); navProcesses.Click += (_, _) => SelectControllerPage(2); navFiles.Click += (_, _) => SelectControllerPage(3); navDiagnostics.Click += (_, _) => SelectControllerPage(4);
         navAdvancedTools.Click += (_, _) =>
         {
@@ -739,7 +739,7 @@ public sealed partial class MainForm : Forms.Form
         }
         shown = true;
         ScheduleDirectUpdates();
-        RefreshDiscoveryOnOpen();
+        RefreshDiscoveryIfDue();
         await Task.Yield();
         if (!IsDisposed) { Refresh(); Opacity = 1; }
     }
@@ -814,16 +814,16 @@ public sealed partial class MainForm : Forms.Form
             {
                 pairingBusy = false;
                 UpdateHeader(); RefreshControllerControls(); RefreshFooter();
-                RefreshDiscoveryOnOpen();
+                RefreshDiscoveryIfDue();
             }
         }
     }
 
-    private void RefreshDiscoveryOnOpen()
+    private void RefreshDiscoveryIfDue()
     {
         if (!shown || AttendedRestartTarget != null) return;
-        bool visible = Visible && WindowState != Forms.FormWindowState.Minimized && !trayVisible;
-        if (discoveryRefreshGate.ShouldRefresh(visible, rolePages.SelectedIndex == 1 && !pairingBusy))
+        bool visible = OnConnectionPage && Visible && WindowState != Forms.FormWindowState.Minimized && !trayVisible;
+        if (discoveryRefreshGate.ShouldRefresh(visible, isUpdateAdmin && discoverButton.Enabled && !quitting, Environment.TickCount64))
             _ = DiscoverAsync(true);
     }
 
@@ -1350,6 +1350,7 @@ public sealed partial class MainForm : Forms.Form
         if (!new UpdateAdminStore(root).IsAdmin) return;
         if (discoveryBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
         discoveryBusy = true;
+        discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
         discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
         discoveryLifetime?.Cancel(); discoveryLifetime = new CancellationTokenSource();
         try

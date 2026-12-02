@@ -52,19 +52,36 @@ public sealed class WindowLifetimeTests
     public void DiscoveryRefreshesOncePerVisibleOpenOrRestore()
     {
         var gate = new DiscoveryRefreshGate();
-        Assert.False(gate.ShouldRefresh(false, true)); // Background startup remains in the tray.
-        Assert.True(gate.ShouldRefresh(true, true));
-        Assert.False(gate.ShouldRefresh(true, true)); // Activation and resize do not refresh again.
-        Assert.False(gate.ShouldRefresh(false, true));
-        Assert.True(gate.ShouldRefresh(true, true)); // Tray or taskbar restore starts a new open.
+        Assert.False(gate.ShouldRefresh(false, true, 0)); // Background startup remains in the tray.
+        Assert.True(gate.ShouldRefresh(true, true, 0));
+        gate.RefreshStarted(0);
+        Assert.False(gate.ShouldRefresh(true, true, 1)); // Activation and resize do not refresh again.
+        Assert.False(gate.ShouldRefresh(false, true, 2));
+        Assert.True(gate.ShouldRefresh(true, true, 3)); // Tray or taskbar restore starts a new open.
     }
 
     [Fact]
     public void OpeningOnAgentPageWaitsForTheControllerPage()
     {
         var gate = new DiscoveryRefreshGate();
-        Assert.False(gate.ShouldRefresh(true, false));
-        Assert.True(gate.ShouldRefresh(true, true));
-        Assert.False(gate.ShouldRefresh(true, true));
+        Assert.False(gate.ShouldRefresh(false, true, 0));
+        Assert.True(gate.ShouldRefresh(true, true, 1));
+        gate.RefreshStarted(1);
+        Assert.False(gate.ShouldRefresh(true, true, 2));
+    }
+
+    [Fact]
+    public void DiscoveryRefreshIsDueFiveMinutesAfterTheLastScanAndWaitsForAnIdleController()
+    {
+        const long fiveMinutes = 300_000;
+        var gate = new DiscoveryRefreshGate();
+        gate.RefreshStarted(0);
+        Assert.False(gate.ShouldRefresh(true, true, fiveMinutes - 1));
+        Assert.False(gate.ShouldRefresh(true, false, fiveMinutes));
+        Assert.True(gate.ShouldRefresh(true, true, fiveMinutes));
+
+        gate.RefreshStarted(fiveMinutes + 1); // A manual refresh resets the same schedule.
+        Assert.False(gate.ShouldRefresh(true, true, 2 * fiveMinutes));
+        Assert.True(gate.ShouldRefresh(true, true, 2 * fiveMinutes + 1));
     }
 }

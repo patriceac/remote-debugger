@@ -18,15 +18,14 @@ internal static class WindowLifetime
 
 internal sealed class DiscoveryRefreshGate
 {
-    private bool open;
-    private bool pending;
+    private const long RefreshIntervalMilliseconds = 5 * 60 * 1000;
+    private long? nextRefreshAt;
 
-    public bool ShouldRefresh(bool visible, bool controllerReady)
+    public bool ShouldRefresh(bool visible, bool controllerReady, long now)
     {
-        if (!visible) { open = pending = false; return false; }
-        if (!open) { open = true; pending = true; }
-        if (!controllerReady || !pending) return false;
-        pending = false;
-        return true;
+        if (!visible) { nextRefreshAt = null; return false; }
+        return controllerReady && (nextRefreshAt is null || now >= nextRefreshAt.Value);
     }
+
+    public void RefreshStarted(long now) => nextRefreshAt = now + RefreshIntervalMilliseconds;
 }
