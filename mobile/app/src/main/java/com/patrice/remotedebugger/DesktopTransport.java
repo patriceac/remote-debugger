@@ -79,7 +79,7 @@ final class DesktopTransport {
         try {
             if (host.isEmpty()) {
                 if (identity.relay() == null || invitation.isEmpty()) throw new IOException("Private relay access is unavailable.");
-                relay = new RelayPipe(http, relayRequest("/v1/sessions/" + invitation + "/connect"));
+                relay = new RelayPipe(http, relayRequest("/v1/sessions/" + invitation + "/connect"), true);
                 raw = relay.open();
             } else {
                 raw = localNetwork == null ? new Socket() : localNetwork.getSocketFactory().createSocket();
@@ -171,10 +171,14 @@ final class DesktopTransport {
         private final CountDownLatch ready = new CountDownLatch(1);
         private final ArrayBlockingQueue<ByteString> received = new ArrayBlockingQueue<>(128);
         private final WebSocket websocket;
-        private volatile boolean accepted, closed;
+        private final boolean waitForReady;
+        private volatile boolean accepted, peerClosed, closed;
         private volatile Socket back;
 
-        RelayPipe(OkHttpClient http, Request request) { websocket = http.newWebSocket(request, this); }
+        RelayPipe(WebSocket.Factory http, Request request, boolean waitForReady) {
+            this.waitForReady = waitForReady;
+            websocket = http.newWebSocket(request, this);
+        }
 
         Socket open() throws Exception {
             if (!ready.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) || !accepted || closed)
@@ -203,7 +207,10 @@ final class DesktopTransport {
                     int count;
                     try { count = input.read(buffer); }
                     catch (java.net.SocketTimeoutException idle) { continue; }
-                    if (count < 0) break;
+                    if (count < 0) {
+                        websocket.close(1000, null);
+                        return;
+                    }
                     long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (websocket.queueSize() > 2L * 1024 * 1024 && !closed) {
                         if (System.nanoTime() >= until) throw new IOException("Private relay send queue timed out.");
@@ -211,8 +218,8 @@ final class DesktopTransport {
                     }
                     if (!websocket.send(ByteString.of(buffer, 0, count))) break;
                 }
-            } catch (Exception ignored) {
-            } finally { close(); }
+            } catch (Exception ignored) { /* Closing the pipe releases the other direction. */ }
+            close();
         }
 
         private void receive() {
@@ -221,20 +228,30 @@ final class DesktopTransport {
                 while (!closed) {
                     ByteString packet = received.poll(1, TimeUnit.SECONDS);
                     if (packet != null) packet.write(output);
+                    else if (peerClosed && received.isEmpty()) break;
                 }
             } catch (Exception ignored) {
             } finally { close(); }
         }
 
+        @Override public void onOpen(WebSocket ws, Response response) {
+            if (!waitForReady) accept();
+        }
+
         @Override public void onMessage(WebSocket ws, String text) {
-            if (!accepted && "ready".equals(text)) { accepted = true; ready.countDown(); }
+            if (waitForReady && !accepted && "ready".equals(text)) accept();
             else close();
         }
+        private void accept() { accepted = true; ready.countDown(); }
         @Override public void onMessage(WebSocket ws, ByteString data) {
             if (!accepted || data.size() < 1 || data.size() > RECORD || !received.offer(data)) close();
         }
         @Override public void onFailure(WebSocket ws, Throwable error, Response response) { fail(ws); }
-        @Override public void onClosing(WebSocket ws, int code, String reason) { fail(ws); }
+        @Override public void onClosing(WebSocket ws, int code, String reason) {
+            if (!accepted) { fail(ws); return; }
+            peerClosed = true;
+            ws.close(1000, null);
+        }
 
         private void fail(WebSocket ws) {
             closed = true;

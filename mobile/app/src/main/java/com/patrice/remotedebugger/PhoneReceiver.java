@@ -206,7 +206,7 @@ final class PhoneReceiver implements Closeable {
             workers.execute(() -> {
                 try (raw) { exchange(raw); }
                 catch (Exception ignored) { /* Closing an unsuccessful channel leaves receiving available. */ }
-                finally { sockets.remove(raw); DesktopTransport.close(bridge); slots.release(); }
+                finally { sockets.remove(raw); slots.release(); }
             });
         } catch (java.util.concurrent.RejectedExecutionException stopped) {
             sockets.remove(raw); slots.release(); DesktopTransport.close(raw); DesktopTransport.close(bridge);

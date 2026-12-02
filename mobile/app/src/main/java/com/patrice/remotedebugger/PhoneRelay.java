@@ -83,7 +83,7 @@ final class PhoneRelay implements Closeable {
                 if (!channel.matches("[a-f0-9]{32}") || !channels.tryAcquire()) return;
                 try {
                     workers.execute(() -> {
-                        try { if (!closed) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build())); }
+                        try { if (!closed) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build(), false)); }
                         catch (Exception ignored) { /* A cancelled connection owns its retry. */ }
                         finally { channels.release(); }
                     });
