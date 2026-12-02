@@ -209,7 +209,10 @@ final class PhoneAccess {
         var generator = KeyPairGenerator.getInstance("EC", PROVIDER);
         var spec = new KeyGenParameterSpec.Builder(alias, purpose)
                 .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"));
-        if (purpose == KeyProperties.PURPOSE_SIGN) spec.setDigests(KeyProperties.DIGEST_SHA256);
+        if (purpose == KeyProperties.PURPOSE_SIGN) {
+            // Conscrypt passes a prehashed TLS transcript to opaque EC keys.
+            spec.setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_NONE);
+        }
         generator.initialize(spec.build());
         generator.generateKeyPair();
     }

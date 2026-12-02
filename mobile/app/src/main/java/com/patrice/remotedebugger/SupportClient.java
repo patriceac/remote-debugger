@@ -208,21 +208,27 @@ final class SupportClient {
         if (secret == null || (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)))
             throw new IllegalArgumentException("Enter the six-digit code shown on the Windows PC.");
         Route opened = openRoute(peer, new java.util.HashMap<>(), name -> {});
+        String phase = "the initial pairing request";
         try (var channel = opened.channel(); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary, "round", exchange.round1()), "", 30);
+            phase = "pairing challenge validation";
             exchange.accept1(Wire.object(first.data()));
             Wire.write(channel.output, exchange.round2());
             exchange.accept2(Wire.object(Wire.read(channel.input)));
+            phase = "pairing code confirmation";
             Wire.write(channel.output, exchange.round3());
             exchange.accept3(Wire.object(Wire.read(channel.input)));
             Wire.write(channel.output, Wire.json("proof", exchange.proof("controller", "")));
+            phase = "session authorization";
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
             if (!exchange.verifies(grant.optString("proof"), token)) throw new IOException("The PC did not prove the pairing code or private access.");
             Session session = new Session(peer.withFingerprint(channel.fingerprint), token);
             session.activeRoute = opened.name();
             return session;
+        } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
+            throw new IOException("The PC closed the connection during " + phase + ". Verify that support is enabled and the PC is running a phone-compatible release.", e);
         }
     }
 

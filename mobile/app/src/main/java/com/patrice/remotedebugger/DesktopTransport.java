@@ -92,7 +92,8 @@ final class DesktopTransport {
             context.init(new KeyManager[]{new PhoneKey()}, new TrustManager[]{verifier}, RANDOM);
             var tls = (SSLSocket) context.getSocketFactory().createSocket(raw, DESKTOP_HOST, port, true);
             tls.setEnabledProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
-            tls.startHandshake();
+            try { tls.startHandshake(); }
+            catch (javax.net.ssl.SSLException e) { throw new IOException("TLS handshake failed: " + e.getMessage(), e); }
             if (verifier.fingerprint == null) throw new IOException("The PC did not prove its identity.");
             return new Channel(tls, verifier.fingerprint, relay);
         } catch (Exception e) {
@@ -157,7 +158,7 @@ final class DesktopTransport {
                 chain[0].checkValidity();
                 fingerprint = Wire.hex(Wire.sha256(chain[0].getEncoded()));
                 if (!expected.isEmpty() && !expected.equals(fingerprint)) throw new CertificateException("The selected PC identity changed.");
-                // Initial pairing confirms this presented certificate through J-PAKE before any credential leaves the phone.
+                // Initial pairing confirms this certificate through J-PAKE before the phone accepts a session token.
             } catch (Exception e) {
                 throw e instanceof CertificateException cert ? cert : new CertificateException(e);
             }
