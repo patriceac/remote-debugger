@@ -1741,16 +1741,20 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        if (client is not { } target) return;
+        // Android shuts down all routes when sharing stops. Allow recovery for the phone's idle grace period.
+        var phoneGrace = TimeSpan.FromSeconds(30);
+        using var phoneDeadline = target.Connection.IsAndroid ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+        phoneDeadline?.CancelAfter(phoneGrace);
+        var heartbeatToken = phoneDeadline?.Token ?? ct;
+        while (!heartbeatToken.IsCancellationRequested && ReferenceEquals(target, client))
         {
-            RemoteClient? target = client;
-            if (target == null) break;
             try
             {
-                var heartbeat = await target.HeartbeatAsync(ct);
+                var heartbeat = await target.HeartbeatAsync(heartbeatToken);
                 bool sessionConnected = heartbeat.TryGetProperty("session", out var session) && session.TryGetProperty("connected", out var connected) && connected.GetBoolean();
                 bool compatible = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
-                if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
+                if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 heartbeatHealthy = sessionConnected && compatible;
                 clientUpToDate = compatible;
                 phoneInputAllowed = !target.Connection.IsAndroid || heartbeat.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
@@ -1761,6 +1765,7 @@ public sealed partial class MainForm : Forms.Form
                 }
                 else
                 {
+                    phoneDeadline?.CancelAfter(phoneGrace);
                     if (target.RestoringLanAfterUpdate && !powerBusy && !target.SignInDesktopInput && liveFrameFresh && liveStream != null &&
                         target.ScreenRoute is ("Relay" or "Direct WAN") && RemoteClient.IsLanAddress(target.Connection.DirectHost))
                     {
@@ -1769,12 +1774,12 @@ public sealed partial class MainForm : Forms.Form
                         if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                         if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
                     }
-                    if (!liveFrameFresh && liveStream != null) RemoteClient.Require(await target.CallAsync("screen.refresh", ct: ct, seconds: 5));
+                    if (!liveFrameFresh && liveStream != null) RemoteClient.Require(await target.CallAsync("screen.refresh", ct: heartbeatToken, seconds: 5));
                     if (inputState.Suspended) BeginInputRecovery();
                 }
                 PostUi(() => { UpdateHeader(); RefreshInputStatus(); });
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) when (heartbeatToken.IsCancellationRequested) { break; }
             catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "session_ended")
             {
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
@@ -1786,12 +1791,19 @@ public sealed partial class MainForm : Forms.Form
             }
             catch (Exception ex)
             {
-                if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
+                if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 RecordIncident("connection_lost", ex);
-                heartbeatHealthy = false; liveFrameFresh = false; ReleaseHeldInputForCurrentSession(); SetFooterMessage(() => UiText.Reconnecting); footerDetail = ex.Message; PostUi(() => { DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter(); });
+                heartbeatHealthy = false; liveFrameFresh = false; ReleaseHeldInputForCurrentSession(); SetFooterMessage(() => UiText.Reconnecting); footerDetail = ex.Message;
+                PostUi(() =>
+                {
+                    if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) return;
+                    DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
+                });
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(5), ct); } catch (OperationCanceledException) { break; }
+            try { await Task.Delay(TimeSpan.FromSeconds(5), heartbeatToken); } catch (OperationCanceledException) { break; }
         }
+        if (phoneDeadline?.IsCancellationRequested == true && !ct.IsCancellationRequested && ReferenceEquals(target, client))
+            await TerminateControllerSessionAsync(remoteSessionEnded: true);
     }
 
     private async Task RefreshScreenAsync()
@@ -2439,9 +2451,11 @@ public sealed partial class MainForm : Forms.Form
         else RefreshControllerControls();
         try
         {
-            if (oldClient != null && remoteSessionEnded)
+            if (oldClient?.Connection.IsAndroid == true)
+                _ = ClosePhoneControllerSessionAsync(oldClient, remoteSessionEnded);
+            else if (oldClient != null && remoteSessionEnded)
                 await Task.WhenAll(oldClient.CloseHeartbeatChannelAsync(), oldClient.CloseInputChannelAsync(), oldClient.CloseUpdateChannelAsync());
-            if (oldClient != null && !remoteSessionEnded)
+            else if (oldClient != null)
             {
                 await ReleaseHeldInputAsync(oldClient);
                 await oldClient.EndSessionAsync(CancellationToken.None);
@@ -2453,6 +2467,22 @@ public sealed partial class MainForm : Forms.Form
         terminateSession.Enabled = true; terminating = false;
         RefreshControllerControls();
         SetFooterMessage(() => UiText.SupportEnded); SetFooterDetail(() => UiText.SelectPcToRestart); RefreshFooter();
+    }
+
+    private static async Task ClosePhoneControllerSessionAsync(RemoteClient target, bool remoteSessionEnded)
+    {
+        // The local UI can accept another connection while the old phone transport closes.
+        try
+        {
+            if (remoteSessionEnded)
+                await Task.WhenAll(target.CloseHeartbeatChannelAsync(), target.CloseInputChannelAsync(), target.CloseUpdateChannelAsync()).ConfigureAwait(false);
+            else
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await target.EndSessionAsync(deadline.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception) { /* The phone releases an unreachable session after its idle grace period. */ }
     }
 
     private void ClearControllerSession()
