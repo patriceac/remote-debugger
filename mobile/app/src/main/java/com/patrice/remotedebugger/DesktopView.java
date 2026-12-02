@@ -33,8 +33,9 @@ final class DesktopView extends View {
     private float zoom = 1, panX, panY, lastFocusX, lastFocusY;
     private float touchX, touchY;
     private boolean multiTouch, moving, doubleTap, longPressed, dragging, controlling = true;
+    private boolean keyboardVisible;
     private PointF cursor;
-    private Point last;
+    private Point last, typingTarget;
     private long lastMove;
 
     record Point(int x, int y, String layout) {}
@@ -92,7 +93,7 @@ final class DesktopView extends View {
         if (geometry != null && !geometry.equals(layout)) {
             if (dragging) input.accept(Wire.json("kind", "release"));
             dragging = false;
-            last = null;
+            last = typingTarget = null;
             cursor = null;
             multiTouch = true;
             fit();
@@ -106,13 +107,42 @@ final class DesktopView extends View {
         frame = null;
         geometry = null;
         dragging = false;
-        last = null;
+        last = typingTarget = null;
         cursor = null;
         multiTouch = true;
         fit();
     }
 
     void fit() { zoom = 1; panX = panY = 0; invalidate(); }
+
+    void keyboardVisible(boolean visible) {
+        keyboardVisible = visible;
+        revealTypingTarget();
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        clampPan();
+        revealTypingTarget();
+    }
+
+    void revealTypingTarget() {
+        if (!keyboardVisible || zoom <= 1 || frame == null || getWidth() == 0 || getHeight() == 0) return;
+        Point target = typingTarget != null ? typingTarget : cursorPoint();
+        if (target == null) return;
+
+        RectF draw = rectangle(zoom, panX, panY);
+        float x = draw.left + (target.x() - geometry.x()) * draw.width() / geometry.width();
+        float y = draw.top + (target.y() - geometry.y()) * draw.height() / geometry.height();
+        // Keep some room to the right of the insertion point for the text that follows.
+        float dx = clamp(x, getWidth() * .15f, getWidth() * .65f) - x;
+        float dy = clamp(y, getHeight() * .2f, getHeight() * .75f) - y;
+        if (dx == 0 && dy == 0) return;
+        panX += dx;
+        panY += dy;
+        clampPan();
+        invalidate();
+    }
 
     void control(boolean enabled) {
         if (!enabled) {
@@ -265,6 +295,10 @@ final class DesktopView extends View {
             actions.put(pointer("up", point, button, 0));
         }
         input.accept(Wire.json("kind", "batch", "events", actions));
+        if ("left".equals(button)) {
+            typingTarget = point;
+            revealTypingTarget();
+        }
         invalidate();
     }
 

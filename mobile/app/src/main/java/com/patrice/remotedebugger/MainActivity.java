@@ -16,9 +16,9 @@ import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -67,10 +67,10 @@ public final class MainActivity extends Activity {
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private MobileUi ui;
-    private LinearLayout root, appBar, navBar, keyboard;
+    private LinearLayout root, appBar, navBar;
     private FrameLayout body;
     private DesktopView desktop;
-    private RemoteKeyboard typing;
+    private KeyboardPanel keyboard;
     private TextView screenName, screenStatus, screenHint, statusDot;
     private Output saveOutput;
     private Consumer<Uri> uploadPicked;
@@ -431,6 +431,8 @@ public final class MainActivity extends Activity {
 
     private void clearSession(SupportClient.Session current) {
         if (session != current) return;
+        hideKeyboard();
+        keyboard = null;
         session = null;
         stopViewer();
         io.execute(current::pause);
@@ -469,12 +471,8 @@ public final class MainActivity extends Activity {
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
         layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
-        keyboard = ui.row();
-        keyboard.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        keyboard.setBackgroundColor(BAR);
-        typing = new RemoteKeyboard(this, this::sendInput);
-        keyboard.addView(typing, new LinearLayout.LayoutParams(0, ui.dp(49), 1));
-        keyboard.setVisibility(View.GONE);
+        if (keyboard == null) keyboard = new KeyboardPanel(ui, preferences, this::sendTypingInput, this::sendDraft);
+        if (keyboard.getParent() instanceof ViewGroup parent) parent.removeView(keyboard);
         layout.addView(keyboard, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.divider(layout);
         var bar = ui.row();
@@ -536,24 +534,32 @@ public final class MainActivity extends Activity {
         if (old != null) io.execute(old::close);
         var current = session;
         if (current != null) io.execute(current.input::close);
-        inputEpoch++;
-        inputIo.getQueue().clear();
+        resetInputQueue();
         Preview last = pending.getAndSet(null);
         if (last != null) last.bitmap().recycle();
     }
 
-    private void sendInput(JSONObject input) {
+    private void resetInputQueue() {
+        inputEpoch++;
+        inputIo.getQueue().clear();
+        if (keyboard != null) keyboard.cancelSend();
+    }
+
+    private void sendInput(JSONObject input) { sendInput(input, null); }
+
+    private boolean sendInput(JSONObject input, Runnable delivered) {
         var target = session;
-        if (target == null || !remoteInput || !foreground || page != 1) return;
+        if (target == null || !remoteInput || !foreground || page != 1) return false;
         int epoch = inputEpoch;
         Runnable send = () -> {
             if (target != session || epoch != inputEpoch) return;
-            try { target.input.call("ui.input", input); }
-            catch (Exception e) {
+            try {
+                target.input.call("ui.input", input);
+                if (delivered != null) main.post(delivered);
+            } catch (Exception e) {
                 main.post(() -> {
                     if (target == session && epoch == inputEpoch) {
-                        inputEpoch++;
-                        inputIo.getQueue().clear();
+                        resetInputQueue();
                         toast(message(e));
                     }
                 });
@@ -561,26 +567,35 @@ public final class MainActivity extends Activity {
         };
         try {
             inputIo.execute("move".equals(input.optString("kind")) ? new InputQueue.Move(send, target, epoch) : send);
+            return true;
         } catch (java.util.concurrent.RejectedExecutionException overflow) {
-            inputEpoch++;
-            inputIo.getQueue().clear();
+            resetInputQueue();
             io.execute(target.input::close);
+            return false;
         }
     }
 
+    private void sendTypingInput(JSONObject input) {
+        if (desktop != null) desktop.revealTypingTarget();
+        sendInput(input);
+    }
+
+    private boolean sendDraft(String text, Runnable delivered) {
+        if (paused || busy) return false;
+        if (desktop != null) desktop.revealTypingTarget();
+        return sendInput(Wire.json("kind", "text", "text", text), delivered);
+    }
+
     private void keyboard() {
-        if (session == null || !remoteInput) { toast("Enable remote input to type on the PC."); return; }
+        if (session == null || !remoteInput || paused || busy) { toast("Connect with remote input enabled to type on the PC."); return; }
         if (keyboard.getVisibility() == View.VISIBLE) { hideKeyboard(); return; }
-        keyboard.setVisibility(View.VISIBLE);
-        typing.requestFocus();
-        typing.post(() -> getSystemService(InputMethodManager.class).showSoftInput(typing, InputMethodManager.SHOW_IMPLICIT));
+        desktop.keyboardVisible(true);
+        keyboard.show();
     }
 
     private void hideKeyboard() {
-        if (keyboard == null || typing == null) return;
-        keyboard.setVisibility(View.GONE);
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(typing.getWindowToken(), 0);
-        typing.getText().clear();
+        if (desktop != null) desktop.keyboardVisible(false);
+        if (keyboard != null && keyboard.getVisibility() == View.VISIBLE) keyboard.hide();
     }
 
     private void screenOptions() {
@@ -673,6 +688,7 @@ public final class MainActivity extends Activity {
         var target = session;
         if (target == null) return;
         paused = true;
+        hideKeyboard();
         stopViewer();
         async(() -> {
             target.pause();

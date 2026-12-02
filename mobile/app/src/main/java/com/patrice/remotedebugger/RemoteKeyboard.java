@@ -18,7 +18,7 @@ import java.util.function.Consumer;
 
 final class RemoteKeyboard extends EditText {
     private static final int BACKSPACE = 8, ENTER = 13, DELETE = 46;
-    private static final int MAX_TEXT_LENGTH = 8192;
+    static final int MAX_TEXT_LENGTH = 8192;
     private final Consumer<JSONObject> input;
 
     RemoteKeyboard(Context context, Consumer<JSONObject> input) {

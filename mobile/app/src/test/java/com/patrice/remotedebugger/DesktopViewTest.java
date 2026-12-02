@@ -101,6 +101,30 @@ public class DesktopViewTest {
         assertTrue(drawBounds().left < before.left);
     }
 
+    @Test public void keyboardRevealsTheLastClickAfterPanningAndResizing() throws Exception {
+        pinch();
+        tap(180, 34);
+        advance(ViewConfiguration.getDoubleTapTimeout());
+        var target = remoteInput.get(0).getJSONArray("events").getJSONObject(0);
+        float targetY = target.getInt("y") / 600f;
+        remoteInput.clear();
+
+        touch(ACTION_DOWN, 130, 170);
+        touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 170, 270, 170);
+        touch(ACTION_MOVE, 130, 85, 270, 85);
+        touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 85, 270, 85);
+        touch(ACTION_UP, 130, 85);
+        RectF panned = drawBounds();
+        assertTrue(panned.top + targetY * panned.height() < 0);
+
+        view.keyboardVisible(true);
+        view.layout(0, 0, 400, 140);
+        RectF withKeyboard = drawBounds();
+        float visibleY = withKeyboard.top + targetY * withKeyboard.height();
+        assertTrue(visibleY >= 0 && visibleY < view.getHeight());
+        assertTrue(remoteInput.isEmpty());
+    }
+
     @Test public void holdRightClicksAndTwoStationaryTapsDoubleClick() throws Exception {
         touch(ACTION_DOWN, 200, 150);
         advance(ViewConfiguration.getLongPressTimeout());

@@ -34,9 +34,12 @@ to renew it.
   it at the edges. Tap to click, hold to right-click, or tap twice to
   double-click. To select an area, move the cursor to a corner, tap once,
   then immediately touch again and drag. Lift to release the selection.
-  Open **Keyboard** to type directly into the focused Windows app. The
-  toolbar also offers keyboard shortcuts, monitor selection, screenshots,
-  and manual clipboard sharing.
+  Click the Windows text area, then open **Keyboard**. The zoomed view
+  pans to keep that spot visible. **Live** sends input as you type.
+  **Compose** accepts swipe typing and voice dictation from the phone's
+  keyboard. Edit the draft on the phone and tap **Send** to type it into
+  the focused Windows app. The toolbar also offers keyboard shortcuts,
+  monitor selection, screenshots, and manual clipboard sharing.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again
   to retry a paused transfer. Android's system picker controls where files
