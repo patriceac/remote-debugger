@@ -60,3 +60,9 @@ and a JDK supported by Gradle 8.11.1. The script reuses the release keystore
 under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
+
+Before installing an update, check the receiving PC for a reserved session,
+even if the phone is on its home screen. Use **Tools → End support** on the
+phone, or **End support** on the PC if it is waiting for that phone to
+reconnect. Wait until the PC is ready for support, then update the APK and
+connect again. The update preserves phone enrollment.
