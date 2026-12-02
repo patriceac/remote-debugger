@@ -118,9 +118,7 @@ final class SupportClient {
                     Wire.Packet packet = Wire.readPacket(connection.input);
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
-                        if ("stream_error".equals(control.optString("type")))
-                            throw new IOException(control.optString("message", "The Windows screen is unavailable."));
-                        if ("stream_geometry".equals(control.optString("type"))) layout = Geometry.parse(control.optJSONObject("geometry"));
+                        layout = screenControl(control, layout);
                     } else if (packet.kind() != 1) throw new IOException("Unsupported screen format.");
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));
                     if (packet.kind() == 1) sink.frame(packet.payload(), layout);
@@ -157,6 +155,15 @@ final class SupportClient {
                 DesktopTransport.close(previous);
             }
         }
+    }
+
+    static Geometry screenControl(JSONObject control, Geometry layout) throws IOException {
+        return switch (control.optString("type")) {
+            case PhoneReceiver.SESSION_ENDED -> throw new Rejected(PhoneReceiver.SESSION_ENDED, control.optString("message"));
+            case "stream_error" -> throw new IOException(control.optString("message", "The Windows screen is unavailable."));
+            case "stream_geometry" -> Geometry.parse(control.optJSONObject("geometry"));
+            default -> layout;
+        };
     }
 
     interface ScreenSink { void frame(byte[] jpeg, Geometry geometry); }

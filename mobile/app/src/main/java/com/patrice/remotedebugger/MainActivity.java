@@ -26,6 +26,8 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -60,6 +62,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
     private final Runnable receiverListener = this::receiverChanged;
+    private final OnBackInvokedCallback backNavigation = this::onBackPressed;
     private PhoneAccess access;
     private PhoneAccess.Identity identity;
     private SupportClient client;
@@ -69,6 +72,7 @@ public final class MainActivity extends Activity {
     private List<SupportClient.Peer> peers = List.of();
     private String connectionStatus = "Connecting…", pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
+    private boolean backRegistered;
     private int page, monitor;
     private long lastSessionContact;
     private volatile int inputEpoch;
@@ -141,6 +145,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        updateBackNavigation();
         lastSessionContact = SystemClock.elapsedRealtime();
         touchSetup.startVisit();
         PhoneReceiveService.listen(receiverListener);
@@ -154,6 +159,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        updateBackNavigation();
         if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
         PhoneReceiveService.setVisible(false);
         receiverUi.stopShowingNotice();
@@ -176,10 +182,19 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (fullScreen) toggleFullScreen();
+        if (fullScreen && phoneTarget() && remoteInput && !busy && !paused) sendPhoneSystemAction("back");
+        else if (fullScreen) toggleFullScreen();
         else if (receivingPage) closeReceiveSupport();
         else if (page != 0) select(0);
         else super.onBackPressed();
+    }
+
+    private void updateBackNavigation() {
+        boolean needed = foreground && (page != 0 || receivingPage);
+        if (needed == backRegistered) return;
+        if (needed) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backNavigation);
+        else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backNavigation);
+        backRegistered = needed;
     }
 
     private void select(int destination) {
@@ -223,6 +238,7 @@ public final class MainActivity extends Activity {
             case 3 -> { if (phoneTarget()) phoneTools(); else workspace.tools(body); }
             default -> throw new IllegalStateException("Unknown page.");
         }
+        updateBackNavigation();
         root.requestApplyInsets();
     }
 
@@ -540,9 +556,7 @@ public final class MainActivity extends Activity {
         if (!foreground || isDestroyed()) return;
         var current = session;
         if (phoneTarget() && !paused && !busy && SystemClock.elapsedRealtime() - lastSessionContact >= PhoneReceiver.IDLE_MS) {
-            clearSession(current);
-            if (page != 0) select(0);
-            refresh();
+            finishPhoneSession(current);
         } else if (current != null && !heartbeatPending && !paused) {
             heartbeatPending = true;
             async(() -> Wire.object(current.heartbeat.call("session.heartbeat", Wire.json())), data -> {
@@ -555,7 +569,8 @@ public final class MainActivity extends Activity {
             }, error -> {
                 heartbeatPending = false;
                 if (session != current || !foreground || paused) return;
-                if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
+                if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(current);
+                else if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
                     clearSession(current);
                     toast(message(error));
                 } else setStatus("Reconnecting…");
@@ -621,6 +636,23 @@ public final class MainActivity extends Activity {
         render();
     }
 
+    private static boolean phoneSessionEnded(Exception error) {
+        return error instanceof SupportClient.Rejected refusal &&
+                (PhoneReceiver.SESSION_ENDED.equals(refusal.code) || "access_denied".equals(refusal.code));
+    }
+
+    private void finishPhoneSession(SupportClient.Session current) {
+        if (session != current) return;
+        page = 0;
+        var available = new ArrayList<>(peers);
+        available.removeIf(peer -> peer.fingerprint().equals(current.peer().fingerprint()));
+        peers = available;
+        clearSession(current);
+        main.postDelayed(() -> {
+            if (foreground && page == 0 && session == null) refresh();
+        }, PhoneReceiver.CLOSE_GRACE_MS);
+    }
+
     private void screen() {
         var layout = ui.column();
         body.addView(layout, new FrameLayout.LayoutParams(FILL, FILL));
@@ -680,7 +712,8 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 main.post(() -> {
                     if (viewerTask != task || task.cancelled) return;
-                    if (screenHint != null && screenHint.getVisibility() == View.VISIBLE)
+                    if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(target);
+                    else if (screenHint != null && screenHint.getVisibility() == View.VISIBLE)
                         screenHint.setText("Waiting for the remote screen…");
                 });
             } finally {

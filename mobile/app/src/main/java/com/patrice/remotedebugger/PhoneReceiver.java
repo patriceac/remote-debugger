@@ -47,10 +47,13 @@ import javax.net.ssl.X509TrustManager;
 final class PhoneReceiver implements Closeable {
     static final String PLATFORM = "android";
     static final String RELAY_NAME_SUFFIX = " (Android)";
+    static final String SESSION_ENDED = "session_ended";
+    private static final String SHARING_STOPPED = "The phone stopped sharing.";
     static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     static final int DISCOVERY_PORT = 45833;
     private static final String CAPTURE_DENIED = "screen_sharing_not_approved";
     static final long IDLE_MS = 30_000;
+    static final long CLOSE_GRACE_MS = 2_000;
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
             "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screenshot", "ui.input.open", "ui.input");
 
@@ -136,7 +139,7 @@ final class PhoneReceiver implements Closeable {
     void setVisible(boolean visible) { this.visible = visible; }
 
     private synchronized void startPairing() throws Refused {
-        if (!visible || closed) throw new Refused("session_ended", "Open Remote Debugger on the phone to connect.");
+        if (!visible || closed) throw new Refused(SESSION_ENDED, "Open Remote Debugger on the phone to connect.");
         if (grant != null || pairing) throw new Refused("session_busy", "This phone already has a support request.");
         pairing = true;
     }
@@ -169,7 +172,7 @@ final class PhoneReceiver implements Closeable {
                 String label = controllerName(args.optString("controllerName"));
                 String token = DesktopTransport.nonce();
                 synchronized (this) {
-                    if (closed) throw new Refused("session_ended", "The phone stopped sharing.");
+                    if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
                     lastContact = SystemClock.elapsedRealtime();
                     grant = new Grant(token, key, binary, label);
                 }
@@ -306,6 +309,7 @@ final class PhoneReceiver implements Closeable {
             if (frame != null) return frame;
             Thread.sleep(25);
         }
+        if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
         throw new Refused("screen_unavailable", "The Android screen is unavailable.");
     }
 
@@ -324,19 +328,24 @@ final class PhoneReceiver implements Closeable {
         long sequence = 0;
         int interval = 1000 / Math.max(1, Math.min(12, args.optInt("fps", 12)));
         while (permitted(active, certificate)) {
-            current = frame(active, certificate);
+            try { current = frame(active, certificate); }
+            catch (Refused failure) { if (!closed) throw failure; break; }
             if (adaptive && !display.equals(current.geometry())) {
                 display = current.geometry();
                 Wire.writePacket(output, 3, -1, current.captured(), Wire.utf8(Wire.json("type", "stream_geometry", "codec", "jpeg",
                         "geometry", display.json(), "signedOut", false).toString()));
                 acknowledge(input, -1);
             }
+            if (!permitted(active, certificate)) break;
             if (adaptive) Wire.writePacket(output, 1, sequence, current.captured(), current.jpeg());
             else reply(output, id, screenshot(current, sequence));
             acknowledge(input, sequence++);
             lastContact = SystemClock.elapsedRealtime();
             Thread.sleep(interval);
         }
+        if (adaptive && closed)
+            Wire.writePacket(output, 3, -1, System.currentTimeMillis(),
+                    Wire.utf8(Wire.json("type", SESSION_ENDED, "message", SHARING_STOPPED).toString()));
     }
 
     private static void acknowledge(DataInputStream input, long sequence) throws IOException {
@@ -427,11 +436,19 @@ final class PhoneReceiver implements Closeable {
 
     @Override public synchronized void close() {
         if (closed) return;
+        boolean wasSharing = grant != null;
         closed = true;
         grant = null;
-        relay.close();
+        relay.stopAccepting();
         DesktopTransport.close(listener);
         DesktopTransport.close(discovery);
+        // Give the existing authenticated streams time to deliver their final packet over the relay.
+        if (wasSharing) workers.schedule(this::closeChannels, CLOSE_GRACE_MS, TimeUnit.MILLISECONDS);
+        else closeChannels();
+    }
+
+    private void closeChannels() {
+        relay.close();
         for (var socket : sockets) DesktopTransport.close(socket);
         workers.shutdownNow();
     }

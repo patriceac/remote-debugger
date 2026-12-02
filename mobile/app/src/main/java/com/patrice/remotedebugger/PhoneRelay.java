@@ -28,7 +28,7 @@ final class PhoneRelay implements Closeable {
     private final Runnable changed;
     private final Semaphore channels = new Semaphore(6);
     private WebSocket registration;
-    private volatile boolean ready, closed;
+    private volatile boolean ready, stopping, closed;
     private volatile String publicAddress = "";
 
     PhoneRelay(PhoneAccess.Relay profile, String invitation, String name, String fingerprint,
@@ -40,6 +40,7 @@ final class PhoneRelay implements Closeable {
     void start() { workers.scheduleAtFixedRate(this::pulse, 0, 15, TimeUnit.SECONDS); }
     boolean ready() { return ready; }
     String publicAddress() { return publicAddress; }
+    void stopAccepting() { stopping = true; }
 
     static boolean publicIpv4(String host) {
         if (!host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) return false;
@@ -57,7 +58,7 @@ final class PhoneRelay implements Closeable {
     }
 
     private synchronized void pulse() {
-        if (closed) return;
+        if (closed || stopping) return;
         if (registration != null && registration.send("ping")) return;
         if (registration != null) registration.cancel();
         registration = http.newWebSocket(request("agent")
@@ -70,7 +71,7 @@ final class PhoneRelay implements Closeable {
     }
 
     private synchronized void message(WebSocket socket, String text) {
-        if (closed || socket != registration || "pong".equals(text)) return;
+        if (closed || stopping || socket != registration || "pong".equals(text)) return;
         try {
             var message = new JSONObject(text);
             if ("registered".equals(message.optString("type"))) {
@@ -83,7 +84,7 @@ final class PhoneRelay implements Closeable {
                 if (!channel.matches("[a-f0-9]{32}") || !channels.tryAcquire()) return;
                 try {
                     workers.execute(() -> {
-                        try { if (!closed) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build(), false)); }
+                        try { if (!closed && !stopping) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build(), false)); }
                         catch (Exception ignored) { /* A cancelled connection owns its retry. */ }
                         finally { channels.release(); }
                     });
