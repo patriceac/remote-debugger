@@ -20,6 +20,7 @@ public sealed partial class MainForm
         Height = 38, DisclosureStyle = true, Font = new Font("Segoe UI", 12), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, BackColor = Canvas, ForeColor = PrimaryText, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Forms.TableLayoutPanel connectionSettings = ConnectionStack("connectionSettings");
     private readonly Forms.Label connectionSettingsNote = ConnectionLabel("connectionSettingsNote", 10.5f);
+    private readonly Forms.Button removeComputer = Button(() => UiText.Get("ConnectionRemoveComputer"), "removeComputer", 180);
     private Forms.Panel? peerViewport;
     private Forms.Panel? computerHeader;
     private Forms.Control? connectionPairRow;
@@ -171,6 +172,10 @@ public sealed partial class MainForm
             ConnectionRow(stack, ControlRow(code, pairButton), 5);
         }
         else { connectionPairRow = ControlRow(pairButton); ConnectionRow(stack, connectionPairRow, 8); }
+        removeComputer.ForeColor = DestructiveText;
+        removeComputer.Visible = false;
+        removeComputer.Click += (_, _) => RemoveSelectedComputer();
+        ConnectionRow(stack, removeComputer, 14);
         ConnectionRow(stack, BuildConnectionDetails(), 8);
         ConnectionRow(stack, ConnectionRule(), 30);
         connectionSettingsToggle.WithText(() => UiText.Get("ConnectionSettings"));
@@ -212,6 +217,40 @@ public sealed partial class MainForm
         }
         stack.SizeChanged += (_, _) => LayoutContent(); viewport.SizeChanged += (_, _) => LayoutContent();
         return viewport;
+    }
+
+    private bool CanRemoveComputer => isUpdateAdmin && !supportSession && !pairingBusy && !clientUpdateBusy &&
+        !FleetBusy && !fleetRefreshing && !wakeBusy && !terminating;
+
+    private void RemoveSelectedComputer()
+    {
+        if (selectedPeer is not { } peer || !removeComputer.Enabled) return;
+        string key = DeviceKey(peer);
+        if (Forms.MessageBox.Show(this, UiText.Format(UiText.Get("ConnectionRemoveConfirm"), peer.Name),
+            UiText.Get("ConnectionRemoveTitle"), Forms.MessageBoxButtons.YesNo, Forms.MessageBoxIcon.Warning,
+            Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes || !CanRemoveComputer || !fleet.ContainsKey(key)) return;
+
+        try { computerStore.Remove(peer, fleet.Values); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            connectionState.SetText(UiText.FailurePrefix + ex.Message);
+            return;
+        }
+        fleet.Remove(key);
+        fleetProgress.Remove(key);
+        discoveredPeers.RemoveAll(candidate => computerStore.IsRemoved(DeviceKey(candidate)));
+        if (client?.Connection is { } saved && StringComparer.OrdinalIgnoreCase.Equals(saved.Fingerprint, key)) client = null;
+        if (selectedPeer is { } selected && computerStore.IsRemoved(DeviceKey(selected))) ClearComputerSelection();
+        RenderPeers();
+        RefreshControllerControls();
+        ScheduleDirectUpdates();
+    }
+
+    private void ClearComputerSelection()
+    {
+        selectedPeer = null; selectedFingerprint = ""; host.SetText(""); code.SetText("");
+        selectedPeerName.SetText(() => UiText.SelectComputer); selectedPeerAddress.SetText("");
+        connectionState.SetText(() => UiText.PrivateConnectInstructions);
     }
 
     private void BuildConnectionProgress()
@@ -281,6 +320,9 @@ public sealed partial class MainForm
         }
         connectionState.Visible = !updating && !hideConnectAction;
         pairButton.Visible = !PrivateInternet || !updating && !hideConnectAction;
+        bool hasComputer = selectedPeer != null && fleet.ContainsKey(DeviceKey(selectedPeer));
+        removeComputer.Visible = hasComputer;
+        removeComputer.Enabled = hasComputer && CanRemoveComputer;
         if (connectionActionRule != null) connectionActionRule.Visible = !hideConnectAction;
         if (connectionPairRow != null) connectionPairRow.Visible = !updating && !hideConnectAction;
         connectionSettingsNote.Visible = pairingBusy || clientUpdateBusy || FleetBusy;

@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 final class PhoneComputers {
     record Wake(String macAddress, String destination, int port) {}
@@ -44,7 +45,7 @@ final class PhoneComputers {
         return live.wanHost().isEmpty() ? live.withWan(saved.wanHost(), saved.wanPort()) : live;
     }
 
-    static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered) {
+    static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered, Set<String> removed) {
         var live = new LinkedHashMap<String, SupportClient.Peer>();
         for (var peer : discovered) live.put(peer.fingerprint(), peer);
         var result = new ArrayList<Item>();
@@ -54,6 +55,7 @@ final class PhoneComputers {
             result.add(new Item(online ? withSavedWan(peer, computer.peer()) : computer.peer(), computer.wake(), online));
         }
         for (var peer : live.values()) result.add(new Item(peer, null, true));
+        result.removeIf(item -> removed.contains(item.peer().fingerprint()));
         result.sort(Comparator.comparing(Item::online).reversed().thenComparing(item -> item.peer().name(), String.CASE_INSENSITIVE_ORDER));
         return result;
     }

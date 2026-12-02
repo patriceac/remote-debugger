@@ -11,6 +11,8 @@ public sealed partial class MainForm
     {
         public DirectEndpoint? DirectAddress { get; init; }
         public string VerifiedUpdateSha256 { get; init; } = "";
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Removed { get; init; }
         internal DirectEndpoint? KnownDirectAddress => DirectAddress ?? AddressOf(Peer);
         private static DirectEndpoint? AddressOf(Peer peer) => peer.Host.Length > 0 && !InternetSettings.IsSupportId(peer.Host)
             ? new(peer.Host, peer.Port) : null;
@@ -20,6 +22,7 @@ public sealed partial class MainForm
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
     }
     private readonly Dictionary<string, FleetDevice> fleet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly FleetComputerStore computerStore;
     private readonly Dictionary<string, UpdateProgressTracker> fleetProgress = new(StringComparer.OrdinalIgnoreCase);
     private readonly Forms.Button updateAllDevices = Button(() => UiText.UpdateAllDevices, "updateAllDevices", 178, primary: true);
     private CancellationTokenSource? fleetLifetime;
@@ -28,7 +31,7 @@ public sealed partial class MainForm
     private bool isUpdateAdmin;
     private Task<ExecutableSnapshot>? controllerSnapshot;
     private bool FleetBusy => fleetLifetime != null;
-    private static string DeviceKey(Peer peer) => peer.Fingerprint.Length > 0 ? peer.Fingerprint : peer.Host;
+    private static string DeviceKey(Peer peer) => FleetComputerStore.Key(peer);
     private bool NewerDeviceKnown => controllerSnapshot is { IsCompletedSuccessfully: true } &&
         fleet.Values.Any(d => d.Version.Length > 0 && Version.TryParse(d.Version, out var version) &&
             version > UpdatePolicy.ReleaseVersion(controllerSnapshot.Result.FileVersion));
@@ -37,10 +40,8 @@ public sealed partial class MainForm
     {
         try
         {
-            string path = Path.Combine(root, "devices.dpapi");
-            if (File.Exists(path))
-                foreach (var device in JsonSerializer.Deserialize<List<FleetDevice>>(Vault.Read(path), Json.Options) ?? [])
-                    fleet[DeviceKey(device.Peer)] = device with { Online = false, State = "offline", Percent = 0, Detail = "" };
+            foreach (var device in computerStore.Load())
+                fleet[DeviceKey(device.Peer)] = device with { Online = false, State = "offline", Percent = 0, Detail = "" };
         }
         catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException or JsonException) { }
         LoadUpdateTimings();
@@ -89,7 +90,7 @@ public sealed partial class MainForm
 
     private void SaveFleet()
     {
-        Vault.Save(Path.Combine(root, "devices.dpapi"), JsonSerializer.SerializeToUtf8Bytes(fleet.Values, Json.Options));
+        computerStore.Save(fleet.Values);
         SaveUpdateTimings();
         ScheduleDirectUpdates();
     }

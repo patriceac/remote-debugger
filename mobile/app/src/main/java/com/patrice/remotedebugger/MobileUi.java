@@ -68,11 +68,15 @@ final class MobileUi {
     }
 
     private View iconButton(String name, String description, int size, Runnable click) {
+        return iconButton(name, description, size, view -> click.run());
+    }
+
+    private View iconButton(String name, String description, int size, Consumer<View> click) {
         var container = new android.widget.FrameLayout(context);
         var icon = new Icon(name, TEXT);
         container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
         container.setContentDescription(description);
-        action(container, click);
+        action(container, () -> click.accept(container));
         return container;
     }
 
@@ -131,6 +135,10 @@ final class MobileUi {
     }
 
     void item(LinearLayout target, String icon, String label, String detail, Runnable click) {
+        item(target, icon, label, detail, click, null);
+    }
+
+    void item(LinearLayout target, String icon, String label, String detail, Runnable click, Consumer<View> more) {
         var row = row();
         row.setMinimumHeight(dp(detail == null ? 48 : 65));
         row.setPadding(dp(6), dp(8), dp(4), dp(8));
@@ -143,7 +151,8 @@ final class MobileUi {
         }
         var params = new LinearLayout.LayoutParams(0, WRAP, 1); params.setMargins(dp(20), 0, dp(8), 0);
         row.addView(words, params);
-        row.addView(new Icon("Next", MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        if (more == null) row.addView(new Icon("Next", MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        else row.addView(iconButton("More", "Actions for " + label, 20, more), new LinearLayout.LayoutParams(dp(48), dp(48)));
         row.setContentDescription(detail == null ? label : label + ", " + detail);
         action(row, click);
         target.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));

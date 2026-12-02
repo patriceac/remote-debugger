@@ -76,9 +76,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
 
     private MobileComputer[] PhoneComputers()
     {
-        string path = Path.Combine(root, "devices.dpapi");
-        if (!File.Exists(path)) return [];
-        var saved = JsonSerializer.Deserialize<List<MainForm.FleetDevice>>(Vault.Read(path), Json.Options) ?? [];
+        var saved = new FleetComputerStore(root).Load();
         return saved.Where(device => !device.Peer.IsAndroid && PairingExchange.ValidHash(device.Peer.Fingerprint))
             .Select(device =>
             {

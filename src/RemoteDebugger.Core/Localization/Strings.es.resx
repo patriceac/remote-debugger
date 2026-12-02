@@ -1011,6 +1011,9 @@ Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre
   <data name="ConnectionSettings" xml:space="preserve"><value>Ajustes de conexión</value></data>
   <data name="ConnectionWakeSection" xml:space="preserve"><value>Wake-on-LAN</value></data>
   <data name="ConnectionWakeComputer" xml:space="preserve"><value>Despertar equipo</value></data>
+  <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Quitar equipo…</value></data>
+  <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Quitar equipo</value></data>
+  <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>¿Quitar {0} de la lista de equipos en este PC?</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Los ajustes y el despertar no están disponibles durante esta operación.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Orden: LAN → WAN → relé.
 Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>

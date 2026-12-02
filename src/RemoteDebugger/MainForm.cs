@@ -225,6 +225,7 @@ public sealed partial class MainForm : Forms.Form
         SuspendLayout();
         Opacity = 0; // Reveal only after the initial layout and native controls have painted.
         root = dataRoot ?? Vault.DefaultRoot;
+        computerStore = new(root);
         agentMaintenance = new MaintenanceSession(root);
         diagnostics = new IncidentLog(root);
         isUpdateAdmin = new UpdateAdminStore(root).IsAdmin;
@@ -690,7 +691,9 @@ public sealed partial class MainForm : Forms.Form
         // computer for a new private-internet session when this resume is absent.
         try
         {
-            client = RemoteClient.Load(ConnectionPath);
+            var saved = RemoteClient.Load(ConnectionPath);
+            if (computerStore.IsRemoved(saved.Connection.Fingerprint)) return;
+            client = saved;
             client.RouteFailed = RecordRouteFailure;
             if (!PrivateInternet)
             {
@@ -1360,7 +1363,9 @@ public sealed partial class MainForm : Forms.Form
             if (pairingBusy || supportSession || rolePages.SelectedIndex != 1) return;
             discoveredPeers.Clear();
             string? localSupportId = PrivateInternet ? agent?.Internet?.SupportId : null;
-            discoveredPeers.AddRange(PeerDiscovery.DistinctPeers(found.Where(p => !PeerDiscovery.IsLocalPeer(p, localSupportId) && (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)))).OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
+            discoveredPeers.AddRange(PeerDiscovery.DistinctPeers(found.Where(p =>
+                !computerStore.IsRemoved(DeviceKey(p)) && !PeerDiscovery.IsLocalPeer(p, localSupportId) &&
+                (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)))).OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
             ObserveFleet(); SaveFleet();
             if (selectedPeer != null) selectedPeer = PeerDiscovery.Rebind(selectedPeer, discoveredPeers) ?? selectedPeer;
             if (selectedPeer != null)
@@ -1369,9 +1374,7 @@ public sealed partial class MainForm : Forms.Form
             }
             else if (PrivateInternet || string.IsNullOrWhiteSpace(host.Text))
             {
-                selectedPeer = null; selectedFingerprint = ""; host.SetText(""); code.SetText("");
-                selectedPeerName.SetText(() => UiText.SelectComputer); selectedPeerAddress.SetText("");
-                connectionState.SetText(() => UiText.PrivateConnectInstructions);
+                ClearComputerSelection();
             }
             RenderPeers();
             discoveryState.SetText(() => result.UsedLanFallback
@@ -1488,6 +1491,8 @@ public sealed partial class MainForm : Forms.Form
                 catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.PairingTimedOut); }
             }
             await pairedClient.PreferDirectAtSessionStartAsync(pairingCts.Token);
+            computerStore.AllowAgain(pairedClient.Connection.Fingerprint, fleet.Values);
+            computerStore.AllowAgain(targetAddress, fleet.Values);
             pairedClient.Save(ConnectionPath); synchronizingAgent = true; connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion); ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshFooter();
             using (var synchronization = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {

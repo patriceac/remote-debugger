@@ -23,6 +23,7 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -34,7 +35,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -47,6 +50,7 @@ import static com.patrice.remotedebugger.MobileUi.*;
 
 public final class MainActivity extends Activity {
     private static final String[] TABS = {"Computers", "Screen", "Files", "Tools"};
+    private static final String REMOVED_COMPUTERS = "removed-computers";
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
@@ -315,7 +319,10 @@ public final class MainActivity extends Activity {
             armReceiver();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
-                if (saved != null && ready == client && session == null && !busy) useSession(saved);
+                if (saved != null && ready == client && session == null && !busy) {
+                    if (removedComputers().contains(saved.peer().fingerprint())) access.clearSession();
+                    else useSession(saved);
+                }
             }, error -> access.clearSession());
         });
     }
@@ -337,12 +344,12 @@ public final class MainActivity extends Activity {
         if (session != null) {
             ui.item(layout, "Computers", pcName.isEmpty() ? session.peer().name() : pcName, connectionStatus, () -> select(1));
         }
-        var computers = PhoneComputers.merge(identity.computers(), peers);
+        var computers = PhoneComputers.merge(identity.computers(), peers, removedComputers());
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
             ui.item(layout, "Computers", peer.name(), item.online() ? peer.route() : "Offline",
-                    () -> connectOptions(peer, item.wake(), item.online()));
+                    () -> connectOptions(peer, item.wake(), item.online()), anchor -> computerMenu(anchor, peer));
         }
         if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
@@ -355,6 +362,30 @@ public final class MainActivity extends Activity {
         ui.space(layout, 24);
         layout.addView(ui.button("Connect by address", this::manualAddress), new LinearLayout.LayoutParams(FILL, WRAP));
         receiveButton(layout);
+    }
+
+    private Set<String> removedComputers() {
+        return preferences.getStringSet(REMOVED_COMPUTERS, Set.of());
+    }
+
+    private void computerMenu(View anchor, SupportClient.Peer peer) {
+        var menu = new PopupMenu(this, anchor, Gravity.END);
+        menu.getMenu().add("Remove computer…");
+        menu.setOnMenuItemClickListener(item -> {
+            new AlertDialog.Builder(this).setTitle("Remove " + peer.name() + "?")
+                    .setMessage("Remove this computer from the Computers list on this phone?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Remove", (dialog, button) -> {
+                        var active = session;
+                        if (active != null && peer.fingerprint().equals(active.peer().fingerprint())) return;
+                        var removed = new HashSet<>(removedComputers());
+                        removed.add(peer.fingerprint());
+                        preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
+                        render();
+                    }).show();
+            return true;
+        });
+        menu.show();
     }
 
     private void receiveButton(LinearLayout layout) {
@@ -467,6 +498,9 @@ public final class MainActivity extends Activity {
         }, connected -> {
             dialog.dismiss();
             busy = false;
+            var removed = new HashSet<>(removedComputers());
+            if (removed.remove(connected.peer().fingerprint()))
+                preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
             useSession(connected);
             select(1);
         }, error -> {
