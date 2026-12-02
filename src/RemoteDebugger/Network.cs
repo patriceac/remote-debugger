@@ -690,7 +690,7 @@ public sealed partial class AgentServer : IDisposable
                 {
                     if (!allowedAtAccept || !SupportEnabled)
                     {
-                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this computer."), timeout.Token);
+                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this device."), timeout.Token);
                         return;
                     }
                     if (mobile != null && (!MobileController.Allows(r.Operation) || UnattendedSupport.IsWorker || candidate is { Promoted: false }))
@@ -727,7 +727,7 @@ public sealed partial class AgentServer : IDisposable
                     {
                         if (Session.HasPaired && !updateOnly)
                         {
-                            await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_busy", "The computer is already in use."), timeout.Token);
+                            await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_busy", "The device is already in use."), timeout.Token);
                             return;
                         }
                         if (Volatile.Read(ref terminating) != 0 || Volatile.Read(ref disposed) != 0)
@@ -740,8 +740,8 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 lock (authLock)
                                 {
-                                    if (!SupportEnabled) throw new AuthenticationException("Receiving support is disabled on this computer.");
-                                    if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The computer is already in use.");
+                                    if (!SupportEnabled) throw new AuthenticationException("Receiving support is disabled on this device.");
+                                    if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The device is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
                                     controllerMobileKey = mobile?.PublicKey;
                                     updateOnly = false;

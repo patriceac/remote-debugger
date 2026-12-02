@@ -75,15 +75,15 @@ Name: "adminpc"; Description: "{cm:AdminPcOption}"; Flags: unchecked
 #endif
 
 [CustomMessages]
-english.AdminPcOption=Set up this PC as an admin (requires admin password)
-french.AdminPcOption=Configurer ce PC comme administrateur (mot de passe administrateur requis)
-spanish.AdminPcOption=Configurar este PC como administrador (requiere contraseña de administrador)
+english.AdminPcOption=Authorize device updates (admin password required)
+french.AdminPcOption=Autoriser les mises à jour (mot de passe requis)
+spanish.AdminPcOption=Autorizar actualizaciones (requiere contraseña)
 english.AdminSetupFailed=The protected admin credential could not be staged.
 french.AdminSetupFailed=Les identifiants administrateur protégés n’ont pas pu être préparés.
 spanish.AdminSetupFailed=No se pudo preparar la credencial de administrador protegida.
-english.AdminStatusFailed=The current admin-PC status could not be read or updated.
-french.AdminStatusFailed=L’état actuel de PC administrateur n’a pas pu être lu ou mis à jour.
-spanish.AdminStatusFailed=No se pudo leer o actualizar el estado actual de PC administrador.
+english.AdminStatusFailed=The device's update administrator status could not be read or updated.
+french.AdminStatusFailed=Impossible de lire ou de modifier l’autorisation de cet appareil à effectuer des mises à jour.
+spanish.AdminStatusFailed=No se pudo leer o cambiar la autorización de este dispositivo para realizar actualizaciones.
 english.InstallerShutdownFailed=The running Remote Debugger application could not be closed before installation.
 french.InstallerShutdownFailed=Remote Debugger n’a pas pu être fermé avant l’installation.
 spanish.InstallerShutdownFailed=No se pudo cerrar Remote Debugger antes de la instalación.

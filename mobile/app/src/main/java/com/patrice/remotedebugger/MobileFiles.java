@@ -67,7 +67,7 @@ final class MobileFiles {
                     progress.report(offset, length);
                 }
                 var result = Wire.object(SupportClient.readReply(channel, start.id()).data());
-                if (!sha.equalsIgnoreCase(result.optString("sha256"))) throw new IOException("The PC did not confirm the uploaded file checksum.");
+                if (!sha.equalsIgnoreCase(result.optString("sha256"))) throw new IOException("The remote device did not confirm the uploaded file checksum.");
             } finally { job.detach(channel); }
         } finally { Files.deleteIfExists(temporary); }
     }
@@ -109,7 +109,7 @@ final class MobileFiles {
             var ended = Wire.object(SupportClient.readReply(channel, start.id()).data());
             if (!ended.optBoolean("verified") || !sha.equals(ended.optString("sha256")) || !sha.equals(hashFile(part, job))) {
                 result.remove();
-                throw new IOException("Downloaded data did not match the PC's checksum.");
+                throw new IOException("Downloaded data did not match the remote device's checksum.");
             }
             return result;
         } finally { job.detach(channel); }

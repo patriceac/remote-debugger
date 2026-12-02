@@ -51,7 +51,7 @@ import java.util.function.Consumer;
 import static com.patrice.remotedebugger.MobileUi.*;
 
 public final class MainActivity extends Activity {
-    private static final String[] TABS = {"Computers", "Screen", "Files", "Tools"};
+    private static final String[] TABS = {"Devices", "Screen", "Files", "Tools"};
     private static final String REMOVED_COMPUTERS = "removed-computers";
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -345,31 +345,31 @@ public final class MainActivity extends Activity {
 
     private void computers() {
         var layout = ui.content(body);
-        ui.title(layout, "Computers", "Refresh", this::refresh);
+        ui.title(layout, "Devices", ui.refreshButton(refreshing, this::refresh));
         ui.space(layout, 12);
         if (client == null) {
-            layout.addView(ui.text(notice.isEmpty() ? "Enroll this phone to connect to your Windows PCs." : notice, 16, MUTED, false));
+            layout.addView(ui.text(notice.isEmpty() ? "Enroll this phone to connect to your devices." : notice, 16, MUTED, false));
             ui.space(layout, 21);
             layout.addView(ui.button("Set up phone access", this::settings), new LinearLayout.LayoutParams(FILL, WRAP));
             receiveButton(layout);
             return;
         }
-        layout.addView(ui.text(identity.computers().isEmpty() ? "Available" : "Your computers", 17, MUTED, true));
+        layout.addView(ui.text(identity.computers().isEmpty() ? "Available" : "Your devices", 17, MUTED, true));
         ui.space(layout, 14);
         ui.divider(layout);
         if (session != null) {
-            ui.item(layout, "Computers", pcName.isEmpty() ? session.peer().name() : pcName, connectionStatus, () -> select(1));
+            ui.item(layout, "Devices", pcName.isEmpty() ? session.peer().name() : pcName, connectionStatus, () -> select(1));
         }
         var computers = PhoneComputers.merge(identity.computers(), peers, removedComputers());
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
-            ui.item(layout, "Computers", peer.name(), item.online() ? peer.route() : "Offline",
+            ui.item(layout, "Devices", peer.name(), item.online() ? peer.route() : "Offline",
                     () -> connectOptions(peer, item.wake(), item.online()), anchor -> computerMenu(anchor, peer));
         }
         if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
-            layout.addView(ui.text(refreshing ? "Looking for computers…" : "No available computers", 16, MUTED, false));
+            layout.addView(ui.text(refreshing ? "Looking for devices…" : "No available devices", 16, MUTED, false));
         }
         if (!notice.isEmpty()) {
             ui.space(layout, 12);
@@ -386,10 +386,10 @@ public final class MainActivity extends Activity {
 
     private void computerMenu(View anchor, SupportClient.Peer peer) {
         var menu = new PopupMenu(this, anchor, Gravity.END);
-        menu.getMenu().add("Remove computer…");
+        menu.getMenu().add("Remove device…");
         menu.setOnMenuItemClickListener(item -> {
             new AlertDialog.Builder(this).setTitle("Remove " + peer.name() + "?")
-                    .setMessage("Remove this computer from the Computers list on this phone?")
+                    .setMessage("Remove this device from the Devices list on this phone?")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Remove", (dialog, button) -> {
                         var active = session;
@@ -440,7 +440,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connectOptions(SupportClient.Peer peer, PhoneComputers.Wake wake, boolean online) {
-        if (session != null || busy) { toast("End the current support session before connecting to another PC."); return; }
+        if (session != null || busy) { toast("End the current support session before connecting to another device."); return; }
         if (identity.relay() != null && !peer.invitation().isEmpty()) {
             var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(online ? peer.route() : "Offline")
                     .setPositiveButton("Connect", (d, n) -> pair(peer, "", !online))
@@ -465,9 +465,9 @@ public final class MainActivity extends Activity {
     }
 
     private void manualAddress() {
-        if (session != null || busy) { toast("End the current support session before connecting to another PC."); return; }
+        if (session != null || busy) { toast("End the current support session before connecting to another device."); return; }
         var fields = ui.column();
-        EditText host = field("PC address or support ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText host = field("Device address or support ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText credentials = field("Pairing code or private support ID", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         fields.addView(host);
         fields.addView(credentials);
@@ -596,9 +596,9 @@ public final class MainActivity extends Activity {
 
     void endSupport() {
         var current = session;
-        if (current == null || busy) { toast("Connect to a PC first."); return; }
+        if (current == null || busy) { toast("Connect to a device first."); return; }
         new AlertDialog.Builder(this).setTitle("End support on " + pcName + "?")
-                .setMessage("The PC will become available for a new support session.")
+                .setMessage("The remote device will be available for a new support session.")
                 .setNegativeButton("Cancel", null).setPositiveButton("End support", (d, n) -> {
                     busy = true;
                     stopViewer();
@@ -800,7 +800,7 @@ public final class MainActivity extends Activity {
     }
 
     private void keyboard() {
-        if (session == null || !remoteInput || paused || busy) { toast("Connect with remote input enabled to type on the PC."); return; }
+        if (session == null || !remoteInput || paused || busy) { toast("Connect with remote input enabled to type on the remote device."); return; }
         if (keyboard.getVisibility() == View.VISIBLE) { hideKeyboard(); return; }
         desktop.keyboardVisible(true);
         keyboard.show();
@@ -812,11 +812,11 @@ public final class MainActivity extends Activity {
     }
 
     private void screenOptions() {
-        if (session == null) { toast("Connect to a PC first."); return; }
+        if (session == null) { toast("Connect to a device first."); return; }
         if (phoneTarget()) { phoneScreenOptions(); return; }
         String[] actions = {"Choose monitor", fullScreen ? "Exit full screen" : "Full screen", "Refresh screen", "Save screenshot",
                 "Keyboard shortcuts", "Scroll up", "Scroll down", remoteInput ? "View only" : "Enable input",
-                "Send phone clipboard", "Copy from PC", "Disconnect"};
+                "Send phone clipboard", "Copy from remote device", "Disconnect"};
         new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
             switch (n) {
                 case 0 -> monitors();
@@ -966,7 +966,7 @@ public final class MainActivity extends Activity {
         async(() -> Wire.object(target.call("clipboard.read", Wire.json("session", clipboardId(target), "after", 0))), result -> {
             if (session != target) return;
             var change = result.optJSONObject("change");
-            if (change == null) { toast("Copy text on the PC, then choose Copy from PC again."); return; }
+            if (change == null) { toast("Copy text on the remote device, then choose Copy from remote device again."); return; }
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Remote Debugger", change.optString("text")));
             toast("Copied from " + pcName);
         });
@@ -1091,7 +1091,7 @@ public final class MainActivity extends Activity {
 
     void rpc(String operation, JSONObject args, Consumer<Object> received) {
         var target = currentSession();
-        if (target == null) { toast("Connect to a PC first."); return; }
+        if (target == null) { toast("Connect to a device first."); return; }
         async(() -> target.call(operation, args), result -> { if (target == session) received.accept(result); });
     }
 
@@ -1135,7 +1135,7 @@ public final class MainActivity extends Activity {
 
     private static String message(Exception error) {
         if (error instanceof javax.net.ssl.SSLException || error instanceof java.io.EOFException)
-            return "The connection closed. Check the pairing code and that the Windows PC is running Remote Debugger 0.6.40 or later.";
+            return "The connection closed. Check that the remote device is running a compatible version of Remote Debugger and verify its pairing code if one is required.";
         String message = error.getMessage();
         return message == null || message.isBlank() ? "The operation could not be completed." : message;
     }

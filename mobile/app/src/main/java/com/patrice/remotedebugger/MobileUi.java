@@ -1,5 +1,6 @@
 package com.patrice.remotedebugger;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -11,6 +12,10 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.Animation;
+import android.view.animation.LinearInterpolator;
+import android.view.animation.RotateAnimation;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -57,10 +62,30 @@ final class MobileUi {
     }
 
     void title(LinearLayout parent, String label, String action, Runnable onClick) {
+        title(parent, label, action == null ? null : iconButton(action, action, onClick));
+    }
+
+    void title(LinearLayout parent, String label, View action) {
         var row = row(); row.setMinimumHeight(dp(52));
         row.addView(text(label, 29, TEXT, true), new LinearLayout.LayoutParams(0, WRAP, 1));
-        if (action != null) row.addView(iconButton(action, action, onClick), new LinearLayout.LayoutParams(dp(42), dp(48)));
+        if (action != null) row.addView(action, new LinearLayout.LayoutParams(dp(42), dp(48)));
         parent.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));
+    }
+
+    View refreshButton(boolean refreshing, Runnable refresh) {
+        if (!refreshing) return iconButton("Refresh", "Refresh", refresh);
+        var container = new FrameLayout(context);
+        container.setContentDescription("Refreshing devices");
+        var spinner = new Icon("Refreshing", BLUE);
+        container.addView(spinner, new FrameLayout.LayoutParams(dp(25), dp(25), Gravity.CENTER));
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            var rotation = new RotateAnimation(0, 360, Animation.RELATIVE_TO_SELF, .5f, Animation.RELATIVE_TO_SELF, .5f);
+            rotation.setDuration(900);
+            rotation.setInterpolator(new LinearInterpolator());
+            rotation.setRepeatCount(Animation.INFINITE);
+            spinner.startAnimation(rotation);
+        }
+        return container;
     }
 
     View iconButton(String name, String description, Runnable click) {
@@ -201,7 +226,7 @@ final class MobileUi {
             c.save();
             c.scale(getWidth() / 24f, getHeight() / 24f);
             switch (name) {
-                case "Computers", "Screen" -> {
+                case "Devices", "Screen" -> {
                     c.drawRoundRect(2, 4, 22, 17, 1.5f, 1.5f, p);
                     poly(c, 12, 17, 12, 21); poly(c, 7, 21, 17, 21);
                 }
@@ -211,6 +236,7 @@ final class MobileUi {
                     c.drawArc(3, 3, 21, 21, 13, 142, false, p);
                     poly(c, 21, 4, 21, 8, 17, 8); poly(c, 3, 20, 3, 16, 7, 16);
                 }
+                case "Refreshing" -> c.drawArc(3, 3, 21, 21, 180, 270, false, p);
                 case "Keyboard" -> {
                     c.drawRoundRect(2, 5, 22, 19, 2, 2, p);
                     for (int y : new int[]{9, 12}) for (int x : new int[]{6, 10, 14, 18}) c.drawPoint(x, y, p);

@@ -18,7 +18,7 @@ internal static class SecureAttention
             using var policy = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", true);
             const string name = "SoftwareSASGeneration";
             object? saved = policy.GetValue(name);
-            if (!PolicyAllowsService(saved)) throw new InputBlockedException("Windows policy blocks remote Ctrl+Alt+Del. Allow Services in 'Disable or enable software Secure Attention Sequence' on the remote PC.");
+            if (!PolicyAllowsService(saved)) throw new InputBlockedException("Windows policy blocks remote Ctrl+Alt+Del. Allow Services in 'Disable or enable software Secure Attention Sequence' on the remote Windows device.");
             // Enable only for this explicit request when no policy was configured.
             // Never override an administrator's existing policy.
             if (saved == null) policy.SetValue(name, 1, RegistryValueKind.DWord);

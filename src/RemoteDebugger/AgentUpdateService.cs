@@ -457,7 +457,7 @@ internal static class AgentUpdateClient
         UpdatePolicy.RequireNewerRelease(controller, agent);
         RequireUpdatePlatform(snapshot);
         if (!new UpdateAdminStore(client.AdminRoot).IsAdmin)
-            throw new UnauthorizedAccessException("Set up this computer as an admin in the installer before updating clients.");
+            throw new UnauthorizedAccessException("Authorize this device as an update administrator in the installer before updating clients.");
 
         string transactionId = controller.Sha256[..32].ToLowerInvariant();
         try

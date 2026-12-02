@@ -71,7 +71,7 @@ final class SupportClient {
     record Geometry(int x, int y, int width, int height, String layout) {
         static Geometry parse(JSONObject value) throws IOException {
             if (value == null || value.optInt("width") <= 0 || value.optInt("height") <= 0 || value.optString("layoutId").isEmpty())
-                throw new IOException("The PC did not provide its display layout.");
+                throw new IOException("The remote device did not provide its display layout.");
             return new Geometry(value.optInt("x"), value.optInt("y"), value.optInt("width"), value.optInt("height"), value.optString("layoutId"));
         }
     }
@@ -111,7 +111,7 @@ final class SupportClient {
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "fps", low ? 3 : 24, "maxWidth", low ? 1280 : 1920, "monitor", monitor, "quality", low ? 68 : 82), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
-                    throw new IOException("The PC did not negotiate a compatible live screen.");
+                    throw new IOException("The remote device could not start a compatible screen stream.");
                 connection.timeout(12000);
                 Geometry layout = Geometry.parse(accepted.optJSONObject("geometry"));
                 while (!task.cancelled) {
@@ -217,7 +217,7 @@ final class SupportClient {
     Session pair(Peer peer, String code) throws Exception {
         String secret = !peer.invitation().isEmpty() && identity.relay() != null ? identity.relay().secret(peer.invitation()) : code;
         if (secret == null || (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)))
-            throw new IllegalArgumentException("Enter the six-digit code shown on the Windows PC.");
+            throw new IllegalArgumentException("Enter the six-digit code shown on the Windows device.");
         Route opened = openRoute(peer, new java.util.HashMap<>(), name -> {});
         String phase = "the initial pairing request";
         try (var channel = opened.channel(); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
@@ -236,14 +236,14 @@ final class SupportClient {
             if (PhoneReceiver.PLATFORM.equals(peer.platform())) channel.timeout(60000);
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
-            if (!exchange.verifies(grant.optString("proof"), token)) throw new IOException("The PC did not prove the pairing code or private access.");
+            if (!exchange.verifies(grant.optString("proof"), token)) throw new IOException("The remote device could not verify the pairing code or private access.");
             Session session = new Session(peer.paired(channel.fingerprint, grant.optString("platform")), token);
             session.activeRoute = opened.name();
             if (PhoneReceiver.PLATFORM.equals(session.peer.platform()) && "Private relay".equals(opened.name()) && peer.wanHost().isEmpty())
                 session = discoverPhoneWan(session, token);
             return session;
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
-            throw new IOException("The PC closed the connection during " + phase + ". Verify that support is enabled and the PC is running a phone-compatible release.", e);
+            throw new IOException("The remote device closed the connection during " + phase + ". Verify that support is enabled and the remote device is running a compatible release.", e);
         }
     }
 
@@ -269,8 +269,8 @@ final class SupportClient {
 
     static Reply readReply(DesktopTransport.Channel channel, String id) throws Exception {
         JSONObject reply = Wire.object(Wire.read(channel.input));
-        if (!id.equals(reply.optString("id"))) throw new IOException("The PC returned an unexpected response ID.");
-        if (!reply.optBoolean("ok")) throw new Rejected(reply.optString("error"), reply.optString("message", "The PC rejected this request."));
+        if (!id.equals(reply.optString("id"))) throw new IOException("The remote device returned an unexpected response ID.");
+        if (!reply.optBoolean("ok")) throw new Rejected(reply.optString("error"), reply.optString("message", "The remote device rejected this request."));
         return new Reply(id, reply.opt("data"));
     }
 

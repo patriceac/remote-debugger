@@ -25,9 +25,9 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         using var response = await http.GetAsync(new Uri(new Uri(RelayUrl), "/v1/clients"), ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var clients = JsonSerializer.Deserialize<List<OnlineClient>>(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), Json.Options)
-            ?? throw new IOException("Invalid computer list.");
+            ?? throw new IOException("Invalid device list.");
         if (clients.Count > 32 || clients.Any(c => string.IsNullOrWhiteSpace(c.Name) || c.Name.Length > 128 || c.Name.Any(char.IsControl)))
-            throw new IOException("Invalid computer list.");
+            throw new IOException("Invalid device list.");
         return clients.Select(c =>
         {
             string supportId = DisplayId(SessionId(c.Id));

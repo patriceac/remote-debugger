@@ -228,7 +228,7 @@ public static class Native
                  !Safety.Equal(expected.GetString()!, RestartSignInStatus(a).Field)))
                 throw new InputBlockedException("The selected Windows sign-in field changed.");
             if (kind == "submitRestartSignIn" && expected.ValueKind == JsonValueKind.String) { PressSignInKey(13); return; }
-            if (kind == "secureAttention") throw new InputBlockedException("Ctrl+Alt+Del requires the current Remote Debugger support service on the remote PC.");
+            if (kind == "secureAttention") throw new InputBlockedException("Ctrl+Alt+Del requires the current Remote Debugger support service on the remote Windows device.");
             if (kind == "text") { TypeTextIntoFocusedControl(a.Str("text")); return; }
             if (kind is "move" or "down" or "up" or "wheel")
             {

@@ -91,7 +91,7 @@ final class TouchSetup {
         scroll.addView(content, new ScrollView.LayoutParams(FILL, WRAP));
 
         var header = ui.row();
-        var icon = ui.icon("Computers", TEXT);
+        var icon = ui.icon("Devices", TEXT);
         if (enabled) {
             var check = ui.text("✓", 19, SURFACE, true);
             check.setGravity(Gravity.CENTER);

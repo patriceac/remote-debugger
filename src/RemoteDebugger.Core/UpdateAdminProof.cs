@@ -28,7 +28,7 @@ public static class UpdateAdminProof
                 throw new CryptographicException();
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException)
-        { throw new UnauthorizedAccessException("This computer is not an authorized update administrator."); }
+        { throw new UnauthorizedAccessException("This device is not an authorized update administrator."); }
     }
 
     public static void VerifyMobile(string proof, string nonce, string target, string operation, string binary,

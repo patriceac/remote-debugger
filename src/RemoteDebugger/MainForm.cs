@@ -1471,7 +1471,7 @@ public sealed partial class MainForm : Forms.Form
                 var fresh = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(1500, token, root),
                     token => InternetSettings.Load(root)!.FindAsync(token, root), pairingCts.Token);
                 selectedPeer = PeerDiscovery.Rebind(previous, fresh.Peers)
-                    ?? throw new IOException("The selected computer is no longer available. Select its current entry after discovery refreshes.");
+                    ?? throw new IOException("The selected device is no longer available. Select its current entry after discovery refreshes.");
                 selectedFingerprint = selectedPeer.Fingerprint;
                 host.SetText(selectedPeer.Host);
             }

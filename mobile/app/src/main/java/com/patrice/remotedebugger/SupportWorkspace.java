@@ -62,7 +62,7 @@ final class SupportWorkspace {
         var layout = ui.content(parent);
         ui.title(layout, "Files", "Refresh", () -> load(folder));
         if (app.currentSession() == null) {
-            layout.addView(ui.text("Connect to a Windows PC to browse its files.", 16, MUTED, false));
+            layout.addView(ui.text("Connect to a Windows device to browse its files.", 16, MUTED, false));
             return;
         }
         String path = folder.isEmpty() ? app.workspacePath() : folder;
@@ -91,12 +91,12 @@ final class SupportWorkspace {
 
     private void load(String path) {
         var session = app.currentSession();
-        if (session == null) { app.toast("Connect to a PC first."); return; }
+        if (session == null) { app.toast("Connect to a Windows device first."); return; }
         int revision = ++listing;
         loading = true;
         app.async(() -> {
             Object response = session.call("files", Wire.json("path", path));
-            if (!(response instanceof JSONArray array)) throw new IOException("The PC returned an invalid file listing.");
+            if (!(response instanceof JSONArray array)) throw new IOException("The remote device returned an invalid file listing.");
             var files = new ArrayList<Entry>();
             for (int i = 0; i < array.length(); i++) {
                 var item = array.getJSONObject(i);
@@ -302,7 +302,7 @@ final class SupportWorkspace {
     private void wake() {
         if (app.currentClient() == null) { app.toast("Set up phone access first."); return; }
         var actions = app.currentSession() == null ? new String[]{"Send from phone"} :
-                new String[]{"Send from phone", "Send through this PC", "This PC’s network adapters"};
+                new String[]{"Send from phone", "Send through the Windows device", "Windows device network adapters"};
         new AlertDialog.Builder(app).setTitle("Wake on LAN").setItems(actions, (d, n) -> {
             if (n == 2) query("Network adapters", "wake.info", Wire.json());
             else wakeForm(n == 1, null);

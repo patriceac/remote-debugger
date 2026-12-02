@@ -33,7 +33,7 @@ final class Wire {
 
     static JSONObject object(Object value) throws IOException {
         if (value instanceof JSONObject result) return result;
-        throw new IOException("Unexpected response from the PC.");
+        throw new IOException("Unexpected response from the remote device.");
     }
 
     static void write(DataOutputStream output, Object message) throws IOException {
@@ -53,7 +53,7 @@ final class Wire {
             if (parser.nextClean() != 0) throw new IOException("Unexpected data after the message.");
             return value;
         } catch (JSONException e) {
-            throw new IOException("Invalid response from the PC.", e);
+            throw new IOException("Invalid response from the remote device.", e);
         }
     }
 

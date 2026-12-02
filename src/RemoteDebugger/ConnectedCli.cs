@@ -61,7 +61,7 @@ internal static class ConnectedCli
             // Load exactly once: a GUI session switch cannot retarget an in-flight request.
             remote = load();
             if (expected.Length > 0 && !expected.StartsWith(remote.ConnectionId + ".", StringComparison.Ordinal))
-                throw new RemoteOperationException("target_changed", "The selected computer changed. Call remote_status again.");
+                throw new RemoteOperationException("target_changed", "The selected device changed. Call remote_status again.");
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(TimeSpan.FromSeconds(seconds));
             var heartbeat = await remote.CallAsync("session.heartbeat", new { }, budget.Token, Guid.NewGuid().ToString(), Math.Min(seconds, 15));
@@ -77,7 +77,7 @@ internal static class ConnectedCli
             var status = operation == "status" || state.Str("machine").Length == 0
                 ? RemoteClient.Require(await remote.CallAsync("status", new { }, budget.Token, Guid.NewGuid().ToString(), Math.Min(seconds, 15))) : state;
             machine = status.Str("machine");
-            if (string.IsNullOrWhiteSpace(machine)) throw new IOException("The agent did not identify its computer.");
+            if (string.IsNullOrWhiteSpace(machine)) throw new IOException("The agent did not identify its device.");
             bool matched = state.TryGetProperty("binaryMatched", out var match) && match.ValueKind == JsonValueKind.True;
             if (operation == "status")
                 return new(id, true, target, machine, Json.Element(new { status, session, binaryMatched = matched }), RpcOk: true);
@@ -116,7 +116,7 @@ internal static class ConnectedCli
                 _ => "transport_or_input"
             };
             return new(id, false, target ?? (expected.Length > 0 ? expected : null), machine, Json.Element(null), error,
-                error == "not_connected" ? "No saved authenticated connection. Connect a computer in Remote Debugger first." : ex.Message);
+                error == "not_connected" ? "No saved authenticated connection. Connect to a device in Remote Debugger first." : ex.Message);
         }
     }
 
@@ -148,7 +148,7 @@ internal static class ConnectedCli
         if (operation is "upload" or "download")
         {
             Text("localPath"); Text("remotePath");
-            if (!Path.IsPathFullyQualified(args.Str("localPath"))) throw new ArgumentException("localPath must be an absolute path on the controlling PC.");
+            if (!Path.IsPathFullyQualified(args.Str("localPath"))) throw new ArgumentException("localPath must be an absolute path on the controlling device.");
         }
         if (operation == "screenshot" && (args.Int("monitor") < -1 || args.Int("maxWidth", 1920) is < 320 or > 3840 || args.Int("quality", 80) is < 1 or > 100))
             throw new ArgumentException("Invalid screenshot monitor, width or quality.");

@@ -4,9 +4,9 @@ Discovery queries LAN and the private relay together and prefers LAN results for
 
 ## Set up your devices
 
-1. Run your personal `RemoteDebugger-<version>-Private-Setup.exe` on each new PC. It installs the single Program Files application, removes any legacy per-user copy, and embeds an encrypted `.rdrelay` setup for the current Windows user, including during silent installation. Enter your setup passphrase once in the Security window at first normal launch. Existing PCs can instead receive new credentials through [remote security migration](SECURITY_SETUP.md).
+1. Run your personal `RemoteDebugger-<version>-Private-Setup.exe` on each new Windows device. It installs the single Program Files application, removes any legacy per-user copy, and embeds an encrypted `.rdrelay` setup for the current Windows user, including during silent installation. Enter your setup passphrase once in the Security window at first normal launch. Existing Windows devices can instead receive new credentials through [remote security migration](SECURITY_SETUP.md).
 2. After setup and passphrase unlock, agents remain available for authorized support. Their **Support enabled** setting is ON and disabled. A controller receives support only when its editable setting is ON; it defaults OFF.
-3. On a controller enrolled with the separate controller password, choose **Take control**, select the computer and click **Connect**. Agents cannot obtain the computer listing or initiate connections, even with the private-network password.
+3. On a controller enrolled with the separate controller password, choose **Take control**, select the device and click **Connect**. Agents cannot obtain the device listing or initiate connections, even with the private-network password.
 
 The installer also starts the app in the system tray when you sign in to Windows. Open it from the tray to enable support or take control. A normal Start menu launch opens the window immediately.
 
@@ -22,7 +22,7 @@ Routing IDs remain internal and change between support sessions. **End support**
 
 Select a device under **Take control**, enter its **WAN address (optional)** and click **Save**. `bedros.hd.free.fr` uses TCP 45832; `bedros.hd.free.fr:55001` uses TCP 55001. Clear and save to use LAN → relay only. This controller remembers the setting by device certificate, including after restart or connection failure, and shares it with CLI/fleet connections. Automatically reported public IPs do not enable WAN access. Relay discovery still supplies current private session invitations outside the LAN.
 
-Reserve the receiving PC's LAN IP and forward its fixed **external TCP port** to that PC's **TCP 45832**. Several PCs sharing a public IP need distinct external ports (55001 → PC A:45832, 55002 → PC B:45832). Enter the external port in the app. UDP 45833 is LAN discovery only. The app's automatic Windows firewall rules allow only `LocalSubnet`; direct WAN additionally needs an explicit inbound TCP 45832 rule for the app permitting the intended remote source. Saving a WAN address does not change router or firewall rules. TLS pinning and private pairing apply on every route.
+Reserve the receiving device's LAN IP and forward its fixed **external TCP port** to that device's **TCP 45832**. Several devices sharing a public IP need distinct external ports (55001 → device A:45832, 55002 → device B:45832). Enter the external port in the app. UDP 45833 is LAN discovery only. The app's automatic Windows firewall rules allow only `LocalSubnet`; direct WAN additionally needs an explicit inbound TCP 45832 rule for the app permitting the intended remote source. Saving a WAN address does not change router or firewall rules. TLS pinning and private pairing apply on every route.
 
 ## CLI
 
@@ -32,11 +32,11 @@ RemoteDebugger.exe cli discover
 RemoteDebugger.exe cli pair --host RD-0123-4567-89AB-CDEF
 ```
 
-Private internet pairing reads the installer secret from protected settings, without prompting for a code. The developer CLI exposes internal routing IDs for scripting; the GUI uses computer names. LAN-only pairing still reads a code from standard input. `--data-root DIRECTORY` selects a settings directory for import, discovery and pairing. After pairing, the controller probes the authenticated agent's direct candidates and stores the selected endpoint alongside the relay fallback. The existing `sync`, `call`, `stream`, upload, and download commands use the protected saved connection automatically.
+Private internet pairing reads the installer secret from protected settings, without prompting for a code. The developer CLI exposes internal routing IDs for scripting; the GUI uses device names. LAN-only pairing still reads a code from standard input. `--data-root DIRECTORY` selects a settings directory for import, discovery and pairing. After pairing, the controller probes the authenticated agent's direct candidates and stores the selected endpoint alongside the relay fallback. The existing `sync`, `call`, `stream`, upload, and download commands use the protected saved connection automatically.
 
 ## Relay deployment
 
-The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable Object per invitation, and a small private directory. Only authenticated requests can list computers; the directory checks live agent connections and stores at most 32 recent routing IDs. Deploy into a Workers Free account. It needs no KV, R2, domain purchase, or paid plan enablement.
+The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable Object per invitation, and a small private directory. Only authenticated requests can list devices; the directory checks live agent connections and stores at most 32 recent routing IDs. Deploy into a Workers Free account. It needs no KV, R2, domain purchase, or paid plan enablement.
 
 ```powershell
 cd relay
@@ -59,7 +59,7 @@ Use a cryptographically random 32-byte key encoded as 64 hexadecimal characters.
 }
 ```
 
-The account-connected Cloudflare plugin can upload the built `relay/dist/index.js` module with the same bindings, relay secrets and SQLite migrations instead of using Wrangler OAuth. `v1` creates sessions; `v2` adds the directory. Never upload `pairingKey` to the relay or put either secret in committed configuration. `/health` reports service/protocol readiness without revealing invitations or credentials. `ACCESS_KEY` is the legacy credential; `PROTECTED_ACCESS_KEY` serves the protected directory. During migration, both work in separate scopes. Remove `ACCESS_KEY` after every intended PC is migrated. See [the security migration procedure](SECURITY_SETUP.md).
+The account-connected Cloudflare plugin can upload the built `relay/dist/index.js` module with the same bindings, relay secrets and SQLite migrations instead of using Wrangler OAuth. `v1` creates sessions; `v2` adds the directory. Never upload `pairingKey` to the relay or put either secret in committed configuration. `/health` reports service/protocol readiness without revealing invitations or credentials. `ACCESS_KEY` is the legacy credential; `PROTECTED_ACCESS_KEY` serves the protected directory. During migration, both work in separate scopes. Remove `ACCESS_KEY` after every intended device is migrated. See [the security migration procedure](SECURITY_SETUP.md).
 
 ## Security and operating limits
 

@@ -1,11 +1,10 @@
 # Remote Debugger
 
-A portable Windows tool for controlling and diagnosing another PC on a trusted local network or through a private internet relay. One executable provides **Give control** (visible interactive agent) and **Take control** (GUI and JSON command line controller).
+Remote Debugger provides remote support on Windows and Android over a local network, a direct internet connection, or a private relay. On Windows, **Give control** opens the receiving agent and **Take control** opens the controller. The Windows app also includes a JSON command-line interface.
 
-The [Android controller](docs/ANDROID.md) supports live screen control, files
-and diagnostics for enrolled Windows PCs.
+The [Android app](docs/ANDROID.md) can control Windows and Android devices and receive support while sharing its screen. Files, diagnostics, and administrator tools are available when controlling Windows.
 
-New installations are agents. Becoming a controller requires the setup controller checkbox and the controller password. Agents have **Support enabled** permanently ON and **Take control** disabled. Controllers can initiate support, but receive it only when their **Support enabled** setting is ON; it defaults OFF. This permission includes administrator support. Update controllers to 0.5.23 before updating agents.
+New Windows installations are agents. Becoming a controller requires the setup controller checkbox and the controller password. Agents have **Support enabled** permanently ON and **Take control** disabled. Controllers can initiate support, but receive it only when their **Support enabled** setting is ON; it defaults OFF. This permission includes administrator support. Update controllers to 0.5.23 before updating agents.
 
 The command path is **Codex → local controller CLI → encrypted connection → remote agent → Windows application**. GUI buttons and the CLI use the same controller implementation and remote operations. Optional internet support uses outbound WebSockets on port 443 through a private Cloudflare relay, with the existing endpoint authentication and encryption inside that connection. See [internet setup](docs/INTERNET.md).
 
@@ -13,9 +12,9 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 ## Get started
 
-For your personal internet-enabled installation, use `RemoteDebugger-<version>-Private-Setup.exe` on each PC. Enter your setup passphrase once at first launch; this Windows account then remembers access. Remote Debugger starts in the system tray after sign-in or an automatic update; shortcuts and the installer's launch button open its window. On your support PC, **Take control** resumes your saved active session when available; otherwise select a computer and click **Connect**. To create a protected setup or remotely migrate existing computers, quit any running Remote Debugger instance (including the tray instance), then launch `RemoteDebugger.exe --security` on the controlling PC. See [security setup and migration](docs/SECURITY_SETUP.md).
+For your personal internet-enabled installation, use `RemoteDebugger-<version>-Private-Setup.exe` on each Windows device. Enter your setup passphrase once at first launch; this Windows account then remembers access. Remote Debugger starts in the system tray after sign-in or an automatic update; shortcuts and the installer's launch button open its window. On your Windows controller, **Take control** resumes your saved active session when available; otherwise select a device and click **Connect**. To create a protected setup or remotely migrate existing devices, quit any running Remote Debugger instance (including the tray instance), then launch `RemoteDebugger.exe --security` on the controlling device. See [security setup and migration](docs/SECURITY_SETUP.md).
 
-The controller automatically updates known direct LAN/WAN computers to its own installed signed release. It checks at startup and retries pending computers every five minutes, waiting for active support sessions or updates to finish. Verified computers stop being polled, including across controller restarts; a newer controller release or newly known direct computer starts checks again. Automatic updates never fall back to relay. Relay-only computers retain the existing connection/manual update workflow.
+The controller automatically updates known Windows devices over direct LAN/WAN to its own installed signed release. It checks at startup and retries pending devices every five minutes, waiting for active support sessions or updates to finish. Verified devices stop being polled, including across controller restarts; a newer controller release or newly known direct device starts checks again. Automatic updates never fall back to relay. Relay-only devices retain the existing connection/manual update workflow.
 
 Build with .NET SDK 8 on Windows:
 
@@ -32,7 +31,7 @@ Features include adaptive encrypted H.264/JPEG desktop streaming (up to 30 fps, 
 
 The support workflow adds connected-session text clipboard sharing, 30 days of automatic local incident reports, confirmed controller restart/shutdown actions, and copy-only file/folder drag-and-drop between Explorer and both the Files pane and remote viewer. Restart preflight explains whether manual Windows sign-in is expected, with an optional one-use sign-in for eligible local accounts and a cancellable one-hour reconnect wait. See [support workflow requirements and acceptance](docs/SUPPORT_WORKFLOW.md) for scope and verification status.
 
-The focused viewer captures Windows shortcuts remotely. **Ctrl+Alt+F12** or **Ctrl+Shift+F12** releases the keyboard and exits full screen. The full-screen bar overlays the desktop and hides one second after the pointer leaves; move to the top edge to reveal its exit button. Input and clipboard choices are saved per device. **Ctrl+Alt+Del** and **Full screen** sit at the right of the viewer toolbar. **Ctrl+Alt+Del** uses the installed administrator support service; the protected Windows security screen still requires handling on the remote PC. Direct LAN/WAN sessions refresh processes and CPU/memory/disk/GPU charts every five seconds; economy mode applies only to relay screen streams.
+The focused viewer captures Windows shortcuts remotely. **Ctrl+Alt+F12** or **Ctrl+Shift+F12** releases the keyboard and exits full screen. The full-screen bar overlays the desktop and hides one second after the pointer leaves; move to the top edge to reveal its exit button. Input and clipboard choices are saved per device. **Ctrl+Alt+Del** and **Full screen** sit at the right of the viewer toolbar. **Ctrl+Alt+Del** uses the installed administrator support service; the protected Windows security screen still requires handling on the remote device. Direct LAN/WAN sessions refresh processes and CPU/memory/disk/GPU charts every five seconds; economy mode applies only to relay screen streams.
 
 Discovery and connection prefer LAN, then the device's optional configured WAN address, then relay. Select a device to save a hostname or IPv4 address with an optional port (default TCP 45832); leave it blank for LAN → relay. Failed routes have a cooldown and are reconsidered when the network changes. An unchanged desktop reduces capture polling and still responds to a fresh-frame request after a connection interruption.
 
@@ -42,9 +41,9 @@ Only one desktop instance runs per Windows user session. Launching the app again
 
 Closing either window keeps the application and connection in the system tray. Restoring the controller resumes its live view automatically. **End support** immediately revokes the current session; an agent remains available with a new invitation or code. Controllers keep their chosen receiving setting. A lost connection has a ten-minute reconnect grace period before that session expires. Use **Quit** in the tray menu to exit immediately.
 
-The available-PC, process and file tables remember their column widths and order separately. Drag a header to reorder it, drag its edge to resize it, or double-click an edge to fit its contents. Preferences survive restarting and use logical widths so changing display scaling preserves the layout.
+The available-device, process and file tables remember their column widths and order separately. Drag a header to reorder it, drag its edge to resize it, or double-click an edge to fit its contents. Preferences survive restarting and use logical widths so changing display scaling preserves the layout.
 
-Saved PCs support **Wake settings** and **Wake** on the Connection page, including
+Saved devices support **Wake settings** and **Wake** on the Connection page, including
 local broadcasts, a configured router destination, or an authenticated awake helper
 on a remote LAN. See [Wake-on-LAN](docs/WAKE_ON_LAN.md) for setup and network requirements.
 

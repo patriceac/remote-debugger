@@ -55,7 +55,7 @@
     <value>Support disabled</value>
   </data>
   <data name="AdminMaintenanceDisabledMessage" xml:space="preserve">
-    <value>This computer cannot receive support.</value>
+    <value>This device cannot receive support.</value>
   </data>
   <data name="AdminMaintenanceEnabled" xml:space="preserve">
     <value>Enabled</value>
@@ -85,7 +85,7 @@
     <value>Arguments must be a JSON object.</value>
   </data>
   <data name="AuthenticatedControllerNote" xml:space="preserve">
-    <value>The authenticated controller can now assist this PC. End support immediately revokes access and allows sleep.</value>
+    <value>The authenticated controller can now assist this device. End support immediately revokes access and allows sleep.</value>
   </data>
   <data name="AuthenticatedSession" xml:space="preserve">
     <value>Authenticated session</value>
@@ -103,10 +103,10 @@
     <value>Available</value>
   </data>
   <data name="AvailablePcCount" xml:space="preserve">
-    <value>Available PCs: {0}</value>
+    <value>Available devices: {0}</value>
   </data>
   <data name="AvailablePcs" xml:space="preserve">
-    <value>Available PCs</value>
+    <value>Available devices</value>
   </data>
   <data name="Cancel" xml:space="preserve">
     <value>Cancel</value>
@@ -121,13 +121,13 @@
     <value>{0:T} · capture {1:F0} ms</value>
   </data>
   <data name="ChoosePc" xml:space="preserve">
-    <value>Choose a PC or enter its IP address</value>
+    <value>Choose a device or enter its IP address</value>
   </data>
   <data name="ChoosePcAndCode" xml:space="preserve">
-    <value>Choose a PC or enter its IP address and code.</value>
+    <value>Choose a device or enter its IP address and code.</value>
   </data>
   <data name="ChoosePcPeriod" xml:space="preserve">
-    <value>Choose a PC or enter its IP address.</value>
+    <value>Choose a device or enter its IP address.</value>
   </data>
   <data name="ClickScreenToControl" xml:space="preserve">
     <value>Click the screen to control</value>
@@ -163,13 +163,13 @@
     <value>Connect</value>
   </data>
   <data name="ConnectBeforeAction" xml:space="preserve">
-    <value>Connect to a remote PC before this action.</value>
+    <value>Connect to a remote device before this action.</value>
   </data>
   <data name="ConnectToContinue" xml:space="preserve">
     <value>Connect from the Connection tab.</value>
   </data>
   <data name="ConnectToControl" xml:space="preserve">
-    <value>Connect to control this PC</value>
+    <value>Connect to control this device</value>
   </data>
   <data name="Connected" xml:space="preserve">
     <value>Connected</value>
@@ -202,7 +202,7 @@
     <value>Connection status stays visible throughout the session.</value>
   </data>
   <data name="ConnectionSubtitle" xml:space="preserve">
-    <value>Choose a PC, then enter its code.</value>
+    <value>Choose a device, then enter its code.</value>
   </data>
   <data name="ControlAwaitingConnection" xml:space="preserve">
     <value>Control awaiting connection</value>
@@ -238,10 +238,10 @@
     <value>Enable support</value>
   </data>
   <data name="EnablePrivateNetwork" xml:space="preserve">
-    <value>Enable this PC to allow private network access</value>
+    <value>Enable this device to allow private network access</value>
   </data>
   <data name="EnableSupportNotice" xml:space="preserve">
-    <value>Enable support on this PC. Windows permission is needed once.</value>
+    <value>Enable support on this device. Windows permission is needed once.</value>
   </data>
   <data name="EndSupport" xml:space="preserve">
     <value>End support</value>
@@ -253,22 +253,22 @@
     <value>Ending support…</value>
   </data>
   <data name="EnterCodeOnController" xml:space="preserve">
-    <value>Enter it on the PC providing support.</value>
+    <value>Enter it on the device providing support.</value>
   </data>
   <data name="EnterDisplayedCode" xml:space="preserve">
-    <value>Enter the code displayed on this PC.</value>
+    <value>Enter the code displayed on this device.</value>
   </data>
   <data name="EnterKey" xml:space="preserve">
     <value>Send Enter</value>
   </data>
   <data name="EnterPc" xml:space="preserve">
-    <value>Enter a PC</value>
+    <value>Enter a device address</value>
   </data>
   <data name="EnterRemoteAddress" xml:space="preserve">
-    <value>Enter the remote PC's address</value>
+    <value>Enter the remote device’s address</value>
   </data>
   <data name="EnterRemoteCode" xml:space="preserve">
-    <value>Enter the code displayed on the remote PC.</value>
+    <value>Enter the code displayed on the remote device.</value>
   </data>
   <data name="Execute" xml:space="preserve">
     <value>Run</value>
@@ -433,7 +433,7 @@
     <value>No measurements available</value>
   </data>
   <data name="NoPcsFound" xml:space="preserve">
-    <value>No PCs found · enter an IP address.</value>
+    <value>No devices found · enter an IP address.</value>
   </data>
   <data name="NotResponding" xml:space="preserve">
     <value>Not responding</value>
@@ -457,13 +457,13 @@
     <value>Pause</value>
   </data>
   <data name="PcBeingAssisted" xml:space="preserve">
-    <value>Your PC is being assisted</value>
+    <value>Your device is receiving support</value>
   </data>
   <data name="PcNoLongerAccessible" xml:space="preserve">
-    <value>The controller can no longer access your PC.</value>
+    <value>The controller can no longer access your device.</value>
   </data>
   <data name="PcPrefix" xml:space="preserve">
-    <value>PC: </value>
+    <value>Device: </value>
   </data>
   <data name="PreparationFailedPrefix" xml:space="preserve">
     <value>Preparation failed: </value>
@@ -535,7 +535,7 @@
     <value>Remote screen</value>
   </data>
   <data name="RemoteTextPlaceholder" xml:space="preserve">
-    <value>Text to send to the remote PC · Enter to send</value>
+    <value>Text to send to the remote device · Enter to send</value>
   </data>
   <data name="ReparsePointsNotUploaded" xml:space="preserve">
     <value>Reparse points are not uploaded.</value>
@@ -571,7 +571,7 @@
     <value>Saved connection</value>
   </data>
   <data name="ScreenSubtitle" xml:space="preserve">
-    <value>View and control the remote PC's screen.</value>
+    <value>View and control the remote device’s screen.</value>
   </data>
   <data name="SearchUnavailablePrefix" xml:space="preserve">
     <value>Search unavailable: </value>
@@ -580,7 +580,7 @@
     <value>Searching at startup…</value>
   </data>
   <data name="SearchingPcs" xml:space="preserve">
-    <value>Searching for available PCs…</value>
+    <value>Searching for available devices…</value>
   </data>
   <data name="SelectFile" xml:space="preserve">
     <value>Select a file.</value>
@@ -589,7 +589,7 @@
     <value>Select a file in the list</value>
   </data>
   <data name="SelectPcToRestart" xml:space="preserve">
-    <value>Select a PC to start again</value>
+    <value>Select a device to start again</value>
   </data>
   <data name="SelectedFile" xml:space="preserve">
     <value>Selected file</value>
@@ -601,7 +601,7 @@
     <value>SESSION CLOSED</value>
   </data>
   <data name="SessionEstablished" xml:space="preserve">
-    <value>Session established. End support to switch PCs.</value>
+    <value>Session established. End support to switch devices.</value>
   </data>
   <data name="SessionInterrupted" xml:space="preserve">
     <value>Session interrupted</value>
@@ -646,7 +646,7 @@
     <value>Support active</value>
   </data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
-    <value>An authorized controller can view and control this PC.</value>
+    <value>An authorized controller can view and control this device.</value>
   </data>
   <data name="SupportConnectedNoticeTitle" xml:space="preserve">
     <value>Support connected</value>
@@ -682,7 +682,7 @@
     <value>Take control</value>
   </data>
   <data name="TargetAddress" xml:space="preserve">
-    <value>Address of the PC to assist</value>
+    <value>Address of the device to assist</value>
   </data>
   <data name="TargetChanged" xml:space="preserve">
     <value>The target has changed.</value>
@@ -703,7 +703,7 @@
     <value>Transfer complete · verifying version…</value>
   </data>
   <data name="TrayAssistedPc" xml:space="preserve">
-    <value>Remote Debugger — Assisted PC</value>
+    <value>Remote Debugger — Device receiving support</value>
   </data>
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Controller</value>
@@ -805,7 +805,7 @@
     <value>Window</value>
   </data>
   <data name="WindowsPermissionOnce" xml:space="preserve">
-    <value>Windows permission is needed once on this PC.</value>
+    <value>Windows permission is needed once on this device.</value>
   </data>
   <data name="Workspace" xml:space="preserve">
     <value>Workspace</value>
@@ -827,33 +827,33 @@
   <data name="InternetConnecting" xml:space="preserve"><value>Connecting to the support relay…</value></data>
   <data name="InternetRetrying" xml:space="preserve"><value>Support relay unavailable · retrying…</value></data>
   <data name="InternetUnavailable" xml:space="preserve"><value>Support relay unavailable</value></data>
-  <data name="LanFallbackActive" xml:space="preserve"><value>Support relay unavailable · LAN available · PCs found: {0}</value></data>
+  <data name="LanFallbackActive" xml:space="preserve"><value>Support relay unavailable · LAN available · Devices found: {0}</value></data>
   <data name="LanFallbackReady" xml:space="preserve"><value>LAN connection ready</value></data>
-  <data name="PrivateLanPeerNeedsUpdate" xml:space="preserve"><value>This nearby PC must be updated before private LAN pairing.</value></data>
+  <data name="PrivateLanPeerNeedsUpdate" xml:space="preserve"><value>This nearby device must be updated before private LAN pairing.</value></data>
   <data name="PublicIp" xml:space="preserve"><value>Public IP</value></data>
   <data name="SupportId" xml:space="preserve"><value>Support ID</value></data>
-  <data name="InternetInstructions" xml:space="preserve"><value>On your support PC, select this computer by name and click Connect.</value></data>
+  <data name="InternetInstructions" xml:space="preserve"><value>On the device providing support, select this device by name and click Connect.</value></data>
   <data name="PrivateSupportReady" xml:space="preserve"><value>Support enabled</value></data>
-  <data name="PrivateEnableInstructions" xml:space="preserve"><value>Click Enable support to make this computer available to your support PC.</value></data>
+  <data name="PrivateEnableInstructions" xml:space="preserve"><value>Choose Enable support to make this device available to your controller.</value></data>
   <data name="PrivateAccessNote" xml:space="preserve"><value>Your private installer authenticates the connection. End support to revoke access.</value></data>
-  <data name="PrivateConnectInstructions" xml:space="preserve"><value>Select an online computer and click Connect.</value></data>
-  <data name="NoInternetPcs" xml:space="preserve"><value>No computers online. Enable support on the other PC.</value></data>
+  <data name="PrivateConnectInstructions" xml:space="preserve"><value>Select an online device and click Connect.</value></data>
+  <data name="NoInternetPcs" xml:space="preserve"><value>No devices online. Enable support on the other device.</value></data>
   <data name="InternetSupportSuffix" xml:space="preserve"><value> · Internet support</value></data>
-  <data name="SelectComputer" xml:space="preserve"><value>Select a computer</value></data>
+  <data name="SelectComputer" xml:space="preserve"><value>Select a device</value></data>
   <data name="InternetLabel" xml:space="preserve"><value>Internet</value></data>
   <data name="InternetMaintenanceNotice" xml:space="preserve"><value>Windows activation is needed only for local network access and administrator support.</value></data>
   <data name="SecurityTitle" xml:space="preserve"><value>Security</value></data>
   <data name="SecurityPassphrase" xml:space="preserve"><value>Passphrase</value></data>
   <data name="SecurityConfirmPassphrase" xml:space="preserve"><value>Confirm passphrase</value></data>
-  <data name="SecurityUnlock" xml:space="preserve"><value>Unlock this PC</value></data>
+  <data name="SecurityUnlock" xml:space="preserve"><value>Unlock this device</value></data>
   <data name="SecurityCreate" xml:space="preserve"><value>Create protected setup</value></data>
-  <data name="SecurityMigrate" xml:space="preserve"><value>Update existing computers</value></data>
-  <data name="SecurityComputer" xml:space="preserve"><value>Computer</value></data>
+  <data name="SecurityMigrate" xml:space="preserve"><value>Update existing Windows devices</value></data>
+  <data name="SecurityComputer" xml:space="preserve"><value>Device</value></data>
   <data name="SecurityState" xml:space="preserve"><value>Security status</value></data>
-  <data name="SecuritySetupHelp" xml:space="preserve"><value>Choose a passphrase for new installations. This Windows account remembers access. Existing computers can be updated remotely below.</value></data>
+  <data name="SecuritySetupHelp" xml:space="preserve"><value>Choose a passphrase for new installations. This Windows account remembers access. You can update existing Windows devices remotely below.</value></data>
   <data name="SecurityUnlockHelp" xml:space="preserve"><value>Enter the setup passphrase once for this Windows account. You will not need it for each connection.</value></data>
   <data name="SecurityPassphraseHelp" xml:space="preserve"><value>Use several random words, at least 16 characters. Keep the passphrase in your password manager; the app does not save it.</value></data>
-  <data name="SecurityMigrationHelp" xml:space="preserve"><value>Protected computers reject old installer credentials. Offline computers remain pending; enable support and retry. Retire the old relay access only after every intended computer is protected.</value></data>
+  <data name="SecurityMigrationHelp" xml:space="preserve"><value>Protected devices reject old installer credentials. Offline devices remain pending. Enable support and retry. Retire the old relay access only after every intended device is protected.</value></data>
   <data name="SecurityPreparing" xml:space="preserve"><value>Relay security preparation is required before creating the setup.</value></data>
   <data name="SecurityPassphraseMismatch" xml:space="preserve"><value>Use at least 16 characters and enter the same passphrase in both fields.</value></data>
   <data name="SecurityWorking" xml:space="preserve"><value>Working… Please keep this window open.</value></data>
@@ -904,12 +904,12 @@
   <data name="PreparingUpdate" xml:space="preserve"><value>Preparing update…</value></data>
   <data name="UpdatingDevice" xml:space="preserve"><value>Updating…</value></data>
   <data name="CheckingVersion" xml:space="preserve"><value>Checking version…</value></data>
-  <data name="AdminPcRequired" xml:space="preserve"><value>Admin PC required</value></data>
+  <data name="AdminPcRequired" xml:space="preserve"><value>Update administrator required</value></data>
   <data name="RetryUpdate" xml:space="preserve"><value>Retry when available</value></data>
   <data name="UpdateBatchFinished" xml:space="preserve"><value>Updates finished. Offline or incomplete devices can be retried.</value></data>
   <data name="AdminSetupTitle" xml:space="preserve"><value>Set up admin access</value></data>
-  <data name="AdminSetupHelp" xml:space="preserve"><value>Enter the admin password to authorize this PC to update your devices. Windows will remember this access.</value></data>
-  <data name="ActivateAdmin" xml:space="preserve"><value>Authorize this PC</value></data>
+  <data name="AdminSetupHelp" xml:space="preserve"><value>Enter the admin password to authorize this device to update other devices. Windows will remember this access.</value></data>
+  <data name="ActivateAdmin" xml:space="preserve"><value>Authorize this device</value></data>
   <data name="AdminCredentialRejected" xml:space="preserve"><value>The password or admin credential could not be verified. Try again.</value></data>
   <data name="OptionalWanAddress" xml:space="preserve"><value>WAN address (optional)</value></data>
   <data name="SaveWanAddress" xml:space="preserve"><value>Save</value></data>
@@ -922,24 +922,24 @@
   <data name="WakeSettingsTitle" xml:space="preserve"><value>Wake-on-LAN · {0}</value></data>
   <data name="WakeMac" xml:space="preserve"><value>Network adapter MAC address</value></data>
   <data name="WakeSender" xml:space="preserve"><value>Send from</value></data>
-  <data name="WakeThisPc" xml:space="preserve"><value>This PC</value></data>
+  <data name="WakeThisPc" xml:space="preserve"><value>This device</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Broadcast / router address (optional)</value></data>
   <data name="WakePort" xml:space="preserve"><value>UDP port</value></data>
-  <data name="WakeHelp" xml:space="preserve"><value>Enable Wake-on-LAN in the target PC's firmware and network adapter. Leave the address blank to broadcast on the sender's LAN. For another network, select an awake helper on that LAN; it uses its own local broadcasts. A sent packet does not confirm startup.</value></data>
-  <data name="WakeSettingsSaved" xml:space="preserve"><value>Wake settings saved for this PC.</value></data>
-  <data name="WakePacketSent" xml:space="preserve"><value>Wake packets sent. Refresh to check whether the PC is online.</value></data>
+  <data name="WakeHelp" xml:space="preserve"><value>Enable Wake-on-LAN in the target device’s firmware and network adapter. Leave the address blank to broadcast on the sender’s LAN. For another network, select an awake Windows helper on that LAN. It uses its own local broadcasts. A sent packet does not confirm startup.</value></data>
+  <data name="WakeSettingsSaved" xml:space="preserve"><value>Wake settings saved for this device.</value></data>
+  <data name="WakePacketSent" xml:space="preserve"><value>Wake packets sent. Refresh to check whether the device is online.</value></data>
   <data name="WakeSending" xml:space="preserve"><value>Sending wake packets…</value></data>
-  <data name="WakeHelperUnavailable" xml:space="preserve"><value>Choose an online helper PC on the target's LAN. An admin PC is required.</value></data>
+  <data name="WakeHelperUnavailable" xml:space="preserve"><value>Choose an online Windows helper on the target’s LAN. Update administrator access is required.</value></data>
   <data name="InvalidWakeMac" xml:space="preserve"><value>Enter a valid unicast MAC address, such as 00:11:22:33:44:55.</value></data>
   <data name="InvalidWakeDestination" xml:space="preserve"><value>Enter an IPv4 address or hostname without a port, and a UDP port from 1 to 65535.</value></data>
   <data name="WakeNoNetwork" xml:space="preserve"><value>No IPv4 network is available to send wake packets.</value></data>
   <data name="WakeSendFailed" xml:space="preserve"><value>Wake packets could not be sent.</value></data>
   <data name="ShareClipboard" xml:space="preserve"><value>Share clipboard</value></data>
-  <data name="RestartRemotePc" xml:space="preserve"><value>Restart remote PC</value></data>
+  <data name="RestartRemotePc" xml:space="preserve"><value>Restart remote device</value></data>
   <data name="RestartPcQuestion" xml:space="preserve"><value>Restart {0}?</value></data>
   <data name="ShutdownPcQuestion" xml:space="preserve"><value>Shut down {0}?</value></data>
-  <data name="RestartPcAction" xml:space="preserve"><value>Restart PC</value></data>
-  <data name="ShutdownPcAction" xml:space="preserve"><value>Shut down PC</value></data>
+  <data name="RestartPcAction" xml:space="preserve"><value>Restart device</value></data>
+  <data name="ShutdownPcAction" xml:space="preserve"><value>Shut down device</value></data>
   <data name="PowerCountdownNotice" xml:space="preserve"><value>10-second countdown · Cancel anytime</value></data>
   <data name="PowerUnsavedNotice" xml:space="preserve"><value>Apps with unsaved work will not be forced to close.</value></data>
   <data name="PowerManualReturn" xml:space="preserve"><value>Support reconnects after Windows sign-in.</value></data>
@@ -948,8 +948,8 @@
   <data name="PowerReconnectStops" xml:space="preserve"><value>Automatic reconnection will stop.</value></data>
   <data name="PowerSignInOnce" xml:space="preserve"><value>Sign in automatically just once</value></data>
   <data name="PowerSignInHint" xml:space="preserve"><value>Optional · Requires your Windows account password.</value></data>
-  <data name="ShutdownRemotePc" xml:space="preserve"><value>Shut down remote PC</value></data>
-  <data name="ManualSignInExpected" xml:space="preserve"><value>Manual Windows sign-in is expected. The user must sign in on the remote PC; support will reconnect afterward.</value></data>
+  <data name="ShutdownRemotePc" xml:space="preserve"><value>Shut down remote device</value></data>
+  <data name="ManualSignInExpected" xml:space="preserve"><value>The user must sign in to Windows on the remote device. Support will reconnect afterward.</value></data>
   <data name="AutomaticDesktopExpected" xml:space="preserve"><value>Automatic sign-in and desktop return are expected for this restart only. Normal sign-in settings are restored afterward.</value></data>
   <data name="ConfirmRemoteRestart" xml:space="preserve"><value>Restart {0}?
 
@@ -965,8 +965,8 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="RestartingIn" xml:space="preserve"><value>Restarting in</value></data>
   <data name="RestartReconnectClock" xml:space="preserve"><value>Time left to reconnect</value></data>
   <data name="ShutdownCountdown" xml:space="preserve"><value>Shutdown countdown</value></data>
-  <data name="WaitingForRemotePc" xml:space="preserve"><value>Waiting for the PC to return</value></data>
-  <data name="WaitingForManualSignIn" xml:space="preserve"><value>Waiting for the PC and the user's Windows sign-in</value></data>
+  <data name="WaitingForRemotePc" xml:space="preserve"><value>Waiting for the device to return</value></data>
+  <data name="WaitingForManualSignIn" xml:space="preserve"><value>Waiting for the device and the user’s Windows sign-in</value></data>
   <data name="WindowsSignIn" xml:space="preserve"><value>Windows sign-in</value></data>
   <data name="RestoringSupport" xml:space="preserve"><value>Restoring support</value></data>
   <data name="DesktopReady" xml:space="preserve"><value>Desktop ready — connection, fresh frame and input verified</value></data>
@@ -984,14 +984,14 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="ReconnectTimeRemaining" xml:space="preserve"><value>Time left to reconnect: {0:hh\:mm\:ss}</value></data>
   <data name="Continue" xml:space="preserve"><value>Continue</value></data>
   <data name="Close" xml:space="preserve"><value>Close</value></data>
-  <data name="WindowsNeedsSignInOrUnlock" xml:space="preserve"><value>The PC is back. Windows sign-in or unlock is required before control can resume.</value></data>
+  <data name="WindowsNeedsSignInOrUnlock" xml:space="preserve"><value>The device is back. Sign in to Windows or unlock it to resume control.</value></data>
   <data name="TransferAlreadyRunning" xml:space="preserve"><value>A transfer is already running.</value></data>
   <data name="TransferQueueWaiting" xml:space="preserve"><value>Queued copies: {0}</value></data>
   <data name="ConfirmReplaceFiles" xml:space="preserve"><value>Replace {0} existing file(s) in {1}?</value></data>
   <data name="DragAgainToResume" xml:space="preserve"><value>Copy paused. Drag the same items again to resume verified partial transfers.</value></data>
   <data name="DropInExplorer" xml:space="preserve"><value>Drop in a local Explorer folder. Source files will be preserved.</value></data>
   <data name="ResumeTransfers" xml:space="preserve"><value>Resume</value></data>
-  <data name="ExistingAutomaticDesktopExpected" xml:space="preserve"><value>This PC already has automatic sign-in configured for this account. Automatic desktop return is expected with its existing settings.</value></data>
+  <data name="ExistingAutomaticDesktopExpected" xml:space="preserve"><value>This device already has automatic sign-in configured for this account. Its existing settings should restore the desktop.</value></data>
   <data name="RestartRequestAccepted" xml:space="preserve"><value>Restart request accepted</value></data>
   <data name="TransferSkipped" xml:space="preserve"><value>Skipped in Explorer</value></data>
   <data name="TransferSkippedFiles" xml:space="preserve"><value>Copy finished · {0} file(s) skipped in Explorer</value></data>
@@ -1000,20 +1000,20 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="ReleaseKeyboard" xml:space="preserve"><value>Ctrl+Alt+F12 or Ctrl+Shift+F12: toggle full screen</value></data>
   <data name="EconomyExplanation" xml:space="preserve"><value>Reduce frame rate and image size to save bandwidth on this relay connection.</value></data>
   <data name="EconomyUnavailable" xml:space="preserve"><value>Economy mode applies only while the remote screen uses the relay. Direct LAN/WAN connections use normal quality.</value></data>
-  <data name="SendTextHint" xml:space="preserve"><value>Send this text to the focused field on the remote PC. You can also press Enter here.</value></data>
-  <data name="RemoteEnterHint" xml:space="preserve"><value>Press the Enter key on the remote PC.</value></data>
-  <data name="SecureAttentionHint" xml:space="preserve"><value>Send Ctrl+Alt+Del through the remote support service. Requires the support helper. The Windows security screen must be handled on the remote PC.</value></data>
+  <data name="SendTextHint" xml:space="preserve"><value>Send this text to the focused field on the remote device. You can also press Enter here.</value></data>
+  <data name="RemoteEnterHint" xml:space="preserve"><value>Press the Enter key on the remote device.</value></data>
+  <data name="SecureAttentionHint" xml:space="preserve"><value>Send Ctrl+Alt+Del through the remote support service. Requires the support helper. Handle the Windows security screen on the remote device.</value></data>
   <data name="DiskActivity" xml:space="preserve"><value>Disk</value></data>
   <data name="ResourceChartsHint" xml:space="preserve"><value>CPU, used memory, disk busy time and busiest GPU engine. Updates every 5 seconds on direct LAN/WAN connections. — means unavailable or paused.</value></data>
-  <data name="ConnectionSelectedComputer" xml:space="preserve"><value>SELECTED COMPUTER</value></data>
-  <data name="ConnectionComputers" xml:space="preserve"><value>Computers</value></data>
-  <data name="ConnectionInstructions" xml:space="preserve"><value>Choose a computer to start remote support.</value></data>
+  <data name="ConnectionSelectedComputer" xml:space="preserve"><value>SELECTED DEVICE</value></data>
+  <data name="ConnectionComputers" xml:space="preserve"><value>Devices</value></data>
+  <data name="ConnectionInstructions" xml:space="preserve"><value>Choose a device to start remote support.</value></data>
   <data name="ConnectionSettings" xml:space="preserve"><value>Connection settings</value></data>
   <data name="ConnectionWakeSection" xml:space="preserve"><value>Wake-on-LAN</value></data>
-  <data name="ConnectionWakeComputer" xml:space="preserve"><value>Wake computer</value></data>
+  <data name="ConnectionWakeComputer" xml:space="preserve"><value>Wake device</value></data>
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Remove device</value></data>
-  <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Remove computer</value></data>
-  <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Remove {0} from the Computers list on this PC?</value></data>
+  <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Remove device</value></data>
+  <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Remove {0} from the Devices list on this device?</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Settings and wake actions are unavailable during this operation.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Connection order: LAN → WAN → relay.
 Default port: 45832. Leave blank to skip WAN.</value></data>
@@ -1038,36 +1038,36 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="ConnectionInProgress" xml:space="preserve"><value>In progress</value></data>
   <data name="ConnectionPending" xml:space="preserve"><value>Pending</value></data>
   <data name="ConnectionInterrupted" xml:space="preserve"><value>Interrupted</value></data>
-  <data name="ConnectionWaitingForComputer" xml:space="preserve"><value>Waiting for the computer to come back online.</value></data>
-  <data name="ConnectionPreparingHelp" xml:space="preserve"><value>Preparing the computer for remote support.</value></data>
+  <data name="ConnectionWaitingForComputer" xml:space="preserve"><value>Waiting for the device to come back online.</value></data>
+  <data name="ConnectionPreparingHelp" xml:space="preserve"><value>Preparing the device for remote support.</value></data>
   <data name="ConnectionTransferring" xml:space="preserve"><value>Transferring files…</value></data>
   <data name="ConnectionVerifying" xml:space="preserve"><value>Verifying files…</value></data>
   <data name="ConnectionSaveSettings" xml:space="preserve"><value>Save settings</value></data>
-  <data name="WakeSenderHelp" xml:space="preserve"><value>For another network, choose an online helper PC on the target’s local network.</value></data>
+  <data name="WakeSenderHelp" xml:space="preserve"><value>For another network, choose an online Windows helper on the target’s local network.</value></data>
   <data name="WakeDestinationHelp" xml:space="preserve"><value>Leave the address blank to use the sender’s local broadcast.</value></data>
   <data name="WakeHelperBroadcastHelp" xml:space="preserve"><value>The helper uses its own local broadcast.</value></data>
-  <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN must be enabled in the target computer’s firmware and network adapter.</value></data>
-  <data name="WakeAfterSaving" xml:space="preserve"><value>Use Wake computer after saving.</value></data>
+  <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN must be enabled in the target device’s firmware and network adapter.</value></data>
+  <data name="WakeAfterSaving" xml:space="preserve"><value>Use Wake device after saving.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Update all</value></data>
-  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Wake this computer to make it available.</value></data>
-  <data name="ConnectionComputer" xml:space="preserve"><value>Computer</value></data>
+  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Wake this device to make it available.</value></data>
+  <data name="ConnectionComputer" xml:space="preserve"><value>Device</value></data>
   <data name="ConnectionOnlineCount" xml:space="preserve"><value>{0} online</value></data>
   <data name="ConnectionOfflineCount" xml:space="preserve"><value>{0} offline</value></data>
   <data name="ConnectionSyncCount" xml:space="preserve"><value>{0} synchronizing</value></data>
   <data name="ConnectionReconnectingCount" xml:space="preserve"><value>{0} reconnecting</value></data>
-  <data name="GiveControlSubtitle" xml:space="preserve"><value>Let your support PC connect to this computer.</value></data>
-  <data name="GiveThisComputer" xml:space="preserve"><value>THIS COMPUTER</value></data>
+  <data name="GiveControlSubtitle" xml:space="preserve"><value>Let an authorized device connect for support.</value></data>
+  <data name="GiveThisComputer" xml:space="preserve"><value>THIS DEVICE</value></data>
   <data name="GiveReady" xml:space="preserve"><value>Ready for support</value></data>
-  <data name="GiveWaiting" xml:space="preserve"><value>Waiting for your support PC to connect.</value></data>
+  <data name="GiveWaiting" xml:space="preserve"><value>Waiting for your support device to connect.</value></data>
   <data name="GivePreparing" xml:space="preserve"><value>Preparing the connection…</value></data>
-  <data name="GiveConnectHeading" xml:space="preserve"><value>Connect from your support PC</value></data>
+  <data name="GiveConnectHeading" xml:space="preserve"><value>Connect from your support device</value></data>
   <data name="GiveInstructionOne" xml:space="preserve"><value>Open Remote Debugger and choose Take control.</value></data>
   <data name="GiveInstructionTwo" xml:space="preserve"><value>Select {0}, then click Connect.</value></data>
-  <data name="GiveAuthorizedOnly" xml:space="preserve"><value>Only your authorized support PCs can connect.</value></data>
+  <data name="GiveAuthorizedOnly" xml:space="preserve"><value>Only your authorized support devices can connect.</value></data>
   <data name="GivePermissions" xml:space="preserve"><value>Status &amp; permissions</value></data>
   <data name="GiveSleepAllowed" xml:space="preserve"><value>Allowed</value></data>
   <data name="GiveSleepHelp" xml:space="preserve"><value>Sleep is prevented during an active support session.</value></data>
-  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Allow authorized controllers to support this computer, including administrator tasks.</value></data>
+  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Allow authorized controllers to support this device, including administrator tasks.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>On</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Off</value></data>
   <data name="Settings" xml:space="preserve"><value>Settings</value></data>
@@ -1121,6 +1121,6 @@ Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="AttendedWithoutCredential" xml:space="preserve"><value>Leave blank to wait at Windows sign-in.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>The Windows sign-in screen is ready.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Waiting for Windows sign-in</value></data>
-  <data name="RestartSignInManually" xml:space="preserve"><value>Sign in on the remote PC with the original Windows account.</value></data>
-  <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this PC. The remote PC has not confirmed release of its restart session. To release it now, choose End support on that PC.</value></data>
+  <data name="RestartSignInManually" xml:space="preserve"><value>Sign in to Windows on the remote device with the original account.</value></data>
+  <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>Stopped waiting on this device. The remote device has not confirmed release of the restart session. To release it now, choose End support on the remote device.</value></data>
 </root>

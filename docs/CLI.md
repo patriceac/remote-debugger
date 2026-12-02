@@ -1,6 +1,6 @@
 # Controller CLI for Codex
 
-Run the same Release executable on the controlling PC. It talks to the interactive agent through the same `RemoteClient` implementation as **Prendre le contrôle**. No remote action is executed by the local harness or a side channel.
+Run the same Release executable on the controlling device. It talks to the interactive agent through the same `RemoteClient` implementation as **Prendre le contrôle**. No remote action is executed by the local harness or a side channel.
 
 Outgoing commands require an enrolled controller credential, including discovery, pairing, Wake and saved connections. A receiver must have **Support enabled** ON: permanently ON for agents, editable and OFF by default for controllers. Pairing codes and network passwords do not grant controller authority.
 
@@ -10,7 +10,7 @@ Outgoing commands require an enrolled controller credential, including discovery
 ./RemoteDebugger.exe cli discover
 ```
 
-The reply contains `ok` and `peers` with `name`, `host`, `port`, `fingerprint`. Discovery is an untrusted hint. Obtain the current six-digit code from **Donner le contrôle** on the receiving PC. Code-authenticated pairing binds the TLS certificate; manual fingerprint confirmation is not required.
+The reply contains `ok` and `peers` with `name`, `host`, `port`, `fingerprint`. Discovery is an untrusted hint. Obtain the current six-digit code from **Donner le contrôle** on the receiving device. Code-authenticated pairing binds the TLS certificate; manual fingerprint confirmation is not required.
 
 ```powershell
 # Supply the code on standard input; do not embed it in a process argument or log.
@@ -18,7 +18,7 @@ $pairingCode | ./RemoteDebugger.exe cli pair --host 192.168.1.42
 ./RemoteDebugger.exe cli sync
 ```
 
-For private internet access, unlock the personal installer's encrypted setup once in the app's Security window. Existing computers can receive credentials through remote migration. Enable support on the receiving PC, discover its internal routing address, then connect without a code:
+For private internet access, unlock the personal installer's encrypted setup once in the app's Security window. Existing devices can receive credentials through remote migration. Enable support on the receiving device, discover its internal routing address, then connect without a code:
 
 ```powershell
 ./RemoteDebugger.exe cli discover
@@ -26,7 +26,7 @@ For private internet access, unlock the personal installer's encrypted setup onc
 ./RemoteDebugger.exe cli sync
 ```
 
-`--data-root DIRECTORY` selects the settings directory for `internet-import`, `discover` and `pair`; `--connection FILE` still selects the saved connection. With a private profile, discovery lists online computers and pairing authenticates using the separate installer secret. Without one, discovery and code entry retain their LAN behavior. Both internet endpoints connect outward over port 443 for relay work. Private connections prefer LAN, then the optional per-device WAN address saved in the app, then the protected relay with the pinned endpoint. The external WAN port defaults to 45832 and may be overridden; it must be forwarded to the receiving PC's TCP 45832. See [internet support](INTERNET.md).
+`--data-root DIRECTORY` selects the settings directory for `internet-import`, `discover` and `pair`; `--connection FILE` still selects the saved connection. With a private profile, discovery lists online devices and pairing authenticates using the separate installer secret. Without one, discovery and code entry retain their LAN behavior. Both internet endpoints connect outward over port 443 for relay work. Private connections prefer LAN, then the optional per-device WAN address saved in the app, then the protected relay with the pinned endpoint. The external WAN port defaults to 45832 and may be overridden; it must be forwarded to the receiving device's TCP 45832. See [internet support](INTERNET.md).
 
 Private discovery also returns LAN peers and their current `supportId`. Pairing to
 their LAN IP derives the same private secret automatically; `--support-id RD-...`
@@ -35,15 +35,15 @@ are rechecked by certificate identity. Session termination, cancellation and upd
 recovery calls bypass automatic synchronization so cleanup remains possible during
 an interrupted update.
 
-The pairing token is never printed. GUI and CLI share `%LOCALAPPDATA%\RemoteDebugger\controller.connection`, encrypted for the Windows user. `--connection FILE` selects a different DPAPI-protected controller profile. `--port` can be specified when pairing; the GUI uses 45832. An optional `--fingerprint SHA256` enforces a previously verified certificate pin. `sync` uses the executable actually running this CLI as the required agent binary, requiring an enrolled admin key and a strictly newer version for replacement. Normal support operations reject mismatched binaries. An unplanned agent restart requires fresh pairing. Planned updates have a bounded resume grant, and controller-requested Windows restarts have a separate one-hour grant. When a saved paired computer is reachable with an older or different agent binary, normal CLI operations automatically synchronize it before proceeding; the explicit `sync` verb remains available for showing the transfer result directly.
+The pairing token is never printed. GUI and CLI share `%LOCALAPPDATA%\RemoteDebugger\controller.connection`, encrypted for the Windows user. `--connection FILE` selects a different DPAPI-protected controller profile. `--port` can be specified when pairing; the GUI uses 45832. An optional `--fingerprint SHA256` enforces a previously verified certificate pin. `sync` uses the executable actually running this CLI as the required agent binary, requiring an enrolled admin key and a strictly newer version for replacement. Normal support operations reject mismatched binaries. An unplanned agent restart requires fresh pairing. Planned updates have a bounded resume grant, and controller-requested Windows restarts have a separate one-hour grant. When a saved paired device is reachable with an older or different agent binary, normal CLI operations automatically synchronize it before proceeding; the explicit `sync` verb remains available for showing the transfer result directly.
 
 `cli platform-status` reports installed broker readiness and the provisioning receipt path. `cli platform-provision` performs the one-time administrator setup and may require local Windows consent.
 
-`cli connected --request FILE` with `{"operation":"reports"}` reads local incident summaries without a connected PC. `--data-root DIRECTORY` selects the controller's report/settings folder; add `"args":{"reportId":"ID"}` for a report's details.
+`cli connected --request FILE` with `{"operation":"reports"}` reads local incident summaries without a connected device. `--data-root DIRECTORY` selects the controller's report/settings folder; add `"args":{"reportId":"ID"}` for a report's details.
 
 `cli security-status` reports migration progress without exposing credentials.
 After creating a protected setup in the GUI, `cli security-migrate` updates
-reachable existing computers; `--host RD-...` restricts it to one observed route.
+reachable existing devices; `--host RD-...` restricts it to one observed route.
 Both accept `--data-root`. Offline work stays pending and can be retried. See
 [security setup](SECURITY_SETUP.md) before retiring the legacy relay credential.
 
@@ -120,12 +120,12 @@ Ctrl+C attempts cancellation of an in-flight `call`. Another controller process 
 
 CPU values are percentages of total logical-processor capacity, not a single core. `null` means unavailable/newly created/inaccessible, never zero. Check `sampleStartUtc`, `sampleEndUtc` and `intervalMs`. A process without a main window has no GUI response state (`responding: null`). System and process requests are independent samples.
 
-File reads and uploads accept full paths accessible to the agent user. Relative upload paths stay beneath the agent workspace; `..` cannot escape it. Namespaces and drive letters belong to the remote PC.
+File reads and uploads accept full paths accessible to the agent user. Relative upload paths stay beneath the agent workspace; `..` cannot escape it. Namespaces and drive letters belong to the remote device.
 
 ## Wake-on-LAN
 
 For Wake-on-LAN, use `cli wake --mac 00:11:22:33:44:55`, optionally with
-`--address 192.168.1.255 --port 9`. This sends from the local PC without a saved
+`--address 192.168.1.255 --port 9`. This sends from the local device without a saved
 connection. With no address it broadcasts on active IPv4 Ethernet/Wi-Fi networks.
 An authenticated support session also accepts `wake.info` and `wake` operations;
 `wake` takes `macAddress`, optional `destination`, and optional `port` arguments.
@@ -175,4 +175,4 @@ Pointer events bind to the `geometry.layoutId` returned by a fresh frame:
 
 ## Practical debugging loop
 
-Deploy to a unique version directory, call `start`, then `process.info` to confirm actual image/hash/version. Inspect controls or request a fresh screenshot. Send input, retrieve result/log files, record the result alongside the returned identity, then stop and deploy the next version. Use `debug.attach` for native event evidence or `debug.dump` to collect a dump; use an explicitly installed external debugger for symbol/source-level stepping. Authentication that requires personal approval stays interactive on the remote PC.
+Deploy to a unique version directory, call `start`, then `process.info` to confirm actual image/hash/version. Inspect controls or request a fresh screenshot. Send input, retrieve result/log files, record the result alongside the returned identity, then stop and deploy the next version. Use `debug.attach` for native event evidence or `debug.dump` to collect a dump; use an explicitly installed external debugger for symbol/source-level stepping. Authentication that requires personal approval stays interactive on the remote device.

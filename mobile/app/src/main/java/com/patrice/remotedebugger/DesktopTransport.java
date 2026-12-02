@@ -94,7 +94,7 @@ final class DesktopTransport {
             tls.setEnabledProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
             try { tls.startHandshake(); }
             catch (javax.net.ssl.SSLException e) { throw new IOException("TLS handshake failed: " + e.getMessage(), e); }
-            if (verifier.fingerprint == null) throw new IOException("The PC did not prove its identity.");
+            if (verifier.fingerprint == null) throw new IOException("The remote device could not verify its identity.");
             return new Channel(tls, verifier.fingerprint, relay);
         } catch (Exception e) {
             close(relay);
@@ -109,9 +109,9 @@ final class DesktopTransport {
             if (!response.isSuccessful() || response.body() == null)
                 throw new IOException("Private relay returned HTTP " + response.code() + ". Check that it supports phone controllers.");
             byte[] body = response.body().byteStream().readNBytes(16385);
-            if (body.length > 16384) throw new IOException("The private relay returned an invalid computer list.");
+            if (body.length > 16384) throw new IOException("The private relay returned an invalid device list.");
             var result = new JSONArray(new String(body, java.nio.charset.StandardCharsets.UTF_8));
-            if (result.length() > 32) throw new IOException("The private relay returned an invalid computer list.");
+            if (result.length() > 32) throw new IOException("The private relay returned an invalid device list.");
             return result;
         }
     }
@@ -153,11 +153,11 @@ final class DesktopTransport {
             throw new CertificateException("Client authentication is unavailable.");
         }
         @Override public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
-            if (chain == null || chain.length == 0) throw new CertificateException("Missing PC certificate.");
+            if (chain == null || chain.length == 0) throw new CertificateException("Missing device certificate.");
             try {
                 chain[0].checkValidity();
                 fingerprint = Wire.hex(Wire.sha256(chain[0].getEncoded()));
-                if (!expected.isEmpty() && !expected.equals(fingerprint)) throw new CertificateException("The selected PC identity changed.");
+                if (!expected.isEmpty() && !expected.equals(fingerprint)) throw new CertificateException("The selected device's identity changed.");
                 // Initial pairing confirms this certificate through J-PAKE before the phone accepts a session token.
             } catch (Exception e) {
                 throw e instanceof CertificateException cert ? cert : new CertificateException(e);

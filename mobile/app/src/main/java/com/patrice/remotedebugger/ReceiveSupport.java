@@ -117,7 +117,7 @@ final class ReceiveSupport {
         var content = ui.column();
         content.setPadding(ui.dp(19), ui.dp(11), ui.dp(10), ui.dp(10));
         var top = ui.row();
-        top.addView(ui.icon("Computers", TEXT), new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
+        top.addView(ui.icon("Devices", TEXT), new LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)));
         var title = new LinearLayout.LayoutParams(0, WRAP, 1); title.leftMargin = ui.dp(11);
         top.addView(ui.text(PhoneTouch.ready() ? "Remote control active" : "Phone screen shared", 19, TEXT, true), title);
         top.addView(ui.iconButton("Close", "Dismiss notice", this::dismissNotice), new LinearLayout.LayoutParams(ui.dp(34), ui.dp(42)));

@@ -29,7 +29,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
     private int disposed;
     private int commandRunning;
 
-    public const string DisabledMessage = "Receiving support is disabled on this computer.";
+    public const string DisabledMessage = "Receiving support is disabled on this device.";
     public bool Enabled => Volatile.Read(ref enabled) != 0;
     public MaintenanceSessionStatus CurrentStatus => Volatile.Read(ref status);
     public object Status => CurrentStatus with { InputReady = input.Ready };

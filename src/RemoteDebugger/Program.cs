@@ -222,7 +222,7 @@ public static class Program
                 var nearby = await Discovery.FindAsync(1500, ct.Token, root);
                 var peer = nearby.FirstOrDefault(p => string.Equals(p.Host, address, StringComparison.OrdinalIgnoreCase) || string.Equals(p.SupportId, address, StringComparison.OrdinalIgnoreCase));
                 if (peer != null && fingerprint.Length > 0 && !Safety.Equal(peer.Fingerprint, fingerprint.ToUpperInvariant().Replace(":", "")))
-                    throw new System.Security.Authentication.AuthenticationException("The selected PC identity changed.");
+                    throw new System.Security.Authentication.AuthenticationException("The selected device's identity changed.");
                 peer ??= new Peer(address, address, int.Parse(Option("--port", "45832")), fingerprint, Option("--support-id", InternetSettings.IsSupportId(address) ? address : ""));
                 if (settings != null && peer.SupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
                 var client = new RemoteClient(InternetSettings.Target(peer, root)) { AdminRoot = root };

@@ -1,6 +1,6 @@
 # Local MCP tools
 
-The adapter runs on the controlling PC over stdio and invokes the signed Release
+The adapter runs on the controlling device over stdio and invokes the signed Release
 CLI's persistent `connected --worker` process. It uses the existing authenticated client, verified
 transfers, and provisioned administrator broker. It adds no listener, remote
 component, credentials, pairing, or automatic synchronization.
@@ -10,7 +10,7 @@ Remote tools require an enrolled controller and a receiver with **Support enable
 Requires Node 20+ to build and Remote Debugger 0.5.2+ on the controller. The normal
 exact-binary requirement still applies to the receiving agent. Connect and
 synchronize through the Remote Debugger application before using action tools.
-Local `remote_reports` requires controller version 0.5.0+ and works without a connected PC.
+Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
 
 ## Build and configure
 
@@ -44,14 +44,14 @@ Codex settings after configuration changes. See the
 
 For remote actions, call `remote_status` first and pass its opaque `targetId` to subsequent tools. Local `remote_reports` works independently.
 This binds the certificate/credential and agent process/session start. The CLI
-reloads the small protected profile for each request, reuses connections while it is unchanged, rejects another computer before contacting it, and
+reloads the small protected profile for each request, reuses connections while it is unchanged, rejects another device before contacting it, and
 rejects a changed session before dispatch. Status also reports binary mismatches;
 other operations fail until the binaries match, without attempting an update.
 
 | Tool | Purpose |
 | --- | --- |
-| `remote_reports` | Local 30-day incident summaries/details, available without a connected PC |
-| `remote_status` | Current computer, session and binary match state |
+| `remote_reports` | Local 30-day incident summaries/details, available without a connected device |
+| `remote_status` | Current device, session and binary match state |
 | `remote_system` | CPU, RAM, uptime and storage |
 | `remote_processes` | Processes and sampled resource use |
 | `remote_process_info` | Actual executable path, hash and version for a PID |

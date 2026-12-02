@@ -12,7 +12,7 @@ internal sealed class RestartCredential
     internal RestartCredential(string root, string fingerprint, string accountSid)
     {
         if (!PairingExchange.ValidHash(fingerprint) || !(new System.Security.Principal.SecurityIdentifier(accountSid).IsAccountSid() || accountSid.StartsWith("S-1-12-1-", StringComparison.Ordinal)))
-            throw new ArgumentException("A verified computer and Windows account are required.");
+            throw new ArgumentException("A verified device and Windows account are required.");
         binding = Convert.FromHexString(Safety.Hash("RemoteDebugger/Restart/v1/" + fingerprint.ToUpperInvariant() + "/" + accountSid));
         path = Path.Combine(root, "restart-credentials", Convert.ToHexString(binding) + ".dpapi");
     }

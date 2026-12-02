@@ -2,11 +2,11 @@
 
 ## Update administrator installation
 
-The installer offers **Set up this PC as an admin** and checks it when the current
-Windows user already has admin-PC access. Checking it stages an encrypted admin
+The installer offers **Authorize device updates** and checks it when the current
+Windows user already has update administrator access. Checking it stages an encrypted admin
 credential and asks for its password at launch when access is not already present.
 Successful setup remembers the private update key with DPAPI CurrentUser. Ordinary
-clients receive no private admin key. Unchecking the option removes existing admin-PC
+clients receive no private admin key. Unchecking the option removes existing update administrator
 access for that Windows user. After reinstalling Windows, use the same personal
 installer, select the option, and enter the admin password to restore the same identity.
 Keep the personal installer or encrypted `RemoteDebugger-Admin.rdadmin` file available
@@ -23,7 +23,7 @@ Remote update restarts return to the tray; progress remains visible when the cli
 window is open. Initial Windows service provisioning still requires local setup.
 
 Quit any running Remote Debugger instance, including its tray instance, then
-launch `RemoteDebugger.exe --security` on the controlling PC. Choose a strong,
+launch `RemoteDebugger.exe --security` on the controlling device. Choose a strong,
 unique passphrase (several random words, at least 16 characters), confirm it,
 and click **Create protected setup**. The Windows account remembers access.
 The passphrase is not hardcoded, sent to the relay, or saved by the app.
@@ -31,19 +31,19 @@ The passphrase is not hardcoded, sent to the relay, or saved by the app.
 The relay administrator first deploys the current relay and prepares a fresh
 `PROTECTED_ACCESS_KEY`. `scripts/Prepare-RelaySecurity.ps1` performs that step
 with an authenticated Wrangler installation and saves the same credential with
-DPAPI on the controlling PC. It retains an existing preparation on retry. Keep
-the old `ACCESS_KEY` until the intended computers have migrated. Preparation
+DPAPI on the controlling device. It retains an existing preparation on retry. Keep
+the old `ACCESS_KEY` until the intended devices have migrated. Preparation
 does not give an old installer access to the new credential or directory.
 
-## Existing computers
+## Existing devices
 
-Select **Update existing computers**. Receiving PCs must be online with support
+Select **Update existing Windows devices**. Receiving devices must be online with support
 enabled and must have completed their initial administrator setup. No one
-enters a passphrase on those PCs.
+enters a passphrase on those devices.
 
 The controller authenticates with the old credentials, uses the existing signed
 binary updater, then stages a second relay connection with fresh relay and
-pairing credentials. It pins the receiving PC's existing certificate, proves
+pairing credentials. It pins the receiving device's existing certificate, proves
 the new pairing secret, and saves recovery authorization locally before
 committing. The receiver saves the new settings under DPAPI, invalidates old
 sessions, and closes the legacy route. The temporary migration session is then
@@ -56,9 +56,9 @@ Temporary staging expires after ten minutes. The receiver accepts only a fresh
 profile on its existing relay; it cannot be reverted to legacy access through
 this operation.
 
-Progress is saved in `security-migration.dpapi`. Offline or failed computers
+Progress is saved in `security-migration.dpapi`. Offline or failed devices
 remain pending. Discovery only lists online support sessions, so an empty list
-does not prove that all intended PCs have migrated. Verify your device inventory
+does not prove that all intended devices have migrated. Verify your device inventory
 before retiring legacy access. New session routing IDs can produce another row;
 matching authenticated certificate identities are reconciled after migration.
 
@@ -69,16 +69,16 @@ RemoteDebugger.exe cli security-status
 RemoteDebugger.exe cli security-migrate --host RD-0123-4567-89AB-CDEF
 ```
 
-Omit `--host` to migrate all currently discovered/pending computers. CLI output
+Omit `--host` to migrate all currently discovered/pending devices. CLI output
 contains names and states only. `--data-root` selects a separate Windows-protected
 configuration. No passphrase or key is passed in command arguments.
 
-After every intended PC is protected, the relay administrator removes the
+After every intended device is protected, the relay administrator removes the
 legacy `ACCESS_KEY` secret. `PROTECTED_ACCESS_KEY` remains active. Old installers
 then fail relay authentication entirely. Before that retirement, each migrated
-PC is already isolated from legacy discovery, channel access and pairing;
-unmigrated PCs still have the previous exposure. Losing the old access before
-an offline PC is migrated requires local recovery on that PC.
+device is already isolated from legacy discovery, channel access and pairing;
+unmigrated devices still have the previous exposure. Losing the old access before
+an offline device is migrated requires local recovery on that device.
 
 ## New installations
 
@@ -110,7 +110,7 @@ recovery service. The publisher signing key stays separate from access credentia
 Run the core/platform unit tests and relay tests. `scripts/Test-Security.ps1`
 runs the signed Release GUI and CLI in the Hyper-V InternetOnly profile using a
 private fixture. The migration request is restricted to the disposable guest's
-observed routing ID, even when the fixture relay lists other computers. Check
+observed routing ID, even when the fixture relay lists other devices. Check
 the produced assertions, screenshots and broker cleanup evidence. This test
 checks the security transition after binary synchronization; it does not by
 itself certify every historical updater version.

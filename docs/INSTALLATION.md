@@ -35,8 +35,8 @@ the same unlocked profile preserves remembered access. The passphrase is never
 an installer argument. See [security setup](SECURITY_SETUP.md).
 
 When an encrypted `RemoteDebugger-Admin.rdadmin` credential is supplied to the
-builder, the installer also offers **Set up this PC as an admin**. Its initial check
-state reflects the current Windows user's saved admin-PC access. Checking it requires
+builder, the installer also offers **Authorize device updates**. Its initial check
+state reflects the current Windows user's saved update administrator access. Checking it requires
 the admin password at launch when access is not already present; unchecking it removes
 that user's existing admin credential. Preserve this personal installer for recovery
 after reinstalling Windows.
@@ -87,7 +87,7 @@ to enable the new capability. Normal desktop input remains available meanwhile.
 From 0.6.0, `RemoteDebuggerSupport` starts automatically with Windows and remains
 running after sign-out. After the private setup has been unlocked once and receiving
 support is enabled, it starts a protected SYSTEM agent in the signed-out console
-session. The existing enrolled-controller authentication and computer certificate
+session. The existing enrolled-controller authentication and device certificate
 protect screen viewing, keyboard/mouse input, files, diagnostics and signed updates.
 The Windows sign-in screen can be controlled remotely; Windows credentials are
 entered into Windows normally and are not saved by this feature.
@@ -95,7 +95,7 @@ entered into Windows normally and are not saved by this feature.
 At sign-in, the background agent releases its listener and the service starts the
 original tray application as the registered user. Its workspace, settings and shared
 mouse behavior are retained. An active sign-in-screen connection is handed over once,
-with a bounded grant tied to the same computer certificate and executable. An
+with a bounded grant tied to the same device certificate and executable. An
 ordinary launch still requires normal pairing. Signing out or rebooting requires
 connecting again with the existing private setup. The public six-digit-code mode
 remains interactive, since nobody can share a new code before signing in.
@@ -110,7 +110,7 @@ agent returns; compatible unattended support remains available meanwhile.
 Receiving credentials are encrypted for SYSTEM in a protected ProgramData directory;
 controller private keys are never copied there. On already-provisioned 0.5.40 agents,
 the normal signed application update also refreshes the service and synchronizes the
-unlocked setup automatically. It preserves the computer identity, remembered private
+unlocked setup automatically. It preserves the device identity, remembered private
 access, settings and original user's unelevated tray application, without another
 agent-side setup, passphrase or UAC prompt. Expect a brief reconnect during replacement.
 
@@ -133,12 +133,12 @@ prior setup.
 The release executable is Authenticode signed. The broker enrolls the publisher
 identity during the initial authorized setup and checks it again before accepting
 replacement binaries. The distributed `.cer` contains a public certificate only.
-It is not a password, private key, or a general grant of access to a computer.
+It is not a password, private key, or a general grant of access to a device.
 
 The repository includes tooling for a local publisher identity. This certificate
 is not issued by a public certificate authority. Initial Windows approval and
-publisher enrollment remain necessary on each receiving PC. No build script
-installs a trust root on the development computer.
+publisher enrollment remain necessary on each receiving device. No build script
+installs a trust root on the development device.
 
 ```powershell
 ./scripts/Initialize-Signing.ps1
@@ -150,13 +150,13 @@ The private PFX and its DPAPI-protected password remain beneath
 `%LOCALAPPDATA%\RemoteDebugger-build\signing`, restricted to the current Windows
 account. They are never included in the package or committed to Git. Back up that
 identity securely if continued releases should be accepted by already-enrolled
-PCs. The initialization script refuses to replace an incomplete existing identity
+devices. The initialization script refuses to replace an incomplete existing identity
 automatically. Losing or changing the signing identity requires explicit publisher
-re-enrollment on receiving PCs.
+re-enrollment on receiving devices.
 
 ## Session and update order
 
-The controlling PC is authoritative for the application binary. Pairing establishes
+The controlling device is authoritative for the application binary. Pairing establishes
 an authenticated relationship before any update transfer. Each connection uses the
 SHA-256 of the executable actually running on the controller, not just a displayed
 version label. Live screen/input and normal support operations require matching

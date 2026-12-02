@@ -82,7 +82,7 @@ public sealed class SecurityMigrationClient(string root)
                 var staged = RemoteClient.Require(await legacy.CallAsync("security.stage", new { settings = state.Current }, ct, seconds: 60).ConfigureAwait(false));
                 string host = staged.Str("host");
                 if (!InternetSettings.IsSupportId(host) || !Safety.Equal(staged.Str("fingerprint"), device.Fingerprint) || staged.Str("securityId") != state.Current.SecurityId)
-                    throw new AuthenticationException("The migrated computer identity changed.");
+                    throw new AuthenticationException("The migrated device's identity changed.");
                 device = device with { NewHost = host, State = "verifying" }; Record(i, device);
                 var secured = new RemoteClient(new(host, 443, device.Fingerprint, "", state.Current.RelayUrl, state.Current.AccessKey));
                 await secured.PairAsync(state.Current.AuthenticationSecret(host), ct).ConfigureAwait(false);

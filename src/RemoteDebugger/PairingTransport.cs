@@ -68,7 +68,7 @@ internal static class PairingTransport
         }, deadline.Token).ConfigureAwait(false);
         new UpdateAdminStore(controllerRoot).WatchAuthority(tls);
         if (target.Fingerprint.Length != 0 && !Safety.Equal(fingerprint, target.Fingerprint.ToUpperInvariant().Replace(":", "")))
-            throw new AuthenticationException("The selected PC identity changed. Refresh discovery and pair again.");
+            throw new AuthenticationException("The selected device's identity changed. Refresh discovery and pair again.");
         using var exchange = new PairingExchange("controller", code, fingerprint, ExecutableIdentity.Sha256);
         string id = Guid.NewGuid().ToString();
         string binary = ExecutableIdentity.Sha256;

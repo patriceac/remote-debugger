@@ -49,7 +49,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
 
     public void RequireController()
     {
-        if (!IsAdmin) throw new UnauthorizedAccessException("Only an enrolled controller can discover or support another computer.");
+        if (!IsAdmin) throw new UnauthorizedAccessException("Only an enrolled controller can discover or support another device.");
     }
 
     public X509Certificate2 CreateClientCertificate()

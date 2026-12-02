@@ -1,9 +1,6 @@
 # Remote Debugger for Android
 
-Remote Debugger uses Android 13 or later. Android can control authorized
-Windows PCs over LAN, a saved WAN address, or the private relay. Use
-Remote Debugger 0.6.40 or later on a receiving PC and 0.6.45 or later on
-both devices when the receiving device is a phone.
+Remote Debugger uses Android 13 or later. Android can control authorized Windows or Android devices over LAN, a saved WAN address, or the private relay. It can also receive support from enrolled Windows or Android controllers. Use Remote Debugger 0.6.40 or later on a Windows receiver and 0.6.45 or later on both devices for an Android receiver.
 
 ## Set up the phone
 
@@ -17,12 +14,12 @@ both devices when the receiving device is a phone.
    ```
 
 3. Copy the resulting access file back to the phone and choose **Settings**
-   then **Import phone access**. Refresh **Computers** to find PCs with
-   support enabled. The access file also brings over the Windows controller's
-   saved PC list and configured connection addresses. Saved PCs stay listed
-   while offline. Select an offline PC and choose **Wake** to open its saved
-   Wake on LAN settings. Use the Windows pairing code for a LAN-only PC or
-   the private support ID when entering a private PC's address manually.
+   then **Import phone access**. Tap **Refresh** in **Devices** to find devices with
+   support enabled. The blue spinner shows while the search runs. The access file also brings over the Windows controller's
+   saved Windows device list and configured connection addresses. Saved devices stay listed
+   while offline. Select an offline device and choose **Wake** to open its saved
+   Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
+   the private support ID when entering a private device's address manually.
 
 The access file is signed by the Windows controller and encrypted to the
 phone's enrollment key. Android Keystore protects the phone's support key
@@ -49,8 +46,8 @@ to renew it.
   are read and saved.
 - **Tools** shows system, process, network, service and event diagnostics,
   support history, connection details, and Wake-on-LAN. Wake can send from
-  the phone or from an already connected Windows PC.
-- **Disconnect** pauses the session. Reconnect from **Computers** within
+  the phone or from an already connected Windows device.
+- **Disconnect** pauses the session. Reconnect from **Devices** within
   the Windows agent's reconnect grace period. **End support** revokes the
   session immediately. Leaving the app pauses the screen and input.
 
@@ -62,12 +59,12 @@ return to the app to confirm setup. Choose **Later** to continue. The guide
 returns on later launches if touch control is off on a phone set up to
 receive support. You can also open it from **Receive support**.
 
-For initial setup, open **Computers → Receive support** on the phone.
+For initial setup, open **Devices → Receive support** on the phone.
 Tap **Start sharing** and allow notifications.
 
 After setup, open Remote Debugger on the phone. An enrolled Windows or
 Android controller can select the phone from **Take control** or
-**Computers**. Approve Android's screen-sharing prompt when it appears.
+**Devices**. Approve Android's screen-sharing prompt when it appears.
 The phone shows the connected controller and a notification with
 **Stop sharing**. Either Stop sharing action ends the connection. Android's
 screen-sharing indicator can also stop it. Leaving the app closes reception
@@ -99,8 +96,8 @@ under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
 
-Before installing an update, check the receiving PC for a reserved session,
+Before installing an update, check the receiving device for a reserved session,
 even if the phone is on its home screen. Use **Tools → End support** on the
-phone, or **End support** on the PC if it is waiting for that phone to
-reconnect. Wait until the PC is ready for support, then update the APK and
+phone, or **End support** on the device if it is waiting for that phone to
+reconnect. Wait until the device is ready for support, then update the APK and
 connect again. The update preserves phone enrollment.

@@ -15,10 +15,10 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
         if (!Enabled) return;
         if (!Path.IsPathFullyQualified(DesktopRoot)) throw new InvalidDataException("The desktop data directory is required.");
         if (Certificate is not { Length: > 0 and <= 16384 } || Invitation is not { Length: > 0 and <= 2048 } || Internet == null)
-            throw new InvalidDataException("Unattended support requires an unlocked private setup and a computer identity.");
+            throw new InvalidDataException("Unattended support requires an unlocked private setup and a device identity.");
         Internet.Validate(requirePairingKey: true);
         using var certificate = new X509Certificate2(Certificate, (string?)null, X509KeyStorageFlags.EphemeralKeySet);
-        if (!certificate.HasPrivateKey) throw new InvalidDataException("The computer identity has no private key.");
+        if (!certificate.HasPrivateKey) throw new InvalidDataException("The device identity has no private key.");
         var invitation = JsonSerializer.Deserialize<JsonElement>(Invitation);
         _ = InternetSettings.SessionId(invitation.Str("id"));
         if (!PairingExchange.ValidHash(invitation.Str("key"))) throw new InvalidDataException("Invalid private invitation.");

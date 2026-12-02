@@ -467,7 +467,7 @@ final class PhoneReceiver implements Closeable {
             if (chain == null || chain.length == 0) throw new CertificateException("Missing controller certificate.");
             String key;
             try { key = PhoneAccess.controllerKey(chain[0], relayBinding); }
-            catch (Exception error) { throw new CertificateException("Unenrolled phone or PC controller.", error); }
+            catch (Exception error) { throw new CertificateException("Unenrolled controller.", error); }
             var active = grant;
             if (closed || (!visible && (active == null || !active.publicKey().equals(key))))
                 throw new CertificateException("The phone is unavailable for new connections.");
