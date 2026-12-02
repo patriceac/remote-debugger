@@ -69,6 +69,7 @@ public final class MainActivity extends Activity {
     private volatile SupportClient.Task viewerTask;
     private MobileUi ui;
     private ReceiveSupport receiverUi;
+    private TouchSetup touchSetup;
     private boolean receivingPage;
     private boolean capturePrompt;
     private LinearLayout root, appBar, navBar;
@@ -96,6 +97,7 @@ public final class MainActivity extends Activity {
         access = new PhoneAccess(this);
         ui = new MobileUi(this);
         receiverUi = new ReceiveSupport(this, ui);
+        touchSetup = new TouchSetup(this, ui, preferences);
         workspace = new SupportWorkspace(this, ui, preferences);
         installLayout();
         if (PhoneReceiveService.VIEW_SESSION.equals(getIntent().getAction())) openReceiveSupport(); else render();
@@ -132,6 +134,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        touchSetup.startVisit();
         PhoneReceiveService.listen(receiverListener);
         PhoneReceiveService.setVisible(true);
         armReceiver();
@@ -146,6 +149,7 @@ public final class MainActivity extends Activity {
         if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
         PhoneReceiveService.setVisible(false);
         receiverUi.dismissNotice();
+        touchSetup.dismiss();
         hideKeyboard();
         main.removeCallbacks(pulse);
         stopViewer();
@@ -222,7 +226,11 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (receivingPage) render();
+        var sharing = PhoneReceiveService.state();
+        touchSetup.resume(sharing.sharing() || sharing.pendingCapture());
     }
+
+    void openTouchSetup() { touchSetup.open(); }
 
     void openReceiveSupport() {
         if (page != 0) select(0);
@@ -243,6 +251,7 @@ public final class MainActivity extends Activity {
         if (receivingPage) render();
         receiverUi.showNotice();
         if (state.pendingCapture() && !capturePrompt) {
+            touchSetup.dismiss();
             capturePrompt = true;
             receiverUi.requestCapture();
         }
@@ -936,6 +945,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode == TouchSetup.SETTINGS_REQUEST) {
+            touchSetup.settingsReturned();
+            return;
+        }
         if (requestCode == ReceiveSupport.CAPTURE_REQUEST) {
             capturePrompt = false;
             try { PhoneReceiveService.captureResult(this, resultCode == RESULT_OK ? result : null); }

@@ -56,9 +56,14 @@ to renew it.
 
 ## Receive support on a phone
 
+Remote Debugger offers the touch-control guide on first launch. Choose
+**Open Accessibility**, turn on **Remote Debugger touch control**, and
+return to the app to confirm setup. Choose **Later** to continue. The guide
+returns on later launches if touch control is off on a phone set up to
+receive support. You can also open it from **Receive support**.
+
 For initial setup, open **Computers → Receive support** on the phone.
-Enable **Remote Debugger touch control** in Android Accessibility for taps,
-swipes and typing. Tap **Start sharing** and allow notifications.
+Tap **Start sharing** and allow notifications.
 
 After setup, open Remote Debugger on the phone. An enrolled Windows or
 Android controller can select the phone from **Take control** or

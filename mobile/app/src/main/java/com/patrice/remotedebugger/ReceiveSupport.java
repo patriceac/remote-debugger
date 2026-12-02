@@ -7,7 +7,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
-import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -61,16 +60,16 @@ final class ReceiveSupport {
             content.addView(ui.text(state.error(), 15, RED, false));
         }
         ui.space(content, 24);
+        if (enrolled && !touch) {
+            content.addView(ui.button("Enable touch control", activity::openTouchSetup),
+                    new LinearLayout.LayoutParams(FILL, WRAP));
+            ui.space(content, 10);
+        }
         if (state.listening()) {
             var stop = ui.button("Stop sharing", () -> PhoneReceiveService.stop(activity));
             stop.setTextColor(RED); stop.setBackground(ui.shape(BACK, RED, 8));
             content.addView(stop, new LinearLayout.LayoutParams(FILL, WRAP));
         } else if (enrolled) {
-            if (!touch) {
-                content.addView(ui.button("Enable touch control", () -> activity.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))),
-                        new LinearLayout.LayoutParams(FILL, WRAP));
-                ui.space(content, 10);
-            }
             content.addView(ui.button("Start sharing", activity::enableReceiver), new LinearLayout.LayoutParams(FILL, WRAP));
         } else content.addView(ui.button("Set up phone access", activity::settings), new LinearLayout.LayoutParams(FILL, WRAP));
     }
