@@ -1,6 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 
-type RelayEnv = Env & { ACCESS_KEY?: string; PROTECTED_ACCESS_KEY?: string; CONTROLLER_PUBLIC_KEY?: string };
+type RelayEnv = Env & {
+  ACCESS_KEY?: string; PROTECTED_ACCESS_KEY?: string; CONTROLLER_PUBLIC_KEY?: string;
+  MOBILE_CONTROLLER_KEY_SHA256?: string;
+};
 const controllerPublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
 type SocketState = {
   role: "agent" | "controller" | "stream";
@@ -29,14 +32,15 @@ const controllerKey = (publicKey: string) =>
 const verifyController = (key: CryptoKey, signature: string, message: string) =>
   crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, bytes(signature), text(message));
 
-async function delegatedKey(header: string, authority: CryptoKey, relayBinding: string): Promise<CryptoKey | null> {
-  if (header.length > 1024) return null;
+async function delegatedKey(header: string, authority: CryptoKey, relayBinding: string, approvedKeySha256: string): Promise<CryptoKey | null> {
+  if (header.length > 1024 || !validKey(approvedKeySha256)) return null;
   const { publicKey, expiresUnix, relayBinding: binding, signature } = JSON.parse(new TextDecoder().decode(bytes(header)));
   const now = Math.floor(Date.now() / 1000);
   if (typeof publicKey !== "string" || publicKey.length !== 124 ||
     !Number.isSafeInteger(expiresUnix) || expiresUnix <= now || expiresUnix > now + 90 * 86400 + 300 ||
     binding !== relayBinding || typeof signature !== "string" || signature.length !== 88) return null;
-  const message = `RemoteDebugger.MobileController.v1|${publicKey}|${expiresUnix}|${binding}`;
+  if (hex(await crypto.subtle.digest("SHA-256", bytes(publicKey))) !== approvedKeySha256.toLowerCase()) return null;
+  const message = `RemoteDebugger.MobileController.v2|${publicKey}|${expiresUnix}|${binding}`;
   return await verifyController(authority, signature, message) ? controllerKey(publicKey) : null;
 }
 
@@ -51,7 +55,7 @@ async function authorizeController(request: Request, env: RelayEnv, credential: 
     const binary = (await hash(time + "\n" + url.pathname + url.search)).toUpperCase();
     const authority = await controllerKey(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey);
     const delegation = request.headers.get("X-Controller-Delegation");
-    const key = delegation == null ? authority : await delegatedKey(delegation, authority, target);
+    const key = delegation == null ? authority : await delegatedKey(delegation, authority, target, env.MOBILE_CONTROLLER_KEY_SHA256 ?? "");
     const message = `RemoteDebugger.UpdateAdmin.v1|${nonce.toUpperCase()}|${target}|support.relay|${binary}`;
     if (!key || !await verifyController(key, proof, message)) return false;
     return await env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).consumeControllerNonce(nonce.toUpperCase(), Number(time) * 1000 + 60000);
@@ -62,7 +66,7 @@ export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 1 });
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2 });
     const authorization = request.headers.get("Authorization") ?? "";
     const credential = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
     if (!validKey(credential)) return new Response("Unauthorized", { status: 401 });

@@ -66,12 +66,15 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
-    public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone)
+    public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone, bool receiveOnly)
     {
         using var authority = Open();
+        if (!receiveOnly && !MobileController.IsApprovedKey(phone.PublicKey))
+            throw new UnauthorizedAccessException("This phone is not approved to control devices.");
         var internet = InternetSettings.Load(root);
         var relayBinding = internet == null ? "" : Safety.Hash(internet.AccessKey.ToUpperInvariant());
-        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow, PhoneComputers());
+        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow,
+            receiveOnly ? null : PhoneComputers(), receiveOnly);
     }
 
     private MobileComputer[] PhoneComputers()

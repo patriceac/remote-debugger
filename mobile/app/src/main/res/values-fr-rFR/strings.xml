@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="activate">Activer</string>
+    <string name="activate_control">Activer le contrôle</string>
+    <string name="activation_failed">Phrase secrète incorrecte ou fichier d’activation non valide.</string>
+    <string name="activation_message">Saisir la phrase secrète pour activer le contrôle sur ce téléphone.</string>
+    <string name="activation_passphrase">Phrase secrète</string>
+    <string name="continue_receive_only">Continuer en réception seule</string>
+    <string name="controller_not_approved">Ce téléphone n’est pas autorisé à prendre le contrôle.</string>
+    <string name="receive_only_until">Réception seule · Accès valable jusqu’au %1$s</string>
     <string name="access_file_invalid_device">Le fichier d’accès contient un appareil non valide.</string>
     <string name="access_file_not_signed">Ce fichier d’accès n’a pas été signé par votre contrôleur Windows.</string>
     <string name="access_file_too_large">Le fichier d’accès du téléphone est trop volumineux.</string>

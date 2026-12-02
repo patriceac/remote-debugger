@@ -1,9 +1,24 @@
 #Requires -Version 7.0
 param(
     [string]$SdkRoot = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }),
-    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/android-signing')
+    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/android-signing'),
+    [string]$MobileControllerKeyPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/mobile-controller.sha256'),
+    [string]$ControllerActivationPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/controller-activation.rdphone')
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'MobileControllerBuild.ps1')
+$mobileControllerKey = Read-MobileControllerKeySha256 -Path $MobileControllerKeyPath
+$gradleArguments = @(':app:assembleRelease', '--console=plain', "-PmobileControllerKeySha256=$mobileControllerKey")
+if (Test-Path -LiteralPath $ControllerActivationPath -PathType Leaf) {
+    $activation = Get-Item -LiteralPath $ControllerActivationPath
+    if (!$mobileControllerKey -or $activation.Length -gt 16384) { throw 'Invalid controller activation file or approved key.' }
+    $sealed = Get-Content -LiteralPath $activation.FullName -Raw | ConvertFrom-Json
+    if ($sealed.format -cne 'RemoteDebugger.ProtectedSetup.v1' -or
+        @($sealed.psobject.Properties.Name | Where-Object { $_ -cnotin @('format','profileId','salt','nonce','ciphertext','tag') }).Count) {
+        throw 'Only the passphrase-protected mobile activation file can be packaged.'
+    }
+    $gradleArguments += '-PcontrollerActivationFile=' + $activation.FullName
+}
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
@@ -15,7 +30,7 @@ $androidHomeBefore = $env:ANDROID_HOME
 $env:ANDROID_HOME = $SdkRoot
 Push-Location $mobile
 try {
-    & './gradlew.bat' ':app:assembleRelease' '--console=plain'
+    & './gradlew.bat' @gradleArguments
     if ($LASTEXITCODE -ne 0) { throw 'Android Release build failed.' }
 } finally {
     Pop-Location

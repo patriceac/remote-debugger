@@ -3,6 +3,7 @@ package com.patrice.remotedebugger;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -55,6 +56,7 @@ public final class MainActivity extends Activity {
     private static final String[] TAB_ICONS = {"Devices", "Screen", "Files", "Tools"};
     private static final int[] TAB_LABELS = {R.string.devices, R.string.screen, R.string.files, R.string.tools};
     private static final String REMOVED_COMPUTERS = "removed-computers";
+    private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -85,6 +87,8 @@ public final class MainActivity extends Activity {
     private ReceiveSupport receiverUi;
     private TouchSetup touchSetup;
     private boolean receivingPage;
+    private Dialog activationDialog;
+    private byte[] activationBundle;
     private boolean capturePrompt;
     private LinearLayout root, appBar, navBar;
     private FrameLayout body;
@@ -98,6 +102,7 @@ public final class MainActivity extends Activity {
     private long clipboardVersion;
 
     record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout) {}
+    record ImportedAccess(PhoneAccess.Identity identity, byte[] activation) {}
     interface Work<T> { T run() throws Exception; }
     interface Output { void write(Uri target) throws Exception; }
 
@@ -129,7 +134,7 @@ public final class MainActivity extends Activity {
             if (imeVisible && !showing) hideKeyboard();
             imeVisible = showing;
             root.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
-            navBar.setVisibility(ime.bottom > system.bottom || fullScreen ? View.GONE : View.VISIBLE);
+            navBar.setVisibility(ime.bottom > system.bottom || fullScreen || client == null ? View.GONE : View.VISIBLE);
             return WindowInsets.CONSUMED;
         });
         appBar = ui.row();
@@ -177,6 +182,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (activationDialog != null) {
+            activationDialog.setOnDismissListener(null);
+            activationDialog.dismiss();
+        }
         PhoneReceiveService.unlisten(receiverListener);
         workspace.shutdown();
         io.shutdown();
@@ -194,7 +203,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateBackNavigation() {
-        boolean needed = foreground && (page != 0 || receivingPage);
+        boolean needed = foreground && client != null && (page != 0 || receivingPage);
         if (needed == backRegistered) return;
         if (needed) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backNavigation);
         else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backNavigation);
@@ -202,6 +211,7 @@ public final class MainActivity extends Activity {
     }
 
     private void select(int destination) {
+        if (client == null) return;
         if (receivingPage) {
             receivingPage = false;
             if (destination == page) { render(); return; }
@@ -229,12 +239,13 @@ public final class MainActivity extends Activity {
             navBar.addView(ui.nav(TAB_ICONS[i], getString(TAB_LABELS[i]), page == i, () -> select(destination)), new LinearLayout.LayoutParams(0, FILL, 1));
         }
         appBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
-        navBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
+        navBar.setVisibility(fullScreen || client == null ? View.GONE : View.VISIBLE);
         body.removeAllViews();
         desktop = null;
         switch (page) {
             case 0 -> {
-                if (receivingPage) receiverUi.render(body, identity != null && identity.relay() != null);
+                if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
+                else if (receivingPage || client == null) receiverUi.render(body, identity != null && identity.relay() != null, client != null);
                 else computers();
             }
             case 1 -> screen();
@@ -254,7 +265,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (receivingPage) render();
+        if (receivingPage || client == null) render();
         var sharing = PhoneReceiveService.state();
         touchSetup.resume(sharing.sharing() || sharing.pendingCapture());
     }
@@ -263,7 +274,7 @@ public final class MainActivity extends Activity {
 
     void openReceiveSupport() {
         if (page != 0) select(0);
-        receivingPage = true;
+        receivingPage = client != null;
         render();
     }
 
@@ -277,7 +288,7 @@ public final class MainActivity extends Activity {
             if (!foreground) PhoneReceiveService.unlisten(receiverListener);
         }
         if (!foreground || isFinishing() || isDestroyed()) return;
-        if (receivingPage) render();
+        if (receivingPage || client == null) render();
         receiverUi.showNotice();
         if (state.pendingCapture() && !capturePrompt) {
             touchSetup.dismiss();
@@ -326,10 +337,25 @@ public final class MainActivity extends Activity {
             return stored;
         }, loaded -> {
             if (loaded != null) activate(loaded, true);
-        }, error -> { notice = getString(R.string.renew_phone_access); if (page == 0) render(); });
+            if (loaded == null || !loaded.canControl()) loadActivationBundle();
+        }, error -> {
+            toast(getString(R.string.renew_phone_access));
+            loadActivationBundle();
+        });
     }
 
     private void activate(PhoneAccess.Identity loaded, boolean restore) {
+        if (!loaded.canControl()) {
+            identity = loaded;
+            client = null;
+            peers = List.of();
+            refreshing = false;
+            receivingPage = false;
+            page = 0;
+            armReceiver();
+            render();
+            return;
+        }
         async(() -> new SupportClient(this, loaded), ready -> {
             identity = loaded;
             client = ready;
@@ -337,6 +363,7 @@ public final class MainActivity extends Activity {
             refreshing = false;
             notice = "";
             armReceiver();
+            render();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
                 if (saved != null && ready == client && session == null && !busy) {
@@ -345,6 +372,31 @@ public final class MainActivity extends Activity {
                 }
             }, error -> access.clearSession());
         });
+    }
+
+    private void loadActivationBundle() {
+        async(() -> {
+            if (!access.canActivate()) return null;
+            try (var stream = getAssets().open("controller-activation.rdphone")) {
+                return stream.readNBytes(ProtectedPhoneSetup.MAX_BYTES + 1);
+            } catch (java.io.FileNotFoundException absent) { return null; }
+        }, setup -> {
+            activationBundle = setup;
+            if (setup != null && !BuildConfig.MOBILE_CONTROLLER_KEY_SHA256.equals(
+                    preferences.getString(SKIPPED_ACTIVATION_KEY, "")))
+                promptControllerActivation(setup);
+        });
+    }
+
+    private void promptControllerActivation(byte[] setup) {
+        if (activationDialog != null || session != null || busy || capturePrompt || PhoneReceiveService.state().sharing()) return;
+        touchSetup.dismiss();
+        activationDialog = ControllerActivation.create(this, ui, access, setup,
+                () -> preferences.edit().putString(SKIPPED_ACTIVATION_KEY, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256).apply(),
+                loaded -> activate(loaded, false));
+        activationDialog.setOnDismissListener(ignored -> { activationDialog = null; render(); });
+        render();
+        activationDialog.show();
     }
 
     private void computers() {
@@ -1005,18 +1057,23 @@ public final class MainActivity extends Activity {
         if (identity != null) {
             var date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
                     .withLocale(getResources().getConfiguration().getLocales().get(0)).withZone(ZoneId.systemDefault());
-            status = getString(R.string.phone_authorized_until, date.format(Instant.ofEpochSecond(identity.expires())));
+            status = getString(identity.canControl() ? R.string.phone_authorized_until : R.string.receive_only_until,
+                    date.format(Instant.ofEpochSecond(identity.expires())));
         }
         layout.addView(ui.text(status, 15, MUTED, false));
         ui.space(layout, 12);
         var dialog = new AlertDialog.Builder(this).setTitle(R.string.settings).setView(layout).setPositiveButton(R.string.done, null).create();
+        if (activationBundle != null && client == null) ui.item(layout, "Settings", getString(R.string.activate_control), null, () -> {
+            dialog.dismiss();
+            promptControllerActivation(activationBundle);
+        });
         ui.item(layout, "Files", getString(R.string.create_enrollment_request), null, () -> { dialog.dismiss(); chooseExport(); });
         ui.item(layout, "Files", getString(R.string.import_phone_access), null, () -> {
             if (session != null || busy) { toast(getString(R.string.end_before_changing_access)); return; }
             dialog.dismiss();
             openDocument(IMPORT_ACCESS);
         });
-        ui.item(layout, "Network", getString(R.string.relay_economy), getString(economy ? R.string.on : R.string.off), () -> {
+        if (client != null) ui.item(layout, "Network", getString(R.string.relay_economy), getString(economy ? R.string.on : R.string.off), () -> {
             economy = !economy;
             preferences.edit().putBoolean("economy", economy).apply();
             if (page == 1) restartViewer();
@@ -1027,7 +1084,9 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             new AlertDialog.Builder(this).setTitle(R.string.forget_phone_access_title).setMessage(R.string.forget_phone_access_prompt)
                     .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.forget, (d, n) -> async(() -> { access.forget(); return null; }, result -> {
-                        identity = null; client = null; peers = List.of(); notice = ""; refreshing = false; render();
+                        PhoneReceiveService.stop(this);
+                        identity = null; client = null; activationBundle = null; peers = List.of();
+                        notice = ""; refreshing = false; receivingPage = false; page = 0; render();
                     })).show();
         });
         dialog.show();
@@ -1089,9 +1148,16 @@ public final class MainActivity extends Activity {
                 async(() -> {
                     try (var stream = getContentResolver().openInputStream(uri)) {
                         if (stream == null) throw new IOException(getString(R.string.cannot_read_access_file));
-                        return access.enroll(stream.readNBytes(PhoneAccess.MAX_ENROLLMENT + 1));
+                        byte[] file = stream.readNBytes(ProtectedPhoneSetup.MAX_BYTES + 1);
+                        if (file.length > ProtectedPhoneSetup.MAX_BYTES) throw new UiError.Io(R.string.access_file_too_large);
+                        if (!ProtectedPhoneSetup.isProtected(file)) return new ImportedAccess(access.enroll(file), null);
+                        if (!access.canActivate()) throw new UiError.Io(R.string.controller_not_approved);
+                        return new ImportedAccess(null, file);
                     }
-                }, loaded -> { activate(loaded, false); toast(getString(R.string.phone_access_approved)); });
+                }, imported -> {
+                    if (imported.activation() != null) promptControllerActivation(imported.activation());
+                    else { activate(imported.identity(), false); toast(getString(R.string.phone_access_approved)); }
+                });
             }
             case PICK_UPLOAD -> {
                 var action = uploadPicked;

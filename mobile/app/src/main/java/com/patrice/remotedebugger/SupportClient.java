@@ -199,6 +199,7 @@ final class SupportClient {
     record Reply(String id, Object data) {}
 
     SupportClient(Context context, PhoneAccess.Identity identity) throws Exception {
+        if (!identity.canControl()) throw new UiError.Io(R.string.controller_not_approved);
         this.context = context.getApplicationContext();
         this.identity = identity;
         transport = new DesktopTransport(identity);

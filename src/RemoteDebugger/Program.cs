@@ -140,14 +140,27 @@ public static class Program
             if (verb == "mobile-enroll")
             {
                 string path = Option("--request"), destination = Option("--file");
+                bool receiveOnly = Option("--role", "receiver") switch
+                {
+                    "receiver" => true,
+                    "controller" => false,
+                    _ => throw new ArgumentException("Choose the receiver or controller role.")
+                };
                 if (new FileInfo(path).Length > MobileEnrollment.MaximumBytes)
                     throw new InvalidDataException("Phone enrollment request is too large.");
                 var phone = JsonSerializer.Deserialize<MobileEnrollmentRequest>(await File.ReadAllBytesAsync(path, ct.Token), Json.Options)
                     ?? throw new InvalidDataException("Invalid phone enrollment request.");
-                var enrollment = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).EnrollMobile(phone);
+                var enrollment = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).EnrollMobile(phone, receiveOnly);
                 byte[] file = JsonSerializer.SerializeToUtf8Bytes(enrollment, Json.Options);
                 if (file.Length > MobileEnrollment.MaximumBytes)
                     throw new InvalidDataException("The phone access file exceeds the Android import limit.");
+                if (!receiveOnly)
+                {
+                    if (!Console.IsInputRedirected) throw new ArgumentException("Supply the activation passphrase on standard input.");
+                    string passphrase = await Console.In.ReadLineAsync(ct.Token) ?? "";
+                    try { file = JsonSerializer.SerializeToUtf8Bytes(ProtectedSetup.Seal(file, passphrase, Guid.NewGuid().ToString("N")), Json.Options); }
+                    catch (ArgumentException) { throw new ArgumentException("Use an activation passphrase of 16 to 1024 characters."); }
+                }
                 await using var output = new FileStream(destination, FileMode.CreateNew);
                 await output.WriteAsync(file, ct.Token);
                 Console.WriteLine(Json.Text(new { ok = true }));

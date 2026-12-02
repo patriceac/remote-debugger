@@ -1,4 +1,5 @@
 using System.Formats.Asn1;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -9,9 +10,12 @@ namespace RemoteDebugger.Core;
 /// <summary>Support-only authorization for a phone's non-exportable signing key.</summary>
 public sealed record MobileController(string PublicKey, long ExpiresUnix, string RelayBinding, string Signature)
 {
-    public const string Format = "RemoteDebugger.MobileController.v1";
+    public const string Format = "RemoteDebugger.MobileController.v2";
     public const string CertificateExtension = "1.3.6.1.4.1.57264.45832.1";
-    private static readonly TimeSpan Lifetime = TimeSpan.FromDays(90);
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(90);
+    private static readonly string ApprovedKeySha256 = typeof(MobileController).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(attribute => attribute.Key == "MobileControllerKeySha256")?.Value ?? "";
 
     public static MobileController Issue(ECDsa authority, string publicKey, string relayBinding, DateTimeOffset now)
     {
@@ -25,6 +29,15 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
 
     public bool IsCurrent(DateTimeOffset now) =>
         ExpiresUnix > now.ToUnixTimeSeconds() && ExpiresUnix <= now.Add(Lifetime).AddMinutes(5).ToUnixTimeSeconds();
+
+    public static bool IsApprovedKey(string publicKey, string? approvedKeySha256 = null)
+    {
+        string expected = approvedKeySha256 ?? ApprovedKeySha256;
+        if (!PairingExchange.ValidHash(expected) || publicKey?.Length != 124) return false;
+        Span<byte> encoded = stackalloc byte[93];
+        return Convert.TryFromBase64String(publicKey, encoded, out int length) &&
+            Safety.Equal(Convert.ToHexString(SHA256.HashData(encoded[..length])), expected.ToUpperInvariant());
+    }
 
     public ECDsa Verify(DateTimeOffset now, string authorityKey = UpdateAdminProof.TrustedPublicKey)
     {
@@ -47,7 +60,7 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
     }
 
     public static MobileController? FromCertificate(X509Certificate? certificate, DateTimeOffset now,
-        string authorityKey = UpdateAdminProof.TrustedPublicKey)
+        string authorityKey = UpdateAdminProof.TrustedPublicKey, string? approvedKeySha256 = null)
     {
         if (certificate == null) return null;
         try
@@ -61,7 +74,8 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
             var credential = JsonSerializer.Deserialize<MobileController>(reader.ReadOctetString(), Json.Options);
             reader.ThrowIfNotEmpty();
             using var leaf = parsed.GetECDsaPublicKey();
-            if (credential == null || leaf == null || credential.PublicKey != Convert.ToBase64String(leaf.ExportSubjectPublicKeyInfo()))
+            if (credential == null || leaf == null || credential.PublicKey != Convert.ToBase64String(leaf.ExportSubjectPublicKeyInfo()) ||
+                !IsApprovedKey(credential.PublicKey, approvedKeySha256))
                 return null;
             using var verified = credential.Verify(now, authorityKey);
             return credential;

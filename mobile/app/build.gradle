@@ -4,6 +4,14 @@ plugins {
 
 def releaseVersion = rootProject.file('version.txt').text.trim()
 def versionParts = releaseVersion.tokenize('.').collect { it.toInteger() }
+def mobileControllerKey = providers.gradleProperty('mobileControllerKeySha256').orElse('').get()
+def controllerActivationFile = providers.gradleProperty('controllerActivationFile').orElse('').get()
+if (!(mobileControllerKey == '' || mobileControllerKey ==~ /[A-F0-9]{64}/)) {
+    throw new GradleException('Invalid mobile controller key fingerprint.')
+}
+if (controllerActivationFile && !mobileControllerKey) {
+    throw new GradleException('The activation file requires an approved mobile controller key.')
+}
 
 android {
     namespace 'com.patrice.remotedebugger'
@@ -15,8 +23,12 @@ android {
         targetSdk 36
         versionCode versionParts[0] * 1000000 + versionParts[1] * 1000 + versionParts[2]
         versionName releaseVersion
+        buildConfigField 'String', 'MOBILE_CONTROLLER_KEY_SHA256', "\"${mobileControllerKey}\""
     }
 
+    buildFeatures {
+        buildConfig true
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -30,6 +42,17 @@ android {
     testOptions {
         unitTests.includeAndroidResources = true
     }
+}
+
+if (controllerActivationFile) {
+    def activationAssets = layout.buildDirectory.dir('generated/controllerActivation')
+    tasks.register('stageControllerActivation', Sync) {
+        from file(controllerActivationFile)
+        rename { 'controller-activation.rdphone' }
+        into activationAssets
+    }
+    android.sourceSets.main.assets.srcDir activationAssets
+    tasks.named('preBuild').configure { dependsOn tasks.named('stageControllerActivation') }
 }
 
 dependencies {

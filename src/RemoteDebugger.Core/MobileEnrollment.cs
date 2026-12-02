@@ -20,28 +20,16 @@ public static class MobileEnrollment
     public const int MaximumBytes = 8192;
 
     public static MobileEnrollmentEnvelope Create(MobileEnrollmentRequest phone, ECDsa authority,
-        object? internetSettings, string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers = null)
+        object? internetSettings, string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers = null,
+        bool receiveOnly = false)
     {
         if (phone.PublicKey == phone.EncryptionKey) throw new CryptographicException("Phone keys must have separate purposes.");
         using var receiver = ECDiffieHellman.Create();
         MobileController.ReadKey(receiver, phone.EncryptionKey);
-        var credential = MobileController.Issue(authority, phone.PublicKey, relayBinding, now);
-        var signingKey = PublicKey.CreateFromSubjectPublicKeyInfo(Convert.FromBase64String(phone.PublicKey), out _);
-        var request = new CertificateRequest(new X500DistinguishedName("CN=RemoteDebugger Mobile Controller"), signingKey, HashAlgorithmName.SHA256);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") }, true));
-        request.CertificateExtensions.Add(credential.ToExtension());
-        using var certificate = request.Create(new X500DistinguishedName("CN=RemoteDebugger Controller"),
-            X509SignatureGenerator.CreateForECDsa(authority), now.AddMinutes(-5),
-            DateTimeOffset.FromUnixTimeSeconds(credential.ExpiresUnix), RandomNumberGenerator.GetBytes(16));
-        byte[] data = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            credential,
-            certificate = Convert.ToBase64String(certificate.RawData),
-            internet = internetSettings,
-            computers
-        }, Json.Options);
+        object access = receiveOnly
+            ? ReceiverAccess(phone, internetSettings, relayBinding, now)
+            : ControllerAccess(phone, authority, internetSettings, relayBinding, now, computers);
+        byte[] data = JsonSerializer.SerializeToUtf8Bytes(access, Json.Options);
         using var ephemeral = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
         byte[] context = Context(phone);
         byte[] key = ephemeral.DeriveKeyFromHash(receiver.PublicKey, HashAlgorithmName.SHA256, null, context);
@@ -60,6 +48,31 @@ public static class MobileEnrollment
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(data);
         }
+    }
+
+    private static object ReceiverAccess(MobileEnrollmentRequest phone, object? internet, string relayBinding, DateTimeOffset now)
+    {
+        using var key = ECDsa.Create();
+        MobileController.ReadKey(key, phone.PublicKey);
+        if (internet == null || !PairingExchange.ValidHash(relayBinding))
+            throw new InvalidOperationException("Receiving support on Android requires private relay access.");
+        return new { role = "receiver", expiresUnix = now.Add(MobileController.Lifetime).ToUnixTimeSeconds(), relayBinding, internet };
+    }
+
+    private static object ControllerAccess(MobileEnrollmentRequest phone, ECDsa authority, object? internet,
+        string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers)
+    {
+        var credential = MobileController.Issue(authority, phone.PublicKey, relayBinding, now);
+        var signingKey = PublicKey.CreateFromSubjectPublicKeyInfo(Convert.FromBase64String(phone.PublicKey), out _);
+        var request = new CertificateRequest(new X500DistinguishedName("CN=RemoteDebugger Mobile Controller"), signingKey, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") }, true));
+        request.CertificateExtensions.Add(credential.ToExtension());
+        using var certificate = request.Create(new X500DistinguishedName("CN=RemoteDebugger Controller"),
+            X509SignatureGenerator.CreateForECDsa(authority), now.AddMinutes(-5),
+            DateTimeOffset.FromUnixTimeSeconds(credential.ExpiresUnix), RandomNumberGenerator.GetBytes(16));
+        return new { credential, certificate = Convert.ToBase64String(certificate.RawData), internet, computers };
     }
 
     public static byte[] Context(MobileEnrollmentRequest phone) =>

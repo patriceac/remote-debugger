@@ -8,17 +8,23 @@ Remote Debugger follows your preferred Android language and falls back to Englis
 
 ## Set up the phone
 
+Android starts in receive-only mode. An approved controller phone unlocks its
+device-bound activation file with a passphrase. Continuing in receive-only mode
+opens the receive screen. The **Settings** menu can open the same activation
+screen later when the installer includes an activation file for that phone.
+
 1. Install the signed Android APK. In Remote Debugger, open **Settings** and
    choose **Create enrollment request**. Copy that request directly from your
    phone to your enrolled Windows controller.
 2. On that same Windows account, run the signed Windows release:
 
    ```powershell
-   RemoteDebugger.exe cli mobile-enroll --request RemoteDebugger.rdphone-request --file RemoteDebugger.rdphone
+   RemoteDebugger.exe cli mobile-enroll --role receiver --request RemoteDebugger.rdphone-request --file RemoteDebugger.rdphone
    ```
 
 3. Copy the resulting access file back to the phone and choose **Settings**
-   then **Import phone access**. Tap **Refresh** in **Devices** to find devices with
+   then **Import phone access**. A receiver enrollment enables incoming support
+   with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
    support enabled. The blue spinner shows while the search runs. The access file also brings over the Windows controller's
    saved Windows device list and configured connection addresses. Saved devices stay listed
    while offline. Select an offline device and choose **Wake** to open its saved
@@ -27,9 +33,39 @@ Remote Debugger follows your preferred Android language and falls back to Englis
 
 The access file is signed by the Windows controller and encrypted to the
 phone's enrollment key. Android Keystore protects the phone's support key
-and saved credentials. The Windows administrator signing key stays on the
-Windows controller. Phone authorization lasts 90 days. Repeat enrollment
+and saved credentials. Phone authorization lasts 90 days. Repeat enrollment
 to renew it.
+
+## Approve a controller phone
+
+Export the enrollment request on the intended phone. Save the SHA-256 digest of
+the request's base64-decoded `publicKey` in
+`%LOCALAPPDATA%\RemoteDebugger-build\mobile-controller.sha256`. The two release
+scripts use that single fingerprint. Set the same fingerprint in the relay
+binding `MOBILE_CONTROLLER_KEY_SHA256`. A release or relay without an approved
+fingerprint rejects mobile controller connections. Windows controller credentials
+retain their usual verification.
+
+Build the Windows controller with the approved fingerprint. Use that release to
+issue the activation file, then pass the existing activation passphrase through
+standard input using a masked prompt.
+
+```powershell
+Read-Host 'Activation passphrase' -MaskInput | ./RemoteDebugger.exe cli mobile-enroll --role controller --request RemoteDebugger.rdphone-request --file controller-activation.rdphone
+```
+
+Bundle the encrypted file by placing it in
+`%LOCALAPPDATA%\RemoteDebugger-build\controller-activation.rdphone` before building
+the Android release. Alternatively, import the encrypted activation file on the
+approved phone. Renew it after 90 days. Re-enrolling after a phone reset requires
+approving its new key and delivering releases with the new fingerprint.
+
+Update the Windows and Android receivers to enforce the policy on LAN, WAN and
+relay connections. Updating restarts each receiver and drops in-memory mobile
+sessions. The new receivers and relay reject legacy mobile controller
+credentials. An updating Android phone retains valid relay access for receiving
+and clears saved controller sessions from its legacy enrollment. Unapproved
+mobile signing keys are removed from Android Keystore during this migration.
 
 ## Use the controller
 

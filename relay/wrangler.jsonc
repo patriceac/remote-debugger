@@ -6,6 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
+  "keep_vars": true,
   "durable_objects": {
     "bindings": [
       { "name": "SESSIONS", "class_name": "SupportSession" },

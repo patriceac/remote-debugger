@@ -36,6 +36,8 @@ public static class UpdateAdminProof
     {
         if (operation is not ("support.discover" or "support.relay"))
             throw new UnauthorizedAccessException("Phone authorization permits discovery and support only.");
+        if (!MobileController.IsApprovedKey(delegation.PublicKey))
+            throw new UnauthorizedAccessException("This phone is not approved to control devices.");
         using var key = delegation.Verify(now);
         Verify(proof, nonce, target, operation, binary, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
     }

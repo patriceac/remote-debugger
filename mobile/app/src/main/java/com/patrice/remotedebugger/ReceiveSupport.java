@@ -33,13 +33,30 @@ final class ReceiveSupport {
 
     ReceiveSupport(MainActivity activity, MobileUi ui) { this.activity = activity; this.ui = ui; }
 
-    void render(FrameLayout parent, boolean enrolled) {
+    void renderActivationBackdrop(FrameLayout parent) {
+        var content = ui.content(parent);
+        ui.space(content, 32);
+        content.addView(ui.text(activity.getString(R.string.receive_support), 27, TEXT, true));
+        ui.space(content, 20);
+        var status = ui.row();
+        var check = ui.text("✓", 16, BLUE, true);
+        check.setGravity(Gravity.CENTER);
+        check.setBackground(ui.shape(BACK, BLUE, 14));
+        status.addView(check, new LinearLayout.LayoutParams(ui.dp(27), ui.dp(27)));
+        var label = new LinearLayout.LayoutParams(WRAP, WRAP);
+        label.leftMargin = ui.dp(15);
+        status.addView(ui.text(activity.getString(R.string.ready_to_share), 20, TEXT, false), label);
+        content.addView(status);
+    }
+
+    void render(FrameLayout parent, boolean enrolled, boolean back) {
         var state = PhoneReceiveService.state();
         var content = ui.content(parent);
         var header = ui.row();
         var backSpec = new LinearLayout.LayoutParams(ui.dp(37), ui.dp(52));
         backSpec.leftMargin = -ui.dp(8);
-        header.addView(ui.iconButton("Back", activity.getString(R.string.back), activity::closeReceiveSupport), backSpec);
+        if (back) header.addView(ui.iconButton("Back", activity.getString(R.string.back), activity::closeReceiveSupport), backSpec);
+        else header.setMinimumHeight(ui.dp(52));
         header.addView(ui.text(activity.getString(R.string.receive_support), 26, TEXT, true));
         content.addView(header, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.space(content, 22);

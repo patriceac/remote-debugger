@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="activate">Activate</string>
+    <string name="activate_control">Enable control</string>
+    <string name="activation_failed">Incorrect passphrase or invalid activation file.</string>
+    <string name="activation_message">Enter the passphrase to enable control on this phone.</string>
+    <string name="activation_passphrase">Passphrase</string>
+    <string name="continue_receive_only">Continue in receive-only mode</string>
+    <string name="controller_not_approved">This phone is not approved to control devices.</string>
+    <string name="receive_only_until">Receive only · Access expires %1$s</string>
     <string name="access_file_invalid_device">The access file contains an invalid device.</string>
     <string name="access_file_not_signed">This phone access file was not signed by your Windows controller.</string>
     <string name="access_file_too_large">The phone access file is too large.</string>

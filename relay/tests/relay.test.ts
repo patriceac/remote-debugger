@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const key = "a".repeat(64), owner = "b".repeat(64);
 const fixturePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6MIKQCb9hd+6mwrTH6xla5DJkkCUn/dWn2VfBTxwQIyhRANCAATX0gmmV4xFew1daC+Co6KDNU443W146jewsX4zt8+cvaRsBZductNpiUvi+Klznv4SUzfSQHZuDzhehgNZZzZn";
+const fixturePhonePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg5YEyNhPm/1dno5I/8S5kHS/5pyIBqGYrWDo/Gz4/2aOhRANCAAQxuzyBxn/+efRCdCTjEo9zQjXKf8eH4AMxaL1Q4/9KQ54b/h8JVBuMFy2x22FHAOqDLKwyuG4+GRkd3gSRj1ma";
 const toBase64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const authority = () => crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePrivateKey), c => c.charCodeAt(0)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
 async function signedHeaders(url: string, credential = key, time = Math.floor(Date.now() / 1000).toString(), sender?: CryptoKey) {
@@ -41,18 +42,22 @@ async function connect(room: string, action: string, ownerKey?: string, name?: s
 afterEach(() => { for (const ws of sockets.splice(0)) ws.close(); });
 
 describe("private encrypted transport relay", () => {
-  it("accepts only current phone proofs with a signed, matching relay scope", async () => {
+  it("accepts only the approved phone with current authorization in the matching relay scope", async () => {
     const url = "https://relay/v1/clients";
-    const phone = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-    const publicKey = toBase64(await crypto.subtle.exportKey("spki", phone.publicKey));
+    const senderKey = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePhonePrivateKey), c => c.charCodeAt(0)),
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const { x, y } = await crypto.subtle.exportKey("jwk", senderKey);
+    const phoneKey = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x, y },
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+    const publicKey = toBase64(await crypto.subtle.exportKey("spki", phoneKey));
     const relayBinding = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key.toUpperCase()))),
       b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
     const root = await authority();
-    async function request(expiresUnix: number, scope = relayBinding, sender = phone.privateKey) {
+    async function request(expiresUnix: number, scope = relayBinding, sender = senderKey, key = publicKey, version = "v2") {
       const signature = toBase64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, root,
-        new TextEncoder().encode(`RemoteDebugger.MobileController.v1|${publicKey}|${expiresUnix}|${scope}`)));
-      const delegation = btoa(JSON.stringify({ publicKey, expiresUnix, relayBinding: scope, signature }));
-      const headers = { ...await signedHeaders(url, key, undefined, sender), "X-Controller-Delegation": delegation };
+        new TextEncoder().encode(`RemoteDebugger.MobileController.${version}|${key}|${expiresUnix}|${scope}`)));
+      const delegation = btoa(JSON.stringify({ publicKey: key, expiresUnix, relayBinding: scope, signature }));
+      const headers = { ...await signedHeaders(url, undefined, undefined, sender), "X-Controller-Delegation": delegation };
       return SELF.fetch(url, { headers });
     }
     const now = Math.floor(Date.now() / 1000);
@@ -60,6 +65,10 @@ describe("private encrypted transport relay", () => {
     expect((await request(now - 1)).status).toBe(403);
     expect((await request(now + 600, "A".repeat(64))).status).toBe(403);
     expect((await request(now + 600, relayBinding, root)).status).toBe(403);
+    const otherPhone = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    expect((await request(now + 600, relayBinding, otherPhone.privateKey,
+      toBase64(await crypto.subtle.exportKey("spki", otherPhone.publicKey)))).status).toBe(403);
+    expect((await request(now + 600, relayBinding, senderKey, publicKey, "v1")).status).toBe(403);
   });
 
   it("requires controller proof and rejects replay, expired, and differently bound requests", async () => {
