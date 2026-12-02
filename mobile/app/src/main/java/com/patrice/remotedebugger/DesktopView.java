@@ -27,7 +27,7 @@ final class DesktopView extends View {
     private final GestureDetector taps;
     private final ScaleGestureDetector pinch;
     private final int touchSlop;
-    private static final long MOVE_INTERVAL_MS = 35;
+    private static final long MOVE_INTERVAL_MS = 16;
     private Bitmap frame;
     private SupportClient.Geometry geometry;
     private float zoom = 1, panX, panY, lastFocusX, lastFocusY;

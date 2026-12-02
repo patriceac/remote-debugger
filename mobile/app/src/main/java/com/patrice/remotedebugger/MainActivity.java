@@ -15,11 +15,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -36,7 +34,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -53,7 +50,7 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
     private final ExecutorService screenIo = Executors.newSingleThreadExecutor();
-    private final ThreadPoolExecutor inputIo = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(64));
+    private final ThreadPoolExecutor inputIo = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new InputQueue());
     private final AtomicReference<Preview> pending = new AtomicReference<>();
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
@@ -73,7 +70,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root, appBar, navBar, keyboard;
     private FrameLayout body;
     private DesktopView desktop;
-    private EditText typing;
+    private RemoteKeyboard typing;
     private TextView screenName, screenStatus, screenHint, statusDot;
     private Output saveOutput;
     private Consumer<Uri> uploadPicked;
@@ -475,17 +472,8 @@ public final class MainActivity extends Activity {
         keyboard = ui.row();
         keyboard.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         keyboard.setBackgroundColor(BAR);
-        typing = field("Type on PC", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        typing.setSingleLine(true);
-        typing.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        typing.setOnEditorActionListener((v, action, event) -> {
-            if (action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_NULL && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-                sendText(); return true;
-            }
-            return false;
-        });
+        typing = new RemoteKeyboard(this, this::sendInput);
         keyboard.addView(typing, new LinearLayout.LayoutParams(0, ui.dp(49), 1));
-        keyboard.addView(ui.button("Send", this::sendText));
         keyboard.setVisibility(View.GONE);
         layout.addView(keyboard, new LinearLayout.LayoutParams(FILL, WRAP));
         ui.divider(layout);
@@ -558,20 +546,21 @@ public final class MainActivity extends Activity {
         var target = session;
         if (target == null || !remoteInput || !foreground || page != 1) return;
         int epoch = inputEpoch;
+        Runnable send = () -> {
+            if (target != session || epoch != inputEpoch) return;
+            try { target.input.call("ui.input", input); }
+            catch (Exception e) {
+                main.post(() -> {
+                    if (target == session && epoch == inputEpoch) {
+                        inputEpoch++;
+                        inputIo.getQueue().clear();
+                        toast(message(e));
+                    }
+                });
+            }
+        };
         try {
-            inputIo.execute(() -> {
-                if (target != session || epoch != inputEpoch) return;
-                try { target.input.call("ui.input", input); }
-                catch (Exception e) {
-                    main.post(() -> {
-                        if (target == session && epoch == inputEpoch) {
-                            inputEpoch++;
-                            inputIo.getQueue().clear();
-                            toast(message(e));
-                        }
-                    });
-                }
-            });
+            inputIo.execute("move".equals(input.optString("kind")) ? new InputQueue.Move(send, target, epoch) : send);
         } catch (java.util.concurrent.RejectedExecutionException overflow) {
             inputEpoch++;
             inputIo.getQueue().clear();
@@ -589,14 +578,9 @@ public final class MainActivity extends Activity {
 
     private void hideKeyboard() {
         if (keyboard == null || typing == null) return;
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(typing.getWindowToken(), 0);
-        typing.setText("");
         keyboard.setVisibility(View.GONE);
-    }
-
-    private void sendText() {
-        String value = typing.getText().toString();
-        if (!value.isEmpty()) { sendInput(Wire.json("kind", "text", "text", value)); typing.setText(""); }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(typing.getWindowToken(), 0);
+        typing.getText().clear();
     }
 
     private void screenOptions() {
