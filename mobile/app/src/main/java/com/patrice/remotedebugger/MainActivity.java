@@ -108,9 +108,8 @@ public final class MainActivity extends Activity {
         root = ui.column();
         root.setBackgroundColor(BACK);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int safeArea = WindowInsets.Type.displayCutout();
-            if (!fullScreen || !phoneTarget()) safeArea |= WindowInsets.Type.systemBars();
-            Insets system = insets.getInsets(safeArea);
+            Insets system = fullScreen && phoneTarget() ? Insets.NONE
+                    : insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
             boolean showing = insets.isVisible(WindowInsets.Type.ime());
             if (imeVisible && !showing) hideKeyboard();
@@ -788,7 +787,13 @@ public final class MainActivity extends Activity {
         if (fullScreen == enabled) return;
         fullScreen = enabled;
         var window = getWindow();
-        if (phoneTarget()) window.setDecorFitsSystemWindows(!enabled);
+        if (phoneTarget()) {
+            window.setDecorFitsSystemWindows(!enabled);
+            var attributes = window.getAttributes();
+            attributes.layoutInDisplayCutoutMode = enabled ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            window.setAttributes(attributes);
+        }
         var controller = window.getInsetsController();
         if (controller != null) {
             if (enabled) {
