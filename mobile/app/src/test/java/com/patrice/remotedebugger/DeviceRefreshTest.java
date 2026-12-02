@@ -16,6 +16,17 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, manifest = Config.NONE)
 public class DeviceRefreshTest {
+    @Test public void refreshIsDueFiveMinutesAfterTheLastScanWhileDevicesIsOpen() {
+        long fiveMinutes = 300_000;
+        assertFalse(MainActivity.devicesRefreshDue(true, 0, fiveMinutes - 1));
+        assertFalse(MainActivity.devicesRefreshDue(false, 0, fiveMinutes));
+        assertTrue(MainActivity.devicesRefreshDue(true, 0, fiveMinutes));
+
+        long manualRefresh = fiveMinutes - 1;
+        assertFalse(MainActivity.devicesRefreshDue(true, manualRefresh, fiveMinutes));
+        assertTrue(MainActivity.devicesRefreshDue(true, manualRefresh, manualRefresh + fiveMinutes));
+    }
+
     @Test public void searchIndicatorOccupiesTheRefreshSlotAndIgnoresTaps() {
         var ui = new MobileUi(RuntimeEnvironment.getApplication());
         var layout = ui.column();

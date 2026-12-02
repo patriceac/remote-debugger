@@ -53,6 +53,7 @@ import static com.patrice.remotedebugger.MobileUi.*;
 public final class MainActivity extends Activity {
     private static final String[] TABS = {"Devices", "Screen", "Files", "Tools"};
     private static final String REMOVED_COMPUTERS = "removed-computers";
+    private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
@@ -74,7 +75,7 @@ public final class MainActivity extends Activity {
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
     private boolean backRegistered;
     private int page, monitor;
-    private long lastSessionContact;
+    private long lastSessionContact, lastDevicesRefresh;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private MobileUi ui;
@@ -414,6 +415,7 @@ public final class MainActivity extends Activity {
         if (refreshing) return;
         var target = client;
         refreshing = true;
+        lastDevicesRefresh = SystemClock.elapsedRealtime();
         if (page == 0) render();
         async(target::discover, discovered -> {
             if (target != client) return;
@@ -554,8 +556,11 @@ public final class MainActivity extends Activity {
 
     private void pulse() {
         if (!foreground || isDestroyed()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage, lastDevicesRefresh, now))
+            refresh();
         var current = session;
-        if (phoneTarget() && !paused && !busy && SystemClock.elapsedRealtime() - lastSessionContact >= PhoneReceiver.IDLE_MS) {
+        if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
         } else if (current != null && !heartbeatPending && !paused) {
             heartbeatPending = true;
@@ -577,6 +582,10 @@ public final class MainActivity extends Activity {
             });
         }
         main.postDelayed(pulse, 5000);
+    }
+
+    static boolean devicesRefreshDue(boolean showingDevices, long lastRefresh, long now) {
+        return showingDevices && now - lastRefresh >= DEVICE_REFRESH_INTERVAL_MS;
     }
 
     private void setStatus(String status) {
