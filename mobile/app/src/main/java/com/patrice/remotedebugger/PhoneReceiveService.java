@@ -44,6 +44,7 @@ public final class PhoneReceiveService extends Service {
 
     static State state() { return state; }
     static void listen(Runnable callback) { listener = callback; }
+    static void unlisten(Runnable callback) { if (listener == callback) listener = null; }
     static String deviceName() { return Build.MODEL == null || Build.MODEL.isBlank() ? "Android phone" : Build.MODEL; }
 
     static void setVisible(boolean value) {
@@ -133,9 +134,8 @@ public final class PhoneReceiveService extends Service {
         });
         boolean approved = false;
         try { approved = approval.get(45, TimeUnit.SECONDS); }
-        catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        catch (InterruptedException stopped) { approval.complete(false); Thread.currentThread().interrupt(); }
         catch (Exception expired) { approval.complete(false); }
-        if (!approved) main.post(() -> { if (consent == approval) finish(); });
         return approved;
     }
 

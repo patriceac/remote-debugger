@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private final AtomicReference<Preview> pending = new AtomicReference<>();
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
+    private final Runnable receiverListener = this::receiverChanged;
     private PhoneAccess access;
     private PhoneAccess.Identity identity;
     private SupportClient client;
@@ -131,7 +132,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
-        PhoneReceiveService.listen(this::receiverChanged);
+        PhoneReceiveService.listen(receiverListener);
         PhoneReceiveService.setVisible(true);
         armReceiver();
         receiverChanged();
@@ -142,7 +143,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
-        PhoneReceiveService.listen(null);
+        if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
         PhoneReceiveService.setVisible(false);
         receiverUi.dismissNotice();
         hideKeyboard();
@@ -154,6 +155,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        PhoneReceiveService.unlisten(receiverListener);
         workspace.shutdown();
         io.shutdown();
         inputIo.shutdownNow();
@@ -231,10 +233,16 @@ public final class MainActivity extends Activity {
     void closeReceiveSupport() { receivingPage = false; render(); }
 
     private void receiverChanged() {
+        var state = PhoneReceiveService.state();
+        if (capturePrompt && !state.pendingCapture() && !state.sharing()) {
+            capturePrompt = false;
+            finishActivity(ReceiveSupport.CAPTURE_REQUEST);
+            if (!foreground) PhoneReceiveService.unlisten(receiverListener);
+        }
         if (!foreground || isFinishing() || isDestroyed()) return;
         if (receivingPage) render();
         receiverUi.showNotice();
-        if (PhoneReceiveService.state().pendingCapture() && !capturePrompt) {
+        if (state.pendingCapture() && !capturePrompt) {
             capturePrompt = true;
             receiverUi.requestCapture();
         }

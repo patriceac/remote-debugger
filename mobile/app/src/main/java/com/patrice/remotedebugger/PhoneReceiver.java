@@ -49,6 +49,7 @@ final class PhoneReceiver implements Closeable {
     static final String RELAY_NAME_SUFFIX = " (Android)";
     static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     static final int DISCOVERY_PORT = 45833;
+    private static final String CAPTURE_DENIED = "screen_sharing_not_approved";
     private static final long IDLE_MS = 30000;
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
             "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screenshot", "ui.input.open", "ui.input");
@@ -163,7 +164,7 @@ final class PhoneReceiver implements Closeable {
                 if (!exchange.verifies(proof.optString("proof"), "controller", ""))
                     throw new Refused("pairing_failed", "The controller is enrolled in a different private network.");
                 if (!authorizeCapture.getAsBoolean())
-                    throw new Refused("screen_unavailable", "Allow Android screen sharing on the phone to connect.");
+                    throw new Refused(CAPTURE_DENIED, "Android screen sharing was not approved. Open Remote Debugger on the phone and try again.");
 
                 String label = controllerName(args.optString("controllerName"));
                 String token = DesktopTransport.nonce();
@@ -282,7 +283,10 @@ final class PhoneReceiver implements Closeable {
                         default -> throw new AssertionError(operation);
                     }
                 } while (persistent && !closed);
-            } catch (Refused denied) { Wire.write(output, Wire.json("id", id, "ok", false, "error", denied.code, "message", denied.getMessage())); }
+            } catch (Refused denied) {
+                try { Wire.write(output, Wire.json("id", id, "ok", false, "error", denied.code, "message", denied.getMessage())); }
+                finally { if (CAPTURE_DENIED.equals(denied.code)) ended.run(); }
+            }
         }
     }
 
