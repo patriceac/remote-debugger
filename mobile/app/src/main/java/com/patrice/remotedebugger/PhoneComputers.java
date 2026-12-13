@@ -45,6 +45,12 @@ final class PhoneComputers {
         return live.wanHost().isEmpty() ? live.withWan(saved.wanHost(), saved.wanPort()) : live;
     }
 
+    static boolean invitationReplaced(SupportClient.Peer current, List<SupportClient.Peer> discovered) {
+        return !current.invitation().isEmpty() && discovered.stream().anyMatch(peer ->
+                current.fingerprint().equals(peer.fingerprint()) && !peer.invitation().isEmpty()
+                        && !current.invitation().equals(peer.invitation()));
+    }
+
     static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered, Set<String> removed) {
         var live = new LinkedHashMap<String, SupportClient.Peer>();
         for (var peer : discovered) live.put(peer.fingerprint(), peer);

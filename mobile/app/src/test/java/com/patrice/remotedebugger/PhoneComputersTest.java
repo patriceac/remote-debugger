@@ -9,6 +9,16 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public class PhoneComputersTest {
+    @Test public void onlyANewInvitationForTheSameDeviceEndsReconnection() {
+        var old = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        var other = new SupportClient.Peer("PC", "", 45832, "B2".repeat(32), "2222222222222222", "", 45832);
+        var lan = new SupportClient.Peer("PC", "192.0.2.12", 45832, old.fingerprint(), "", "", 45832);
+        var fresh = new SupportClient.Peer("Renamed", "", 45832, old.fingerprint(), "3333333333333333", "", 45832);
+        assertFalse(PhoneComputers.invitationReplaced(old, List.of()));
+        assertFalse(PhoneComputers.invitationReplaced(old, List.of(old, other, lan)));
+        assertTrue(PhoneComputers.invitationReplaced(old, List.of(other, fresh)));
+    }
+
     @Test public void importedComputersStayListedAndUseFreshDiscoveryForTheSameIdentity() throws Exception {
         String pin = "A1".repeat(32);
         var saved = PhoneComputers.read(new JSONArray().put(Wire.json("name", "Fixture PC", "fingerprint", pin.toLowerCase(java.util.Locale.ROOT),

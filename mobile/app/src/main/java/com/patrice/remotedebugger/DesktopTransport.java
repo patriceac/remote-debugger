@@ -166,13 +166,17 @@ final class DesktopTransport {
         @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
     }
 
+    static final class MissingInvitation extends IOException implements UiError {
+        @Override public String text(android.content.Context context) { return context.getString(R.string.relay_session_unavailable); }
+    }
+
     // Conscrypt needs a real socket. The loopback pair carries only the inner TLS records.
     static final class RelayPipe extends WebSocketListener implements Closeable {
         private final CountDownLatch ready = new CountDownLatch(1);
         private final ArrayBlockingQueue<ByteString> received = new ArrayBlockingQueue<>(128);
         private final WebSocket websocket;
         private final boolean waitForReady;
-        private volatile boolean accepted, peerClosed, closed;
+        private volatile boolean accepted, peerClosed, closed, missingInvitation;
         private volatile Socket back;
 
         RelayPipe(WebSocket.Factory http, Request request, boolean waitForReady) {
@@ -181,8 +185,10 @@ final class DesktopTransport {
         }
 
         Socket open() throws Exception {
-            if (!ready.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) || !accepted || closed)
+            if (!ready.await(TIMEOUT_MS, TimeUnit.MILLISECONDS) || !accepted || closed) {
+                if (missingInvitation) throw new MissingInvitation();
                 throw new UiError.Io(R.string.relay_session_unavailable);
+            }
             InetAddress local = InetAddress.getByName("127.0.0.1");
             try (ServerSocket listener = new ServerSocket(0, 1, local)) {
                 listener.setSoTimeout(2000);
@@ -246,7 +252,10 @@ final class DesktopTransport {
         @Override public void onMessage(WebSocket ws, ByteString data) {
             if (!accepted || data.size() < 1 || data.size() > RECORD || !received.offer(data)) close();
         }
-        @Override public void onFailure(WebSocket ws, Throwable error, Response response) { fail(ws); }
+        @Override public void onFailure(WebSocket ws, Throwable error, Response response) {
+            missingInvitation = waitForReady && !accepted && response != null && response.code() == 404;
+            fail(ws);
+        }
         @Override public void onClosing(WebSocket ws, int code, String reason) {
             if (!accepted) { fail(ws); return; }
             peerClosed = true;

@@ -366,10 +366,11 @@ public final class MainActivity extends Activity {
             render();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
-                if (saved != null && ready == client && session == null && !busy) {
-                    if (removedComputers().contains(saved.peer().fingerprint())) access.clearSession();
-                    else useSession(saved);
-                }
+                if (ready != client || session != null || busy) return;
+                if (saved == null || removedComputers().contains(saved.peer().fingerprint())) {
+                    access.clearSession();
+                    preferences.edit().remove("paused").apply();
+                } else useSession(saved);
             }, error -> access.clearSession());
         });
     }
@@ -477,7 +478,12 @@ public final class MainActivity extends Activity {
             refreshing = false;
             peers = discovered.peers();
             notice = discovered.notice();
-            if (page == 0) render();
+            var current = session;
+            if (current != null && !busy && !paused && connectionStatus == R.string.reconnecting
+                    && PhoneComputers.invitationReplaced(current.peer(), peers)) {
+                page = 0;
+                clearSession(current);
+            } else if (page == 0) render();
         }, error -> {
             if (target != client) return;
             refreshing = false;
@@ -633,7 +639,13 @@ public final class MainActivity extends Activity {
                 else if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
                     clearSession(current);
                     toast(message(error));
-                } else setStatus(R.string.reconnecting);
+                } else {
+                    // A relay 404 can also mean the PC is briefly offline. Check for a new invitation.
+                    boolean check = error instanceof DesktopTransport.MissingInvitation &&
+                            (connectionStatus != R.string.reconnecting || now - lastDevicesRefresh >= 15_000);
+                    setStatus(R.string.reconnecting);
+                    if (check) refresh();
+                }
             });
         }
         main.postDelayed(pulse, 5000);
@@ -673,7 +685,8 @@ public final class MainActivity extends Activity {
                         refresh();
                     }, error -> {
                         busy = false;
-                        if (error instanceof SupportClient.Rejected r && "access_denied".equals(r.code)) {
+                        if (error instanceof DesktopTransport.MissingInvitation ||
+                                error instanceof SupportClient.Rejected r && "access_denied".equals(r.code)) {
                             clearSession(current);
                             select(0);
                             refresh();
