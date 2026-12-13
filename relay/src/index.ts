@@ -74,6 +74,16 @@ export default {
       : equalSecret(credential, env.ACCESS_KEY) ? "legacy" : null;
     if (!scope)
       return new Response("Unauthorized", { status: 401 });
+    if (url.pathname === "/v1/android/latest.json" || url.pathname === "/v1/android/latest.apk") {
+      const headers = new Headers({ "Cache-Control": "no-store" });
+      if (scope === "legacy") return new Response(null, { status: 403, headers });
+      if (request.method !== "GET") return new Response(null, { status: 405, headers });
+      const apk = url.pathname.endsWith(".apk");
+      const asset = await env.ANDROID_RELEASE.fetch(new Request(new URL(apk ? "/latest.apk" : "/latest.json", url), { redirect: "manual" }));
+      if (asset.status !== 200) return new Response(null, { status: 404, headers });
+      headers.set("Content-Type", apk ? "application/vnd.android.package-archive" : "application/json");
+      return new Response(asset.body, { headers });
+    }
     const controllerRequest = url.pathname === "/v1/clients" || /^\/v1\/sessions\/[A-F0-9]{16}\/connect$/.test(url.pathname);
     if (controllerRequest && (request.method !== "GET" || !await authorizeController(request, env, credential, scope)))
       return new Response("Controller authorization required", { status: 403 });

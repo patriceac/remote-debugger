@@ -2,6 +2,7 @@ import { SELF } from "cloudflare:test";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
+import relay from "../src/index";
 
 const key = "a".repeat(64), owner = "b".repeat(64);
 const fixturePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6MIKQCb9hd+6mwrTH6xla5DJkkCUn/dWn2VfBTxwQIyhRANCAATX0gmmV4xFew1daC+Co6KDNU443W146jewsX4zt8+cvaRsBZductNpiUvi+Klznv4SUzfSQHZuDzhehgNZZzZn";
@@ -42,6 +43,27 @@ async function connect(room: string, action: string, ownerKey?: string, name?: s
 afterEach(() => { for (const ws of sockets.splice(0)) ws.close(); });
 
 describe("private encrypted transport relay", () => {
+  it("serves only the two Android release files to protected devices", async () => {
+    const protectedKey = "d".repeat(64), headers = { Authorization: `Bearer ${protectedKey}` };
+    const assets = { async fetch(request: Request) {
+      expect(request.headers.has("Authorization")).toBe(false);
+      expect(request.redirect).toBe("manual");
+      return new Response(request.url);
+    } } as Fetcher;
+    for (const name of ["latest.json", "latest.apk"]) {
+      const url = "https://relay/v1/android/" + name;
+      expect((await SELF.fetch(url)).status).toBe(401);
+      expect((await SELF.fetch(url, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(403);
+      expect((await SELF.fetch(url, { method: "PUT", headers })).status).toBe(405);
+      expect((await SELF.fetch("https://relay/" + name)).status).toBe(401);
+      const response = await relay.fetch(new Request(url, { headers }),
+        { ...env, PROTECTED_ACCESS_KEY: protectedKey, ANDROID_RELEASE: assets });
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new TextEncoder().encode("https://relay/" + name));
+    }
+    expect((await SELF.fetch("https://relay/v1/android/other.apk", { headers })).status).toBe(426);
+  });
+
   it("accepts only the approved phone with current authorization in the matching relay scope", async () => {
     const url = "https://relay/v1/clients";
     const senderKey = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePhonePrivateKey), c => c.charCodeAt(0)),

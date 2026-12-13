@@ -128,6 +128,15 @@ up the phone's public IPv4 address, then try the phone directly on TCP
 45832. Routers that block incoming traffic may need a port mapping. The
 private relay can carry the connection when direct access is unavailable.
 
+## Update over the internet
+
+Starting with 0.6.64, opening the enrolled app checks the private relay for a
+newer release. No connection to a PC is required. The phone checks the download
+against the published SHA-256, package name, version and installed signing
+certificate. Confirm the update in Android. The first time, Android may ask
+you to allow installs from Remote Debugger. If a support session is active,
+end it and reopen the app. Updating in place preserves enrollment.
+
 ## Build a signed APK
 
 Run `./scripts/Build-Android.ps1` with Android SDK 36, Build Tools 36.0.0,
@@ -135,6 +144,12 @@ and a JDK supported by Gradle 8.11.1. The script reuses the release keystore
 under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
+
+To publish a new version, increment `mobile/version.txt` and run
+`./scripts/Build-Android.ps1 -Publish` with Wrangler authenticated and the
+relay dependencies installed. This also deploys the relay with the signed APK
+and its metadata. Keep the two ignored files in `relay/android-release` for
+later relay deployments. A fresh checkout needs a published build to serve updates.
 
 Before installing an update, check the receiving device for a reserved session,
 even if the phone is on its home screen. Use **Tools → End support** on the

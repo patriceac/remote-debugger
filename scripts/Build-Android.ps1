@@ -3,11 +3,13 @@ param(
     [string]$SdkRoot = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }),
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/android-signing'),
     [string]$MobileControllerKeyPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/mobile-controller.sha256'),
-    [string]$ControllerActivationPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/controller-activation.rdphone')
+    [string]$ControllerActivationPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/controller-activation.rdphone'),
+    [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'MobileControllerBuild.ps1')
 $mobileControllerKey = Read-MobileControllerKeySha256 -Path $MobileControllerKeyPath
+if ($Publish -and !$mobileControllerKey) { throw 'Publishing requires the approved controller fingerprint.' }
 $gradleArguments = @(':app:assembleRelease', '--console=plain', "-PmobileControllerKeySha256=$mobileControllerKey")
 if (Test-Path -LiteralPath $ControllerActivationPath -PathType Leaf) {
     $activation = Get-Item -LiteralPath $ControllerActivationPath
@@ -65,3 +67,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Android APK did not verify.' }
     Get-FileHash -LiteralPath $apk -Algorithm SHA256
 } finally { Remove-Item Env:RD_MOBILE_SIGNING_PASSWORD -ErrorAction SilentlyContinue }
+
+if ($Publish) {
+    $relay = Join-Path $root 'relay'
+    $release = Join-Path $relay 'android-release'
+    $metadata = Get-Content (Join-Path $mobile 'app/build/outputs/apk/release/output-metadata.json') -Raw | ConvertFrom-Json
+    $build = $metadata.elements[0]
+    if ($metadata.applicationId -cne 'com.patrice.remotedebugger' -or $build.versionName -cne $version -or
+        (Get-Item $apk).Length -gt 16MB) { throw 'Unexpected Android release metadata or size.' }
+    Copy-Item -LiteralPath $apk -Destination (Join-Path $release 'latest.apk') -Force
+    @{
+        versionCode = $build.versionCode
+        versionName = $version
+        size = (Get-Item $apk).Length
+        sha256 = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $release 'latest.json') -Encoding utf8NoBOM
+    Push-Location $relay
+    try {
+        & './node_modules/.bin/wrangler.cmd' deploy
+        if ($LASTEXITCODE -ne 0) { throw 'Android release deployment failed.' }
+    } finally { Pop-Location }
+}

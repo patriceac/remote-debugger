@@ -7,6 +7,13 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
+  "assets": {
+    "directory": "./android-release",
+    "binding": "ANDROID_RELEASE",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
   "durable_objects": {
     "bindings": [
       { "name": "SESSIONS", "class_name": "SupportSession" },

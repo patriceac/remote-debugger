@@ -78,6 +78,8 @@ public final class MainActivity extends Activity {
     private int connectionStatus = R.string.connecting;
     private String pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
+    private boolean checkingUpdate;
+    private long nextUpdateCheck;
     private boolean backRegistered;
     private int page, monitor;
     private long lastSessionContact, lastDevicesRefresh;
@@ -160,6 +162,7 @@ public final class MainActivity extends Activity {
         PhoneReceiveService.listen(receiverListener);
         PhoneReceiveService.setVisible(true);
         armReceiver();
+        checkForUpdate();
         receiverChanged();
         main.removeCallbacks(pulse);
         main.post(pulse);
@@ -316,6 +319,22 @@ public final class MainActivity extends Activity {
             PhoneReceiveService.arm(this);
     }
 
+    private void checkForUpdate() {
+        var current = identity;
+        if (!foreground || current == null || current.relay() == null || checkingUpdate ||
+                SystemClock.elapsedRealtime() < nextUpdateCheck) return;
+        checkingUpdate = true;
+        async(() -> AndroidUpdate.check(getApplicationContext(), current.relay()), apk -> {
+            checkingUpdate = false;
+            var receiver = PhoneReceiveService.state();
+            if (apk == null || !foreground || current != identity || busy || capturePrompt ||
+                    receiver.sharing() || receiver.pendingCapture() || session != null && connectionStatus == R.string.connected) return;
+            // Returning from Android's installer must not immediately prompt again.
+            nextUpdateCheck = SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(1);
+            async(() -> { UpdateInstaller.request(this, apk); return null; }, ignored -> {});
+        }, ignored -> checkingUpdate = false);
+    }
+
     private boolean phoneTarget() { return session != null && PhoneReceiver.PLATFORM.equals(session.peer().platform()); }
 
     private void phoneFiles() {
@@ -353,6 +372,7 @@ public final class MainActivity extends Activity {
             receivingPage = false;
             page = 0;
             armReceiver();
+            checkForUpdate();
             render();
             return;
         }
@@ -363,6 +383,7 @@ public final class MainActivity extends Activity {
             refreshing = false;
             notice = "";
             armReceiver();
+            checkForUpdate();
             render();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
