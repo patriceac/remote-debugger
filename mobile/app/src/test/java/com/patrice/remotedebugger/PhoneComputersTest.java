@@ -9,6 +9,20 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public class PhoneComputersTest {
+    @Test public void pairedPcMissingFromEnrollmentSurvivesRelayRotationAndRestart() throws Exception {
+        var pc = new SupportClient.Peer("PC-PATRICE", "", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
+        var saved = PhoneComputers.remember(List.of(), pc);
+        var restored = PhoneComputers.read(new JSONArray().put(saved.get(0).peer().json()));
+        assertFalse(PhoneComputers.merge(restored, List.of(), Set.of()).get(0).online());
+        var fresh = new SupportClient.Peer(pc.name(), "", 45832, pc.fingerprint(), "2222222222222222", "", 45832);
+        assertSame(restored, PhoneComputers.remember(restored, fresh));
+        var rows = PhoneComputers.merge(restored, List.of(fresh), Set.of());
+        assertEquals(1, rows.size());
+        assertEquals(fresh.invitation(), rows.get(0).peer().invitation());
+        assertEquals(55001, rows.get(0).peer().wanPort());
+        assertTrue(PhoneComputers.merge(restored, List.of(fresh), Set.of(pc.fingerprint())).isEmpty());
+    }
+
     @Test public void onlyANewInvitationForTheSameDeviceEndsReconnection() {
         var old = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         var other = new SupportClient.Peer("PC", "", 45832, "B2".repeat(32), "2222222222222222", "", 45832);

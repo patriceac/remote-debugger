@@ -8,6 +8,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,6 +17,21 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, manifest = Config.NONE)
 public class ScreenLockTest {
+    @Test public void disconnectReusesTheHeartbeatAndNeverReplaysAnUnconfirmedEnd() throws Exception {
+        var sent = new ArrayList<String>();
+        ScreenLock.Request live = (op, args) -> {
+            if (op.equals("session.heartbeat")) return Wire.json("persistent", true, "canLockScreen", true);
+            sent.add(op);
+            if (op.equals("session.end")) throw new IOException("lost reply");
+            return Wire.json("lockRequested", args.getBoolean("lockScreen"));
+        };
+        ScreenLock.Request fresh = (op, args) -> { sent.add("fresh " + op); return Wire.json(); };
+        ScreenLock.leave(live, fresh, false, true, true);
+        assertThrows(IOException.class, () -> ScreenLock.leave(live, fresh, true, false, false));
+        ScreenLock.leave((op, args) -> { throw new IOException("stale heartbeat"); }, fresh, true, false, false);
+        assertEquals(List.of("session.disconnect", "session.end", "fresh session.end"), sent);
+    }
+
     @Test public void preferenceFollowsTheVerifiedDeviceAndDefaultsOff() {
         var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("lock", Context.MODE_PRIVATE);
         var first = new ScreenLock(prefs, "AB".repeat(32));

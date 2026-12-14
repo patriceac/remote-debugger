@@ -70,7 +70,8 @@ mobile signing keys are removed from Android Keystore during this migration.
 ## Use the controller
 
 - Tap an online device in **Devices** to connect. Enter a pairing code if asked.
-  The device menu contains its connection route, WAN address and removal action.
+  The phone remembers verified PCs after disconnect, even while the PC renews
+  its relay invitation. The device menu contains the WAN address and removal action.
   On a Windows session, tap **Fit** to see the entire desktop. Pinch to zoom and drag with two
   fingers to pan. Slide one finger to move the cursor and the view follows
   it at the edges. Tap to click, hold to right-click, or tap twice to
@@ -84,10 +85,11 @@ mobile signing keys are removed from Android Keystore during this migration.
 - The status under the device name shows **LAN**, **WAN** or **Relay**. In the
   viewer it follows the actual screen stream. **Relay → WAN** appears for three
   seconds when the stream switches, then the status reads **Connected · WAN**.
-  While viewing over the relay, the phone periodically retries available direct
-  addresses. For a Windows PC, save its reachable **WAN address** in the device
-  menu. The phone keeps the relay stream until it receives and decodes a screen
-  frame from the same verified device over the direct connection.
+  When no WAN address is saved, Android tries the paired PC’s reported public
+  IPv4 address on TCP 45832. A saved **WAN address** takes priority, including
+  a different external port. The router must already forward incoming traffic
+  to the PC. The phone keeps the relay until it decodes a direct screen frame
+  from the same verified device. It never saves an automatically reported address.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again
   to retry a paused transfer. Android's system picker controls where files
@@ -98,6 +100,8 @@ mobile signing keys are removed from Android Keystore during this migration.
 - **Pause** disconnects temporarily. Tap the device again to resume within its
   reconnect window. **End** revokes the session. Back returns from Files or Tools
   to the viewer, then to Devices with the current session still available.
+  If the connection drops before the remote device confirms, the phone tells
+  you when the action only completed locally. A requested lock still needs confirmation.
 - With a 0.6.65 or newer receiver, open **More → Lock screen now** to lock the
   remote device. **Lock on disconnect** is off by default and remembered separately
   for each device. It requests a lock when you tap **Pause** or confirm **End**.

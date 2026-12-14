@@ -1,5 +1,6 @@
 package com.patrice.remotedebugger;
 
+import org.json.JSONArray;
 import org.junit.Test;
 
 import java.net.InetAddress;
@@ -10,6 +11,22 @@ import static com.patrice.remotedebugger.ConnectionRoute.*;
 import static org.junit.Assert.*;
 
 public class ConnectionRouteTest {
+    @Test public void verifiedPcCanSupplyATemporaryWanUnlessOneWasSaved() {
+        var pc = new SupportClient.Peer("PC-PATRICE", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        var candidates = new JSONArray()
+                .put(Wire.json("host", "192.168.1.18", "port", 45832))
+                .put(Wire.json("host", "100.64.1.2", "port", 45832))
+                .put(Wire.json("host", "203.0.113.17", "port", 443));
+        var reply = Wire.json("candidates", candidates);
+        assertSame(pc, SupportClient.reportedWan(pc, reply));
+        candidates.put(Wire.json("host", "203.0.113.17", "port", 45832));
+        assertEquals(pc.withWan("203.0.113.17", 45832), SupportClient.reportedWan(pc, reply));
+        var manual = pc.withWan("pc.example", 55001);
+        assertSame(manual, SupportClient.reportedWan(manual, reply));
+        var unverified = pc.paired("", "");
+        assertSame(unverified, SupportClient.reportedWan(unverified, reply));
+    }
+
     @Test public void manualAddressesUseTheConnectedEndpoint() throws Exception {
         assertEquals(LAN, direct(InetAddress.getByName("192.168.10.2")));
         assertEquals(LAN, direct(InetAddress.getByName("fd12::a")));

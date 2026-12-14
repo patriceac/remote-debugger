@@ -361,7 +361,10 @@ public final class MainActivity extends Activity {
             offerTouchSetup();
             return;
         }
-        async(() -> new SupportClient(this, loaded), ready -> {
+        async(() -> {
+            access.loadComputers(loaded);
+            return new SupportClient(this, loaded);
+        }, ready -> {
             identity = loaded;
             client = ready;
             peers = List.of();
@@ -420,7 +423,7 @@ public final class MainActivity extends Activity {
             ui.device(layout, session.peer(), pcName, routeLabel(connectionStatus, controlRoute, false), connectionStatus == R.string.connected,
                     () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
-        var computers = PhoneComputers.merge(identity.computers(), peers, removedComputers());
+        var computers = PhoneComputers.merge(access.computers(), peers, removedComputers());
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
@@ -571,7 +574,7 @@ public final class MainActivity extends Activity {
                 }
             }
             var connected = current.pair(route, code, this::knownAddress);
-            try { access.save("session", Wire.utf8(connected.saved().toString())); }
+            try { access.saveSession(identity, connected); }
             catch (Exception storageError) {
                 try { connected.call("session.end", Wire.json()); } catch (Exception ignored) {}
                 throw storageError;
@@ -696,6 +699,7 @@ public final class MainActivity extends Activity {
             main.postDelayed(finishRouteChange, 3000);
         screenRoute = route;
         updateStrip();
+        if (route == ConnectionRoute.RELAY && viewerTask != null) viewerTask.retryDirect();
     }
 
     private void updateStrip() {
@@ -724,28 +728,24 @@ public final class MainActivity extends Activity {
         stopViewer();
         boolean supported = canLockScreen;
         async(() -> {
-            current.pause();
-            ScreenLock.send(current::call, end ? "session.end" : "session.disconnect", lock, supported);
+            current.leave(end, lock, supported);
             return true;
         }, ignored -> {
             busy = false;
             if (session != current) return;
-            if (end) {
-                clearSession(current);
-                refresh();
-            } else {
-                paused = true;
-                preferences.edit().putBoolean("paused", true).apply();
-                setStatus(R.string.disconnected_reconnect);
-                select(0);
-            }
+            finishLeave(current, end);
         }, error -> {
             busy = false;
             if (session != current) return;
-            if (error instanceof DesktopTransport.MissingInvitation || phoneSessionEnded(error)) {
-                clearSession(current);
-                refresh();
+            if (phoneSessionEnded(error)) {
+                finishLeave(current, true);
                 if (lock) showError(getString(R.string.lock_failed), error);
+                return;
+            }
+            if (error instanceof IOException && !(error instanceof SupportClient.Rejected) && !lock) {
+                finishLeave(current, end);
+                showError(getString(end ? R.string.ended_locally : R.string.paused_locally),
+                        new UiError.Io(R.string.disconnect_unconfirmed, message(error)));
                 return;
             }
             startViewer();
@@ -756,6 +756,18 @@ public final class MainActivity extends Activity {
                         if (current == session) leaveSession(end, false);
                     }).show();
         });
+    }
+
+    private void finishLeave(SupportClient.Session current, boolean end) {
+        if (end) {
+            clearSession(current);
+            refresh();
+        } else {
+            paused = true;
+            preferences.edit().putBoolean("paused", true).apply();
+            setStatus(R.string.disconnected_reconnect);
+            select(0);
+        }
     }
 
     private void lockNow(SupportClient.Session current) {
@@ -778,6 +790,14 @@ public final class MainActivity extends Activity {
 
     private void clearSession(SupportClient.Session current) {
         if (session != current) return;
+        var ended = current.peer();
+        if (!phoneTarget() && !ended.invitation().isEmpty()) {
+            // End is acknowledged before Windows registers its next support invitation.
+            main.postDelayed(() -> {
+                if (foreground && page == 0 && session == null && !busy && !PhoneComputers.invitationReplaced(ended, peers))
+                    refresh();
+            }, 5000);
+        }
         hideKeyboard();
         keyboard = null;
         setFullScreen(false);

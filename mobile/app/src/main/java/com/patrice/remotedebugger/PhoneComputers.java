@@ -45,6 +45,15 @@ final class PhoneComputers {
         return live.wanHost().isEmpty() ? live.withWan(saved.wanHost(), saved.wanPort()) : live;
     }
 
+    static List<Saved> remember(List<Saved> computers, SupportClient.Peer paired) {
+        if (PhoneReceiver.PLATFORM.equals(paired.platform()) || SupportClient.name(paired.name()).isEmpty() ||
+                !Wire.hashValue(paired.fingerprint()) ||
+                computers.stream().anyMatch(pc -> pc.peer().fingerprint().equals(paired.fingerprint()))) return computers;
+        var result = new ArrayList<>(computers);
+        result.add(new Saved(paired, null));
+        return List.copyOf(result);
+    }
+
     static boolean invitationReplaced(SupportClient.Peer current, List<SupportClient.Peer> discovered) {
         return !current.invitation().isEmpty() && discovered.stream().anyMatch(peer ->
                 current.fingerprint().equals(peer.fingerprint()) && !peer.invitation().isEmpty()

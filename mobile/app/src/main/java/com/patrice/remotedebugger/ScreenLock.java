@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.Locale;
 
 final class ScreenLock {
@@ -22,6 +23,22 @@ final class ScreenLock {
     }
 
     interface Request { Object call(String operation, JSONObject args) throws Exception; }
+
+    static void leave(Request live, Request fresh, boolean end, boolean lock, boolean supported) throws Exception {
+        String operation = end ? "session.end" : "session.disconnect";
+        if (live != null) {
+            JSONObject status = null;
+            try { status = Wire.object(live.call("session.heartbeat", Wire.json())); }
+            catch (SupportClient.Rejected refusal) { throw refusal; }
+            catch (IOException stale) { /* Only the read-only heartbeat may be retried on a new channel. */ }
+            if (status != null && status.optBoolean("persistent")) {
+                if (lock && !status.optBoolean("canLockScreen")) throw new UiError.Io(R.string.lock_unavailable);
+                send(live, operation, lock, true);
+                return;
+            }
+        }
+        send(fresh, operation, lock, supported);
+    }
 
     static void send(Request request, String operation, boolean lock, boolean supported) throws Exception {
         // Older receivers can silently ignore unknown disconnect arguments.

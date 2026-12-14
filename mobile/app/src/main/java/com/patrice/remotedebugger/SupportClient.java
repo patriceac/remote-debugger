@@ -83,13 +83,15 @@ final class SupportClient {
 
     final class Session {
         private final Peer peer;
+        // Reported addresses can change. Keep them out of saved sessions and the device list.
+        private volatile Peer routes;
         private final String token;
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
         final Rpc heartbeat = new Rpc("session.heartbeat");
         final Rpc input = new Rpc("ui.input.open");
         private volatile ConnectionRoute controlRoute;
 
-        Session(Peer peer, String token) { this.peer = peer; this.token = token; }
+        Session(Peer peer, String token) { this.peer = routes = peer; this.token = token; }
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
 
@@ -104,10 +106,18 @@ final class SupportClient {
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
 
         DesktopTransport.Channel open() throws Exception {
-            return openRoute(peer, cooldown, true);
+            return openRoute(routes, cooldown, true);
         }
 
         void pause() { input.close(); heartbeat.close(); }
+
+        void leave(boolean end, boolean lock, boolean supported) throws Exception {
+            input.close();
+            try (var live = heartbeat.take()) {
+                ScreenLock.leave(live == null ? null : (operation, args) -> request(live, operation, args, 20).data(),
+                        this::call, end, lock, supported);
+            } finally { heartbeat.close(); }
+        }
 
         void stream(Task task, int monitor, boolean economy, ScreenSink sink) throws Exception {
             var viewer = new Viewer(open(), monitor, sink);
@@ -150,7 +160,8 @@ final class SupportClient {
             private final Task probe = new Task();
             private final int monitor;
             private final Handoff<Screen> handoff;
-            private long retryAt = System.nanoTime() + RETRY_NANOS;
+            private Peer candidates = routes;
+            private long retryAt = System.nanoTime() + (candidates.wanHost().isEmpty() ? 0 : RETRY_NANOS);
             private boolean checking;
 
             Viewer(DesktopTransport.Channel initial, int monitor, ScreenSink sink) {
@@ -175,7 +186,7 @@ final class SupportClient {
 
             synchronized void retryDirect() {
                 if (initial.route != ConnectionRoute.RELAY || handoff.direct != null || checking || probe.cancelled ||
-                        (peer.host().isEmpty() && peer.wanHost().isEmpty()) || System.nanoTime() < retryAt) return;
+                        System.nanoTime() < retryAt) return;
                 checking = true;
                 CompletableFuture.runAsync(this::tryDirect);
             }
@@ -184,11 +195,20 @@ final class SupportClient {
                 DesktopTransport.Channel candidate = null;
                 try {
                     probe.check();
-                    candidate = openRoute(peer, cooldown, false);
+                    if (candidates.wanHost().isEmpty()) {
+                        try (var relay = transport.open("", 443, peer.invitation(), peer.fingerprint(), null)) {
+                            probe.attach(relay);
+                            var reply = request(relay, "connection.candidates", Wire.json(), 10);
+                            candidates = reportedWan(peer, Wire.object(reply.data()));
+                        } catch (Exception ignored) { /* A known LAN address can still work. */ }
+                        probe.check();
+                    }
+                    candidate = openRoute(candidates, cooldown, false);
                     probe.attach(candidate);
                     var screen = new Screen(candidate, monitor, false);
                     byte[] jpeg = screen.next();
                     if (!handoff.present(screen, jpeg, screen.layout, candidate.route)) return;
+                    routes = candidates;
                     input.replaceRelay = heartbeat.replaceRelay = true;
                     initial.close(); // Wake a reader blocked on an unchanged desktop.
                 } catch (Exception unavailable) {
@@ -212,6 +232,13 @@ final class SupportClient {
             private volatile int generation;
             private volatile boolean replaceRelay;
             Rpc(String opener) { this.opener = opener; }
+
+            synchronized DesktopTransport.Channel take() {
+                var active = channel;
+                channel = null;
+                replaceRelay = false;
+                return active;
+            }
 
             synchronized Object call(String operation, JSONObject args) throws Exception {
                 if (replaceRelay) {
@@ -358,8 +385,6 @@ final class SupportClient {
                 verified = knownAddress.apply(verified);
             }
             Session session = new Session(verified, token);
-            if (PhoneReceiver.PLATFORM.equals(verified.platform()) && channel.route == ConnectionRoute.RELAY && verified.wanHost().isEmpty())
-                session = discoverPhoneWan(session);
             session.cooldown.putAll(failures);
             session.controlRoute = channel.route;
             return session;
@@ -368,15 +393,23 @@ final class SupportClient {
         }
     }
 
-    private Session discoverPhoneWan(Session session) {
-        try {
-            var wan = Wire.object(session.call("connection.candidates", Wire.json())).optJSONObject("wan");
-            if (wan == null) return session;
-            String host = wan.optString("host");
-            int port = wan.optInt("port");
-            if (!PhoneRelay.publicIpv4(host) || port < 1 || port > 65535) return session;
-            return new Session(session.peer.withWan(host, port), session.token);
-        } catch (Exception unavailable) { return session; }
+    static Peer reportedWan(Peer peer, JSONObject reply) {
+        if (!peer.wanHost().isEmpty() || !Wire.hashValue(peer.fingerprint())) return peer;
+        if (PhoneReceiver.PLATFORM.equals(peer.platform())) {
+            var wan = reply.optJSONObject("wan");
+            if (wan != null && PhoneRelay.publicIpv4(wan.optString("host")) &&
+                    wan.optInt("port") > 0 && wan.optInt("port") <= 65535)
+                return peer.withWan(wan.optString("host"), wan.optInt("port"));
+        } else {
+            // Windows appends the relay-observed public address after the local adapters.
+            var endpoints = reply.optJSONArray("candidates");
+            if (endpoints != null) for (int i = endpoints.length() - 1; i >= 0; i--) {
+                var endpoint = endpoints.optJSONObject(i);
+                if (endpoint != null && endpoint.optInt("port") == DEFAULT_PORT && PhoneRelay.publicIpv4(endpoint.optString("host")))
+                    return peer.withWan(endpoint.optString("host"), DEFAULT_PORT);
+            }
+        }
+        return peer;
     }
 
     private Reply exchange(DesktopTransport.Channel channel, String operation, JSONObject args, String token, int seconds) throws Exception {

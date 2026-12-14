@@ -9,6 +9,7 @@ import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.DERSequence;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -52,6 +53,7 @@ final class PhoneAccess {
     static final int MAX_ENROLLMENT = 8192;
     private static final Object ACCESS_LOCK = new Object();
     private final SharedPreferences encrypted;
+    private volatile List<PhoneComputers.Saved> computers = List.of();
 
     record Relay(URI origin, String accessKey, String pairingKey) {
         String secret(String invitation) throws Exception {
@@ -282,9 +284,30 @@ final class PhoneAccess {
             throw new UiError.Io(R.string.save_phone_access_failed);
     }
 
-    synchronized void save(String name, byte[] data) throws Exception {
-        if (!encrypted.edit().putString(name, encrypt(name, data)).commit())
-            throw new UiError.Io(R.string.save_phone_access_failed);
+    List<PhoneComputers.Saved> computers() { return computers; }
+
+    synchronized void loadComputers(Identity identity) {
+        computers = identity.computers();
+        try {
+            byte[] data = read("paired-" + identity.relayBinding());
+            if (data == null) return;
+            var paired = PhoneComputers.read(new JSONArray(new String(data, java.nio.charset.StandardCharsets.UTF_8)));
+            for (var pc : paired) computers = PhoneComputers.remember(computers, pc.peer());
+        } catch (Exception ignored) { /* An unreadable local list must not block enrollment. */ }
+    }
+
+    synchronized void saveSession(Identity identity, SupportClient.Session session) throws Exception {
+        var changes = encrypted.edit().putString("session", encrypt("session", Wire.utf8(session.saved().toString())));
+        var saved = PhoneComputers.remember(computers, session.peer());
+        if (saved != computers) {
+            // Only keep the verified PC endpoints missing from this enrollment. Never retain a session token here.
+            var rows = new JSONArray();
+            for (var pc : saved.subList(identity.computers().size(), saved.size())) rows.put(pc.peer().json());
+            String key = "paired-" + identity.relayBinding();
+            changes.putString(key, encrypt(key, Wire.utf8(rows.toString())));
+        }
+        if (!changes.commit()) throw new UiError.Io(R.string.save_phone_access_failed);
+        computers = saved;
     }
 
     private String encrypt(String name, byte[] data) throws Exception {
@@ -317,6 +340,7 @@ final class PhoneAccess {
     void forget() throws Exception {
         synchronized (ACCESS_LOCK) {
             if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
+            computers = List.of();
             KeyStore store = keys();
             for (String alias : new String[]{SIGNING, EXCHANGE, STORAGE}) store.deleteEntry(alias);
         }
