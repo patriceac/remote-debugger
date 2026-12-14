@@ -102,6 +102,7 @@ final class DesktopView extends View {
     }
 
     void setFrame(Bitmap bitmap, SupportClient.Geometry layout) {
+        boolean first = geometry == null;
         if (geometry != null && !geometry.equals(layout)) {
             if (dragging) input.accept(Wire.json("kind", "release"));
             dragging = false;
@@ -112,6 +113,11 @@ final class DesktopView extends View {
         }
         frame = bitmap;
         geometry = layout;
+        // Fill a portrait phone with a readable slice of the landscape desktop. Fit still shows everything.
+        if (first && !touchTarget && getWidth() > 0 && getHeight() > getWidth() && bitmap.getWidth() > bitmap.getHeight()) {
+            zoom = Math.min(7f, (float) getHeight() * bitmap.getWidth() / (getWidth() * bitmap.getHeight()));
+            panX = (rectangle(zoom, 0, 0).width() - getWidth()) / 2f;
+        }
         invalidate();
     }
 

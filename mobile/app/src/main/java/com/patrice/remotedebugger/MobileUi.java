@@ -1,30 +1,36 @@
 package com.patrice.remotedebugger;
 
 import android.animation.ValueAnimator;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.animation.Animation;
 import android.view.animation.LinearInterpolator;
 import android.view.animation.RotateAnimation;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.function.Consumer;
 
 final class MobileUi {
-    static final int BACK = 0xff101217, BAR = 0xff191d25, EDGE = 0xff303744, TEXT = 0xffedf1f7;
-    static final int MUTED = 0xffa6b4c8, BLUE = 0xff7eb6ff, GREEN = 0xff64d9ad;
+    static final int BACK = 0xff101318, BAR = 0xff1b1f27, EDGE = 0xff363b44, TEXT = 0xfff7f8fb;
+    static final int MUTED = 0xffbabfc9, BLUE = 0xff7ebfff, GREEN = 0xff74ed93, RED = 0xffff696b;
     static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     final Context context;
     MobileUi(Context context) { this.context = context; }
@@ -74,6 +80,21 @@ final class MobileUi {
         parent.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));
     }
 
+    LinearLayout pageHeader(String title, Runnable back, View... actions) {
+        var header = column();
+        var bar = row();
+        bar.setMinimumHeight(dp(72));
+        bar.setPadding(dp(back == null ? 20 : 6), 0, dp(8), 0);
+        if (back != null) bar.addView(iconButton("Back", context.getString(R.string.back), back), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        var label = text(title, 26, TEXT, true);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        bar.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1));
+        for (var action : actions) bar.addView(action, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        header.addView(bar);
+        divider(header);
+        return header;
+    }
+
     View refreshButton(boolean refreshing, Runnable refresh) {
         if (!refreshing) return iconButton("Refresh", context.getString(R.string.refresh), refresh);
         var container = new FrameLayout(context);
@@ -95,15 +116,11 @@ final class MobileUi {
     }
 
     private View iconButton(String name, String description, int size, Runnable click) {
-        return iconButton(name, description, size, view -> click.run());
-    }
-
-    private View iconButton(String name, String description, int size, Consumer<View> click) {
         var container = new android.widget.FrameLayout(context);
         var icon = new Icon(name, TEXT);
         container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
         container.setContentDescription(description);
-        action(container, () -> click.accept(container));
+        action(container, click);
         return container;
     }
 
@@ -112,9 +129,8 @@ final class MobileUi {
         bar.setBackgroundColor(BACK);
         bar.addView(iconButton("Back chevron", context.getString(R.string.back), 20, () -> navigate.accept("back")), new LinearLayout.LayoutParams(0, FILL, 1));
         bar.addView(iconButton("Home", context.getString(R.string.home), 20, () -> navigate.accept("home")), new LinearLayout.LayoutParams(0, FILL, 1));
-        var tasks = iconButton("Tasks", context.getString(R.string.tasks), 20, () -> navigate.accept("overview"));
-        tasks.setOnLongClickListener(view -> { exitFullScreen.run(); return true; });
-        bar.addView(tasks, new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(iconButton("Tasks", context.getString(R.string.tasks), 20, () -> navigate.accept("overview")), new LinearLayout.LayoutParams(0, FILL, 1));
+        bar.addView(iconButton("Collapse", context.getString(R.string.exit_full_screen), 20, exitFullScreen), new LinearLayout.LayoutParams(0, FILL, 1));
         return bar;
     }
 
@@ -122,39 +138,66 @@ final class MobileUi {
 
     View receiveButton(Runnable click) {
         var result = row();
-        result.setGravity(Gravity.CENTER);
-        result.setMinimumHeight(dp(42));
-        result.setBackground(shape(BACK, BLUE, 8));
-        result.addView(icon("Receive", BLUE), new LinearLayout.LayoutParams(dp(23), dp(23)));
-        var label = new LinearLayout.LayoutParams(WRAP, WRAP); label.leftMargin = dp(10);
-        result.addView(text(context.getString(R.string.receive_support), 16, BLUE, true), label);
+        result.setMinimumHeight(dp(56));
+        result.setPadding(dp(16), dp(8), dp(16), dp(8));
+        result.setBackground(shape(0xff2b3039, 0, 10));
+        result.addView(icon("Receive", TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        var label = new LinearLayout.LayoutParams(0, WRAP, 1); label.leftMargin = dp(18);
+        result.addView(text(context.getString(R.string.receive_support), 18, TEXT, true), label);
+        result.addView(icon("Next", TEXT), new LinearLayout.LayoutParams(dp(22), dp(22)));
         result.setContentDescription(context.getString(R.string.receive_support));
         action(result, click);
         return result;
     }
 
-    View nav(String icon, String name, boolean active, Runnable click) {
-        var layout = column(); layout.setGravity(Gravity.CENTER);
-        var pill = new android.widget.FrameLayout(context);
-        if (active) pill.setBackground(shape(BLUE, 0, 20));
-        var glyph = new Icon(icon, active ? BACK : TEXT);
-        pill.addView(glyph, new android.widget.FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
-        layout.addView(pill, new LinearLayout.LayoutParams(dp(64), dp(30)));
-        TextView label = text(name, 13, active ? BLUE : TEXT, active);
-        label.setGravity(Gravity.CENTER);
-        var labelParams = new LinearLayout.LayoutParams(FILL, WRAP); labelParams.topMargin = dp(4);
-        layout.addView(label, labelParams);
-        layout.setSelected(active);
-        layout.setContentDescription(name);
-        action(layout, click);
-        return layout;
+    TextView link(int label, int color, Runnable click) {
+        var button = text(context.getString(label), 17, color, true);
+        button.setMinimumHeight(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(8), 0, dp(8), 0);
+        action(button, click);
+        return button;
+    }
+
+    void device(LinearLayout parent, SupportClient.Peer peer, String name, int status, boolean online,
+                Runnable connect, View quickAction, Runnable more) {
+        var row = row();
+        row.setMinimumHeight(dp(82));
+        row.setPadding(dp(13), dp(9), 0, dp(9));
+        boolean phone = PhoneReceiver.PLATFORM.equals(peer.platform());
+        String kind = phone ? "Phone" : name.matches("(?i).*\\b(laptop|notebook|portable)\\b.*") ? "Laptop" : "Devices";
+        row.addView(icon(kind, TEXT), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        var labels = column();
+        var title = text(name, 19, TEXT, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        labels.addView(title);
+        space(labels, 5);
+        var state = row();
+        int color = online ? GREEN : MUTED;
+        var dot = new View(context);
+        dot.setBackground(shape(color, 0, 6));
+        state.addView(dot, new LinearLayout.LayoutParams(dp(10), dp(10)));
+        var detail = new LinearLayout.LayoutParams(WRAP, WRAP); detail.leftMargin = dp(10);
+        state.addView(text(context.getString(status), 16, color, false), detail);
+        labels.addView(state);
+        var words = new LinearLayout.LayoutParams(0, WRAP, 1); words.setMargins(dp(20), 0, dp(5), 0);
+        row.addView(labels, words);
+        if (quickAction != null) row.addView(quickAction);
+        if (more != null) row.addView(iconButton("More", context.getString(R.string.actions_for_device, name), 21, more),
+                new LinearLayout.LayoutParams(dp(48), dp(48)));
+        action(row, connect != null ? connect : more);
+        parent.addView(row);
+        divider(parent);
     }
 
     View toolbar(String icon, String name, Runnable click) {
         var layout = column(); layout.setGravity(Gravity.CENTER);
-        layout.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(22), dp(22)));
+        layout.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(23), dp(23)));
         TextView value = text(name, 13, TEXT, false);
-        var spec = new LinearLayout.LayoutParams(WRAP, WRAP); spec.topMargin = dp(4);
+        value.setGravity(Gravity.CENTER);
+        var spec = new LinearLayout.LayoutParams(WRAP, WRAP); spec.topMargin = dp(5);
         layout.addView(value, spec);
         layout.setContentDescription(name);
         action(layout, click);
@@ -162,28 +205,91 @@ final class MobileUi {
     }
 
     void item(LinearLayout target, String icon, String label, String detail, Runnable click) {
-        item(target, icon, label, detail, click, null);
+        target.addView(option(icon, label, detail, TEXT, new Icon("Next", MUTED), click));
+        divider(target);
     }
 
-    void item(LinearLayout target, String icon, String label, String detail, Runnable click, Consumer<View> more) {
+    LinearLayout option(String icon, String label, String detail, int color, View end, Runnable click) {
         var row = row();
         row.setMinimumHeight(dp(detail == null ? 48 : 65));
-        row.setPadding(dp(6), dp(8), dp(4), dp(8));
-        row.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        row.setPadding(dp(2), dp(8), 0, dp(8));
+        if (icon != null) row.addView(new Icon(icon, color), new LinearLayout.LayoutParams(dp(24), dp(24)));
         var words = column();
-        words.addView(text(label, 18, TEXT, true));
+        words.addView(text(label, 16, color, false));
         if (detail != null) {
             space(words, 4);
-            words.addView(text(detail, 15, MUTED, false));
+            words.addView(text(detail, 14, MUTED, false));
         }
-        var params = new LinearLayout.LayoutParams(0, WRAP, 1); params.setMargins(dp(20), 0, dp(8), 0);
+        var params = new LinearLayout.LayoutParams(0, WRAP, 1);
+        params.setMargins(icon == null ? 0 : dp(20), 0, dp(8), 0);
         row.addView(words, params);
-        if (more == null) row.addView(new Icon("Next", MUTED), new LinearLayout.LayoutParams(dp(20), dp(20)));
-        else row.addView(iconButton("More", context.getString(R.string.actions_for_device, label), 20, more), new LinearLayout.LayoutParams(dp(48), dp(48)));
-        row.setContentDescription(detail == null ? label : label + ", " + detail);
-        action(row, click);
-        target.addView(row, new LinearLayout.LayoutParams(FILL, WRAP));
-        divider(target);
+        if (end != null) row.addView(end, end instanceof Icon ? new LinearLayout.LayoutParams(dp(20), dp(20))
+                : new LinearLayout.LayoutParams(WRAP, WRAP));
+        if (click != null) action(row, click);
+        return row;
+    }
+
+    View toggle(String icon, int label, String detail, boolean checked, Consumer<Boolean> change) {
+        var toggle = new Switch(context);
+        toggle.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}}, new int[]{0xff316db2, 0xff62666f}));
+        toggle.setChecked(checked);
+        toggle.setContentDescription(context.getString(label));
+        toggle.setOnCheckedChangeListener((button, on) -> change.accept(on));
+        return option(icon, context.getString(label), detail, TEXT, toggle, toggle::toggle);
+    }
+
+    Sheet sheet(String title) { return new Sheet(title); }
+
+    final class Sheet extends Dialog {
+        final LinearLayout content = column();
+
+        Sheet(String title) {
+            super(context);
+            requestWindowFeature(Window.FEATURE_NO_TITLE);
+            setCanceledOnTouchOutside(true);
+            var scroll = new ScrollView(context);
+            var surface = shape(BAR, 0, 0);
+            float r = dp(18);
+            surface.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+            scroll.setBackground(surface);
+            scroll.setClipToOutline(true);
+            content.setPadding(dp(20), dp(10), dp(20), dp(24));
+            var handle = new View(context);
+            handle.setBackground(shape(0xff898e95, 0, 4));
+            var spec = new LinearLayout.LayoutParams(dp(36), dp(5)); spec.gravity = Gravity.CENTER_HORIZONTAL;
+            content.addView(handle, spec);
+            space(content, 17);
+            var heading = text(title, 21, TEXT, true);
+            heading.setTypeface(Typeface.DEFAULT_BOLD);
+            heading.setAccessibilityHeading(true);
+            content.addView(heading);
+            space(content, 9);
+            scroll.addView(content);
+            setContentView(scroll);
+            var window = getWindow();
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(FILL, WRAP);
+            window.setDimAmount(.40f);
+        }
+
+        void confirm(int message, int action, Runnable accepted) {
+            content.addView(text(context.getString(message), 16, MUTED, false));
+            space(content, 16);
+            var actions = row();
+            actions.setGravity(Gravity.END);
+            actions.addView(link(R.string.cancel, MUTED, this::dismiss));
+            actions.addView(link(action, RED, () -> { dismiss(); accepted.run(); }));
+            content.addView(actions);
+            show();
+        }
+
+        void add(String icon, int title, Runnable click) { add(icon, title, TEXT, click); }
+
+        void add(String icon, int title, int color, Runnable click) {
+            content.addView(option(icon, context.getString(title), null, color,
+                    color == TEXT ? new Icon("Next", TEXT) : null, () -> { dismiss(); click.run(); }));
+        }
     }
 
     TextView button(String label, Runnable click) {
@@ -204,7 +310,7 @@ final class MobileUi {
         return background;
     }
 
-    private void action(View view, Runnable click) {
+    void action(View view, Runnable click) {
         view.setFocusable(true);
         view.setForeground(new RippleDrawable(ColorStateList.valueOf(0x337eb6ff), null, shape(0xffffffff, 0, 8)));
         view.setOnClickListener(v -> click.run());
@@ -228,6 +334,39 @@ final class MobileUi {
             c.save();
             c.scale(getWidth() / 24f, getHeight() / 24f);
             switch (name) {
+                case "Laptop" -> {
+                    c.drawRoundRect(3, 5, 21, 17, 1, 1, p);
+                    poly(c, 1, 20, 23, 20);
+                }
+                case "Phone" -> {
+                    c.drawRoundRect(6, 2, 18, 22, 1.5f, 1.5f, p);
+                    poly(c, 11, 19, 13, 19);
+                }
+                case "Plus" -> { poly(c, 12, 3, 12, 21); poly(c, 3, 12, 21, 12); }
+                case "Pause" -> { p.setStrokeWidth(3.6f); poly(c, 8, 5, 8, 19); poly(c, 16, 5, 16, 19); }
+                case "Collapse" -> {
+                    poly(c, 3, 9, 9, 9, 9, 3); poly(c, 15, 3, 15, 9, 21, 9);
+                    poly(c, 3, 15, 9, 15, 9, 21); poly(c, 15, 21, 15, 15, 21, 15);
+                }
+                case "Lock" -> {
+                    c.drawRoundRect(4, 10, 20, 22, 1.5f, 1.5f, p);
+                    c.drawArc(7, 2, 17, 12, 180, 180, false, p);
+                    poly(c, 7, 7, 7, 10); poly(c, 17, 7, 17, 10); poly(c, 12, 15, 12, 17);
+                }
+                case "Shield" -> {
+                    var shield = new Path();
+                    shield.moveTo(12, 2); shield.quadTo(8, 5, 3, 5); shield.lineTo(3, 11);
+                    shield.quadTo(3, 18, 12, 22); shield.quadTo(21, 18, 21, 11);
+                    shield.lineTo(21, 5); shield.quadTo(16, 5, 12, 2); c.drawPath(shield, p);
+                }
+                case "Clipboard" -> {
+                    c.drawRoundRect(4, 4, 20, 22, 2, 2, p);
+                    c.drawRoundRect(9, 2, 15, 6, 1, 1, p);
+                }
+                case "Camera" -> {
+                    poly(c, 2, 7, 7, 7, 9, 4, 15, 4, 17, 7, 22, 7, 22, 20, 2, 20, 2, 7);
+                    c.drawCircle(12, 13, 4, p);
+                }
                 case "Devices", "Screen" -> {
                     c.drawRoundRect(2, 4, 22, 17, 1.5f, 1.5f, p);
                     poly(c, 12, 17, 12, 21); poly(c, 7, 21, 17, 21);
@@ -248,7 +387,11 @@ final class MobileUi {
                     poly(c, 9, 3, 3, 3, 3, 9); poly(c, 15, 3, 21, 3, 21, 9);
                     poly(c, 3, 15, 3, 21, 9, 21); poly(c, 21, 15, 21, 21, 15, 21);
                 }
-                case "More" -> { for (int y : new int[]{5, 12, 19}) c.drawCircle(12, y, 0.9f, p); }
+                case "More", "Options" -> {
+                    p.setStyle(Paint.Style.FILL);
+                    if (name.equals("Options")) c.rotate(90, 12, 12);
+                    for (int y : new int[]{5, 12, 19}) c.drawCircle(12, y, 1.65f, p);
+                }
                 case "Next" -> poly(c, 9, 6, 15, 12, 9, 18);
                 case "Back" -> { poly(c, 12, 5, 5, 12, 12, 19); poly(c, 5, 12, 21, 12); }
                 case "Back chevron" -> poly(c, 17, 3, 7, 12, 17, 21);
@@ -256,8 +399,8 @@ final class MobileUi {
                 case "Tasks" -> c.drawRoundRect(3, 3, 21, 21, 2, 2, p);
                 case "Close" -> { poly(c, 6, 6, 18, 18); poly(c, 6, 18, 18, 6); }
                 case "Receive" -> {
-                    poly(c, 3, 13, 3, 20, 21, 20, 21, 13);
-                    poly(c, 12, 3, 12, 15); poly(c, 7, 10, 12, 15, 17, 10);
+                    poly(c, 7, 8, 7, 4, 22, 4, 22, 20, 7, 20, 7, 16);
+                    poly(c, 2, 12, 15, 12); poly(c, 11, 8, 15, 12, 11, 16);
                 }
                 case "System" -> {
                     c.drawRoundRect(6, 6, 18, 18, 1, 1, p); c.drawRect(9, 9, 15, 15, p);

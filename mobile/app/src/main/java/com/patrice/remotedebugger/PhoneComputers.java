@@ -29,7 +29,7 @@ final class PhoneComputers {
             address(peer.host(), peer.port());
             address(peer.wanHost(), peer.wanPort());
             var endpoint = new SupportClient.Peer(name, peer.host(), peer.port(), fingerprint,
-                    SupportClient.invitation(peer.invitation()), peer.wanHost(), peer.wanPort());
+                    SupportClient.invitation(peer.invitation()), peer.wanHost(), peer.wanPort(), peer.platform());
             var wake = data.optJSONObject("wake");
             saved.put(fingerprint, new Saved(endpoint, wake == null ? null : new Wake(
                     wake.getString("macAddress"), wake.getString("destination"), wake.getInt("port"))));

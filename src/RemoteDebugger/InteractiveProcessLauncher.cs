@@ -39,18 +39,23 @@ internal static class InteractiveProcessLauncher
         try
         {
             var console = ConsoleSession();
-            if (console.Id <= 0 || console.Id != expectedSession || console.UserSid != expectedUserSid ||
-                !WTSQuerySessionInformationW(IntPtr.Zero, console.Id, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return false;
-            try
-            {
-                // WTSINFOEX.Data is aligned to eight bytes by the LARGE_INTEGER fields in its union.
-                return bytes >= 20 && Marshal.ReadInt32(info) == 1 && Marshal.ReadInt32(info, 8) == console.Id &&
-                    Marshal.ReadInt32(info, 12) == 0 /* WTSActive */ && Marshal.ReadInt32(info, 16) == 1 /* WTS_SESSIONSTATE_UNLOCK */ &&
-                    WTSGetActiveConsoleSessionId() == console.Id;
-            }
-            finally { WTSFreeMemory(info); }
+            return console.Id > 0 && console.Id == expectedSession && console.UserSid == expectedUserSid &&
+                SessionLocked(console.Id) == false && WTSGetActiveConsoleSessionId() == console.Id;
         }
         catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static bool? SessionLocked(int sessionId)
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return null;
+        try
+        {
+            // WTSINFOEX.Data is aligned to eight bytes by the LARGE_INTEGER fields in its union.
+            if (bytes < 20 || Marshal.ReadInt32(info) != 1 || Marshal.ReadInt32(info, 8) != sessionId ||
+                Marshal.ReadInt32(info, 12) != 0 /* WTSActive */) return null;
+            return Marshal.ReadInt32(info, 16) switch { 0 => true, 1 => false, _ => null };
+        }
+        finally { WTSFreeMemory(info); }
     }
 
     internal static int StartUnattendedAgent(int sessionId, IReadOnlyList<string> arguments)

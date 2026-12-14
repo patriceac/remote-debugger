@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="online">En ligne</string>
+    <string name="end_short">Fin</string>
+    <string name="pause_session">Mettre la session en pause</string>
+    <string name="session_controls">Commandes de la session</string>
+    <string name="lock_now">Verrouiller l’écran maintenant</string>
+    <string name="lock_on_disconnect">Verrouiller à la déconnexion</string>
+    <string name="lock_when">À la mise en pause ou à la fin de la session.</string>
+    <string name="lock_phone_hint">Le verrouillage peut arrêter le partage d’écran.</string>
+    <string name="lock_unavailable">Mettez à jour l’application distante pour activer le verrouillage. Sur Android, activez aussi le contrôle tactile.</string>
+    <string name="lock_failed">Impossible de confirmer le verrouillage de l’écran distant</string>
+    <string name="lock_not_acknowledged">L’appareil n’a pas confirmé le verrouillage. Vérifiez l’écran distant avant de partir.</string>
+    <string name="lock_sent">Verrouillage demandé sur %1$s.</string>
+    <string name="leave_unlocked">Continuer sans verrouiller</string>
+    <string name="lock_end_prompt">L’écran distant sera verrouillé avant la fin de la session.</string>
+    <string name="display_menu">Affichage</string>
+    <string name="input_menu">Contrôle</string>
+    <string name="clipboard_menu">Presse-papiers</string>
     <string name="activate">Activer</string>
     <string name="activate_control">Activer le contrôle</string>
     <string name="activation_failed">Phrase secrète incorrecte ou fichier d’activation non valide.</string>
@@ -19,7 +36,6 @@
     <string name="app_hides_in_seconds">L’app se masque dans %1$d s</string>
     <string name="application">Application</string>
     <string name="application_events">Événements de l’application</string>
-    <string name="available">Disponibles</string>
     <string name="back">Retour</string>
     <string name="cancel">Annuler</string>
     <string name="cancelled">Annulé.</string>
@@ -34,12 +50,9 @@
     <string name="clipboard_too_large">Le texte du presse-papiers est trop long.</string>
     <string name="connect">Connecter</string>
     <string name="connect_by_address">Connexion par adresse</string>
-    <string name="connect_to_browse_files">Connectez-vous à un appareil Windows pour parcourir ses fichiers.</string>
     <string name="connect_to_device_first">Connectez-vous d’abord à un appareil.</string>
-    <string name="connect_to_view_screen">Connectez-vous à un appareil pour voir son écran.</string>
     <string name="connect_to_windows_first">Connectez-vous d’abord à un appareil Windows.</string>
     <string name="connected">Connecté</string>
-    <string name="connected_to_controller">Connecté à %1$s</string>
     <string name="connecting">Connexion…</string>
     <string name="connection_closed">La connexion a été fermée. Vérifiez que l’appareil distant utilise une version compatible de Remote Debugger et que son code de connexion est correct, si nécessaire.</string>
     <string name="connection_details">Détails de la connexion</string>
@@ -58,9 +71,8 @@
     <string name="device_address_hint">Adresse de l’appareil ou identifiant d’assistance</string>
     <string name="devices">Appareils</string>
     <string name="direct_address_relay">Adresse directe · Relais privé</string>
-    <string name="disconnect">Déconnecter</string>
     <string name="disconnect_failed">Impossible de se déconnecter</string>
-    <string name="disconnected_reconnect">Déconnecté · Reconnecter</string>
+    <string name="disconnected_reconnect">En pause · Reprendre</string>
     <string name="dismiss_notice">Fermer l’avis</string>
     <string name="display_option">Écran %1$d · %2$d×%3$d</string>
     <string name="done">Terminé</string>
@@ -77,7 +89,6 @@
     <string name="end_support_failed">Impossible de terminer l’assistance</string>
     <string name="end_support_prompt">L’appareil distant sera disponible pour une nouvelle session d’assistance.</string>
     <string name="end_support_title">Terminer l’assistance sur %1$s ?</string>
-    <string name="enroll_phone">Inscrivez ce téléphone pour vous connecter à vos appareils.</string>
     <string name="enrollment_keys_missing">Les clés d’inscription du téléphone sont manquantes.</string>
     <string name="enrollment_request_required">Créez d’abord une demande d’inscription sur ce téléphone.</string>
     <string name="enrollment_request_saved">Demande d’inscription enregistrée</string>
@@ -145,9 +156,7 @@
     <string name="on">Activé</string>
     <string name="open">Ouvrir</string>
     <string name="open_accessibility">Ouvrir Accessibilité</string>
-    <string name="open_phone_files_from_screen">Ouvrez les fichiers du téléphone depuis l’écran partagé.</string>
     <string name="operation_failed">L’opération n’a pas pu aboutir.</string>
-    <string name="overview">Applications récentes</string>
     <string name="pairing_challenge_validation">la vérification de l’appairage</string>
     <string name="pairing_code_confirmation">la confirmation du code de connexion</string>
     <string name="pairing_code_hint">Code de connexion à six chiffres</string>
@@ -199,7 +208,6 @@
     <string name="save_phone_access_failed">Impossible d’enregistrer l’accès du téléphone.</string>
     <string name="save_screenshot">Enregistrer une capture d’écran</string>
     <string name="saved">Enregistré</string>
-    <string name="screen">Écran</string>
     <string name="screen_sharing">Partage d’écran</string>
     <string name="scroll_down">Défiler vers le bas</string>
     <string name="scroll_up">Défiler vers le haut</string>
@@ -223,7 +231,7 @@
     <string name="system">Système</string>
     <string name="system_events">Événements du système</string>
     <string name="system_overview">Vue d’ensemble du système</string>
-    <string name="tasks">Applications récentes</string>
+    <string name="tasks">Récentes</string>
     <string name="tls_handshake_failed">Échec de la négociation TLS : %1$s</string>
     <string name="tools">Outils</string>
     <string name="touch_control">Contrôle tactile</string>
@@ -256,5 +264,4 @@
     <string name="windows_folder_path">Chemin du dossier Windows</string>
     <string name="windows_network_adapters">Cartes réseau de l’appareil Windows</string>
     <string name="windows_screen_unavailable">L’écran Windows est indisponible.</string>
-    <string name="your_devices">Vos appareils</string>
 </resources>

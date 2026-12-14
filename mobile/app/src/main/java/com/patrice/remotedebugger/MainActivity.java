@@ -24,7 +24,7 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
@@ -53,8 +53,6 @@ import java.util.function.Consumer;
 import static com.patrice.remotedebugger.MobileUi.*;
 
 public final class MainActivity extends Activity {
-    private static final String[] TAB_ICONS = {"Devices", "Screen", "Files", "Tools"};
-    private static final int[] TAB_LABELS = {R.string.devices, R.string.screen, R.string.files, R.string.tools};
     private static final String REMOVED_COMPUTERS = "removed-computers";
     private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
@@ -78,7 +76,8 @@ public final class MainActivity extends Activity {
     private int connectionStatus = R.string.connecting;
     private String pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
-    private boolean checkingUpdate;
+    private boolean checkingUpdate, canLockScreen, inputAllowed = true;
+    private ScreenLock screenLock;
     private long nextUpdateCheck;
     private boolean backRegistered;
     private int page, monitor;
@@ -92,7 +91,7 @@ public final class MainActivity extends Activity {
     private Dialog activationDialog;
     private byte[] activationBundle;
     private boolean capturePrompt;
-    private LinearLayout root, appBar, navBar;
+    private LinearLayout root;
     private FrameLayout body;
     private DesktopView desktop;
     private RemoteKeyboard keyboard;
@@ -136,20 +135,10 @@ public final class MainActivity extends Activity {
             if (imeVisible && !showing) hideKeyboard();
             imeVisible = showing;
             root.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
-            navBar.setVisibility(ime.bottom > system.bottom || fullScreen || client == null ? View.GONE : View.VISIBLE);
             return WindowInsets.CONSUMED;
         });
-        appBar = ui.row();
-        appBar.setBackgroundColor(BAR);
-        appBar.setPadding(ui.dp(19), 0, ui.dp(9), 0);
-        appBar.addView(ui.text(getString(R.string.app_name), 21, TEXT, true), new LinearLayout.LayoutParams(0, WRAP, 1));
-        appBar.addView(ui.iconButton("Settings", getString(R.string.settings), this::settings), new LinearLayout.LayoutParams(ui.dp(44), ui.dp(50)));
-        root.addView(appBar, new LinearLayout.LayoutParams(FILL, ui.dp(52)));
         body = new FrameLayout(this);
-        root.addView(body, new LinearLayout.LayoutParams(FILL, 0, 1));
-        navBar = ui.row();
-        navBar.setBackgroundColor(BAR);
-        root.addView(navBar, new LinearLayout.LayoutParams(FILL, ui.dp(73)));
+        root.addView(body, new LinearLayout.LayoutParams(FILL, FILL));
         setContentView(root);
     }
 
@@ -198,10 +187,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (fullScreen && phoneTarget() && remoteInput && !busy && !paused) sendPhoneSystemAction("back");
+        if (fullScreen && phoneTarget() && remoteInput && inputAllowed && !busy && !paused) sendPhoneSystemAction("back");
         else if (fullScreen) toggleFullScreen();
         else if (receivingPage) closeReceiveSupport();
-        else if (page != 0) select(0);
+        else if (page != 0) select(page == 1 ? 0 : 1);
         else super.onBackPressed();
     }
 
@@ -214,7 +203,7 @@ public final class MainActivity extends Activity {
     }
 
     private void select(int destination) {
-        if (client == null) return;
+        if (client == null || destination != 0 && session == null) return;
         if (receivingPage) {
             receivingPage = false;
             if (destination == page) { render(); return; }
@@ -231,30 +220,29 @@ public final class MainActivity extends Activity {
             if (session != null) loadWorkspace(session);
         }
         page = destination;
-        setFullScreen(destination == 1 && phoneTarget());
+        setFullScreen(false);
         render();
     }
 
     void render() {
-        navBar.removeAllViews();
-        for (int i = 0; i < TAB_LABELS.length; i++) {
-            final int destination = i;
-            navBar.addView(ui.nav(TAB_ICONS[i], getString(TAB_LABELS[i]), page == i, () -> select(destination)), new LinearLayout.LayoutParams(0, FILL, 1));
-        }
-        appBar.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
-        navBar.setVisibility(fullScreen || client == null ? View.GONE : View.VISIBLE);
         body.removeAllViews();
         desktop = null;
-        switch (page) {
-            case 0 -> {
-                if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
-                else if (receivingPage || client == null) receiverUi.render(body, identity != null && identity.relay() != null, client != null);
-                else computers();
+        screenName = screenStatus = statusDot = screenHint = null;
+        if (page == 0) {
+            if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
+            else if (receivingPage || client == null) receiverUi.render(body, identity != null && identity.relay() != null, client != null);
+            else computers();
+        } else {
+            var layout = ui.column();
+            body.addView(layout, new FrameLayout.LayoutParams(FILL, FILL));
+            if (!fullScreen) sessionHeader(layout);
+            if (page == 1) screen(layout);
+            else {
+                var content = new FrameLayout(this);
+                layout.addView(content, new LinearLayout.LayoutParams(FILL, 0, 1));
+                if (page == 2) workspace.files(content);
+                else workspace.tools(content);
             }
-            case 1 -> screen();
-            case 2 -> { if (phoneTarget()) phoneFiles(); else workspace.files(body); }
-            case 3 -> { if (phoneTarget()) phoneTools(); else workspace.tools(body); }
-            default -> throw new IllegalStateException("Unknown page.");
         }
         updateBackNavigation();
         root.requestApplyInsets();
@@ -269,6 +257,11 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (receivingPage || client == null) render();
+        offerTouchSetup();
+    }
+
+    private void offerTouchSetup() {
+        if (!foreground || identity == null || client != null && !receivingPage || activationDialog != null) return;
         var sharing = PhoneReceiveService.state();
         touchSetup.resume(sharing.sharing() || sharing.pendingCapture());
     }
@@ -279,6 +272,7 @@ public final class MainActivity extends Activity {
         if (page != 0) select(0);
         receivingPage = client != null;
         render();
+        offerTouchSetup();
     }
 
     void closeReceiveSupport() { receivingPage = false; render(); }
@@ -337,18 +331,6 @@ public final class MainActivity extends Activity {
 
     private boolean phoneTarget() { return session != null && PhoneReceiver.PLATFORM.equals(session.peer().platform()); }
 
-    private void phoneFiles() {
-        var content = ui.content(body);
-        ui.title(content, getString(R.string.files), null);
-        content.addView(ui.text(getString(R.string.open_phone_files_from_screen), 16, MUTED, false));
-    }
-
-    private void phoneTools() {
-        var content = ui.content(body);
-        ui.title(content, getString(R.string.tools), null);
-        content.addView(ui.button(getString(R.string.end_support), this::endSupport), new LinearLayout.LayoutParams(FILL, WRAP));
-    }
-
     private void loadAccess() {
         async(() -> {
             var stored = access.load();
@@ -374,6 +356,7 @@ public final class MainActivity extends Activity {
             armReceiver();
             checkForUpdate();
             render();
+            offerTouchSetup();
             return;
         }
         async(() -> new SupportClient(this, loaded), ready -> {
@@ -422,28 +405,27 @@ public final class MainActivity extends Activity {
     }
 
     private void computers() {
-        var layout = ui.content(body);
-        ui.title(layout, getString(R.string.devices), ui.refreshButton(refreshing, this::refresh));
-        ui.space(layout, 12);
-        if (client == null) {
-            layout.addView(ui.text(notice.isEmpty() ? getString(R.string.enroll_phone) : notice, 16, MUTED, false));
-            ui.space(layout, 21);
-            layout.addView(ui.button(getString(R.string.set_up_phone_access), this::settings), new LinearLayout.LayoutParams(FILL, WRAP));
-            receiveButton(layout);
-            return;
-        }
-        layout.addView(ui.text(identity.computers().isEmpty() ? getString(R.string.available) : getString(R.string.your_devices), 17, MUTED, true));
-        ui.space(layout, 14);
-        ui.divider(layout);
+        var devices = ui.column();
+        body.addView(devices, new FrameLayout.LayoutParams(FILL, FILL));
+        devices.addView(ui.pageHeader(getString(R.string.devices), null, ui.refreshButton(refreshing, this::refresh),
+                ui.iconButton("Settings", getString(R.string.settings), this::settings)));
+        var scroll = new ScrollView(this);
+        devices.addView(scroll, new LinearLayout.LayoutParams(FILL, 0, 1));
+        var layout = ui.column();
+        layout.setPadding(ui.dp(16), 0, ui.dp(8), ui.dp(16));
+        scroll.addView(layout);
         if (session != null) {
-            ui.item(layout, "Devices", pcName.isEmpty() ? session.peer().name() : pcName, getString(connectionStatus), () -> select(1));
+            ui.device(layout, session.peer(), pcName, connectionStatus, connectionStatus == R.string.connected,
+                    () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
         var computers = PhoneComputers.merge(identity.computers(), peers, removedComputers());
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
-            ui.item(layout, "Devices", peer.name(), item.online() ? getString(peer.routeLabel()) : getString(R.string.offline),
-                    () -> connectOptions(peer, item.wake(), item.online()), anchor -> computerMenu(anchor, peer));
+            var wake = !item.online() && item.wake() != null
+                    ? ui.link(R.string.wake, BLUE, () -> workspace.wakeForm(false, item.wake())) : null;
+            ui.device(layout, peer, peer.name(), item.online() ? R.string.online : R.string.offline, item.online(),
+                    session == null ? () -> connectOptions(peer, item.online()) : null, wake, () -> computerMenu(peer));
         }
         if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
@@ -453,43 +435,40 @@ public final class MainActivity extends Activity {
             ui.space(layout, 12);
             layout.addView(ui.text(notice, 14, MUTED, false));
         }
-        ui.space(layout, 24);
-        layout.addView(ui.button(getString(R.string.connect_by_address), this::manualAddress), new LinearLayout.LayoutParams(FILL, WRAP));
-        receiveButton(layout);
+        if (session == null) {
+            ui.space(layout, 10);
+            var manual = ui.option("Plus", getString(R.string.connect_by_address), null, BLUE, null, this::manualAddress);
+            manual.setPadding(ui.dp(10), 0, 0, 0);
+            layout.addView(manual);
+        }
+        var spec = new LinearLayout.LayoutParams(FILL, WRAP);
+        spec.setMargins(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(10));
+        devices.addView(ui.receiveButton(this::openReceiveSupport), spec);
     }
 
     private Set<String> removedComputers() {
         return preferences.getStringSet(REMOVED_COMPUTERS, Set.of());
     }
 
-    private void computerMenu(View anchor, SupportClient.Peer peer) {
-        var menu = new PopupMenu(this, anchor, Gravity.END);
-        menu.getMenu().add(R.string.remove_device);
-        menu.setOnMenuItemClickListener(item -> {
-            new AlertDialog.Builder(this).setTitle(getString(R.string.remove_device_title, peer.name()))
-                    .setMessage(R.string.remove_device_prompt)
-                    .setNegativeButton(R.string.cancel, null)
-                    .setPositiveButton(R.string.remove, (dialog, button) -> {
-                        var active = session;
-                        if (active != null && peer.fingerprint().equals(active.peer().fingerprint())) return;
-                        var removed = new HashSet<>(removedComputers());
-                        removed.add(peer.fingerprint());
-                        preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
-                        render();
-                    }).show();
-            return true;
-        });
+    private void computerMenu(SupportClient.Peer peer) {
+        var menu = ui.sheet(peer.name());
+        menu.content.addView(ui.text(getString(peer.routeLabel()), 15, MUTED, false));
+        ui.space(menu.content, 12);
+        menu.add("Network", R.string.wan_address, () -> wanAddress(peer));
+        menu.add("Close", R.string.remove_device, RED, () -> ui.sheet(getString(R.string.remove_device_title, peer.name()))
+                .confirm(R.string.remove_device_prompt, R.string.remove, () -> {
+                    var active = session;
+                    if (active != null && peer.fingerprint().equals(active.peer().fingerprint())) return;
+                    var removed = new HashSet<>(removedComputers());
+                    removed.add(peer.fingerprint());
+                    preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
+                    render();
+                }));
         menu.show();
     }
 
-    private void receiveButton(LinearLayout layout) {
-        ui.space(layout, 14);
-        layout.addView(ui.receiveButton(this::openReceiveSupport), new LinearLayout.LayoutParams(FILL, WRAP));
-    }
-
     private void refresh() {
-        if (client == null) { settings(); return; }
-        if (refreshing) return;
+        if (client == null || refreshing) return;
         var target = client;
         refreshing = true;
         lastDevicesRefresh = SystemClock.elapsedRealtime();
@@ -502,7 +481,6 @@ public final class MainActivity extends Activity {
             var current = session;
             if (current != null && !busy && !paused && connectionStatus == R.string.reconnecting
                     && PhoneComputers.invitationReplaced(current.peer(), peers)) {
-                page = 0;
                 clearSession(current);
             } else if (page == 0) render();
         }, error -> {
@@ -523,15 +501,17 @@ public final class MainActivity extends Activity {
         } catch (IllegalArgumentException e) { return peer; }
     }
 
-    private void connectOptions(SupportClient.Peer peer, PhoneComputers.Wake wake, boolean online) {
-        if (session != null || busy) { toast(getString(R.string.end_before_connecting)); return; }
+    private void connectOptions(SupportClient.Peer peer, boolean online) {
+        if (session != null || busy) return;
         if (identity.relay() != null && !peer.invitation().isEmpty()) {
-            var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(online ? getString(peer.routeLabel()) : getString(R.string.offline))
-                    .setPositiveButton(R.string.connect, (d, n) -> pair(peer, "", !online))
-                    .setNegativeButton(R.string.cancel, null);
-            if (!online && wake != null) dialog.setNeutralButton(R.string.wake, (d, n) -> workspace.wakeForm(false, wake));
-            else dialog.setNeutralButton(R.string.wan_address, (d, n) -> wanAddress(peer));
-            dialog.show();
+            if (online) pair(peer, "");
+            else {
+                var menu = ui.sheet(peer.name());
+                menu.content.addView(ui.text(getString(R.string.offline), 15, MUTED, false));
+                menu.add("Devices", R.string.connect, () -> pair(peer, "", true));
+                menu.add("Network", R.string.wan_address, () -> wanAddress(peer));
+                menu.show();
+            }
         } else {
             EditText code = field(getString(R.string.pairing_code_hint), InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
             form(peer.name(), code, R.string.connect, () -> pair(peer, value(code), !online));
@@ -612,6 +592,9 @@ public final class MainActivity extends Activity {
 
     private void useSession(SupportClient.Session connected) {
         session = connected;
+        screenLock = new ScreenLock(preferences, connected.peer().fingerprint());
+        canLockScreen = false;
+        inputAllowed = true;
         lastSessionContact = SystemClock.elapsedRealtime();
         monitor = 0;
         pcName = connected.peer().name();
@@ -644,18 +627,24 @@ public final class MainActivity extends Activity {
         var current = session;
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
-        } else if (current != null && !heartbeatPending && !paused) {
+        } else if (current != null && !heartbeatPending && !paused && !busy) {
             heartbeatPending = true;
             async(() -> Wire.object(current.heartbeat.call("session.heartbeat", Wire.json())), data -> {
                 heartbeatPending = false;
-                if (session != current || !foreground || paused) return;
+                if (session != current || !foreground || paused || busy) return;
                 lastSessionContact = SystemClock.elapsedRealtime();
                 pcName = data.optString("machine", current.peer().name());
+                canLockScreen = data.optBoolean("canLockScreen");
+                boolean allowed = data.optBoolean("inputAllowed", true);
+                if (allowed != inputAllowed) {
+                    inputAllowed = allowed;
+                    if (page == 1) { hideKeyboard(); render(); }
+                }
                 setStatus(R.string.connected);
                 if (page == 1) startViewer();
             }, error -> {
                 heartbeatPending = false;
-                if (session != current || !foreground || paused) return;
+                if (session != current || !foreground || paused || busy) return;
                 if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(current);
                 else if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
                     clearSession(current);
@@ -680,7 +669,7 @@ public final class MainActivity extends Activity {
         if (status == connectionStatus && (screenName == null || pcName.equals(screenName.getText().toString()))) return;
         connectionStatus = status;
         if (page == 0) render();
-        else if (page == 1 && session != null && screenName != null) updateStrip();
+        else if (session != null && screenName != null) updateStrip();
     }
 
     private void updateStrip() {
@@ -691,32 +680,73 @@ public final class MainActivity extends Activity {
         statusDot.setBackground(ui.shape(connected ? GREEN : MUTED, 0, 12));
     }
 
-    void endSupport() {
+    private void endSupport() {
         var current = session;
-        if (current == null || busy) { toast(getString(R.string.connect_to_device_first)); return; }
-        new AlertDialog.Builder(this).setTitle(getString(R.string.end_support_title, pcName))
-                .setMessage(R.string.end_support_prompt)
-                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.end_support, (d, n) -> {
-                    busy = true;
-                    stopViewer();
-                    async(() -> current.call("session.end", Wire.json()), ignored -> {
-                        busy = false;
-                        clearSession(current);
-                        select(0);
-                        refresh();
-                    }, error -> {
-                        busy = false;
-                        if (error instanceof DesktopTransport.MissingInvitation ||
-                                error instanceof SupportClient.Rejected r && "access_denied".equals(r.code)) {
-                            clearSession(current);
-                            select(0);
-                            refresh();
-                        } else {
-                            showError(getString(R.string.end_support_failed), error);
-                            if (page == 1) startViewer();
-                        }
-                    });
-                }).show();
+        if (current == null || busy) return;
+        boolean lock = screenLock.enabled();
+        ui.sheet(getString(R.string.end_support_title, pcName)).confirm(
+                lock ? R.string.lock_end_prompt : R.string.end_support_prompt, R.string.end_support,
+                () -> { if (current == session) leaveSession(true, lock); });
+    }
+
+    private void leaveSession(boolean end, boolean lock) {
+        var current = session;
+        if (current == null || busy) return;
+        busy = true;
+        hideKeyboard();
+        stopViewer();
+        boolean supported = canLockScreen;
+        async(() -> {
+            current.pause();
+            ScreenLock.send(current::call, end ? "session.end" : "session.disconnect", lock, supported);
+            return true;
+        }, ignored -> {
+            busy = false;
+            if (session != current) return;
+            if (end) {
+                clearSession(current);
+                refresh();
+            } else {
+                paused = true;
+                preferences.edit().putBoolean("paused", true).apply();
+                setStatus(R.string.disconnected_reconnect);
+                select(0);
+            }
+        }, error -> {
+            busy = false;
+            if (session != current) return;
+            if (error instanceof DesktopTransport.MissingInvitation || phoneSessionEnded(error)) {
+                clearSession(current);
+                refresh();
+                if (lock) showError(getString(R.string.lock_failed), error);
+                return;
+            }
+            startViewer();
+            if (!lock) showError(getString(end ? R.string.end_support_failed : R.string.disconnect_failed), error);
+            else new AlertDialog.Builder(this).setTitle(R.string.lock_failed).setMessage(message(error))
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.leave_unlocked, (d, n) -> {
+                        if (current == session) leaveSession(end, false);
+                    }).show();
+        });
+    }
+
+    private void lockNow(SupportClient.Session current) {
+        if (current != session || busy || paused) return;
+        busy = true;
+        hideKeyboard();
+        resetInputQueue();
+        boolean supported = canLockScreen;
+        async(() -> {
+            ScreenLock.send(current::call, "screen.lock", true, supported);
+            return true;
+        }, ignored -> {
+            busy = false;
+            if (session == current) toast(getString(R.string.lock_sent, pcName));
+        }, error -> {
+            busy = false;
+            if (session == current) showError(getString(R.string.lock_failed), error);
+        });
     }
 
     private void clearSession(SupportClient.Session current) {
@@ -724,7 +754,9 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         keyboard = null;
         setFullScreen(false);
+        page = 0;
         session = null;
+        screenLock = null;
         stopViewer();
         io.execute(current::pause);
         access.clearSession();
@@ -741,7 +773,6 @@ public final class MainActivity extends Activity {
 
     private void finishPhoneSession(SupportClient.Session current) {
         if (session != current) return;
-        page = 0;
         var available = new ArrayList<>(peers);
         available.removeIf(peer -> peer.fingerprint().equals(current.peer().fingerprint()));
         peers = available;
@@ -751,50 +782,77 @@ public final class MainActivity extends Activity {
         }, PhoneReceiver.CLOSE_GRACE_MS);
     }
 
-    private void screen() {
-        var layout = ui.column();
-        body.addView(layout, new FrameLayout.LayoutParams(FILL, FILL));
-        screenName = screenStatus = statusDot = null;
-        if (session != null && !fullScreen) {
-            var strip = ui.row();
-            strip.setBackgroundColor(BAR);
-            strip.setPadding(ui.dp(14), 0, ui.dp(14), 0);
-            statusDot = ui.text("", 1, TEXT, false);
-            strip.addView(statusDot, new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12)));
-            screenName = ui.text("", 16, TEXT, true);
-            var nameSpec = new LinearLayout.LayoutParams(0, WRAP, 1); nameSpec.leftMargin = ui.dp(10);
-            strip.addView(screenName, nameSpec);
-            screenStatus = ui.text("", 15, GREEN, false);
-            strip.addView(screenStatus);
-            updateStrip();
-            layout.addView(strip, new LinearLayout.LayoutParams(FILL, ui.dp(39)));
-            ui.divider(layout);
-        }
+    private void sessionHeader(LinearLayout layout) {
+        var header = ui.row();
+        header.setBackgroundColor(BAR);
+        header.setPadding(ui.dp(4), ui.dp(4), ui.dp(8), ui.dp(4));
+        header.setMinimumHeight(ui.dp(64));
+        header.addView(ui.iconButton("Back", getString(R.string.back), this::onBackPressed), new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        var info = ui.column();
+        info.setPadding(ui.dp(10), 0, ui.dp(4), 0);
+        screenName = ui.text("", 19, TEXT, true);
+        screenName.setSingleLine();
+        screenName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(screenName);
+        ui.space(info, 3);
+        var state = ui.row();
+        statusDot = ui.text("", 1, TEXT, false);
+        state.addView(statusDot, new LinearLayout.LayoutParams(ui.dp(9), ui.dp(9)));
+        screenStatus = ui.text("", 15, GREEN, false);
+        var status = new LinearLayout.LayoutParams(WRAP, WRAP); status.leftMargin = ui.dp(9);
+        state.addView(screenStatus, status);
+        info.addView(state);
+        updateStrip();
+        header.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
+        header.addView(ui.iconButton("Pause", getString(R.string.pause_session), () -> leaveSession(false, screenLock.enabled())),
+                new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        header.addView(ui.link(R.string.end_short, RED, this::endSupport));
+        layout.addView(header);
+    }
+
+    private void screen(LinearLayout layout) {
         var picture = new FrameLayout(this);
         desktop = new DesktopView(this, this::sendPointerInput);
-        desktop.control(remoteInput);
+        desktop.control(remoteInput && inputAllowed);
         desktop.touchTarget(phoneTarget());
         picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
         keyboard = new RemoteKeyboard(this, this::sendTypingInput);
         picture.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
-        screenHint = ui.text(session == null ? getString(R.string.connect_to_view_screen) : getString(R.string.waiting_for_screen), 16, MUTED, false);
+        screenHint = ui.text(getString(R.string.waiting_for_screen), 16, MUTED, false);
         screenHint.setGravity(Gravity.CENTER);
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
         layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
-        ui.divider(layout);
-        if (fullScreen && phoneTarget()) {
-            layout.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
+        if (fullScreen) {
+            if (phoneTarget() && remoteInput && inputAllowed) layout.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
                     new LinearLayout.LayoutParams(FILL, ui.dp(48)));
+            else {
+                var exit = ui.iconButton("Collapse", getString(R.string.exit_full_screen), this::toggleFullScreen);
+                exit.setBackground(ui.shape(0xb0101318, 0, 12));
+                picture.addView(exit, new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.TOP | Gravity.END));
+            }
         } else {
             var bar = ui.row();
             bar.setBackgroundColor(BAR);
-            bar.addView(ui.toolbar("Keyboard", getString(R.string.keyboard), this::keyboard), new LinearLayout.LayoutParams(0, FILL, 1));
-            bar.addView(ui.toolbar("Fit", getString(R.string.fit), desktop::fit), new LinearLayout.LayoutParams(0, FILL, 1));
-            bar.addView(ui.toolbar("More", getString(R.string.more), this::screenOptions), new LinearLayout.LayoutParams(0, FILL, 1));
+            if (phoneTarget() && remoteInput && inputAllowed) {
+                tool(bar, "Back chevron", R.string.back, () -> sendPhoneSystemAction("back"));
+                tool(bar, "Home", R.string.home, () -> sendPhoneSystemAction("home"));
+                tool(bar, "Tasks", R.string.tasks, () -> sendPhoneSystemAction("overview"));
+                tool(bar, "Keyboard", R.string.keyboard, this::keyboard);
+            } else if (!phoneTarget()) {
+                if (remoteInput) tool(bar, "Keyboard", R.string.keyboard, this::keyboard);
+                tool(bar, "Fit", R.string.fit, desktop::fit);
+                tool(bar, "Files", R.string.files, () -> select(2));
+                tool(bar, "Tools", R.string.tools, () -> select(3));
+            }
+            tool(bar, "Options", R.string.more, this::screenOptions);
             layout.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
         }
         startViewer();
+    }
+
+    private void tool(LinearLayout bar, String icon, int label, Runnable action) {
+        bar.addView(ui.toolbar(icon, getString(label), action), new LinearLayout.LayoutParams(0, FILL, 1));
     }
 
     private void startViewer() {
@@ -862,7 +920,7 @@ public final class MainActivity extends Activity {
 
     private void sendInput(JSONObject input) {
         var target = session;
-        if (target == null || !remoteInput || !foreground || page != 1) return;
+        if (target == null || !remoteInput || !inputAllowed || !foreground || page != 1 || busy || paused) return;
         int epoch = inputEpoch;
         Runnable send = () -> {
             if (target != session || epoch != inputEpoch) return;
@@ -910,44 +968,59 @@ public final class MainActivity extends Activity {
     }
 
     private void screenOptions() {
-        if (session == null) { toast(getString(R.string.connect_to_device_first)); return; }
-        if (phoneTarget()) { phoneScreenOptions(); return; }
-        String[] actions = ui.strings(R.string.choose_monitor, fullScreen ? R.string.exit_full_screen : R.string.full_screen,
-                R.string.refresh_screen, R.string.save_screenshot, R.string.keyboard_shortcuts, R.string.scroll_up, R.string.scroll_down,
-                remoteInput ? R.string.view_only : R.string.enable_input, R.string.send_phone_clipboard,
-                R.string.copy_remote_clipboard, R.string.disconnect);
-        new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
-            switch (n) {
-                case 0 -> monitors();
-                case 1 -> toggleFullScreen();
-                case 2 -> rpc("screen.refresh", Wire.json(), ignored -> {});
-                case 3 -> screenshot();
-                case 4 -> shortcuts();
-                case 5 -> desktop.scroll(480);
-                case 6 -> desktop.scroll(-480);
-                case 7 -> { remoteInput = !remoteInput; desktop.control(remoteInput); if (!remoteInput) hideKeyboard(); restartViewer(); }
-                case 8 -> sendClipboard();
-                case 9 -> readClipboard();
-                case 10 -> disconnect();
-                default -> { }
-            }
-        }).show();
+        if (session == null || busy) return;
+        var menu = ui.sheet(getString(R.string.session_controls));
+        var target = session;
+        var preference = screenLock;
+        if (canLockScreen) {
+            menu.add("Lock", R.string.lock_now, BLUE, () -> lockNow(target));
+            if (phoneTarget()) menu.content.addView(ui.text(getString(R.string.lock_phone_hint), 14, MUTED, false));
+        } else {
+            menu.content.addView(ui.option("Lock", getString(R.string.lock_now), getString(R.string.lock_unavailable), MUTED, null, null));
+        }
+        if (canLockScreen || preference.enabled())
+            menu.content.addView(ui.toggle("Shield", R.string.lock_on_disconnect, getString(R.string.lock_when),
+                    preference.enabled(), preference::setEnabled));
+        ui.space(menu.content, 6);
+        ui.divider(menu.content);
+        ui.space(menu.content, 6);
+        menu.add("Screen", R.string.display_menu, this::displayOptions);
+        if (inputAllowed) menu.add("Keyboard", R.string.input_menu, this::inputOptions);
+        if (!phoneTarget()) menu.add("Clipboard", R.string.clipboard_menu, () -> {
+            var clipboard = ui.sheet(getString(R.string.clipboard_menu));
+            clipboard.add(null, R.string.send_phone_clipboard, this::sendClipboard);
+            clipboard.add(null, R.string.copy_remote_clipboard, this::readClipboard);
+            clipboard.show();
+        });
+        menu.add("Camera", R.string.save_screenshot, this::screenshot);
+        menu.show();
     }
 
-    private void phoneScreenOptions() {
-        String[] actions = ui.strings(R.string.back, R.string.home, R.string.overview, R.string.notifications, R.string.quick_settings,
-                fullScreen ? R.string.exit_full_screen : R.string.full_screen, R.string.save_screenshot,
-                remoteInput ? R.string.view_only : R.string.enable_input, R.string.disconnect);
-        new AlertDialog.Builder(this).setTitle(pcName).setItems(actions, (d, n) -> {
-            switch (n) {
-                case 0, 1, 2, 3, 4 -> sendPhoneSystemAction(actions[n].toLowerCase(java.util.Locale.ROOT).replace(' ', '_'));
-                case 5 -> toggleFullScreen();
-                case 6 -> screenshot();
-                case 7 -> { remoteInput = !remoteInput; desktop.control(remoteInput); if (!remoteInput) hideKeyboard(); restartViewer(); }
-                case 8 -> disconnect();
-                default -> { }
-            }
-        }).show();
+    private void displayOptions() {
+        var menu = ui.sheet(getString(R.string.display_menu));
+        menu.add("Fit", R.string.full_screen, this::toggleFullScreen);
+        if (!phoneTarget()) menu.add("Screen", R.string.choose_monitor, this::monitors);
+        menu.add("Refresh", R.string.refresh_screen, () -> rpc("screen.refresh", Wire.json(), ignored -> {}));
+        menu.show();
+    }
+
+    private void inputOptions() {
+        var menu = ui.sheet(getString(R.string.input_menu));
+        menu.add("Keyboard", remoteInput ? R.string.view_only : R.string.enable_input, () -> {
+            remoteInput = !remoteInput;
+            if (!remoteInput) hideKeyboard();
+            stopViewer();
+            render();
+        });
+        if (remoteInput && phoneTarget()) {
+            menu.add(null, R.string.notifications, () -> sendPhoneSystemAction("notifications"));
+            menu.add(null, R.string.quick_settings, () -> sendPhoneSystemAction("quick_settings"));
+        } else if (remoteInput) {
+            menu.add(null, R.string.keyboard_shortcuts, this::shortcuts);
+            menu.add(null, R.string.scroll_up, () -> desktop.scroll(480));
+            menu.add(null, R.string.scroll_down, () -> desktop.scroll(-480));
+        }
+        menu.show();
     }
 
     private void sendPhoneSystemAction(String action) { sendInput(Wire.json("kind", "system", "action", action)); }
@@ -1032,26 +1105,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void disconnect() {
-        var target = session;
-        if (target == null) return;
-        paused = true;
-        hideKeyboard();
-        stopViewer();
-        async(() -> {
-            target.pause();
-            return target.call("session.disconnect", Wire.json());
-        }, result -> {
-            preferences.edit().putBoolean("paused", true).apply();
-            setStatus(R.string.disconnected_reconnect);
-            select(0);
-        }, error -> {
-            paused = false;
-            showError(getString(R.string.disconnect_failed), error);
-            startViewer();
-        });
-    }
-
     private String clipboardId(SupportClient.Session target) throws Exception {
         if (clipboardSession.isEmpty()) {
             var reply = Wire.object(target.call("clipboard.begin", Wire.json()));
@@ -1085,8 +1138,16 @@ public final class MainActivity extends Activity {
     }
 
     void settings() {
-        var layout = ui.column();
-        layout.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(6));
+        var dialog = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        var settingsPage = ui.column();
+        settingsPage.setBackgroundColor(BACK);
+        settingsPage.setOnApplyWindowInsetsListener((v, insets) -> {
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        settingsPage.addView(ui.pageHeader(getString(R.string.settings), dialog::dismiss));
+        var layout = ui.content(settingsPage);
         String status = getString(R.string.windows_approval_required);
         if (identity != null) {
             var date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
@@ -1095,8 +1156,7 @@ public final class MainActivity extends Activity {
                     date.format(Instant.ofEpochSecond(identity.expires())));
         }
         layout.addView(ui.text(status, 15, MUTED, false));
-        ui.space(layout, 12);
-        var dialog = new AlertDialog.Builder(this).setTitle(R.string.settings).setView(layout).setPositiveButton(R.string.done, null).create();
+        ui.space(layout, 16);
         if (activationBundle != null && client == null) ui.item(layout, "Settings", getString(R.string.activate_control), null, () -> {
             dialog.dismiss();
             promptControllerActivation(activationBundle);
@@ -1107,22 +1167,26 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             openDocument(IMPORT_ACCESS);
         });
-        if (client != null) ui.item(layout, "Network", getString(R.string.relay_economy), getString(economy ? R.string.on : R.string.off), () -> {
-            economy = !economy;
+        if (client != null) layout.addView(ui.toggle("Network", R.string.relay_economy, null, economy, on -> {
+            economy = on;
             preferences.edit().putBoolean("economy", economy).apply();
-            if (page == 1) restartViewer();
-            dialog.dismiss(); settings();
-        });
-        if (identity != null) ui.item(layout, "Settings", getString(R.string.forget_phone_access), null, () -> {
-            if (session != null || busy) { toast(getString(R.string.end_before_removing_access)); return; }
-            dialog.dismiss();
-            new AlertDialog.Builder(this).setTitle(R.string.forget_phone_access_title).setMessage(R.string.forget_phone_access_prompt)
-                    .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.forget, (d, n) -> async(() -> { access.forget(); return null; }, result -> {
-                        PhoneReceiveService.stop(this);
-                        identity = null; client = null; activationBundle = null; peers = List.of();
-                        notice = ""; refreshing = false; receivingPage = false; page = 0; render();
-                    })).show();
-        });
+        }));
+        if (identity != null) {
+            ui.space(layout, 24);
+            layout.addView(ui.option("Close", getString(R.string.forget_phone_access), null, RED, null, () -> {
+                if (session != null || busy) { toast(getString(R.string.end_before_removing_access)); return; }
+                new AlertDialog.Builder(this).setTitle(R.string.forget_phone_access_title).setMessage(R.string.forget_phone_access_prompt)
+                        .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.forget, (d, n) -> {
+                            dialog.dismiss();
+                            async(() -> { access.forget(); return null; }, result -> {
+                                PhoneReceiveService.stop(this);
+                                identity = null; client = null; activationBundle = null; peers = List.of();
+                                notice = ""; refreshing = false; receivingPage = false; page = 0; render();
+                            });
+                        }).show();
+            }));
+        }
+        dialog.setContentView(settingsPage);
         dialog.show();
     }
 
@@ -1236,15 +1300,17 @@ public final class MainActivity extends Activity {
     static String value(EditText field) { return field.getText().toString().trim(); }
 
     void form(String title, View content, int action, Runnable accepted) {
-        var layout = ui.column();
-        layout.setPadding(ui.dp(22), ui.dp(9), ui.dp(22), 0);
-        layout.addView(content, new LinearLayout.LayoutParams(FILL, WRAP));
-        var dialog = new AlertDialog.Builder(this).setTitle(title).setView(layout)
-                .setNegativeButton(R.string.cancel, null).setPositiveButton(action, null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        var dialog = ui.sheet(title);
+        dialog.content.addView(content, new LinearLayout.LayoutParams(FILL, WRAP));
+        ui.space(dialog.content, 14);
+        var actions = ui.row();
+        actions.setGravity(Gravity.END);
+        actions.addView(ui.link(R.string.cancel, MUTED, dialog::dismiss));
+        actions.addView(ui.link(action, BLUE, () -> {
             try { accepted.run(); dialog.dismiss(); }
             catch (IllegalArgumentException error) { toast(message(error)); }
         }));
+        dialog.content.addView(actions);
         dialog.show();
     }
 
@@ -1253,6 +1319,8 @@ public final class MainActivity extends Activity {
     }
 
     private String message(Exception error) {
+        if (error instanceof SupportClient.Rejected r && "lock_failed".equals(r.code))
+            return getString(R.string.lock_not_acknowledged);
         if (error instanceof javax.net.ssl.SSLException || error instanceof java.io.EOFException)
             return getString(R.string.connection_closed);
         return UiError.message(this, error, error instanceof SupportClient.Rejected ? R.string.request_rejected : R.string.operation_failed);

@@ -1,0 +1,12 @@
+<resources>
+    <string name="receive_sharing_on">Sharing is on</string>
+    <string name="receive_can_control">can see your screen and\ncontrol this phone.</string>
+    <string name="receive_can_view">can see your screen. Touch control is off.</string>
+    <string name="receive_approval_hint">Android will ask you to approve screen sharing.</string>
+    <string name="receive_waiting_hint">Keep this app open to receive a request.</string>
+    <string name="receive_stop_waiting">Stop waiting</string>
+    <string name="receive_setup_required">Setup required</string>
+    <string name="receive_setup_hint">Import your phone access file to receive support.</string>
+    <string name="receive_expanded">Expanded</string>
+    <string name="receive_collapsed">Collapsed</string>
+</resources>

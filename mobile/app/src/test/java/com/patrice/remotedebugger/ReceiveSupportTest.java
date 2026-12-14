@@ -5,6 +5,23 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 public class ReceiveSupportTest {
+    @Test public void sharingNamesTheControllerAndShowsOnlyItsActualAccess() {
+        var state = new PhoneReceiveService.State(true, true, false, true, "", "Studio PC", "", 100);
+        var panel = ReceiveSupport.panel(state, "Pixel 6", true, true);
+        assertEquals("Studio PC", panel.name());
+        assertEquals(R.string.receive_can_control, panel.message());
+        assertEquals(R.string.stop_sharing, panel.action());
+        assertEquals(R.string.receive_can_view, ReceiveSupport.panel(state, "Pixel 6", true, false).message());
+    }
+
+    @Test public void waitingForConsentDoesNotClaimThatTheScreenIsShared() {
+        var state = new PhoneReceiveService.State(true, false, true, true, "", "Studio PC", "", 0);
+        var panel = ReceiveSupport.panel(state, "Pixel 6", true, true);
+        assertEquals(R.string.waiting_for_android_sharing, panel.status());
+        assertEquals("Pixel 6", panel.name());
+        assertEquals(R.string.cancel, panel.action());
+    }
+
     @Test public void noticeUsesTheConnectionTimeAndEndsAtEightSeconds() {
         long connectedAt = 12_000;
 

@@ -61,10 +61,6 @@ final class SupportWorkspace {
     void files(ViewGroup parent) {
         var layout = ui.content(parent);
         ui.title(layout, app.getString(R.string.files), ui.refreshButton(false, () -> load(folder)));
-        if (app.currentSession() == null) {
-            layout.addView(ui.text(app.getString(R.string.connect_to_browse_files), 16, MUTED, false));
-            return;
-        }
         String path = folder.isEmpty() ? app.workspacePath() : folder;
         if (!path.isEmpty()) layout.addView(ui.text(path, 14, MUTED, false));
         ui.space(layout, 12);
@@ -124,10 +120,11 @@ final class SupportWorkspace {
     }
 
     private void fileMenu(Entry file) {
-        new AlertDialog.Builder(app).setTitle(file.name()).setItems(ui.strings(R.string.download, R.string.file_details), (d, n) -> {
-            if (n == 0) download(file);
-            else app.rpc("file.info", Wire.json("path", file.path()), result -> details(file.name(), result));
-        }).show();
+        var menu = ui.sheet(file.name());
+        menu.add("Receive", R.string.download, () -> download(file));
+        menu.add("Document", R.string.file_details,
+                () -> app.rpc("file.info", Wire.json("path", file.path()), result -> details(file.name(), result)));
+        menu.show();
     }
 
     private void chooseUpload() {
@@ -226,27 +223,19 @@ final class SupportWorkspace {
         var layout = ui.content(parent);
         ui.title(layout, app.getString(R.string.tools), null);
         ui.space(layout, 11);
-        ui.item(layout, "System", app.getString(R.string.system), null, this::system);
+        ui.item(layout, "System", app.getString(R.string.system_overview), null, () -> query(app.getString(R.string.system_overview), "system", Wire.json()));
         ui.item(layout, "Processes", app.getString(R.string.processes), null, this::processes);
         ui.item(layout, "Network", app.getString(R.string.network), null, () -> query(app.getString(R.string.network), "network", Wire.json()));
         ui.item(layout, "Services", app.getString(R.string.services), null, () -> query(app.getString(R.string.services), "services", Wire.json()));
         ui.item(layout, "Event logs", app.getString(R.string.event_logs), null, this::eventLogs);
         ui.item(layout, "Wake on LAN", app.getString(R.string.wake_on_lan), null, this::wake);
-        ui.space(layout, 24);
-        layout.addView(ui.button(app.getString(R.string.end_support), app::endSupport), new LinearLayout.LayoutParams(FILL, WRAP));
-    }
-
-    private void system() {
-        String[] options = ui.strings(R.string.system_overview, R.string.connection_details, R.string.support_history);
-        new AlertDialog.Builder(app).setTitle(R.string.system).setItems(options, (d, n) -> {
-            if (n == 0) query(options[n], "system", Wire.json());
-            if (n == 1) app.rpc("status", Wire.json(), info -> {
-                var session = app.currentSession();
-                if (session != null) details(options[n], Wire.json("route", session.activeRoute,
-                        "fingerprint", session.peer().fingerprint(), "computer", info));
-            });
-            if (n == 2) query(options[n], "history", Wire.json());
-        }).show();
+        ui.space(layout, 20);
+        ui.item(layout, "Devices", app.getString(R.string.connection_details), null, () -> app.rpc("status", Wire.json(), info -> {
+            var session = app.currentSession();
+            if (session != null) details(app.getString(R.string.connection_details), Wire.json("route", session.activeRoute,
+                    "fingerprint", session.peer().fingerprint(), "computer", info));
+        }));
+        ui.item(layout, "Event logs", app.getString(R.string.support_history), null, () -> query(app.getString(R.string.support_history), "history", Wire.json()));
     }
 
     private void processes() {

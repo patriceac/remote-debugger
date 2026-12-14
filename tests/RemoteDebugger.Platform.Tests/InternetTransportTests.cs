@@ -395,6 +395,21 @@ public sealed class InternetTransportTests
     public void CleanupAndRecoveryBypassSynchronization(string operation, bool expected) =>
         Assert.Equal(expected, Program.RequiresSynchronization(operation));
 
+    [Theory]
+    [InlineData("screen.lock", "{}", true)]
+    [InlineData("session.disconnect", "{}", false)]
+    [InlineData("session.disconnect", "{\"lockScreen\":true}", true)]
+    [InlineData("session.end", "{\"lockScreen\":false}", false)]
+    [InlineData("session.end", "{\"lockScreen\":true}", true)]
+    [InlineData("session.heartbeat", "{\"lockScreen\":true}", false)]
+    public void ScreenLockRequiresAnExplicitRequest(string operation, string args, bool expected)
+    {
+        Assert.True(MobileController.Allows(operation));
+        Assert.False(AgentServer.IsUpdateSessionOperation("screen.lock"));
+        var request = new Request("id", "token", operation, JsonSerializer.Deserialize<JsonElement>(args));
+        Assert.Equal(expected, AgentServer.RequestsScreenLock(request));
+    }
+
     [Fact]
     public void PeerSerializationPreservesThePrivateSupportIdentity()
     {

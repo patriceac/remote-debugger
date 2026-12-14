@@ -240,6 +240,10 @@ public sealed partial class AgentServer : IDisposable
     public event Action<string>? Status;
     public event Action<AgentStopReason>? TerminationRequested;
     public SupportSessionSnapshot Session => session.Snapshot;
+    internal static bool RequestsScreenLock(Request request) =>
+        request.Operation == "screen.lock" || (request.Operation is "session.disconnect" or "session.end") &&
+        request.Args.ValueKind == JsonValueKind.Object && request.Args.TryGetProperty("lockScreen", out var value) && value.ValueKind == JsonValueKind.True;
+
     public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false)
     {
         securityRoot = root;
@@ -794,6 +798,8 @@ public sealed partial class AgentServer : IDisposable
                             persistentCommand = true; commandGrant = grant.Register(timeout.Cancel);
                         }
                         if (persistentCommand) timeout.CancelAfter(TimeSpan.FromMinutes(6));
+                        bool lockRequested = RequestsScreenLock(r);
+                        bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready && !UnattendedSupport.IsWorker && Environment.UserInteractive;
                         if (resumePending && (resumed?.ExpiresUtc ?? restartAuthorization!.ExpiresUtc) <= DateTimeOffset.UtcNow) { session.End(); authorized = false; }
                         if (authorized && !resumePending && r.Operation != "session.disconnect") session.Observe();
                         if (!authorized || session.ShouldExit) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
@@ -817,6 +823,10 @@ public sealed partial class AgentServer : IDisposable
                             "session.heartbeat" or "connection.candidates" or "status" or "monitors" or "screenshot" or "screen.stream" or
                             "screen.refresh" or "ui.input.open" or "ui.input"))
                             reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
+                        else if (lockRequested && (!CanLockScreen() || !await Native.TryLockScreenAsync(timeout.Token)))
+                            reply = Reply.Failure(r.Id, "lock_failed", "Windows could not confirm the screen was locked. The session remains open.");
+                        else if (r.Operation == "screen.lock")
+                            reply = Reply.Success(r.Id, new { lockRequested });
                         else if (r.Operation == "screen.refresh")
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
@@ -829,9 +839,13 @@ public sealed partial class AgentServer : IDisposable
                             }
                             if (persistentHeartbeat) timeout.CancelAfter(SupportSession.HeartbeatTimeout);
                             session.Observe();
-                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
+                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
                         }
-                        else if (r.Operation == "session.disconnect") { Native.ReleaseAllInput(); Operations.Maintenance.EndInput(); Operations.Clipboard?.Pause(); session.Disconnect(); reply = Reply.Success(r.Id, new { session = Session }); }
+                        else if (r.Operation == "session.disconnect")
+                        {
+                            Native.ReleaseAllInput(); Operations.Maintenance.EndInput(); Operations.Clipboard?.Pause(); session.Disconnect();
+                            reply = Reply.Success(r.Id, new { session = Session, lockRequested });
+                        }
                         else if (r.Operation == "update.resume")
                         {
                             if (resumed == null || resumed.ExpiresUtc <= DateTimeOffset.UtcNow ||
@@ -856,7 +870,7 @@ public sealed partial class AgentServer : IDisposable
                                 using var endDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                                 await updates.CancelActiveAsync(endDeadline.Token);
                                 await CancelPlannedPowerAsync(endDeadline.Token);
-                                await Wire.WriteAsync(tls, Reply.Success(r.Id, new { ended = true }), timeout.Token);
+                                await Wire.WriteAsync(tls, Reply.Success(r.Id, new { ended = true, lockRequested }), timeout.Token);
                                 Revoke(); Volatile.Write(ref terminating, 2); TerminationRequested?.Invoke(AgentStopReason.SupportEnded);
                             }
                             finally { updateGate.Release(); }

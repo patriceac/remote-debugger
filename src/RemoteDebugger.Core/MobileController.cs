@@ -87,7 +87,7 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
     public static bool Allows(string operation) => operation is
         "pair.v2" or "connection.candidates" or "session.heartbeat" or "session.disconnect" or "session.end" or
         "status" or "system" or "processes" or "process.info" or "network" or "services" or "events" or "history" or
-        "monitors" or "screen.stream" or "screen.refresh" or "screenshot" or "ui.input.open" or "ui.input" or "ui.key" or
+        "monitors" or "screen.stream" or "screen.refresh" or "screen.lock" or "screenshot" or "ui.input.open" or "ui.input" or "ui.key" or
         "files" or "file.info" or "file.upload" or "file.download" or "upload.begin" or "upload.abort" or
         "clipboard.begin" or "clipboard.read" or "clipboard.write" or "wake.info" or "wake" or "cancel";
 

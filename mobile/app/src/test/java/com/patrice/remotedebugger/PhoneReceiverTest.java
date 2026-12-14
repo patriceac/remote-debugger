@@ -15,8 +15,24 @@ public class PhoneReceiverTest {
         assertFalse(grant.authorizes("enrolled controller", Wire.json("token", "", "binarySha256", binary)));
         assertFalse(grant.authorizes("enrolled controller", Wire.json("token", token, "binarySha256", "00".repeat(32))));
         assertTrue(PhoneReceiver.VIEW_OPERATIONS.contains("ui.input"));
+        assertTrue(PhoneReceiver.VIEW_OPERATIONS.contains("screen.lock"));
         assertFalse(PhoneReceiver.VIEW_OPERATIONS.contains("update.begin"));
         assertFalse(PhoneReceiver.VIEW_OPERATIONS.contains("maintenance.session"));
+    }
+
+    @Test public void screenLockIsExplicitAndARefusalCannotReportDisconnectSuccess() throws Exception {
+        assertTrue(PhoneReceiver.sessionAction("screen.lock", Wire.json(), () -> true).optBoolean("lockRequested"));
+        for (String action : new String[]{"session.disconnect", "session.end"}) {
+            String result = action.equals("session.end") ? "ended" : "disconnected";
+            var plain = PhoneReceiver.sessionAction(action, Wire.json(), () -> { throw new AssertionError(); });
+            assertTrue(plain.optBoolean(result));
+            assertFalse(plain.has("lockRequested"));
+            var lock = Wire.json("lockScreen", true);
+            var requested = PhoneReceiver.sessionAction(action, lock, () -> true);
+            assertTrue(requested.optBoolean(result) && requested.optBoolean("lockRequested"));
+            assertEquals("lock_failed", assertThrows(PhoneReceiver.Refused.class,
+                    () -> PhoneReceiver.sessionAction(action, lock, () -> false)).code);
+        }
     }
 
     @Test public void phoneAndControllerCompleteThePrivatePairingExchange() throws Exception {

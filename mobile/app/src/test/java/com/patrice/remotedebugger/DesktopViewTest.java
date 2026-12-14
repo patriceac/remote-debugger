@@ -41,6 +41,17 @@ public class DesktopViewTest {
                 new SupportClient.Geometry(0, 0, 800, 600, "test"));
     }
 
+    @Test public void portraitStartsAtTheLeftOfTheDesktopAndFitRestoresTheWholeImage() {
+        view.clear();
+        view.layout(0, 0, 400, 700);
+        view.setFrame(Bitmap.createBitmap(1600, 900, Bitmap.Config.ARGB_8888),
+                new SupportClient.Geometry(0, 0, 1600, 900, "wide"));
+        assertEquals(700, drawBounds().height(), 0.1f);
+        assertEquals(0, drawBounds().left, 0.1f);
+        view.fit();
+        assertEquals(400, drawBounds().width(), 0.1f);
+    }
+
     @Test public void twoFingerDragPansAfterPinchingAndLiftingBothFingers() {
         pinch();
         RectF zoomed = drawBounds();

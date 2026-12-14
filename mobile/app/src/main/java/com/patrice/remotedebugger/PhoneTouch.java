@@ -27,6 +27,19 @@ public final class PhoneTouch extends AccessibilityService {
 
     static boolean ready() { return service != null; }
 
+    static boolean canLockScreen() {
+        var device = service;
+        try {
+            return device != null && device.getSystemActions().stream().anyMatch(action -> action.getId() == GLOBAL_ACTION_LOCK_SCREEN);
+        } catch (RuntimeException unavailable) { return false; }
+    }
+
+    static boolean lockScreen() {
+        var device = service;
+        try { return device != null && device.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
     static final class Input {
         private record Touch(GestureDescription gesture, BooleanSupplier allowed) {}
         private final Handler main = new Handler(Looper.getMainLooper());

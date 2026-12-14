@@ -1,0 +1,12 @@
+<resources>
+    <string name="receive_sharing_on">Partage en cours</string>
+    <string name="receive_can_control">peut voir votre écran et contrôler ce téléphone.</string>
+    <string name="receive_can_view">peut voir votre écran. Le contrôle tactile est désactivé.</string>
+    <string name="receive_approval_hint">Android vous demandera d’autoriser le partage d’écran.</string>
+    <string name="receive_waiting_hint">Gardez cette application ouverte pour recevoir une demande.</string>
+    <string name="receive_stop_waiting">Arrêter l’attente</string>
+    <string name="receive_setup_required">Configuration requise</string>
+    <string name="receive_setup_hint">Importez le fichier d’accès du téléphone pour recevoir de l’aide.</string>
+    <string name="receive_expanded">Déplié</string>
+    <string name="receive_collapsed">Replié</string>
+</resources>

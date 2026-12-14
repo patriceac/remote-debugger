@@ -55,7 +55,7 @@ final class PhoneReceiver implements Closeable {
     static final long IDLE_MS = 30_000;
     static final long CLOSE_GRACE_MS = 2_000;
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
-            "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screenshot", "ui.input.open", "ui.input");
+            "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screen.lock", "screenshot", "ui.input.open", "ui.input");
 
     record Grant(String token, String publicKey, String binary, String name) {
         boolean authorizes(String key, JSONObject received) {
@@ -64,7 +64,7 @@ final class PhoneReceiver implements Closeable {
         }
     }
     private record Challenge(String nonce, long expires) {}
-    private static final class Refused extends IOException {
+    static final class Refused extends IOException {
         final String code;
         Refused(String code, String message) { super(message); this.code = code; }
     }
@@ -253,10 +253,15 @@ final class PhoneReceiver implements Closeable {
                             persistent |= args.optBoolean("keepAlive");
                             reply(output, id, Wire.json("machine", name, "platform", PLATFORM, "persistent", persistent,
                                     "session", Wire.json("connected", true, "hasPaired", true, "ready", true, "state", "connected"),
-                                    "maintenance", Wire.json("active", false), "inputAllowed", allowTouch && PhoneTouch.ready()));
+                                    "maintenance", Wire.json("active", false), "inputAllowed", allowTouch && PhoneTouch.ready(),
+                                    "canLockScreen", allowTouch && geometry.get() != null && PhoneTouch.canLockScreen()));
                         }
-                        case "session.end" -> { reply(output, id, Wire.json("ended", true)); close(); ended.run(); return; }
-                        case "session.disconnect" -> { reply(output, id, Wire.json("disconnected", true)); return; }
+                        case "screen.lock", "session.end", "session.disconnect" -> {
+                            var result = sessionAction(operation, args, () -> lockScreen(active, certificate));
+                            reply(output, id, result);
+                            if ("session.end".equals(operation)) { close(); ended.run(); }
+                            return;
+                        }
                         case "connection.candidates" -> {
                             var candidates = new JSONArray();
                             var result = Wire.json("candidates", candidates);
@@ -295,6 +300,19 @@ final class PhoneReceiver implements Closeable {
 
     private boolean permitted(Grant active, X509Certificate certificate) {
         return !closed && active != null && active == grant && certificate.getNotAfter().getTime() > System.currentTimeMillis();
+    }
+
+    private synchronized boolean lockScreen(Grant active, X509Certificate certificate) {
+        return allowTouch && permitted(active, certificate) && geometry.get() != null && PhoneTouch.lockScreen();
+    }
+
+    static JSONObject sessionAction(String operation, JSONObject args, BooleanSupplier requestLock) throws Refused {
+        boolean lock = "screen.lock".equals(operation) || Boolean.TRUE.equals(args.opt("lockScreen"));
+        if (lock && !requestLock.getAsBoolean())
+            throw new Refused("lock_failed", "The phone could not lock its screen.");
+        if ("screen.lock".equals(operation)) return Wire.json("lockRequested", true);
+        String result = "session.end".equals(operation) ? "ended" : "disconnected";
+        return lock ? Wire.json(result, true, "lockRequested", true) : Wire.json(result, true);
     }
 
     private PhoneCapture.Geometry layout() throws Refused {

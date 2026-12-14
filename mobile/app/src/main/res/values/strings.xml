@@ -1,5 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="online">Online</string>
+    <string name="end_short">End</string>
+    <string name="pause_session">Pause session</string>
+    <string name="session_controls">Session controls</string>
+    <string name="lock_now">Lock screen now</string>
+    <string name="lock_on_disconnect">Lock on disconnect</string>
+    <string name="lock_when">When you pause or end this session.</string>
+    <string name="lock_phone_hint">Locking may stop screen sharing.</string>
+    <string name="lock_unavailable">Update the remote app to enable locking. On Android, also enable touch control.</string>
+    <string name="lock_failed">Could not confirm the remote screen lock</string>
+    <string name="lock_not_acknowledged">The device did not confirm the lock request. Check the remote screen before leaving.</string>
+    <string name="lock_sent">Lock requested on %1$s.</string>
+    <string name="leave_unlocked">Continue without locking</string>
+    <string name="lock_end_prompt">The remote screen will lock before the session ends.</string>
+    <string name="display_menu">Display</string>
+    <string name="input_menu">Input</string>
+    <string name="clipboard_menu">Clipboard</string>
     <string name="activate">Activate</string>
     <string name="activate_control">Enable control</string>
     <string name="activation_failed">Incorrect passphrase or invalid activation file.</string>
@@ -20,7 +37,6 @@
     <string name="app_name" translatable="false">Remote Debugger</string>
     <string name="application">Application</string>
     <string name="application_events">Application events</string>
-    <string name="available">Available</string>
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="cancelled">Canceled.</string>
@@ -35,12 +51,9 @@
     <string name="clipboard_too_large">Clipboard text is too large.</string>
     <string name="connect">Connect</string>
     <string name="connect_by_address">Connect by address</string>
-    <string name="connect_to_browse_files">Connect to a Windows device to browse its files.</string>
     <string name="connect_to_device_first">Connect to a device first.</string>
-    <string name="connect_to_view_screen">Connect to a device to view its screen.</string>
     <string name="connect_to_windows_first">Connect to a Windows device first.</string>
     <string name="connected">Connected</string>
-    <string name="connected_to_controller">Connected to %1$s</string>
     <string name="connecting">Connecting…</string>
     <string name="connection_closed">The connection closed. Check that the remote device is running a compatible version of Remote Debugger and verify its pairing code if one is required.</string>
     <string name="connection_details">Connection details</string>
@@ -59,9 +72,8 @@
     <string name="device_address_hint">Device address or support ID</string>
     <string name="devices">Devices</string>
     <string name="direct_address_relay">Direct address · Private relay</string>
-    <string name="disconnect">Disconnect</string>
     <string name="disconnect_failed">Could not disconnect</string>
-    <string name="disconnected_reconnect">Disconnected · Reconnect</string>
+    <string name="disconnected_reconnect">Paused · Resume</string>
     <string name="dismiss_notice">Dismiss notice</string>
     <string name="display_option">Display %1$d · %2$d×%3$d</string>
     <string name="done">Done</string>
@@ -78,7 +90,6 @@
     <string name="end_support_failed">Could not end support</string>
     <string name="end_support_prompt">The remote device will be available for a new support session.</string>
     <string name="end_support_title">End support on %1$s?</string>
-    <string name="enroll_phone">Enroll this phone to connect to your devices.</string>
     <string name="enrollment_keys_missing">The phone enrollment keys are missing.</string>
     <string name="enrollment_request_required">Create an enrollment request on this phone first.</string>
     <string name="enrollment_request_saved">Enrollment request saved</string>
@@ -146,9 +157,7 @@
     <string name="on">On</string>
     <string name="open">Open</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="open_phone_files_from_screen">Open files on the phone from Screen.</string>
     <string name="operation_failed">The operation could not be completed.</string>
-    <string name="overview">Overview</string>
     <string name="pairing_challenge_validation">pairing challenge validation</string>
     <string name="pairing_code_confirmation">pairing code confirmation</string>
     <string name="pairing_code_hint">Six-digit pairing code</string>
@@ -200,7 +209,6 @@
     <string name="save_phone_access_failed">Could not save phone access.</string>
     <string name="save_screenshot">Save screenshot</string>
     <string name="saved">Saved</string>
-    <string name="screen">Screen</string>
     <string name="screen_sharing">Screen sharing</string>
     <string name="scroll_down">Scroll down</string>
     <string name="scroll_up">Scroll up</string>
@@ -257,5 +265,4 @@
     <string name="windows_folder_path">Windows folder path</string>
     <string name="windows_network_adapters">Windows device network adapters</string>
     <string name="windows_screen_unavailable">The Windows screen is unavailable.</string>
-    <string name="your_devices">Your devices</string>
 </resources>

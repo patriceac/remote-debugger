@@ -27,7 +27,7 @@ screen later when the installer includes an activation file for that phone.
    with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
    support enabled. The blue spinner shows while the search runs. The access file also brings over the Windows controller's
    saved Windows device list and configured connection addresses. Saved devices stay listed
-   while offline. Select an offline device and choose **Wake** to open its saved
+   while offline. Tap **Wake** beside an offline device to open its saved
    Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
    the private support ID when entering a private device's address manually.
 
@@ -69,7 +69,9 @@ mobile signing keys are removed from Android Keystore during this migration.
 
 ## Use the controller
 
-- **Screen** opens the live JPEG stream. Pinch to zoom and drag with two
+- Tap an online device in **Devices** to connect. Enter a pairing code if asked.
+  The device menu contains its connection route, WAN address and removal action.
+  On a Windows session, tap **Fit** to see the entire desktop. Pinch to zoom and drag with two
   fingers to pan. Slide one finger to move the cursor and the view follows
   it at the edges. Tap to click, hold to right-click, or tap twice to
   double-click. To select an area, move the cursor to a corner, tap once,
@@ -78,8 +80,7 @@ mobile signing keys are removed from Android Keystore during this migration.
   pans to keep that spot visible. The phone's keyboard sends text, swipe
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.
-  The toolbar also offers keyboard shortcuts,
-  monitor selection, screenshots, and manual clipboard sharing.
+  **More** includes display and input settings, screenshots and clipboard sharing.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again
   to retry a paused transfer. Android's system picker controls where files
@@ -87,16 +88,22 @@ mobile signing keys are removed from Android Keystore during this migration.
 - **Tools** shows system, process, network, service and event diagnostics,
   support history, connection details, and Wake-on-LAN. Wake can send from
   the phone or from an already connected Windows device.
-- **Disconnect** pauses the session. Reconnect from **Devices** within
-  the Windows agent's reconnect grace period. **End support** revokes the
-  session immediately. Leaving the app pauses the screen and input.
+- **Pause** disconnects temporarily. Tap the device again to resume within its
+  reconnect window. **End** revokes the session. Back returns from Files or Tools
+  to the viewer, then to Devices with the current session still available.
+- With a 0.6.65 or newer receiver, open **More → Lock screen now** to lock the
+  remote device. **Lock on disconnect** is off by default and remembered separately
+  for each device. It requests a lock when you tap **Pause** or confirm **End**.
+  Switching apps pauses the viewer and input. Neither that nor a network outage
+  sends a lock request. If the receiver cannot confirm locking, the app warns you.
+  Android requires touch control and may stop screen sharing when locked.
 
 ## Receive support on a phone
 
-Remote Debugger offers the touch-control guide on first launch. Choose
+Remote Debugger offers the touch-control guide on the receive screen after enrollment. Choose
 **Open Accessibility**, turn on **Remote Debugger touch control**, and
 return to the app to confirm setup. Choose **Later** to continue. The guide
-returns on later launches if touch control is off on a phone set up to
+returns on later visits if touch control is off on a phone set up to
 receive support. You can also open it from **Receive support**.
 
 For initial setup, open **Devices → Receive support** on the phone.
@@ -121,7 +128,9 @@ When controlling a phone from another phone, use taps and multi-finger
 gestures on the remote screen. Swipe inward from a screen edge for Back,
 up from the bottom for Home or hold for Overview, and down from the top
 for Notifications. Two fingers from the top open Quick settings. The
-viewer menu also exposes these Android controls.
+viewer toolbar also offers Back, Home and Tasks. Open **More → Input** for
+Notifications and Quick settings. Use **More → Display → Full screen** to
+hide the toolbar and the collapse icon to restore it.
 
 The controllers first try a Wi-Fi route. On a relay connection they look
 up the phone's public IPv4 address, then try the phone directly on TCP
@@ -152,7 +161,7 @@ and its metadata. Keep the two ignored files in `relay/android-release` for
 later relay deployments. A fresh checkout needs a published build to serve updates.
 
 Before installing an update, check the receiving device for a reserved session,
-even if the phone is on its home screen. Use **Tools → End support** on the
+even if the phone is on its home screen. Use **End** on the
 phone, or **End support** on the device if it is waiting for that phone to
 reconnect. Wait until the device is ready for support, then update the APK and
 connect again. The update preserves phone enrollment.
