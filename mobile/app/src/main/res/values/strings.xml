@@ -54,6 +54,10 @@
     <string name="connect_to_device_first">Connect to a device first.</string>
     <string name="connect_to_windows_first">Connect to a Windows device first.</string>
     <string name="connected">Connected</string>
+    <string name="connected_lan">Connected · LAN</string>
+    <string name="connected_wan">Connected · WAN</string>
+    <string name="connected_relay">Connected · Relay</string>
+    <string name="relay_to_wan">Relay → WAN</string>
     <string name="connecting">Connecting…</string>
     <string name="connection_closed">The connection closed. Check that the remote device is running a compatible version of Remote Debugger and verify its pairing code if one is required.</string>
     <string name="connection_details">Connection details</string>

@@ -81,7 +81,10 @@ mobile signing keys are removed from Android Keystore during this migration.
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.
   **More** includes display and input settings, screenshots and clipboard sharing.
-- While viewing over the relay, the phone periodically retries available direct
+- The status under the device name shows **LAN**, **WAN** or **Relay**. In the
+  viewer it follows the actual screen stream. **Relay → WAN** appears for three
+  seconds when the stream switches, then the status reads **Connected · WAN**.
+  While viewing over the relay, the phone periodically retries available direct
   addresses. For a Windows PC, save its reachable **WAN address** in the device
   menu. The phone keeps the relay stream until it receives and decodes a screen
   frame from the same verified device over the direct connection.

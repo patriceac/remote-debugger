@@ -34,6 +34,18 @@ public class PhoneLocalizationTest {
         }
     }
 
+    @Test public void routeOnlyAppearsWhileConnectedAndConfirmsTheWanSwitch() {
+        var english = forLocale(Locale.US);
+        var french = forLocale(Locale.FRANCE);
+        int connected = R.string.connected;
+        assertEquals("Connected · Relay", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.RELAY, false)));
+        assertEquals("Relay → WAN", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, true)));
+        assertEquals("Connected · WAN", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, false)));
+        assertEquals("Connecté · LAN", french.getString(MainActivity.routeLabel(connected, ConnectionRoute.LAN, false)));
+        assertEquals("Relais → WAN", french.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, true)));
+        assertEquals(R.string.reconnecting, MainActivity.routeLabel(R.string.reconnecting, ConnectionRoute.WAN, true));
+    }
+
     @Test public void invalidAddressMessageUsesTheCurrentUiLanguage() {
         var error = assertThrows(IllegalArgumentException.class, () -> SupportClient.Address.parse("host:no"));
         assertEquals("Saisissez un port TCP valide.", UiError.message(forLocale(Locale.FRANCE), error, R.string.operation_failed));

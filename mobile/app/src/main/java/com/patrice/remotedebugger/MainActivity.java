@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private final AtomicReference<Preview> pending = new AtomicReference<>();
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
+    private final Runnable finishRouteChange = this::updateStrip;
     private final Runnable receiverListener = this::receiverChanged;
     private final OnBackInvokedCallback backNavigation = this::onBackPressed;
     private PhoneAccess access;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
     private volatile SupportClient.Session session;
     private List<SupportClient.Peer> peers = List.of();
     private int connectionStatus = R.string.connecting;
+    private ConnectionRoute screenRoute, controlRoute;
     private String pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
     private boolean checkingUpdate, canLockScreen, inputAllowed = true;
@@ -415,7 +417,7 @@ public final class MainActivity extends Activity {
         layout.setPadding(ui.dp(16), 0, ui.dp(8), ui.dp(16));
         scroll.addView(layout);
         if (session != null) {
-            ui.device(layout, session.peer(), pcName, connectionStatus, connectionStatus == R.string.connected,
+            ui.device(layout, session.peer(), pcName, routeLabel(connectionStatus, controlRoute, false), connectionStatus == R.string.connected,
                     () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
         var computers = PhoneComputers.merge(identity.computers(), peers, removedComputers());
@@ -592,6 +594,7 @@ public final class MainActivity extends Activity {
 
     private void useSession(SupportClient.Session connected) {
         session = connected;
+        controlRoute = connected.controlRoute();
         screenLock = new ScreenLock(preferences, connected.peer().fingerprint());
         canLockScreen = false;
         inputAllowed = true;
@@ -669,16 +672,37 @@ public final class MainActivity extends Activity {
     }
 
     private void setStatus(int status) {
-        if (status == connectionStatus && (screenName == null || pcName.equals(screenName.getText().toString()))) return;
+        var route = status == R.string.connected ? session.controlRoute() : null;
+        if (status == connectionStatus && route == controlRoute && (screenName == null || pcName.equals(screenName.getText().toString()))) return;
+        controlRoute = route;
         connectionStatus = status;
         if (page == 0) render();
         else if (session != null && screenName != null) updateStrip();
     }
 
+    static int routeLabel(int status, ConnectionRoute route, boolean changed) {
+        if (status != R.string.connected || route == null) return status;
+        return switch (route) {
+            case LAN -> R.string.connected_lan;
+            case WAN -> changed ? R.string.relay_to_wan : R.string.connected_wan;
+            case RELAY -> R.string.connected_relay;
+        };
+    }
+
+    private void setScreenRoute(ConnectionRoute route) {
+        if (screenRoute == route) return;
+        main.removeCallbacks(finishRouteChange);
+        if (screenRoute == ConnectionRoute.RELAY && route == ConnectionRoute.WAN)
+            main.postDelayed(finishRouteChange, 3000);
+        screenRoute = route;
+        updateStrip();
+    }
+
     private void updateStrip() {
+        if (screenName == null) return;
         boolean connected = connectionStatus == R.string.connected;
         screenName.setText(pcName);
-        screenStatus.setText(connectionStatus);
+        screenStatus.setText(routeLabel(connectionStatus, page == 1 ? screenRoute : controlRoute, main.hasCallbacks(finishRouteChange)));
         screenStatus.setTextColor(connected ? GREEN : MUTED);
         statusDot.setBackground(ui.shape(connected ? GREEN : MUTED, 0, 12));
     }
@@ -802,6 +826,7 @@ public final class MainActivity extends Activity {
         statusDot = ui.text("", 1, TEXT, false);
         state.addView(statusDot, new LinearLayout.LayoutParams(ui.dp(9), ui.dp(9)));
         screenStatus = ui.text("", 15, GREEN, false);
+        screenStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         var status = new LinearLayout.LayoutParams(WRAP, WRAP); status.leftMargin = ui.dp(9);
         state.addView(screenStatus, status);
         info.addView(state);
@@ -879,6 +904,7 @@ public final class MainActivity extends Activity {
                 main.post(() -> {
                     if (viewerTask != task) return;
                     viewerTask = null;
+                    setScreenRoute(null);
                     main.postDelayed(this::startViewer, 1200);
                 });
             }
@@ -903,12 +929,14 @@ public final class MainActivity extends Activity {
         if (frame.task() != viewerTask || desktop == null) { frame.bitmap().recycle(); return; }
         lastSessionContact = SystemClock.elapsedRealtime();
         desktop.setFrame(frame.bitmap(), frame.layout());
+        setScreenRoute(frame.route());
         screenHint.setVisibility(View.GONE);
     }
 
     private void stopViewer() {
         var old = viewerTask;
         viewerTask = null;
+        setScreenRoute(null);
         if (old != null) io.execute(old::close);
         var current = session;
         if (current != null) io.execute(current.input::close);

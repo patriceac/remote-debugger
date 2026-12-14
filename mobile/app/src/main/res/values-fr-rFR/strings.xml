@@ -53,6 +53,10 @@
     <string name="connect_to_device_first">Connectez-vous d’abord à un appareil.</string>
     <string name="connect_to_windows_first">Connectez-vous d’abord à un appareil Windows.</string>
     <string name="connected">Connecté</string>
+    <string name="connected_lan">Connecté · LAN</string>
+    <string name="connected_wan">Connecté · WAN</string>
+    <string name="connected_relay">Connecté · Relais</string>
+    <string name="relay_to_wan">Relais → WAN</string>
     <string name="connecting">Connexion…</string>
     <string name="connection_closed">La connexion a été fermée. Vérifiez que l’appareil distant utilise une version compatible de Remote Debugger et que son code de connexion est correct, si nécessaire.</string>
     <string name="connection_details">Détails de la connexion</string>
