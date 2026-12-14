@@ -81,6 +81,10 @@ mobile signing keys are removed from Android Keystore during this migration.
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.
   **More** includes display and input settings, screenshots and clipboard sharing.
+- While viewing over the relay, the phone periodically retries available direct
+  addresses. For a Windows PC, save its reachable **WAN address** in the device
+  menu. The phone keeps the relay stream until it receives and decodes a screen
+  frame from the same verified device over the direct connection.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again
   to retry a paused transfer. Android's system picker controls where files

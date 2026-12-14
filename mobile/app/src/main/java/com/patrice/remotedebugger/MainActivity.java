@@ -102,7 +102,7 @@ public final class MainActivity extends Activity {
     private volatile String clipboardSession = "";
     private long clipboardVersion;
 
-    record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout) {}
+    record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout, ConnectionRoute route) {}
     record ImportedAccess(PhoneAccess.Identity identity, byte[] activation) {}
     interface Work<T> { T run() throws Exception; }
     interface Output { void write(Uri target) throws Exception; }
@@ -568,7 +568,7 @@ public final class MainActivity extends Activity {
                     break;
                 }
             }
-            var connected = current.pair(route, code);
+            var connected = current.pair(route, code, this::knownAddress);
             try { access.save("session", Wire.utf8(connected.saved().toString())); }
             catch (Exception storageError) {
                 try { connected.call("session.end", Wire.json()); } catch (Exception ignored) {}
@@ -641,7 +641,10 @@ public final class MainActivity extends Activity {
                     if (page == 1) { hideKeyboard(); render(); }
                 }
                 setStatus(R.string.connected);
-                if (page == 1) startViewer();
+                if (page == 1) {
+                    if (viewerTask == null) startViewer();
+                    else viewerTask.retryDirect();
+                }
             }, error -> {
                 heartbeatPending = false;
                 if (session != current || !foreground || paused || busy) return;
@@ -864,7 +867,7 @@ public final class MainActivity extends Activity {
         boolean limited = economy;
         screenIo.execute(() -> {
             try {
-                target.stream(task, selected, limited, (jpeg, geometry) -> decodePreview(task, jpeg, geometry));
+                target.stream(task, selected, limited, (jpeg, geometry, route) -> decodePreview(task, jpeg, geometry, route));
             } catch (Exception error) {
                 main.post(() -> {
                     if (viewerTask != task || task.cancelled) return;
@@ -882,13 +885,15 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void decodePreview(SupportClient.Task task, byte[] jpeg, SupportClient.Geometry geometry) {
-        if (viewerTask != task || task.cancelled) return;
+    private boolean decodePreview(SupportClient.Task task, byte[] jpeg, SupportClient.Geometry geometry, ConnectionRoute route) {
+        if (viewerTask != task || task.cancelled) return false;
         Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-        if (bitmap == null) return;
-        Preview prior = pending.getAndSet(new Preview(task, bitmap, geometry));
+        if (bitmap == null) return false;
+        if (viewerTask != task || task.cancelled) { bitmap.recycle(); return false; }
+        Preview prior = pending.getAndSet(new Preview(task, bitmap, geometry, route));
         if (prior != null) prior.bitmap().recycle();
         if (presentQueued.compareAndSet(false, true)) main.post(this::showPreview);
+        return true;
     }
 
     private void showPreview() {

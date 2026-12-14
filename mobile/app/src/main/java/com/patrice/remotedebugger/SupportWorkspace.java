@@ -232,7 +232,7 @@ final class SupportWorkspace {
         ui.space(layout, 20);
         ui.item(layout, "Devices", app.getString(R.string.connection_details), null, () -> app.rpc("status", Wire.json(), info -> {
             var session = app.currentSession();
-            if (session != null) details(app.getString(R.string.connection_details), Wire.json("route", session.activeRoute,
+            if (session != null) details(app.getString(R.string.connection_details), Wire.json("route", session.controlRoute(),
                     "fingerprint", session.peer().fingerprint(), "computer", info));
         }));
         ui.item(layout, "Event logs", app.getString(R.string.support_history), null, () -> query(app.getString(R.string.support_history), "history", Wire.json()));

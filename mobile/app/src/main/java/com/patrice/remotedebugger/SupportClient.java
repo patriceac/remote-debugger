@@ -28,11 +28,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 final class SupportClient {
     private static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     private static final int DISCOVERY_PORT = 45833;
     static final int DEFAULT_PORT = 45832;
+    private static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(20);
     private final Context context;
     private final PhoneAccess.Identity identity;
     private final DesktopTransport transport;
@@ -85,10 +87,11 @@ final class SupportClient {
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
         final Rpc heartbeat = new Rpc("session.heartbeat");
         final Rpc input = new Rpc("ui.input.open");
-        volatile String activeRoute = "";
+        private volatile ConnectionRoute controlRoute;
 
         Session(Peer peer, String token) { this.peer = peer; this.token = token; }
         Peer peer() { return peer; }
+        ConnectionRoute controlRoute() { return controlRoute; }
 
         Object call(String operation, JSONObject args) throws Exception {
             try (var connection = open()) { return exchange(connection, operation, args, token, 20).data(); }
@@ -101,41 +104,121 @@ final class SupportClient {
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
 
         DesktopTransport.Channel open() throws Exception {
-            return openRoute(peer, cooldown, name -> activeRoute = name).channel();
+            return openRoute(peer, cooldown, true);
         }
 
         void pause() { input.close(); heartbeat.close(); }
 
         void stream(Task task, int monitor, boolean economy, ScreenSink sink) throws Exception {
-            var connection = open();
-            try (connection) {
-                task.attach(connection);
-                boolean low = economy && activeRoute.equals("Private relay");
+            var viewer = new Viewer(open(), monitor, sink);
+            try (viewer) {
+                task.attach(viewer);
+                viewer.run(economy);
+            } finally { task.detach(viewer); }
+        }
+
+        private final class Screen {
+            final DesktopTransport.Channel connection;
+            Geometry layout;
+
+            Screen(DesktopTransport.Channel connection, int monitor, boolean economy) throws Exception {
+                this.connection = connection;
+                boolean low = economy && connection.route == ConnectionRoute.RELAY;
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "fps", low ? 3 : 24, "maxWidth", low ? 1280 : 1920, "monitor", monitor, "quality", low ? 68 : 82), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);
-                Geometry layout = Geometry.parse(accepted.optJSONObject("geometry"));
-                while (!task.cancelled) {
+                layout = Geometry.parse(accepted.optJSONObject("geometry"));
+            }
+
+            byte[] next() throws Exception {
+                while (true) {
                     Wire.Packet packet = Wire.readPacket(connection.input);
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
                         layout = screenControl(control, layout);
                     } else if (packet.kind() != 1) throw new UiError.Io(R.string.unsupported_screen_format);
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));
-                    if (packet.kind() == 1) sink.frame(packet.payload(), layout);
+                    if (packet.kind() == 1) return packet.payload();
                 }
-            } finally { task.detach(connection); }
+            }
+        }
+
+        private final class Viewer implements Closeable {
+            private final DesktopTransport.Channel initial;
+            private final Task probe = new Task();
+            private final int monitor;
+            private final Handoff<Screen> handoff;
+            private long retryAt = System.nanoTime() + RETRY_NANOS;
+            private boolean checking;
+
+            Viewer(DesktopTransport.Channel initial, int monitor, ScreenSink sink) {
+                this.initial = initial;
+                this.monitor = monitor;
+                handoff = new Handoff<>(sink);
+            }
+
+            void run(boolean economy) throws Exception {
+                var screen = new Screen(initial, monitor, economy);
+                try {
+                    while (handoff.direct == null && !probe.cancelled) {
+                        byte[] jpeg = screen.next();
+                        handoff.present(null, jpeg, screen.layout, initial.route);
+                    }
+                } catch (Exception failure) {
+                    if (handoff.finish() == null) throw failure;
+                }
+                var direct = handoff.direct;
+                while (!probe.cancelled) handoff.sink.frame(direct.next(), direct.layout, direct.connection.route);
+            }
+
+            synchronized void retryDirect() {
+                if (initial.route != ConnectionRoute.RELAY || handoff.direct != null || checking || probe.cancelled ||
+                        (peer.host().isEmpty() && peer.wanHost().isEmpty()) || System.nanoTime() < retryAt) return;
+                checking = true;
+                CompletableFuture.runAsync(this::tryDirect);
+            }
+
+            private void tryDirect() {
+                DesktopTransport.Channel candidate = null;
+                try {
+                    probe.check();
+                    candidate = openRoute(peer, cooldown, false);
+                    probe.attach(candidate);
+                    var screen = new Screen(candidate, monitor, false);
+                    byte[] jpeg = screen.next();
+                    if (!handoff.present(screen, jpeg, screen.layout, candidate.route)) return;
+                    input.replaceRelay = heartbeat.replaceRelay = true;
+                    initial.close(); // Wake a reader blocked on an unchanged desktop.
+                } catch (Exception unavailable) {
+                    // Keep the live relay until a pinned direct stream proves usable.
+                } finally {
+                    if (handoff.direct == null) DesktopTransport.close(candidate);
+                    synchronized (this) { checking = false; retryAt = System.nanoTime() + RETRY_NANOS; }
+                }
+            }
+
+            @Override public void close() {
+                handoff.finish();
+                probe.close();
+                initial.close();
+            }
         }
 
         final class Rpc implements Closeable {
             private final String opener;
             private volatile DesktopTransport.Channel channel;
             private volatile int generation;
+            private volatile boolean replaceRelay;
             Rpc(String opener) { this.opener = opener; }
 
             synchronized Object call(String operation, JSONObject args) throws Exception {
+                if (replaceRelay) {
+                    replaceRelay = false;
+                    var previous = channel;
+                    if (previous != null && previous.route == ConnectionRoute.RELAY) close();
+                }
                 int current = generation;
                 try {
                     if (channel == null) {
@@ -143,6 +226,7 @@ final class SupportClient {
                         channel = next;
                         if (current != generation) throw new UiError.Io(R.string.support_view_paused);
                         var started = request(next, opener, opener.equals("session.heartbeat") ? Wire.json("keepAlive", true) : Wire.json(), 10);
+                        if (opener.equals("session.heartbeat")) controlRoute = next.route;
                         if (opener.equals(operation)) return started.data();
                     }
                     var active = channel;
@@ -173,10 +257,30 @@ final class SupportClient {
         };
     }
 
-    interface ScreenSink { void frame(byte[] jpeg, Geometry geometry); }
+    interface ScreenSink { boolean frame(byte[] jpeg, Geometry geometry, ConnectionRoute route); }
+
+    // Both readers may have a pending image. Serialize the final relay frame with
+    // the first decoded direct frame so a late relay read can never overwrite it.
+    static final class Handoff<T> {
+        private final ScreenSink sink;
+        private volatile T direct;
+        private boolean finished;
+
+        Handoff(ScreenSink sink) { this.sink = sink; }
+
+        synchronized boolean present(T replacement, byte[] jpeg, Geometry layout, ConnectionRoute route) {
+            if (finished || direct != null || !sink.frame(jpeg, layout, route)) return false;
+            direct = replacement;
+            return true;
+        }
+
+        synchronized T finish() { finished = true; return direct; }
+    }
+
     static final class Task implements Closeable {
         volatile boolean cancelled;
-        private Closeable channel;
+        private volatile Closeable channel;
+        void retryDirect() { if (channel instanceof Session.Viewer viewer) viewer.retryDirect(); }
         synchronized void attach(Closeable connection) throws IOException {
             if (cancelled) throw new UiError.Io(R.string.cancelled);
             channel = connection;
@@ -195,7 +299,6 @@ final class SupportClient {
         Rejected(String code, String message) { super(message); this.code = code; }
     }
 
-    private record Route(DesktopTransport.Channel channel, String name) {}
     record Reply(String id, Object data) {}
 
     SupportClient(Context context, PhoneAccess.Identity identity) throws Exception {
@@ -223,13 +326,13 @@ final class SupportClient {
         } finally { Arrays.fill(saved, (byte) 0); }
     }
 
-    Session pair(Peer peer, String code) throws Exception {
+    Session pair(Peer peer, String code, java.util.function.UnaryOperator<Peer> knownAddress) throws Exception {
         String secret = !peer.invitation().isEmpty() && identity.relay() != null ? identity.relay().secret(peer.invitation()) : code;
         if (secret == null || (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)))
             throw new UiError.Input(R.string.invalid_pairing_code);
-        Route opened = openRoute(peer, new java.util.HashMap<>(), name -> {});
+        var failures = new java.util.HashMap<String, Long>();
         int phase = R.string.initial_pairing_request;
-        try (var channel = opened.channel(); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
+        try (var channel = openRoute(peer, failures, true); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
                     "controllerName", PhoneReceiveService.deviceName(), "round", exchange.round1()), "", 30);
@@ -246,26 +349,33 @@ final class SupportClient {
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
             if (!exchange.verifies(grant.optString("proof"), token)) throw new UiError.Io(R.string.pairing_verification_failed);
-            Session session = new Session(peer.paired(channel.fingerprint, grant.optString("platform")), token);
-            session.activeRoute = opened.name();
-            if (PhoneReceiver.PLATFORM.equals(session.peer.platform()) && "Private relay".equals(opened.name()) && peer.wanHost().isEmpty())
-                session = discoverPhoneWan(session, token);
+            Peer verified = peer.paired(channel.fingerprint, grant.optString("platform"));
+            // A manually entered support ID only acquires its device identity after pairing.
+            if (channel.route == ConnectionRoute.RELAY && peer.fingerprint().isEmpty()) {
+                for (var saved : identity.computers())
+                    if (saved.peer().fingerprint().equals(channel.fingerprint))
+                        verified = PhoneComputers.withSavedWan(verified, saved.peer());
+                verified = knownAddress.apply(verified);
+            }
+            Session session = new Session(verified, token);
+            if (PhoneReceiver.PLATFORM.equals(verified.platform()) && channel.route == ConnectionRoute.RELAY && verified.wanHost().isEmpty())
+                session = discoverPhoneWan(session);
+            session.cooldown.putAll(failures);
+            session.controlRoute = channel.route;
             return session;
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
             throw new UiError.Io(R.string.pairing_connection_closed, e, context.getString(phase));
         }
     }
 
-    private Session discoverPhoneWan(Session session, String token) {
+    private Session discoverPhoneWan(Session session) {
         try {
             var wan = Wire.object(session.call("connection.candidates", Wire.json())).optJSONObject("wan");
             if (wan == null) return session;
             String host = wan.optString("host");
             int port = wan.optInt("port");
             if (!PhoneRelay.publicIpv4(host) || port < 1 || port > 65535) return session;
-            var direct = new Session(session.peer.withWan(host, port), token);
-            direct.call("status", Wire.json());
-            return direct;
+            return new Session(session.peer.withWan(host, port), session.token);
         } catch (Exception unavailable) { return session; }
     }
 
@@ -283,7 +393,7 @@ final class SupportClient {
         return new Reply(id, reply.opt("data"));
     }
 
-    private Route openRoute(Peer peer, java.util.Map<String, Long> cooldown, java.util.function.Consumer<String> selected) throws Exception {
+    private DesktopTransport.Channel openRoute(Peer peer, java.util.Map<String, Long> cooldown, boolean allowRelay) throws Exception {
         Exception failure = null;
         Network lan = localNetwork();
         var candidates = new ArrayList<Address>();
@@ -292,21 +402,20 @@ final class SupportClient {
             Address wan = new Address(peer.wanHost(), peer.wanPort());
             if (!candidates.contains(wan)) candidates.add(wan);
         }
-        if (!peer.invitation().isEmpty() && identity.relay() != null) candidates.add(new Address("", 443));
+        if (allowRelay && !peer.invitation().isEmpty() && identity.relay() != null) candidates.add(new Address("", 443));
         long start = System.nanoTime();
         for (Address candidate : candidates) {
             String key = candidate.host() + ":" + candidate.port();
-            if (candidates.size() > 1 && cooldown.getOrDefault(key, 0L) > start) continue;
+            if ((!allowRelay || candidates.size() > 1) && cooldown.getOrDefault(key, 0L) > start) continue;
             try {
                 boolean local = !peer.host().isEmpty() && candidate.host().equals(peer.host()) &&
                         candidate.port() == peer.port() && !candidate.host().startsWith("127.") && !"localhost".equals(candidate.host());
                 var channel = transport.open(candidate.host(), candidate.port(), peer.invitation(), peer.fingerprint(), local ? lan : null);
-                String name = candidate.host().isEmpty() ? "Private relay" : local ? "Local network" : "Direct address";
-                selected.accept(name);
-                return new Route(channel, name);
+                cooldown.remove(key);
+                return channel;
             } catch (IOException e) {
                 failure = e;
-                if (!candidate.host().isEmpty()) cooldown.put(key, System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20));
+                if (!candidate.host().isEmpty()) cooldown.put(key, System.nanoTime() + RETRY_NANOS);
             }
         }
         if (failure != null) throw failure;

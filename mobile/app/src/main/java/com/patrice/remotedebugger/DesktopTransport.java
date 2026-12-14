@@ -54,6 +54,7 @@ final class DesktopTransport {
         final DataInputStream input;
         final DataOutputStream output;
         final String fingerprint;
+        final ConnectionRoute route;
         private final SSLSocket socket;
         private final RelayPipe pipe;
 
@@ -61,6 +62,7 @@ final class DesktopTransport {
             this.socket = socket;
             this.fingerprint = fingerprint;
             this.pipe = pipe;
+            route = pipe == null ? ConnectionRoute.direct(socket.getInetAddress()) : ConnectionRoute.RELAY;
             input = new DataInputStream(socket.getInputStream());
             output = new DataOutputStream(socket.getOutputStream());
         }
