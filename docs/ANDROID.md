@@ -72,12 +72,12 @@ mobile signing keys are removed from Android Keystore during this migration.
 - Tap an online device in **Devices** to connect. Enter a pairing code if asked.
   The phone remembers verified PCs after disconnect, even while the PC renews
   its relay invitation. The device menu contains the WAN address and removal action.
-  On a Windows session, tap **Fit** to see the entire desktop. Pinch to zoom and drag with two
-  fingers to pan. Slide one finger to move the cursor and the view follows
-  it at the edges. Tap to click, hold to right-click, or tap twice to
-  double-click. To select an area, move the cursor to a corner, tap once,
-  then immediately touch again and drag. Lift to release the selection.
-  Click the Windows text area, then open **Keyboard**. The zoomed view
+  In a Windows session, pinch to zoom, drag one finger to pan the view,
+  or tap **Fit** to see the entire desktop. Swipe up or down with two
+  fingers to scroll the window where the swipe starts. Tap to click
+  directly under your finger, tap twice to double-click, or press and
+  hold to right-click at that spot.
+  Tap the Windows text area, then open **Keyboard**. The zoomed view
   pans to keep that spot visible. The phone's keyboard sends text, swipe
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.

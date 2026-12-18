@@ -52,64 +52,54 @@ public class DesktopViewTest {
         assertEquals(400, drawBounds().width(), 0.1f);
     }
 
-    @Test public void twoFingerDragPansAfterPinchingAndLiftingBothFingers() {
+    @Test public void oneFingerPansAfterPinchingAndTapsTargetTheTransformedDesktop() throws Exception {
         pinch();
         RectF zoomed = drawBounds();
         assertTrue("Pinch should enlarge the desktop", zoomed.width() > 400);
 
         touch(ACTION_DOWN, 130, 150);
-        touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 150, 270, 150);
-        touch(ACTION_MOVE, 90, 120, 230, 120);
+        touch(ACTION_MOVE, 90, 120);
+        touch(ACTION_UP, 90, 120);
+        advance(ViewConfiguration.getDoubleTapTimeout());
         RectF moved = drawBounds();
 
         assertEquals(zoomed.width(), moved.width(), 0.01f);
         assertEquals(zoomed.left - 40, moved.left, 0.01f);
         assertEquals(zoomed.top - 30, moved.top, 0.01f);
-        assertTrue("Two-finger gestures should send no Windows input", remoteInput.isEmpty());
-    }
-
-    @Test public void oneFingerSlideMovesTheCursorAndTheViewFollowsAtTheEdge() throws Exception {
-        pinch();
-        RectF before = drawBounds();
-        tap(350, 150);
-        advance(ViewConfiguration.getDoubleTapTimeout());
-        int start = remoteInput.get(0).getJSONArray("events").getJSONObject(0).getInt("x");
-        remoteInput.clear();
-
-        touch(ACTION_DOWN, 180, 150);
-        touch(ACTION_MOVE, 300, 150);
-        touch(ACTION_UP, 300, 150);
-        assertEquals(List.of("move"), kinds());
-        int cursorX = remoteInput.get(0).getInt("x");
-        assertTrue(cursorX > start);
-        assertTrue(drawBounds().left < before.left);
-
-        remoteInput.clear();
-        tap(140, 150);
-        advance(ViewConfiguration.getDoubleTapTimeout());
-        assertEquals(List.of("batch"), kinds());
-        assertEquals(cursorX, remoteInput.get(0).getJSONArray("events").getJSONObject(0).getInt("x"));
-    }
-
-    @Test public void tapThenDragHoldsLeftButtonFromTheCursorAndReleasesAtTheEnd() throws Exception {
-        pinch();
-        RectF before = drawBounds();
-        tap(350, 150);
-        advance(ViewConfiguration.getDoubleTapTimeout());
-        int start = remoteInput.get(0).getJSONArray("events").getJSONObject(0).getInt("x");
-        remoteInput.clear();
-
-        tap(180, 150);
-        touch(ACTION_DOWN, 180, 150);
         assertTrue(remoteInput.isEmpty());
-        touch(ACTION_MOVE, 300, 150);
-        touch(ACTION_UP, 300, 150);
 
-        assertEquals(List.of("down", "move", "up"), kinds());
-        assertEquals("left", remoteInput.get(0).getString("button"));
-        assertEquals(start, remoteInput.get(0).getInt("x"));
-        assertTrue(remoteInput.get(2).getInt("x") > start);
-        assertTrue(drawBounds().left < before.left);
+        tap(350, 75);
+        tap(140, 190);
+        touch(ACTION_DOWN, 260, 100);
+        advance(ViewConfiguration.getLongPressTimeout());
+        touch(ACTION_UP, 260, 100);
+        advance(ViewConfiguration.getDoubleTapTimeout());
+        assertEquals(List.of("batch", "batch", "batch"), kinds());
+        assertClick(0, "left", moved, 350, 75);
+        assertClick(1, "left", moved, 140, 190);
+        assertClick(2, "right", moved, 260, 100);
+    }
+
+    @Test public void twoFingerSwipeScrollsTheWindowAtTheStartingMidpointWithoutPanning() throws Exception {
+        pinch();
+        RectF before = drawBounds();
+        assertTrue(remoteInput.isEmpty());
+
+        touch(ACTION_DOWN, 70, 220);
+        touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 70, 220, 210, 220);
+        touch(ACTION_MOVE, 69, 170, 211, 170);
+        touch(ACTION_MOVE, 68, 100, 212, 100);
+        touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 68, 100, 212, 100);
+        touch(ACTION_UP, 68, 100);
+        advance(ViewConfiguration.getDoubleTapTimeout());
+
+        assertEquals(before, drawBounds());
+        assertFalse(remoteInput.isEmpty());
+        for (var event : remoteInput) {
+            assertEquals("wheel", event.getString("kind"));
+            assertTrue(event.getInt("delta") < 0);
+            assertPosition(event, before, 140, 220);
+        }
     }
 
     @Test public void keyboardRevealsTheLastClickAfterPanningAndResizing() throws Exception {
@@ -121,9 +111,7 @@ public class DesktopViewTest {
         remoteInput.clear();
 
         touch(ACTION_DOWN, 130, 170);
-        touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 170, 270, 170);
-        touch(ACTION_MOVE, 130, 85, 270, 85);
-        touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 85, 270, 85);
+        touch(ACTION_MOVE, 130, 85);
         touch(ACTION_UP, 130, 85);
         RectF panned = drawBounds();
         assertTrue(panned.top + targetY * panned.height() < 0);
@@ -148,23 +136,29 @@ public class DesktopViewTest {
         assertEquals(540, strokes.getJSONObject(1).getJSONArray("points").getJSONArray(0).getInt(0));
     }
 
-    @Test public void holdRightClicksAndTwoStationaryTapsDoubleClick() throws Exception {
-        touch(ACTION_DOWN, 200, 150);
-        advance(ViewConfiguration.getLongPressTimeout());
-        touch(ACTION_UP, 200, 150);
-        assertEquals(List.of("batch"), kinds());
-        var rightClick = remoteInput.get(0).getJSONArray("events");
-        assertEquals(2, rightClick.length());
-        assertEquals("right", rightClick.getJSONObject(0).getString("button"));
-        remoteInput.clear();
-
+    @Test public void twoStationaryTapsSendTwoImmediateClicks() throws Exception {
         tap(200, 150);
+        assertClick(0, "left", drawBounds(), 200, 150);
         tap(200, 150);
+        assertClick(1, "left", drawBounds(), 200, 150);
         advance(ViewConfiguration.getDoubleTapTimeout());
-        assertEquals(List.of("batch"), kinds());
-        var doubleClick = remoteInput.get(0).getJSONArray("events");
-        assertEquals(4, doubleClick.length());
-        assertEquals("left", doubleClick.getJSONObject(0).getString("button"));
+        assertEquals(List.of("batch", "batch"), kinds());
+    }
+
+    private void assertClick(int index, String button, RectF bounds, int x, int y) throws Exception {
+        var events = remoteInput.get(index).getJSONArray("events");
+        assertEquals(2, events.length());
+        for (int i = 0; i < 2; i++) {
+            var event = events.getJSONObject(i);
+            assertEquals(i == 0 ? "down" : "up", event.getString("kind"));
+            assertEquals(button, event.getString("button"));
+            assertPosition(event, bounds, x, y);
+        }
+    }
+
+    private static void assertPosition(JSONObject event, RectF bounds, int x, int y) throws Exception {
+        assertEquals((int) ((x - bounds.left) * 800 / bounds.width()), event.getInt("x"));
+        assertEquals((int) ((y - bounds.top) * 600 / bounds.height()), event.getInt("y"));
     }
 
     private List<String> kinds() { return remoteInput.stream().map(input -> input.optString("kind")).toList(); }
@@ -172,6 +166,7 @@ public class DesktopViewTest {
     private void pinch() {
         touch(ACTION_DOWN, 130, 150);
         touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 150, 270, 150);
+        touch(ACTION_MOVE, 130, 162, 270, 162); // Slight drift before the fingers spread.
         touch(ACTION_MOVE, 90, 150, 310, 150);
         touch(ACTION_MOVE, 40, 150, 360, 150);
         touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 40, 150, 360, 150);
