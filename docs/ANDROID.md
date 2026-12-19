@@ -81,7 +81,10 @@ mobile signing keys are removed from Android Keystore during this migration.
   pans to keep that spot visible. The phone's keyboard sends text, swipe
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.
-  **More** includes display and input settings, screenshots and clipboard sharing.
+  To paste text from your phone, tap the destination on Windows and choose
+  **More → Clipboard → Paste on remote device**. The phone sends Ctrl+V
+  once Windows confirms the clipboard update. **More** also includes
+  display and input settings and screenshots.
 - The status under the device name shows **LAN**, **WAN** or **Relay**. In the
   viewer it follows the actual screen stream. **Relay → WAN** appears for three
   seconds when the stream switches, then the status reads **Connected · WAN**.

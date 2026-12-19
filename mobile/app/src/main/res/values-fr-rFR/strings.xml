@@ -220,9 +220,9 @@
     <string name="scroll_up">Défiler vers le haut</string>
     <string name="send">Envoyer</string>
     <string name="send_from_phone">Envoyer depuis le téléphone</string>
-    <string name="send_phone_clipboard">Envoyer le presse-papiers du téléphone</string>
+    <string name="send_phone_clipboard">Coller sur l’appareil distant</string>
     <string name="send_through_windows">Envoyer via l’appareil Windows</string>
-    <string name="sent_to">Envoyé à %1$s</string>
+    <string name="sent_to">Commande de collage envoyée à %1$s</string>
     <string name="services">Services</string>
     <string name="session_authorization">l’autorisation de la session</string>
     <string name="set_up_access_first">Configurez d’abord l’accès du téléphone.</string>

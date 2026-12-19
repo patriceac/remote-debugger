@@ -13,11 +13,13 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 @RunWith(RobolectricTestRunner.class)
@@ -82,6 +84,19 @@ public class RemoteKeyboardTest {
         assertTrue(sent.isEmpty());
         keyboard.onCreateInputConnection(new EditorInfo()).commitText("new target", 1);
         assertEquals("new target", sent.get(0).getString("text"));
+    }
+
+    @Test public void pastesWithCtrlVOnlyAfterTheClipboardWriteSucceeds() throws Exception {
+        assertThrows(IOException.class, () -> RemoteTextEdits.pasteAfterWrite(Wire.json("applied", false)));
+        var paste = RemoteTextEdits.pasteAfterWrite(Wire.json("applied", true));
+        assertEquals("batch", paste.getString("kind"));
+        var events = paste.getJSONArray("events");
+        int[] keys = {17, 86, 86, 17};
+        assertEquals(keys.length, events.length());
+        for (int i = 0; i < keys.length; i++) {
+            assertEquals(i < 2 ? "keyDown" : "keyUp", events.getJSONObject(i).getString("kind"));
+            assertEquals(keys[i], events.getJSONObject(i).getInt("virtualKey"));
+        }
     }
 
     private static void assertKeys(JSONObject message, int... keys) throws Exception {

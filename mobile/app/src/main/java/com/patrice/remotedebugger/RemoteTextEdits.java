@@ -5,6 +5,7 @@ import android.icu.text.BreakIterator;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -19,6 +20,18 @@ final class RemoteTextEdits {
     private int caret;
 
     RemoteTextEdits(Consumer<JSONObject> input) { this.input = input; }
+
+    static JSONObject pasteAfterWrite(Object reply) throws IOException {
+        if (!Wire.object(reply).optBoolean("applied")) throw new UiError.Io(R.string.operation_failed);
+        return shortcut(17, 86); // Ctrl+V
+    }
+
+    static JSONObject shortcut(int... keys) {
+        var batch = new JSONArray();
+        for (int key : keys) batch.put(Wire.json("kind", "keyDown", "virtualKey", key));
+        for (int i = keys.length - 1; i >= 0; i--) batch.put(Wire.json("kind", "keyUp", "virtualKey", keys[i]));
+        return Wire.json("kind", "batch", "events", batch);
+    }
 
     void reset(int position) {
         caret = position;

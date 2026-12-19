@@ -221,9 +221,9 @@
     <string name="scroll_up">Scroll up</string>
     <string name="send">Send</string>
     <string name="send_from_phone">Send from phone</string>
-    <string name="send_phone_clipboard">Send phone clipboard</string>
+    <string name="send_phone_clipboard">Paste on remote device</string>
     <string name="send_through_windows">Send through the Windows device</string>
-    <string name="sent_to">Sent to %1$s</string>
+    <string name="sent_to">Paste sent to %1$s</string>
     <string name="services">Services</string>
     <string name="session_authorization">session authorization</string>
     <string name="set_up_access_first">Set up phone access first.</string>

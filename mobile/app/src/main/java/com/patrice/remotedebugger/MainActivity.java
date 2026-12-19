@@ -107,6 +107,7 @@ public final class MainActivity extends Activity {
     record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout, ConnectionRoute route) {}
     record ImportedAccess(PhoneAccess.Identity identity, byte[] activation) {}
     interface Work<T> { T run() throws Exception; }
+    interface InputAction { void send(SupportClient.Session target, int epoch) throws Exception; }
     interface Output { void write(Uri target) throws Exception; }
 
     @Override public void onCreate(Bundle state) {
@@ -972,13 +973,17 @@ public final class MainActivity extends Activity {
     }
 
     private void sendInput(JSONObject input) {
+        queueInput("move".equals(input.optString("kind")), (target, epoch) -> target.input.call("ui.input", input));
+    }
+
+    private void queueInput(boolean move, InputAction action) {
         var target = session;
         if (target == null || !remoteInput || !inputAllowed || !foreground || page != 1 || busy || paused) return;
         int epoch = inputEpoch;
         Runnable send = () -> {
             if (target != session || epoch != inputEpoch) return;
             try {
-                target.input.call("ui.input", input);
+                action.send(target, epoch);
             } catch (Exception e) {
                 main.post(() -> {
                     if (target == session && epoch == inputEpoch) {
@@ -989,7 +994,7 @@ public final class MainActivity extends Activity {
             }
         };
         try {
-            inputIo.execute("move".equals(input.optString("kind")) ? new InputQueue.Move(send, target, epoch) : send);
+            inputIo.execute(move ? new InputQueue.Move(send, target, epoch) : send);
         } catch (java.util.concurrent.RejectedExecutionException overflow) {
             resetInputQueue();
             io.execute(target.input::close);
@@ -1136,11 +1141,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(R.string.keyboard_shortcuts).setItems(keys, (d, choice) -> {
             if (keyboard != null) keyboard.resetContext();
             if (choice >= virtualKeys.length) { sendInput(Wire.json("kind", "secureAttention")); return; }
-            var batch = new JSONArray();
-            int[] selected = virtualKeys[choice];
-            for (int key : selected) batch.put(Wire.json("kind", "keyDown", "virtualKey", key));
-            for (int i = selected.length - 1; i >= 0; i--) batch.put(Wire.json("kind", "keyUp", "virtualKey", selected[i]));
-            sendInput(Wire.json("kind", "batch", "events", batch));
+            sendInput(RemoteTextEdits.shortcut(virtualKeys[choice]));
         }).show();
     }
 
@@ -1180,14 +1181,22 @@ public final class MainActivity extends Activity {
     }
 
     private void sendClipboard() {
-        var target = session;
+        if (session == null || !remoteInput || !inputAllowed || paused) { toast(getString(R.string.keyboard_needs_input)); return; }
         var clip = getSystemService(ClipboardManager.class).getPrimaryClip();
-        if (target == null || clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) { toast(getString(R.string.phone_clipboard_empty)); return; }
-        String text = clip.getItemAt(0).getText().toString();
+        CharSequence value = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+        if (value == null || value.length() == 0) { toast(getString(R.string.phone_clipboard_empty)); return; }
+        String text = value.toString();
         if (text.length() > 512 * 1024) { toast(getString(R.string.clipboard_too_large)); return; }
+        if (keyboard != null) keyboard.resetContext();
         long version = ++clipboardVersion;
-        async(() -> target.call("clipboard.write", Wire.json("session", clipboardId(target), "version", version, "text", text)),
-                answer -> { if (session == target) toast(getString(R.string.sent_to, pcName)); });
+        // Keep the write and Ctrl+V together so the next tap cannot change focus between them.
+        queueInput(false, (target, epoch) -> {
+            var written = target.call("clipboard.write", Wire.json("session", clipboardId(target), "version", version, "text", text));
+            if (session != target || epoch != inputEpoch) return;
+            var pasted = Wire.object(target.input.call("ui.input", RemoteTextEdits.pasteAfterWrite(written)));
+            if (!pasted.optBoolean("applied")) throw new UiError.Io(R.string.operation_failed);
+            main.post(() -> { if (session == target && epoch == inputEpoch) toast(getString(R.string.sent_to, pcName)); });
+        });
     }
 
     void settings() {
