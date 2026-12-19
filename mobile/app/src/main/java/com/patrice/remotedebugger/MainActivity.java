@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences preferences;
     private volatile SupportClient.Session session;
     private List<SupportClient.Peer> peers = List.of();
+    private SupportClient.Peer recheckingPc;
     private int connectionStatus = R.string.connecting;
     private ConnectionRoute screenRoute, controlRoute;
     private String pcName = "", notice = "", workspacePath = "";
@@ -349,6 +350,7 @@ public final class MainActivity extends Activity {
     }
 
     private void activate(PhoneAccess.Identity loaded, boolean restore) {
+        recheckingPc = null;
         if (!loaded.canControl()) {
             identity = loaded;
             client = null;
@@ -428,10 +430,13 @@ public final class MainActivity extends Activity {
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
-            var wake = !item.online() && item.wake() != null
+            boolean checking = recheckingPc != null && peer.fingerprint().equals(recheckingPc.fingerprint());
+            boolean online = item.online() || checking && (refreshing || notice.isEmpty());
+            var wake = !checking && !online && item.wake() != null
                     ? ui.link(R.string.wake, BLUE, () -> workspace.wakeForm(false, item.wake())) : null;
-            ui.device(layout, peer, peer.name(), item.online() ? R.string.online : R.string.offline, item.online(),
-                    session == null ? () -> connectOptions(peer, item.online()) : null, wake, () -> computerMenu(peer));
+            int status = online ? R.string.online : checking ? R.string.unavailable : R.string.offline;
+            ui.device(layout, peer, peer.name(), status, online,
+                    session == null ? () -> connectOptions(peer, online || checking) : null, wake, () -> computerMenu(peer));
         }
         if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
@@ -476,14 +481,19 @@ public final class MainActivity extends Activity {
     private void refresh() {
         if (client == null || refreshing) return;
         var target = client;
+        var ended = recheckingPc;
         refreshing = true;
         lastDevicesRefresh = SystemClock.elapsedRealtime();
         if (page == 0) render();
-        async(target::discover, discovered -> {
+        async(() -> PhoneComputers.discoverAfterEnd(ended, target::discover), discovered -> {
             if (target != client) return;
             refreshing = false;
+            if (ended != recheckingPc) { refresh(); return; }
             peers = discovered.peers();
             notice = discovered.notice();
+            if (ended != null && (PhoneComputers.readyAfterEnd(ended, peers) ||
+                    notice.isEmpty() && peers.stream().noneMatch(peer -> peer.fingerprint().equals(ended.fingerprint()))))
+                recheckingPc = null;
             var current = session;
             if (current != null && !busy && !paused && connectionStatus == R.string.reconnecting
                     && PhoneComputers.invitationReplaced(current.peer(), peers)) {
@@ -492,6 +502,7 @@ public final class MainActivity extends Activity {
         }, error -> {
             if (target != client) return;
             refreshing = false;
+            if (ended != recheckingPc) { refresh(); return; }
             notice = message(error);
             if (page == 0) render();
         });
@@ -563,12 +574,16 @@ public final class MainActivity extends Activity {
         if (busy || client == null || session != null) return;
         busy = true;
         var current = client;
+        var ended = recheckingPc != null && recheckingPc.fingerprint().equals(peer.fingerprint()) ? recheckingPc : null;
         connectionStatus = R.string.connecting;
         var dialog = new AlertDialog.Builder(this).setTitle(peer.name()).setMessage(R.string.connecting).setCancelable(false).show();
         async(() -> {
             var route = peer;
-            if (rediscover) {
-                for (var candidate : current.discover().peers()) {
+            if (rediscover || ended != null) {
+                var discovered = PhoneComputers.discoverAfterEnd(ended, current::discover).peers();
+                if (ended != null && !PhoneComputers.readyAfterEnd(ended, discovered))
+                    throw new UiError.Io(R.string.no_connection_route);
+                for (var candidate : discovered) {
                     if (!candidate.fingerprint().equals(peer.fingerprint())) continue;
                     route = knownAddress(PhoneComputers.withSavedWan(candidate, peer));
                     break;
@@ -657,7 +672,7 @@ public final class MainActivity extends Activity {
                 if (session != current || !foreground || paused || busy) return;
                 if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(current);
                 else if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
-                    clearSession(current);
+                    finishLeave(current, true);
                     toast(message(error));
                 } else {
                     // A relay 404 can also mean the PC is briefly offline. Check for a new invitation.
@@ -761,6 +776,7 @@ public final class MainActivity extends Activity {
 
     private void finishLeave(SupportClient.Session current, boolean end) {
         if (end) {
+            recheckingPc = phoneTarget() ? null : current.peer();
             clearSession(current);
             refresh();
         } else {
@@ -791,14 +807,6 @@ public final class MainActivity extends Activity {
 
     private void clearSession(SupportClient.Session current) {
         if (session != current) return;
-        var ended = current.peer();
-        if (!phoneTarget() && !ended.invitation().isEmpty()) {
-            // End is acknowledged before Windows registers its next support invitation.
-            main.postDelayed(() -> {
-                if (foreground && page == 0 && session == null && !busy && !PhoneComputers.invitationReplaced(ended, peers))
-                    refresh();
-            }, 5000);
-        }
         hideKeyboard();
         keyboard = null;
         setFullScreen(false);

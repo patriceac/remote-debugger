@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Callable;
 
 final class PhoneComputers {
     record Wake(String macAddress, String destination, int port) {}
@@ -58,6 +59,19 @@ final class PhoneComputers {
         return !current.invitation().isEmpty() && discovered.stream().anyMatch(peer ->
                 current.fingerprint().equals(peer.fingerprint()) && !peer.invitation().isEmpty()
                         && !current.invitation().equals(peer.invitation()));
+    }
+
+    static boolean readyAfterEnd(SupportClient.Peer ended, List<SupportClient.Peer> discovered) {
+        if (!ended.invitation().isEmpty()) return invitationReplaced(ended, discovered);
+        return discovered.stream().anyMatch(peer -> peer.fingerprint().equals(ended.fingerprint()));
+    }
+
+    static SupportClient.Discovery discoverAfterEnd(SupportClient.Peer ended, Callable<SupportClient.Discovery> scan) throws Exception {
+        var result = scan.call();
+        // Windows acknowledges End before advertising its next invitation. Each scan waits 2.4s for LAN replies.
+        for (int retry = 0; ended != null && retry < 2 && !readyAfterEnd(ended, result.peers()); retry++)
+            result = scan.call();
+        return result;
     }
 
     static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered, Set<String> removed) {

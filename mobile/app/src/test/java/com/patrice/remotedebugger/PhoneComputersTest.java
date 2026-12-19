@@ -3,6 +3,7 @@ package com.patrice.remotedebugger;
 import org.json.JSONArray;
 import org.junit.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -31,6 +32,23 @@ public class PhoneComputersTest {
         assertFalse(PhoneComputers.invitationReplaced(old, List.of()));
         assertFalse(PhoneComputers.invitationReplaced(old, List.of(old, other, lan)));
         assertTrue(PhoneComputers.invitationReplaced(old, List.of(other, fresh)));
+    }
+
+    @Test public void discoveryAfterEndWaitsForTheNewInvitationButCanStillReportOffline() throws Exception {
+        var ended = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        var fresh = new SupportClient.Peer("PC", "", 45832, ended.fingerprint(), "2222222222222222", "", 45832);
+        var empty = new SupportClient.Discovery(List.of(), "");
+        var stale = new SupportClient.Discovery(List.of(ended), "");
+        var online = new SupportClient.Discovery(List.of(fresh), "");
+
+        for (var first : List.of(empty, stale)) {
+            var scans = List.of(first, online).iterator();
+            assertEquals(online, PhoneComputers.discoverAfterEnd(ended, scans::next));
+        }
+        assertEquals(online, PhoneComputers.discoverAfterEnd(ended, List.of(online).iterator()::next));
+        assertEquals(empty, PhoneComputers.discoverAfterEnd(null, List.of(empty).iterator()::next));
+        var missing = Collections.nCopies(10, empty).iterator();
+        assertTrue(PhoneComputers.discoverAfterEnd(ended, missing::next).peers().isEmpty());
     }
 
     @Test public void importedComputersStayListedAndUseFreshDiscoveryForTheSameIdentity() throws Exception {
