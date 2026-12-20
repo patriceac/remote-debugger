@@ -9,6 +9,11 @@ public static class StreamPolicy
     public static int ClampFps(int requested) => Math.Clamp(requested, 1, MaximumFps);
     public static int IdleDelayMs(int unchangedFrames, int fps) =>
         Math.Min(1000, (1000 / ClampFps(fps)) * (1 << Math.Min(5, Math.Max(0, unchangedFrames) / 3)));
+    public static async Task<int> WaitForChangeAsync(SemaphoreSlim wake, int unchanged, int requestedFps, int pacedFps, CancellationToken ct)
+    {
+        int delay = IdleDelayMs(unchanged + 1, unchanged < 2 ? requestedFps : pacedFps);
+        return await wake.WaitAsync(delay, ct) ? 0 : unchanged + 1;
+    }
     public static (int Fps, int MaxWidth, int Quality) ViewingSettings(bool relayEconomy) =>
         relayEconomy ? (3, 1280, 55) : (MaximumFps, 1920, 65);
 

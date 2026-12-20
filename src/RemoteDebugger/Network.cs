@@ -1115,7 +1115,8 @@ public sealed partial class AgentServer : IDisposable
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Frame is not { } frame)
                 {
-                    await captureWake.WaitAsync(Math.Min(1000, 1000 / fps * (1 + ++unchanged / 5)), cts.Token);
+                    if (await captureWake.WaitAsync(Math.Min(1000, 1000 / fps * (1 + ++unchanged / 5)), cts.Token))
+                        unchanged = 0;
                     continue;
                 }
                 unchanged = 0;
@@ -1215,7 +1216,9 @@ public sealed partial class AgentServer : IDisposable
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Capture is not { } current)
                 {
-                    await captureWake.WaitAsync(StreamPolicy.IdleDelayMs(++unchanged, pacing.FramesPerSecond), ct);
+                    // The input wake can precede the desktop repaint. Retry at the requested
+                    // cadence instead of sleeping for another full idle interval.
+                    unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
                     continue;
                 }
                 unchanged = 0;

@@ -3,6 +3,16 @@ using Xunit;
 
 public sealed class StreamPolicyTests
 {
+    [Fact]
+    public async Task InputClearsIdleBackoffEvenIfDesktopHasNotRepaintedYet()
+    {
+        using var wake = new SemaphoreSlim(1, 1);
+        Assert.Equal(1000, StreamPolicy.IdleDelayMs(30, 5));
+        int idle = await StreamPolicy.WaitForChangeAsync(wake, 30, 24, 5, CancellationToken.None);
+        Assert.Equal(0, idle);
+        Assert.Equal(0, wake.CurrentCount);
+    }
+
     [Theory]
     [InlineData(0, 1)] [InlineData(1, 1)] [InlineData(3, 3)] [InlineData(5, 5)] [InlineData(15, 15)] [InlineData(30, 30)] [InlineData(60, 30)]
     public void StreamNeverExceedsUserRequestedCap(int requested, int expected) => Assert.Equal(expected, StreamPolicy.ClampFps(requested));
