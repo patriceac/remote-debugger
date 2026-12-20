@@ -76,11 +76,15 @@ internal static class UpnpPortMapper
             foreach (int external in new[] { port, Random.Shared.Next(49152, 65536) })
             {
                 var mapping = new Mapping(router, local, port, external, lifetimeSeconds);
-                if (await mapping.EntryAsync(ct) == null) return await mapping.AddAsync(address, ct);
+                if (await mapping.EntryAsync(ct) != null) continue;
+                try { return await mapping.AddAsync(address, ct); }
+                catch (PortConflictException) { } // Some gateways hide reserved ports from the lookup.
             }
         }
         return null;
     }
+
+    private sealed class PortConflictException : IOException { }
 
     private sealed class Router(HttpClient client, Uri control, string type)
     {
@@ -100,8 +104,12 @@ internal static class UpnpPortMapper
             using var response = await client.SendAsync(request, ct);
             var envelope = await ReadAsync(response, ct);
             // Only fault 714 means the port is free. Never replace a rule after an inconclusive lookup.
-            if (action == "GetSpecificPortMappingEntry" && response.StatusCode == HttpStatusCode.InternalServerError &&
-                envelope.Descendants().Any(e => e.Name.LocalName == "errorCode" && e.Value.Trim() == "714")) return null;
+            if (response.StatusCode == HttpStatusCode.InternalServerError)
+            {
+                var code = envelope.Descendants().FirstOrDefault(e => e.Name.LocalName == "errorCode")?.Value.Trim();
+                if (action == "GetSpecificPortMappingEntry" && code == "714") return null;
+                if (action == "AddPortMapping" && code == "718") throw new PortConflictException();
+            }
             response.EnsureSuccessStatusCode();
             return envelope.Descendants().FirstOrDefault(e => e.Name.LocalName == action + "Response")
                 ?? throw new IOException("Missing UPnP action response.");

@@ -29,6 +29,18 @@ public sealed class UpnpPortMapperTests
     }
 
     [Fact]
+    public async Task IgdRetriesAnotherPortWhenAnApparentlyFreePortConflictsOnAdd()
+    {
+        var router = new FakeRouter { ConflictOnAdd = true };
+        using var http = new HttpClient(router);
+        var lease = Assert.IsType<PortLease>(await Map(http));
+        Assert.InRange(lease.ExternalPort, 49152, 65535);
+        Assert.Equal(0, router.Deletes);
+        await lease.DeleteAsync(default);
+        Assert.Equal((1, 1), (router.Adds, router.Deletes));
+    }
+
+    [Fact]
     public async Task IgdRejectsOffGatewayControlAndCleansUpUnexpectedPermanentLease()
     {
         var router = new FakeRouter { Control = "http://192.168.1.2/other" };
@@ -44,6 +56,7 @@ public sealed class UpnpPortMapperTests
     {
         public string Control = "/wan", Owner = "";
         public int Adds, Deletes, Duration = 120;
+        public bool ConflictOnAdd;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Assert.Equal(Gateway.ToString(), request.RequestUri!.Host);
@@ -53,8 +66,10 @@ public sealed class UpnpPortMapperTests
             var args = XElement.Parse(await request.Content!.ReadAsStringAsync(ct)).Descendants().First(e => e.Name.LocalName == action);
             string result = "";
             if (action == "GetExternalIPAddress") result = "<NewExternalIPAddress>203.0.113.1</NewExternalIPAddress>";
-            else if ((int?)args.Element("NewExternalPort") == 45832)
+            else if ((int?)args.Element("NewExternalPort") == 45832 && !ConflictOnAdd)
                 Assert.Equal("GetSpecificPortMappingEntry", action);
+            else if (action == "AddPortMapping" && (int?)args.Element("NewExternalPort") == 45832)
+                return new(HttpStatusCode.InternalServerError) { Content = new StringContent("<Fault><errorCode>718</errorCode></Fault>") };
             else if (action == "GetSpecificPortMappingEntry")
             {
                 if (Owner == "") return new(HttpStatusCode.InternalServerError) { Content = new StringContent("<Fault><errorCode>714</errorCode></Fault>") };
