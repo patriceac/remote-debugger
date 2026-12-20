@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 final class SupportClient {
@@ -92,6 +91,7 @@ final class SupportClient {
         private volatile Peer routePeer;
         private volatile Address temporaryWan;
         private volatile JSONObject reportedRoutes;
+        private volatile boolean relayFirst;
         private final String token;
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
         final Rpc heartbeat = new Rpc("session.heartbeat");
@@ -102,7 +102,18 @@ final class SupportClient {
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
         boolean heartbeatSwitchPending() { return heartbeat.preferred != null; }
-        void preferDirect(ConnectionRoute route) { input.preferred = heartbeat.preferred = route; }
+        void preferDirect(ConnectionRoute route) {
+            relayFirst = false;
+            input.preferred = heartbeat.preferred = route;
+        }
+
+        boolean lanLost(ConnectionRoute screen) {
+            if (screen != ConnectionRoute.LAN && controlRoute != ConnectionRoute.LAN ||
+                    peer.invitation().isEmpty() || identity.relay() == null) return false;
+            temporaryWan = null;
+            relayFirst = true;
+            return true;
+        }
 
         void lanAvailable(Network network, Task task) {
             if (task != null && task.channel instanceof Viewer viewer) {
@@ -157,7 +168,7 @@ final class SupportClient {
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
 
         DesktopTransport.Channel open() throws Exception {
-            return openRoute(routePeer, temporaryWan, cooldown, true);
+            return openRoute(routePeer, temporaryWan, cooldown, relayFirst ? RouteOrder.RELAY_FIRST : RouteOrder.DIRECT_FIRST);
         }
 
         void pause() { input.close(); heartbeat.close(); }
@@ -218,7 +229,6 @@ final class SupportClient {
         private final class Viewer implements Closeable {
             private final DesktopTransport.Channel initial;
             private final Task probe = new Task();
-            private final CountDownLatch firstProbe = new CountDownLatch(1);
             private final int monitor;
             private final Handoff<Screen> handoff;
             private long retryAt = System.nanoTime();
@@ -233,10 +243,8 @@ final class SupportClient {
             }
 
             void run(boolean economy) throws Exception {
-                if (probeWindowsWan(peer, initial.route)) {
-                    retryDirect();
-                    firstProbe.await(1500, TimeUnit.MILLISECONDS);
-                }
+                // Start the relay screen now and race the direct probe against it.
+                if (probeWindowsWan(peer, initial.route)) retryDirect();
                 Screen first = null;
                 while (!probe.cancelled) {
                     var source = handoff.direct;
@@ -275,7 +283,7 @@ final class SupportClient {
                     Address reported = null;
                     Peer target = network == null ? routePeer : localPeer(network);
                     if (target == null) return;
-                    candidate = network == null ? openRoute(target, null, cooldown, false) : openLan(target, network);
+                    candidate = network == null ? openRoute(target, null, cooldown, RouteOrder.DIRECT_ONLY) : openLan(target, network);
                     if (candidate == null) {
                         probe.check();
                         try (var relay = transport.openWanProbe(peer.invitation(), peer.fingerprint())) {
@@ -292,7 +300,7 @@ final class SupportClient {
                         }
                         if (target.host().isEmpty() && reported == null) return;
                         probe.check();
-                        candidate = openRoute(target, reported, cooldown, false);
+                        candidate = openRoute(target, reported, cooldown, RouteOrder.DIRECT_ONLY);
                         if (candidate == null) return;
                     }
                     probe.attach(candidate);
@@ -307,7 +315,6 @@ final class SupportClient {
                 } catch (Exception unavailable) {
                     // Keep the current stream until a pinned replacement proves usable.
                 } finally {
-                    firstProbe.countDown();
                     if (!promoted) DesktopTransport.close(candidate);
                     synchronized (this) {
                         checking = false;
@@ -330,7 +337,6 @@ final class SupportClient {
                 var active = handoff.finish();
                 probe.close();
                 if (active != null) active.connection.close();
-                firstProbe.countDown();
                 initial.close();
             }
         }
@@ -379,7 +385,7 @@ final class SupportClient {
                 int current = generation;
                 try {
                     if (channel == null) {
-                        var next = directOnly ? openRoute(routePeer, temporaryWan, cooldown, false) : open();
+                        var next = directOnly ? openRoute(routePeer, temporaryWan, cooldown, RouteOrder.DIRECT_ONLY) : open();
                         if (next == null) return null;
                         channel = next;
                         if (current != generation) throw new UiError.Io(R.string.support_view_paused);
@@ -494,7 +500,7 @@ final class SupportClient {
             throw new UiError.Input(R.string.invalid_pairing_code);
         var failures = new java.util.HashMap<String, Long>();
         int phase = R.string.initial_pairing_request;
-        try (var channel = openRoute(peer, null, failures, true); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
+        try (var channel = openRoute(peer, null, failures, RouteOrder.DIRECT_FIRST); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
                     "automaticWan", probeWindowsWan(peer, channel.route),
@@ -612,11 +618,26 @@ final class SupportClient {
         return candidates;
     }
 
-    private DesktopTransport.Channel openRoute(Peer peer, Address temporaryWan, java.util.Map<String, Long> cooldown, boolean allowRelay) throws Exception {
+    enum RouteOrder { DIRECT_FIRST, RELAY_FIRST, DIRECT_ONLY }
+
+    static List<Address> routeAddresses(Peer peer, Address temporaryWan, boolean hasLan, RouteOrder order) {
+        var candidates = directAddresses(peer, temporaryWan);
+        if (peer.invitation().isEmpty()) return candidates;
+        if (!hasLan) {
+            var host = PhoneRelay.ipv4(peer.host());
+            if (host != null && host.isSiteLocalAddress()) candidates.remove(new Address(peer.host(), peer.port()));
+        }
+        if (order != RouteOrder.DIRECT_ONLY)
+            candidates.add(order == RouteOrder.RELAY_FIRST ? 0 : candidates.size(), new Address("", 443));
+        return candidates;
+    }
+
+    private DesktopTransport.Channel openRoute(Peer peer, Address temporaryWan, java.util.Map<String, Long> cooldown, RouteOrder order) throws Exception {
         Exception failure = null;
         Network lan = localNetwork();
-        var candidates = directAddresses(peer, temporaryWan);
-        if (allowRelay && !peer.invitation().isEmpty() && identity.relay() != null) candidates.add(new Address("", 443));
+        boolean allowRelay = order != RouteOrder.DIRECT_ONLY;
+        var candidates = identity.relay() == null ? directAddresses(peer, temporaryWan)
+                : routeAddresses(peer, temporaryWan, lan != null, order);
         long start = System.nanoTime();
         for (Address candidate : candidates) {
             String key = candidate.host() + ":" + candidate.port();

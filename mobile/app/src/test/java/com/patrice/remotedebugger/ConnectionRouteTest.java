@@ -38,6 +38,16 @@ public class ConnectionRouteTest {
         assertEquals(List.of(v6), DesktopTransport.probeAddresses(List.of(v6)));
     }
 
+    @Test public void wifiLossStartsRelayAndProbesWanWithoutRetryingTheLostLan() {
+        var pc = new SupportClient.Peer("PC", "192.168.1.18", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
+        var lan = new SupportClient.Address(pc.host(), pc.port());
+        var wan = new SupportClient.Address(pc.wanHost(), pc.wanPort());
+        var relay = new SupportClient.Address("", 443);
+        assertEquals(List.of(relay, wan), SupportClient.routeAddresses(pc, null, false, SupportClient.RouteOrder.RELAY_FIRST));
+        assertEquals(List.of(wan), SupportClient.routeAddresses(pc, null, false, SupportClient.RouteOrder.DIRECT_ONLY));
+        assertEquals(List.of(lan, wan, relay), SupportClient.routeAddresses(pc, null, true, SupportClient.RouteOrder.DIRECT_FIRST));
+    }
+
     @Test public void verifiedPcCanSupplyATemporaryWanUnlessOneWasSaved() {
         var pc = new SupportClient.Peer("PC-PATRICE", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         var candidates = new JSONArray()

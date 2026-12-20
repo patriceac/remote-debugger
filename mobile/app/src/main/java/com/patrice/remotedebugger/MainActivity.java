@@ -98,18 +98,38 @@ public final class MainActivity extends Activity {
     private long lastSessionContact, lastDevicesRefresh;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
+    private int heartbeatEpoch;
     private final Set<Network> readyLans = new HashSet<>();
     private final ConnectivityManager.NetworkCallback lanCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) {
             if (links.getLinkAddresses().stream().noneMatch(link -> link.getAddress() instanceof Inet4Address)) {
-                readyLans.remove(network);
+                onLost(network);
                 return;
             }
-            if (foreground && !paused && !busy && session != null && readyLans.add(network))
+            if (readyLans.add(network) && foreground && !paused && !busy && session != null)
                 session.lanAvailable(network, viewerTask);
         }
 
-        @Override public void onLost(Network network) { readyLans.remove(network); }
+        @Override public void onLost(Network network) {
+            var current = session;
+            if (!readyLans.remove(network) || !readyLans.isEmpty() || !foreground || paused || busy ||
+                    current == null || !current.lanLost(screenRoute)) return;
+            heartbeatEpoch++;
+            heartbeatPending = false;
+            main.removeCallbacks(pulse);
+            stopViewer();
+            setStatus(R.string.reconnecting);
+            startViewer();
+            io.execute(() -> {
+                current.heartbeat.close();
+                main.post(() -> {
+                    if (foreground && session == current) {
+                        main.removeCallbacks(pulse);
+                        main.post(pulse);
+                    }
+                });
+            });
+        }
     };
     private MobileUi ui;
     private ReceiveSupport receiverUi;
@@ -686,8 +706,10 @@ public final class MainActivity extends Activity {
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
         } else if (current != null && !heartbeatPending && !paused && !busy) {
+            int epoch = heartbeatEpoch;
             heartbeatPending = true;
             async(() -> Wire.object(current.heartbeat.call("session.heartbeat", Wire.json())), data -> {
+                if (epoch != heartbeatEpoch) return;
                 heartbeatPending = false;
                 if (session != current || !foreground || paused || busy) return;
                 lastSessionContact = SystemClock.elapsedRealtime();
@@ -708,6 +730,7 @@ public final class MainActivity extends Activity {
                     else viewerTask.retryDirect();
                 }
             }, error -> {
+                if (epoch != heartbeatEpoch) return;
                 heartbeatPending = false;
                 if (session != current || !foreground || paused || busy) return;
                 if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(current);
