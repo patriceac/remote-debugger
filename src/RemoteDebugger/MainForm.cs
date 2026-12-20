@@ -171,6 +171,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Timer inputRecoveryTimer = new() { Interval = 750 };
     private readonly Forms.Timer cursorTimer = new() { Interval = 50 };
     private bool cursorPolling;
+    private long nextPhoneInputKeepAlive;
     private readonly Forms.NotifyIcon tray = new();
     private SupportConnectionNotice? connectionNotice;
     private DateTimeOffset? notifiedAgentSession;
@@ -657,7 +658,13 @@ public sealed partial class MainForm : Forms.Form
         pairButton.Click += async (_, _) => await PairSelectedAsync();
         updateClientButton.Click += async (_, _) => await UpdateConnectedClientAsync();
         pauseViewing.Click += (_, _) => { if (liveStream == null) _ = StartStreamAsync(); else StopStream(() => UiText.ViewingPaused); };
-        relayEconomy.CheckedChanged += (_, _) => { if (updatingEconomy) return; economyPreferred = relayEconomy.Checked; if (liveStream != null) { StopStream(() => UiText.ViewingSuspended); _ = StartStreamAsync(); } };
+        relayEconomy.CheckedChanged += (_, _) =>
+        {
+            if (updatingEconomy) return;
+            economyPreferred = relayEconomy.Checked;
+            SaveViewerPreferences();
+            if (liveStream != null) { StopStream(() => UiText.ViewingSuspended); _ = StartStreamAsync(); }
+        };
         monitor.SelectedIndexChanged += (_, _) => { if (!refreshingMonitorLabels && liveStream != null) { StopStream(() => UiText.MonitorChanged); _ = StartStreamAsync(); } };
         mouseEnabled.CheckedChanged += (_, _) => { SaveViewerPreferences(); inputState.Enabled = mouseEnabled.Checked; if (!mouseEnabled.Checked) ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         restartAgent.Click += (_, _) => { agent?.Dispose(); agent = null; agentIdle = false; StartAgent(); _ = PrepareAgentAsync(); };
@@ -667,8 +674,13 @@ public sealed partial class MainForm : Forms.Form
         cursorTimer.Tick += async (_, _) => await RefreshSharedCursorAsync(); cursorTimer.Start();
         screen.MouseDown += (_, e) => { screen.Focus(); RefreshInputStatus(); var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); QueueMouse("down", e, applied); BeginViewerFileGesture(e, applied.Task); };
         screen.MouseUp += (_, e) => { QueueMouse("up", e); viewerDragOrigin = null; viewerDragCandidate = null; };
-        screen.MouseMove += async (_, e) => { if (await ContinueViewerFileGestureAsync(e) || !screen.ShouldForwardMouseMove(e.Location, Environment.TickCount64)) return; QueueMouse("move", e); };
-        screen.MouseLeave += (_, _) => { screen.ResetMouseMove(); if (geometry != null && Forms.Control.MouseButtons == Forms.MouseButtons.None) QueueInput(new { kind = "pointerLeave", layoutId = geometry.LayoutId }); };
+        screen.MouseMove += async (_, e) =>
+        {
+            if (client?.Connection.IsAndroid == true && e.Button == Forms.MouseButtons.None) return;
+            if (await ContinueViewerFileGestureAsync(e) || !screen.ShouldForwardMouseMove(e.Location, Environment.TickCount64)) return;
+            QueueMouse("move", e);
+        };
+        screen.MouseLeave += (_, _) => { screen.ResetMouseMove(); if (client?.Connection.IsAndroid != true && geometry != null && Forms.Control.MouseButtons == Forms.MouseButtons.None) QueueInput(new { kind = "pointerLeave", layoutId = geometry.LayoutId }); };
         screen.MouseWheel += (_, e) => QueueMouse("wheel", e); screen.GotFocus += (_, _) => RefreshInputStatus(); screen.LostFocus += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         typeText.Click += (_, _) => QueueFocusedText(); enterKey.Click += (_, _) => { if (!CanSendFocusedInput()) return; QueueInput(new { kind = "keyDown", virtualKey = 13 }); QueueInput(new { kind = "keyUp", virtualKey = 13 }); };
         processList.ColumnClick += (_, e) => { processSort = processSort.Toggle(ProcessColumn(e.Column)); RenderProcesses(); }; processList.SelectedIndexChanged += (_, _) => { if (processList.SelectedItems.Count > 0 && processList.SelectedItems[0].Tag is ProcessSortRow row) { pid.Value = row.Pid; } };
@@ -1822,6 +1834,7 @@ public sealed partial class MainForm : Forms.Form
         if (liveStream != null || client == null || trayVisible || rolePages.SelectedIndex != 1) return;
         if (WindowState == Forms.FormWindowState.Minimized) { resumeViewingAfterMinimize = true; return; }
         try { RequireClient(); } catch (Exception ex) { streamStatus.SetText(ex.Message); return; }
+        LoadViewerPreferences();
         RemoteClient target = client;
         int generation = sessionGeneration;
         var lifetime = new CancellationTokenSource();
@@ -1949,6 +1962,7 @@ public sealed partial class MainForm : Forms.Form
         {
             if (liveStream == null) return;
             streamCodec = label;
+            RefreshViewerControls();
             if (streamFrames == 0) streamStatus.SetText(label);
             SetFooterDetail(() => streamStatus.Text); RefreshFooter();
         });
@@ -1987,6 +2001,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task RefreshSharedCursorAsync()
     {
+        if (client?.Connection.IsAndroid == true && Environment.TickCount64 < nextPhoneInputKeepAlive) return;
         screen.Invalidate();
         if (!CanSendFocusedInput() || liveStream == null || geometry == null || inputState.Suspended)
         { screen.UpdateCursor(null, null); return; }
@@ -1995,6 +2010,14 @@ public sealed partial class MainForm : Forms.Form
         cursorPolling = true;
         try
         {
+            // Phones have no shared cursor. Keep their 35-second input channel alive without polling at 20 Hz.
+            if (target.Connection.IsAndroid)
+            {
+                nextPhoneInputKeepAlive = Environment.TickCount64 + 15_000;
+                screen.UpdateCursor(null, null);
+                await target.SendInputAsync(new { kind = "keepAlive" }, seconds: 3);
+                return;
+            }
             var data = RemoteClient.Require(await target.SendInputAsync(new { kind = "pointer", layoutId = layout }, seconds: 3));
             if (generation == sessionGeneration && ReferenceEquals(target, client) && liveStream != null && geometry?.LayoutId == layout && CanSendFocusedInput())
                 screen.UpdateCursor(CursorNames.Apply(target.Connection.Fingerprint, data.TryGetProperty("cursor", out var cursor) ? cursor.Deserialize<CursorPosition>(Json.Options) : null), geometry);

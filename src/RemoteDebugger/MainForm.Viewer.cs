@@ -154,18 +154,19 @@ public sealed partial class MainForm
         string fingerprint = client?.Connection.Fingerprint ?? "";
         if (fingerprint == viewerFingerprint) return;
         viewerFingerprint = fingerprint;
+        nextPhoneInputKeepAlive = 0;
         remoteDeviceName = "";
         headerCharts.Reset(); fullScreenCharts.Reset();
         var saved = ViewerPreferences.Load(root, fingerprint);
         loadingViewerPreferences = true;
-        try { mouseEnabled.Checked = saved.Control; shareClipboard.Checked = saved.Clipboard; }
+        try { economyPreferred = saved.RelayEconomy; mouseEnabled.Checked = saved.Control; shareClipboard.Checked = saved.Clipboard; }
         finally { loadingViewerPreferences = false; }
     }
 
     private void SaveViewerPreferences()
     {
         if (loadingViewerPreferences || viewerFingerprint.Length == 0 || client?.Connection.Fingerprint != viewerFingerprint) return;
-        try { new ViewerPreferences(mouseEnabled.Checked, shareClipboard.Checked).Save(root, viewerFingerprint); }
+        try { new ViewerPreferences(mouseEnabled.Checked, shareClipboard.Checked, economyPreferred).Save(root, viewerFingerprint); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { SetFooterDetail(() => ex.Message); }
     }
 

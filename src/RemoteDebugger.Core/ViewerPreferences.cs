@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace RemoteDebugger.Core;
 
-public sealed record ViewerPreferences(bool Control = true, bool Clipboard = true)
+public sealed record ViewerPreferences(bool Control = true, bool Clipboard = true, bool RelayEconomy = true)
 {
     private static string PathFor(string root, string fingerprint) =>
         Path.Combine(root, "viewer-preferences", Safety.Hash(fingerprint.ToUpperInvariant()) + ".json");

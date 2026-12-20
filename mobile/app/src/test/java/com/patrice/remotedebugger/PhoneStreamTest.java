@@ -1,0 +1,68 @@
+package com.patrice.remotedebugger;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.*;
+
+public class PhoneStreamTest {
+    private static PhoneStream.Frame frame(boolean avc, boolean key) {
+        return new PhoneStream.Frame(new PhoneCapture.Geometry(800, 1280, "test"), 800, 1280, 0,
+                new byte[]{1}, avc, key);
+    }
+
+    @Test public void onlyActualRelayUsesEconomyAndBackpressureCannotRaiseItsLimits() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "relayEconomy", true, "fps", 30, "maxWidth", 1920);
+        var low = PhoneStream.Profile.requested(args, true);
+        assertEquals(3, low.fps());
+        assertEquals(1280, low.edge());
+        assertEquals(55, low.quality());
+        assertTrue(low.avc());
+        assertEquals(30, PhoneStream.Profile.requested(args, false).fps());
+        assertEquals(30, PhoneStream.Profile.requested(args.put("relayEconomy", false), true).fps());
+        assertEquals(low, PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 3), true));
+        var stream = new PhoneStream(low);
+        stream.sending(0);
+        stream.acknowledge(0, System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
+        assertTrue(stream.bitrate() < low.bitrate());
+        assertTrue(stream.quality() < low.quality());
+        stream.sending(1);
+        stream.acknowledge(1, System.nanoTime() + TimeUnit.SECONDS.toNanos(3));
+        assertTrue(stream.jpegFps() <= 3);
+    }
+
+    @Test public void boundedWindowSendsAheadAndKeepsOnlyTheNewestJpeg() throws Exception {
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), false));
+        for (int i = 0; i < 3; i++) {
+            var next = frame(false, true);
+            stream.offer(next);
+            assertSame(next, stream.next(500));
+            stream.sending(i);
+        }
+        stream.offer(frame(false, true));
+        var fresh = frame(false, true);
+        stream.offer(fresh);
+        assertNull(stream.next(1));
+        stream.acknowledge(0, System.nanoTime());
+        assertSame(fresh, stream.next(500));
+        assertThrows(IOException.class, () -> stream.acknowledge(2, System.nanoTime()));
+    }
+
+    @Test public void droppingVideoReferencesRequiresAnIndependentFrame() throws Exception {
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true), false));
+        var delta = frame(true, false);
+        stream.offer(delta);
+        assertNull(stream.next(1));
+        stream.offer(frame(true, true));
+        stream.offer(delta);
+        stream.offer(delta);
+        assertTrue(stream.offer(delta));
+        stream.offer(delta);
+        assertNull(stream.next(1));
+        var sync = frame(true, true);
+        stream.offer(sync);
+        assertSame(sync, stream.next(500));
+    }
+}

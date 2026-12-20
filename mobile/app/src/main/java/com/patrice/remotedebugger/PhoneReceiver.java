@@ -71,8 +71,7 @@ final class PhoneReceiver implements Closeable {
 
     private final String name, fingerprint, invitation, pairingSecret, relayBinding;
     private final boolean allowTouch;
-    private final Supplier<PhoneCapture.Frame> frames;
-    private final Supplier<PhoneCapture.Geometry> geometry;
+    private final Supplier<PhoneCapture> capture;
     private final BooleanSupplier authorizeCapture;
     private final Runnable changed, ended;
     private final SSLContext tls;
@@ -88,12 +87,11 @@ final class PhoneReceiver implements Closeable {
     private volatile boolean closed, pairing, visible = true;
 
     PhoneReceiver(String name, boolean allowTouch, ConnectivityManager networks, PhoneAccess.Relay profile,
-                  Supplier<PhoneCapture.Frame> frames, Supplier<PhoneCapture.Geometry> geometry,
+                  Supplier<PhoneCapture> capture,
                   BooleanSupplier authorizeCapture, Runnable changed, Runnable ended) throws Exception {
         this.name = name;
         this.allowTouch = allowTouch;
-        this.frames = frames;
-        this.geometry = geometry;
+        this.capture = capture;
         this.authorizeCapture = authorizeCapture;
         this.changed = changed;
         this.ended = ended;
@@ -207,7 +205,7 @@ final class PhoneReceiver implements Closeable {
         sockets.add(raw);
         try {
             workers.execute(() -> {
-                try (raw) { exchange(raw); }
+                try (raw) { exchange(raw, bridge != null); }
                 catch (Exception ignored) { /* Closing an unsuccessful channel leaves receiving available. */ }
                 finally { sockets.remove(raw); slots.release(); }
             });
@@ -216,7 +214,7 @@ final class PhoneReceiver implements Closeable {
         }
     }
 
-    private void exchange(Socket raw) throws Exception {
+    private void exchange(Socket raw, boolean relayChannel) throws Exception {
         raw.setTcpNoDelay(true);
         raw.setSoTimeout(10000);
         try (var socket = (SSLSocket) tls.getSocketFactory().createSocket(raw, "RemoteDebugger", raw.getPort(), true)) {
@@ -254,7 +252,7 @@ final class PhoneReceiver implements Closeable {
                             reply(output, id, Wire.json("machine", name, "platform", PLATFORM, "persistent", persistent,
                                     "session", Wire.json("connected", true, "hasPaired", true, "ready", true, "state", "connected"),
                                     "maintenance", Wire.json("active", false), "inputAllowed", allowTouch && PhoneTouch.ready(),
-                                    "canLockScreen", allowTouch && geometry.get() != null && PhoneTouch.canLockScreen()));
+                                    "canLockScreen", allowTouch && geometry() != null && PhoneTouch.canLockScreen()));
                         }
                         case "screen.lock", "session.end", "session.disconnect" -> {
                             var result = sessionAction(operation, args, () -> lockScreen(active, certificate));
@@ -275,9 +273,16 @@ final class PhoneReceiver implements Closeable {
                         case "status" -> reply(output, id, Wire.json("machine", name, "platform", PLATFORM));
                         case "monitors" -> { var display = layout(); reply(output, id, new JSONArray().put(Wire.json("index", 0, "primary", true,
                                 "x", 0, "y", 0, "width", display.width(), "height", display.height()))); }
-                        case "screen.refresh" -> reply(output, id, Wire.json("ready", true));
-                        case "screenshot" -> reply(output, id, screenshot(frame(active, certificate), 0));
-                        case "screen.stream" -> { stream(id, args, active, certificate, input, output); return; }
+                        case "screen.refresh" -> { source().refresh(); reply(output, id, Wire.json("ready", true)); }
+                        case "screenshot" -> {
+                            var image = snapshot();
+                            if (permitted(active, certificate)) reply(output, id, screenshot(image, 0));
+                        }
+                        case "screen.stream" -> {
+                            socket.setSoTimeout(0); // A static screen may be silent. PhoneStream limits outstanding ACK time.
+                            stream(id, args, active, certificate, input, output, relayChannel);
+                            return;
+                        }
                         case "ui.input.open" -> {
                             controls = new PhoneTouch.Input(); persistent = true;
                             socket.setSoTimeout(35000);
@@ -285,7 +290,7 @@ final class PhoneReceiver implements Closeable {
                         }
                         case "ui.input" -> {
                             if (controls == null) throw new Refused("invalid_input", "Open the phone input channel first.");
-                            boolean applied = controls.apply(args, geometry, () -> allowTouch && permitted(active, certificate));
+                            boolean applied = controls.apply(args, this::geometry, () -> allowTouch && permitted(active, certificate));
                             reply(output, id, Wire.json("sent", applied, "applied", applied));
                         }
                         default -> throw new AssertionError(operation);
@@ -294,7 +299,7 @@ final class PhoneReceiver implements Closeable {
             } catch (Refused denied) {
                 try { Wire.write(output, Wire.json("id", id, "ok", false, "error", denied.code, "message", denied.getMessage())); }
                 finally { if (CAPTURE_DENIED.equals(denied.code)) ended.run(); }
-            }
+            } finally { if (controls != null) controls.close(); }
         }
     }
 
@@ -303,7 +308,7 @@ final class PhoneReceiver implements Closeable {
     }
 
     private synchronized boolean lockScreen(Grant active, X509Certificate certificate) {
-        return allowTouch && permitted(active, certificate) && geometry.get() != null && PhoneTouch.lockScreen();
+        return allowTouch && permitted(active, certificate) && geometry() != null && PhoneTouch.lockScreen();
     }
 
     static JSONObject sessionAction(String operation, JSONObject args, BooleanSupplier requestLock) throws Refused {
@@ -315,60 +320,78 @@ final class PhoneReceiver implements Closeable {
         return lock ? Wire.json(result, true, "lockRequested", true) : Wire.json(result, true);
     }
 
+    private PhoneCapture.Geometry geometry() {
+        var source = capture.get();
+        return source == null ? null : source.geometry();
+    }
+
     private PhoneCapture.Geometry layout() throws Refused {
-        var layout = geometry.get();
+        var layout = geometry();
         if (layout == null) throw new Refused("screen_unavailable", "Wait for the phone to share its screen.");
         return layout;
     }
 
-    private PhoneCapture.Frame frame(Grant active, X509Certificate certificate) throws Exception {
-        for (int attempt = 0; attempt < 80 && permitted(active, certificate); attempt++) {
-            var frame = frames.get();
-            if (frame != null) return frame;
-            Thread.sleep(25);
-        }
-        if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
-        throw new Refused("screen_unavailable", "The Android screen is unavailable.");
+    private PhoneCapture source() throws Refused {
+        var source = capture.get();
+        if (closed || source == null) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
+        return source;
     }
 
-    private static JSONObject screenshot(PhoneCapture.Frame frame, long sequence) {
+    private PhoneStream.Frame snapshot() throws Exception {
+        var source = source();
+        var viewer = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), false));
+        source.add(viewer);
+        try {
+            var frame = viewer.next(3000);
+            if (frame == null || frame.avc()) throw new Refused("screen_unavailable", "The Android screen is unavailable.");
+            return frame;
+        } finally { source.remove(viewer); }
+    }
+
+    private static JSONObject screenshot(PhoneStream.Frame frame, long sequence) {
         return Wire.json("sequence", sequence, "capturedUtc", Instant.ofEpochMilli(frame.captured()).toString(),
                 "geometry", frame.geometry().json(), "encodedWidth", frame.width(), "encodedHeight", frame.height(),
-                "captureEncodeMs", 0, "mime", "image/jpeg", "data", Wire.base64(frame.jpeg()));
+                "captureEncodeMs", 0, "mime", "image/jpeg", "data", Wire.base64(frame.data()));
     }
 
     private void stream(String id, JSONObject args, Grant active, X509Certificate certificate,
-                        DataInputStream input, DataOutputStream output) throws Exception {
-        var current = frame(active, certificate);
-        var display = current.geometry();
+                        DataInputStream input, DataOutputStream output, boolean relayChannel) throws Exception {
+        var source = source();
+        var viewer = new PhoneStream(PhoneStream.Profile.requested(args, relayChannel));
         boolean adaptive = "auto".equals(args.optString("codec"));
-        if (adaptive) reply(output, id, Wire.json("type", "stream_started", "codec", "jpeg", "geometry", display.json(), "signedOut", false));
-        long sequence = 0;
-        int interval = 1000 / Math.max(1, Math.min(12, args.optInt("fps", 12)));
-        while (permitted(active, certificate)) {
-            try { current = frame(active, certificate); }
-            catch (Refused failure) { if (!closed) throw failure; break; }
-            if (adaptive && !display.equals(current.geometry())) {
-                display = current.geometry();
-                Wire.writePacket(output, 3, -1, current.captured(), Wire.utf8(Wire.json("type", "stream_geometry", "codec", "jpeg",
-                        "geometry", display.json(), "signedOut", false).toString()));
-                acknowledge(input, -1);
+        source.add(viewer);
+        try {
+            var frame = viewer.next(5000);
+            if (frame == null) throw new Refused("screen_unavailable", "The Android screen is unavailable.");
+            var display = frame.geometry();
+            String codec = frame.codec();
+            if (!permitted(active, certificate)) return;
+            if (adaptive) reply(output, id, Wire.json("type", "stream_started", "codec", codec, "geometry", display.json(), "signedOut", false));
+            new Thread(() -> viewer.readAcks(input), "rd-phone-acks").start();
+            long sequence = 0;
+            while (permitted(active, certificate)) {
+                if (frame == null) {
+                    source.refresh();
+                } else {
+                    if (adaptive && (!display.equals(frame.geometry()) || !codec.equals(frame.codec()))) {
+                        display = frame.geometry();
+                        codec = frame.codec();
+                        viewer.sending(-1);
+                        Wire.writePacket(output, 3, -1, frame.captured(), Wire.utf8(Wire.json("type", "stream_geometry",
+                                "codec", codec, "geometry", display.json(), "signedOut", false).toString()));
+                    }
+                    viewer.sending(sequence);
+                    if (adaptive) Wire.writePacket(output, frame.avc() ? 2 : 1, sequence, frame.captured(), frame.data());
+                    else reply(output, id, screenshot(frame, sequence));
+                    sequence++;
+                    lastContact = SystemClock.elapsedRealtime();
+                }
+                frame = viewer.next(4000);
             }
-            if (!permitted(active, certificate)) break;
-            if (adaptive) Wire.writePacket(output, 1, sequence, current.captured(), current.jpeg());
-            else reply(output, id, screenshot(current, sequence));
-            acknowledge(input, sequence++);
-            lastContact = SystemClock.elapsedRealtime();
-            Thread.sleep(interval);
-        }
+        } finally { source.remove(viewer); }
         if (adaptive && closed)
             Wire.writePacket(output, 3, -1, System.currentTimeMillis(),
                     Wire.utf8(Wire.json("type", SESSION_ENDED, "message", SHARING_STOPPED).toString()));
-    }
-
-    private static void acknowledge(DataInputStream input, long sequence) throws IOException {
-        if (Wire.object(Wire.read(input)).optLong("sequence", Long.MIN_VALUE) != sequence)
-            throw new IOException("The controller acknowledged a different screen frame.");
     }
 
     private void discover() {

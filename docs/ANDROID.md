@@ -132,6 +132,13 @@ screen-sharing indicator can also stop it. Leaving the app closes reception
 while the phone is idle. An active session can continue across apps and ends
 when the Remote Debugger task is closed.
 
+When you control a phone from Windows, drags follow the mouse while you
+hold the button. The phone streams up to 30 fps using hardware H.264
+when available, with JPEG as a fallback. Quality adapts to the connection.
+Windows remembers **Economy mode** for each device. On a relay connection
+it limits the stream to 3 fps and lowers the data budget. Direct connections
+use the normal budget, even when you leave Economy mode on.
+
 Receiving uses the existing private setup unlocked by the desktop setup
 password. Each controller proves possession of its enrolled key over TLS
 and completes the same private pairing exchange as desktop support. An

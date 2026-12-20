@@ -129,9 +129,10 @@ public sealed class SavedConnectionResumeTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task FirstScreenRetriesLanAfterSavedSessionHeartbeatFallsBack(bool lanRecovers)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task FirstScreenRetriesLanAfterSavedSessionHeartbeatFallsBack(bool lanRecovers, bool economyEnabled)
     {
         var endpoint = new DirectEndpoint("127.0.0.1", 45832);
         var target = Target(new('a', 64), new('b', 64)) with { DirectHost = endpoint.Host, DirectPort = endpoint.Port };
@@ -162,12 +163,18 @@ public sealed class SavedConnectionResumeTests
         directWorks = lanRecovers;
         await client.PreferDirectAtSessionStartAsync(CancellationToken.None);
         Assert.Equal(lanRecovers ? endpoint.Host : "", client.Connection.DirectHost);
-        await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null));
+        await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null,
+            relayEconomy: economyEnabled));
         Assert.Equal(lanRecovers ? "Direct LAN" : "Relay", client.ScreenRoute);
         Assert.Equal(lanRecovers ? 3 : 2, directAttempts);
         var screen = Assert.Single(requests, item => item.Request.Operation == "screen.stream");
         Assert.Equal(client.ScreenRoute, screen.Route);
         Assert.Equal(target.Token, screen.Request.Token);
+        bool economy = economyEnabled && !lanRecovers;
+        Assert.Equal(economy, screen.Request.Args.GetProperty("relayEconomy").GetBoolean());
+        Assert.Equal(economy ? 3 : 30, screen.Request.Args.Int("fps"));
+        Assert.Equal(economy ? 1280 : 1920, screen.Request.Args.Int("maxWidth"));
+        Assert.Equal(economy ? 55 : 65, screen.Request.Args.Int("quality"));
         if (lanRecovers) Assert.Equal(target.Token, Assert.Single(requests, item => item.Request.Operation == "status").Request.Token);
     }
 

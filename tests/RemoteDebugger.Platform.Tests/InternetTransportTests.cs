@@ -819,8 +819,10 @@ public sealed class InternetTransportTests
         }
     }
 
-    [Fact]
-    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel()
+    [Theory]
+    [InlineData("jpeg")]
+    [InlineData("h264")]
+    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel(string resumedCodec)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -852,7 +854,7 @@ public sealed class InternetTransportTests
                 await FrameAsync(signIn);
                 await signInPresented.Task.WaitAsync(ct);
                 await ControlAsync(new { type = "desktop_switching" });
-                await ControlAsync(new { type = "stream_geometry", codec = "jpeg", geometry = desktop, signedOut = false });
+                await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
                 await FrameAsync(desktop);
                 await desktopPresented.Task.WaitAsync(ct);
 
@@ -865,9 +867,17 @@ public sealed class InternetTransportTests
                 async Task FrameAsync(DesktopGeometry geometry)
                 {
                     using var image = new System.Drawing.Bitmap(geometry.Width, geometry.Height);
-                    using var bytes = new MemoryStream();
-                    image.Save(bytes, System.Drawing.Imaging.ImageFormat.Jpeg);
-                    await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Jpeg, 0, DateTimeOffset.UtcNow, 0, bytes.ToArray()), ct);
+                    if (geometry == desktop && resumedCodec == "h264")
+                    {
+                        using var encoder = new H264Encoder(image.Width, image.Height, image.Width, image.Height, 30, 65, preferHardware: false);
+                        await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.H264, 0, DateTimeOffset.UtcNow, 0, encoder.Encode(image, 0).Data), ct);
+                    }
+                    else
+                    {
+                        using var bytes = new MemoryStream();
+                        image.Save(bytes, System.Drawing.Imaging.ImageFormat.Jpeg);
+                        await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Jpeg, 0, DateTimeOffset.UtcNow, 0, bytes.ToArray()), ct);
+                    }
                     Assert.Equal(0, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence", -1));
                 }
             }
@@ -888,6 +898,7 @@ public sealed class InternetTransportTests
                     {
                         Assert.True(switching);
                         Assert.Equal(desktop, frame.Geometry);
+                        Assert.Equal(resumedCodec, frame.Codec);
                         Assert.Equal(id, client.ScreenTransportId);
                         Assert.Equal("Direct LAN", client.ScreenRoute);
                         desktopPresented.SetResult();

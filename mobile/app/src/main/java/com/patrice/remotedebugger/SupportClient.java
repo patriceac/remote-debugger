@@ -134,8 +134,10 @@ final class SupportClient {
             Screen(DesktopTransport.Channel connection, int monitor, boolean economy) throws Exception {
                 this.connection = connection;
                 boolean low = economy && connection.route == ConnectionRoute.RELAY;
+                boolean phone = PhoneReceiver.PLATFORM.equals(peer.platform());
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
-                        "fps", low ? 3 : 24, "maxWidth", low ? 1280 : 1920, "monitor", monitor, "quality", low ? 68 : 82), 300).data());
+                        "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low ? 1280 : 1920,
+                        "monitor", monitor, "quality", low ? 68 : 82), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);

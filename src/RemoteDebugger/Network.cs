@@ -1833,11 +1833,19 @@ public sealed partial class RemoteClient
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
-        await using var tls = await OpenTransportAsync(connecting.Token, route => ScreenRoute = route);
-        var settings = StreamPolicy.ViewingSettings(relayEconomy && ScreenRoute == "Relay");
+        string openedRoute = "";
+        await using var tls = await OpenTransportAsync(connecting.Token, route => openedRoute = route);
+        ct.ThrowIfCancellationRequested();
+        ScreenRoute = openedRoute;
+        bool economy = relayEconomy && openedRoute == "Relay";
+        var settings = StreamPolicy.ViewingSettings(economy);
         string transportId = Guid.NewGuid().ToString("N");
         ScreenSwitchingDesktop = false;
-        await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new { codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor, maxWidth = settings.MaxWidth, quality = settings.Quality }), seconds, controllerBinarySha256), ct);
+        await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
+        {
+            codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
+            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy
+        }), seconds, controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
@@ -1901,13 +1909,13 @@ public sealed partial class RemoteClient
                         image = decoder.Decode(packet.Payload);
                     }
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
-                    await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
                     if (image != null)
                     {
                         publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs,
                             packet.Payload.Length, bitmapPool) { SignedOut = signedOut });
                         image = null;
                     }
+                    await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
                 }
                 finally { if (image != null) bitmapPool.Return(image); }
             }

@@ -14,7 +14,7 @@ public sealed partial class MainForm
     private Point? viewerDragOrigin;
     private Task<TransferEntry[]>? viewerDragCandidate;
 
-    private bool CanDropFiles => supportSession && heartbeatHealthy && !terminating && !powerBusy && !clientUpdateBusy && client != null;
+    private bool CanDropFiles => supportSession && heartbeatHealthy && !terminating && !powerBusy && !clientUpdateBusy && client is { Connection.IsAndroid: false };
 
     private void InitializeFileDrop()
     {
@@ -67,7 +67,7 @@ public sealed partial class MainForm
     private void BeginViewerFileGesture(Forms.MouseEventArgs e, Task<bool> downApplied)
     {
         viewerDragOrigin = null; viewerDragCandidate = null;
-        if (e.Button != Forms.MouseButtons.Left || !CanSendInput() || geometry == null || fileTransferLifetime != null || client is not { } target) return;
+        if (e.Button != Forms.MouseButtons.Left || !CanDropFiles || !CanSendInput() || geometry == null || fileTransferLifetime != null || client is not { } target) return;
         var point = geometry.MapLetterbox(screen.Width, screen.Height, e.X, e.Y);
         if (point == null) return;
         viewerDragOrigin = e.Location;
