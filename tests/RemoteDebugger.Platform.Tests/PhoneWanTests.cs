@@ -2,10 +2,23 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using RemoteDebugger;
+using RemoteDebugger.Core;
 using Xunit;
 
 public sealed class PhoneWanTests
 {
+    [Fact]
+    public void OnlyDirectPhoneVideoReleasesItsSendSlotBeforeDecode()
+    {
+        var frame = new StreamPacket(StreamPacketKind.H264, 0, DateTimeOffset.UtcNow, 0, [0, 0, 0, 1, 0x65]);
+        Assert.True(RemoteClient.AcknowledgeOnReceipt(true, "Direct WAN", frame));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Direct WAN", frame));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(true, "Direct LAN", frame));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(true, "Relay", frame));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(true, "Direct WAN", frame with { Kind = StreamPacketKind.Jpeg }));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(true, "Direct WAN", frame with { Sequence = -1, Payload = [] }));
+    }
+
     [Fact]
     public async Task CallbackMatchesSourceAndTicketOnlyOnceAndPreservesOrdinaryTls()
     {

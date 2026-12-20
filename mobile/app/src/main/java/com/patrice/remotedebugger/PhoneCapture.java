@@ -85,6 +85,12 @@ final class PhoneCapture implements AutoCloseable {
         capture.post(() -> { if (!closed && viewers.remove(viewer)) configure(); });
     }
 
+    void interaction() {
+        capture.post(() -> {
+            if (!closed && avc != null && viewers.size() == 1) viewers.get(0).interaction();
+        });
+    }
+
     void refresh() {
         capture.post(() -> {
             if (closed || display == null || profile == null) return;
@@ -153,10 +159,10 @@ final class PhoneCapture implements AutoCloseable {
         int current = generation;
         bitrate = profile.bitrate();
         avc = new PhoneAvc(capture, width, height, profile.fps(), bitrate, new PhoneAvc.Listener() {
-            public void frame(byte[] data, boolean key) {
+            public void frame(byte[] data, boolean key, long encodeUs) {
                 if (closed || generation != current) return;
                 lastFrame = SystemClock.elapsedRealtimeNanos();
-                publish(new PhoneStream.Frame(layout, width, height, System.currentTimeMillis(), data, true, key));
+                publish(new PhoneStream.Frame(layout, width, height, System.currentTimeMillis(), data, true, key, encodeUs));
                 if (viewers.size() == 1 && !profile.equals(viewers.get(0).captureProfile())) {
                     capture.post(() -> { if (!closed && generation == current) configure(); });
                     return;
@@ -230,7 +236,7 @@ final class PhoneCapture implements AutoCloseable {
             bitmap.copyPixelsFromBuffer(pixels);
             bytes.reset();
             if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes) && !closed && bytes.size() <= Wire.MAX_FRAME - Wire.PACKET_HEADER)
-                publish(jpeg = new PhoneStream.Frame(geometry, width, height, System.currentTimeMillis(), bytes.toByteArray(), false, true));
+                publish(jpeg = new PhoneStream.Frame(geometry, width, height, System.currentTimeMillis(), bytes.toByteArray(), false, true, 0));
         } catch (RuntimeException ignored) { /* A frame may be invalidated while the phone rotates. */ }
     }
 

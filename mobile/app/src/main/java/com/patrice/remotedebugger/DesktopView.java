@@ -94,6 +94,10 @@ final class DesktopView extends View {
         }
         frame = bitmap;
         geometry = layout;
+        if (LatencyTrace.enabled && isHardwareAccelerated()) {
+            int id = System.identityHashCode(bitmap);
+            getViewTreeObserver().registerFrameCommitCallback(() -> LatencyTrace.mark("commit", id, 0));
+        }
         // Fill a portrait phone with a readable slice of the landscape desktop. Fit still shows everything.
         if (first && !touchTarget && getWidth() > 0 && getHeight() > getWidth() && bitmap.getWidth() > bitmap.getHeight()) {
             zoom = Math.min(7f, (float) getHeight() * bitmap.getWidth() / (getWidth() * bitmap.getHeight()));
@@ -155,9 +159,13 @@ final class DesktopView extends View {
     @Override protected void onDraw(Canvas canvas) {
         if (frame == null) return;
         canvas.drawBitmap(frame, null, rectangle(zoom, panX, panY), paint);
+        if (LatencyTrace.enabled) LatencyTrace.mark("draw", System.identityHashCode(frame), 0);
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (LatencyTrace.enabled && (event.getActionMasked() == MotionEvent.ACTION_DOWN || event.getActionMasked() == MotionEvent.ACTION_UP))
+            LatencyTrace.mark(event.getActionMasked() == MotionEvent.ACTION_DOWN ? "down" : "up", -1,
+                    System.currentTimeMillis() - android.os.SystemClock.uptimeMillis() + event.getEventTime());
         if (touchTarget && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return phoneTouch(event);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) gesture = frame == null ? Gesture.NONE : Gesture.SINGLE;

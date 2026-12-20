@@ -1137,6 +1137,17 @@ public sealed partial class AgentServer : IDisposable
         await using var acknowledgements = new StreamAcknowledgements(tls, ct, session.Observe);
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements);
         using var captureBuffer = new CaptureBuffer();
+        BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
+        {
+            long start = WanLatency.Timestamp();
+            var result = DesktopCapture.CaptureBitmap(monitor, fingerprint, buffer);
+            if (start != 0 && result.Capture is { } desktop)
+            {
+                WanLatency.Frame("captureStart", sequence, desktop.CapturedUtc, start);
+                WanLatency.Frame("capture", sequence, desktop.CapturedUtc);
+            }
+            return result;
+        }
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
@@ -1150,7 +1161,7 @@ public sealed partial class AgentServer : IDisposable
             BitmapCaptureResult firstResult;
             // Hand off the first frame before initializing desktop duplication.
             var firstBuffer = desktopTransport != null && restartAuthorization != null ? null : captureBuffer;
-            try { firstResult = DesktopCapture.CaptureBitmap(monitor, previousFingerprint: null, firstBuffer); }
+            try { firstResult = Capture(null, firstBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
             previousFingerprint = firstResult.Fingerprint;
             if (firstResult.Capture is not { } first)
@@ -1195,7 +1206,7 @@ public sealed partial class AgentServer : IDisposable
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; }
                 BitmapCaptureResult capture;
-                try { capture = DesktopCapture.CaptureBitmap(monitor, previousFingerprint, captureBuffer); }
+                try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     await Task.Delay(100, ct);
@@ -1252,6 +1263,7 @@ public sealed partial class AgentServer : IDisposable
             await SendStreamControlAsync(tls, state.Acknowledgements, new { type = "stream_geometry", codec = state.Codec, geometry = capture.Geometry, signedOut = true }, ct);
         }
         state.Geometry = capture.Geometry;
+        WanLatency.Frame("encodeStart", sequence, capture.CapturedUtc);
         byte[]? bytes = null; StreamPacketKind kind = StreamPacketKind.Jpeg; double encodeMs = capture.TotalCaptureMs;
         if (state.Codec == "h264" && state.Encoder != null)
         {
@@ -1279,6 +1291,7 @@ public sealed partial class AgentServer : IDisposable
             var encoded = DesktopCapture.EncodeJpeg(capture, maxWidth, quality, sequence, includeBase64: false); bytes = encoded.Bytes; encodeMs = encoded.Frame.CaptureEncodeMs; kind = StreamPacketKind.Jpeg;
         }
         if (bytes is null) throw new InvalidOperationException("Adaptive stream produced no frame.");
+        WanLatency.Frame("send", sequence, capture.CapturedUtc);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
         await state.Acknowledgements.AddAsync(sequence);
     }
@@ -1311,7 +1324,15 @@ public sealed partial class AgentServer : IDisposable
         running[r.Id] = cts; var begin = DateTimeOffset.UtcNow; Reply reply;
         bool noisy = r.Operation is "ui.input" or "upload.chunk" or "file.read" || r.Operation.StartsWith("clipboard.", StringComparison.Ordinal);
         if (!noisy) Status?.Invoke($"{begin:HH:mm:ss}  {r.Operation}  {r.Id[..8]}");
-        try { cts.Token.ThrowIfCancellationRequested(); reply = Reply.Success(r.Id, await Operations.ExecuteAsync(r.Operation, r.Args, cts.Token)); if (r.Operation.StartsWith("ui.", StringComparison.Ordinal) && !(r.Operation == "ui.input" && r.Args.Str("kind") is "pointer" or "pointerLeave")) WakeCapture(false); }
+        try
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            if (r.Operation == "ui.input") WanLatency.Input("arrival", r.Args);
+            var result = await Operations.ExecuteAsync(r.Operation, r.Args, cts.Token);
+            if (r.Operation == "ui.input") WanLatency.Input("applied", r.Args);
+            reply = Reply.Success(r.Id, result);
+            if (r.Operation.StartsWith("ui.", StringComparison.Ordinal) && !(r.Operation == "ui.input" && r.Args.Str("kind") is "pointer" or "pointerLeave")) WakeCapture(false);
+        }
         catch (OperationCanceledException) { reply = Reply.Failure(r.Id, "cancelled_or_timeout", "Operation cancelled or its deadline expired. Inspect state before retrying a mutation."); }
         catch (InputBlockedException ex) { reply = Reply.Failure(r.Id, "input_blocked", ex.Message); }
         catch (UnauthorizedAccessException) { reply = Reply.Failure(r.Id, "permission_denied", "Windows denied access. An elevated operation may be required."); }
@@ -1807,6 +1828,7 @@ public sealed partial class RemoteClient
             if (readTail.IsFaulted || readTail.IsCanceled) await readTail.ConfigureAwait(false);
             var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }),
                 seconds, binarySha256, SignInDesktop: signInDesktop);
+            WanLatency.Input("input", request.Args);
             await Wire.WriteAsync(stream, request, ct).ConfigureAwait(false);
             var reply = ReadReplyAsync(readTail, request.Id, ct);
             readTail = reply;
@@ -1848,6 +1870,9 @@ public sealed partial class RemoteClient
         await LatestFrameStream.RunAsync<DecodedStreamFrame>(
             (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
     }
+
+    internal static bool AcknowledgeOnReceipt(bool android, string route, StreamPacket packet) =>
+        android && route == "Direct WAN" && packet is { Kind: StreamPacketKind.H264, Sequence: >= 0, Payload.Length: > 0 };
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
@@ -1912,6 +1937,7 @@ public sealed partial class RemoteClient
                     throw new InvalidDataException("Unknown adaptive stream control packet.");
                 }
 
+                bool acknowledged = false;
                 Bitmap? image = null;
                 try
                 {
@@ -1926,7 +1952,17 @@ public sealed partial class RemoteClient
                     else if (packet.Kind == StreamPacketKind.H264)
                     {
                         if (decoder == null) throw new InvalidDataException("H.264 packet received without a decoder.");
+                        WanLatency.Frame("receive", packet.Sequence, packet.CapturedUtc);
+                        // Release a slot as soon as the authenticated phone frame is complete.
+                        // The next read still waits for decode, so receiver memory stays bounded.
+                        if (AcknowledgeOnReceipt(Connection.IsAndroid, openedRoute, packet))
+                        {
+                            await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
+                            acknowledged = true;
+                        }
+                        WanLatency.Frame("decodeStart", packet.Sequence, packet.CapturedUtc);
                         image = decoder.Decode(packet.Payload);
+                        WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
                     }
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
                     if (image != null)
@@ -1935,7 +1971,7 @@ public sealed partial class RemoteClient
                             packet.Payload.Length, bitmapPool) { SignedOut = signedOut });
                         image = null;
                     }
-                    await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
+                    if (!acknowledged) await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
                 }
                 finally { if (image != null) bitmapPool.Return(image); }
             }

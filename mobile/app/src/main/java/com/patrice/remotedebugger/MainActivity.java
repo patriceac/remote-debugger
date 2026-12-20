@@ -261,6 +261,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        LatencyTrace.refresh();
         if (receivingPage || client == null) render();
         offerTouchSetup();
     }
@@ -961,8 +962,10 @@ public final class MainActivity extends Activity {
 
     private boolean decodePreview(SupportClient.Task task, byte[] jpeg, SupportClient.Geometry geometry, ConnectionRoute route) {
         if (viewerTask != task || task.cancelled) return false;
+        if (LatencyTrace.enabled) LatencyTrace.mark("decodeStart", System.identityHashCode(jpeg), 0);
         Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         if (bitmap == null) return false;
+        if (LatencyTrace.enabled) LatencyTrace.mark("decode", System.identityHashCode(jpeg), System.identityHashCode(bitmap));
         if (viewerTask != task || task.cancelled) { bitmap.recycle(); return false; }
         Preview prior = pending.getAndSet(new Preview(task, bitmap, geometry, route));
         if (prior != null) prior.bitmap().recycle();
@@ -1000,7 +1003,10 @@ public final class MainActivity extends Activity {
     }
 
     private void sendInput(JSONObject input) {
-        queueInput("move".equals(input.optString("kind")), (target, epoch) -> target.input.call("ui.input", input));
+        queueInput("move".equals(input.optString("kind")), (target, epoch) -> {
+            LatencyTrace.mark("input", -1, 0);
+            target.input.call("ui.input", input);
+        });
     }
 
     private void queueInput(boolean move, InputAction action) {

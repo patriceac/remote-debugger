@@ -330,7 +330,17 @@ final class PhoneReceiver implements Closeable {
                         }
                         case "ui.input" -> {
                             if (controls == null) throw new Refused("invalid_input", "Open the phone input channel first.");
+                            boolean interactive = switch (args.optString("kind")) {
+                                case "keepAlive", "release", "pointer", "pointerLeave" -> false;
+                                default -> true;
+                            };
+                            if (interactive) LatencyTrace.mark("arrival", -1, 0);
                             boolean applied = controls.apply(args, this::geometry, () -> allowTouch && permitted(active, certificate));
+                            if (applied && interactive) {
+                                LatencyTrace.mark("applied", -1, 0);
+                                var current = capture.get();
+                                if (current != null) current.interaction();
+                            }
                             reply(output, id, Wire.json("sent", applied, "applied", applied));
                         }
                         default -> throw new AssertionError(operation);
@@ -420,11 +430,12 @@ final class PhoneReceiver implements Closeable {
                         display = frame.geometry();
                         codec = frame.codec();
                         viewer.sending(-1);
-                        Wire.writePacket(output, 3, -1, frame.captured(), Wire.utf8(Wire.json("type", "stream_geometry",
+                        Wire.writePacket(output, 3, -1, frame.captured(), 0, Wire.utf8(Wire.json("type", "stream_geometry",
                                 "codec", codec, "geometry", display.json(), "signedOut", false).toString()));
                     }
                     viewer.sending(sequence);
-                    if (adaptive) Wire.writePacket(output, frame.avc() ? 2 : 1, sequence, frame.captured(), frame.data());
+                    LatencyTrace.mark("send", sequence, frame.captured());
+                    if (adaptive) Wire.writePacket(output, frame.avc() ? 2 : 1, sequence, frame.captured(), frame.encodeUs(), frame.data());
                     else reply(output, id, screenshot(frame, sequence));
                     sequence++;
                     lastContact = SystemClock.elapsedRealtime();
@@ -433,7 +444,7 @@ final class PhoneReceiver implements Closeable {
             }
         } finally { source.remove(viewer); }
         if (adaptive && closed)
-            Wire.writePacket(output, 3, -1, System.currentTimeMillis(),
+            Wire.writePacket(output, 3, -1, System.currentTimeMillis(), 0,
                     Wire.utf8(Wire.json("type", SESSION_ENDED, "message", SHARING_STOPPED).toString()));
     }
 

@@ -22,11 +22,13 @@ public sealed partial class MainForm
     private string viewerFingerprint = "";
     private string remoteDeviceName = "";
     private BitmapLease? displayedFrame;
+    private (long Sequence, DateTimeOffset Source)? pendingPaint;
     private long lastStreamStatistics;
 
-    private void ShowFrame(BitmapLease image)
+    private void ShowFrame(BitmapLease image, DecodedStreamFrame? frame = null)
     {
         var previous = displayedFrame;
+        if (WanLatency.Enabled) pendingPaint = frame == null ? null : (frame.Sequence, frame.CapturedUtc);
         displayedFrame = image; screen.Image = image.Image;
         previous?.Dispose(); screen.Invalidate();
     }
@@ -74,6 +76,13 @@ public sealed partial class MainForm
 
     private void InitializeViewer()
     {
+        // PictureBox raises Paint after drawing its image. A replaced frame never counts as painted.
+        if (WanLatency.Enabled) screen.Paint += (_, _) =>
+        {
+            if (pendingPaint is { } frame && screen.Image != null)
+                WanLatency.Frame("paint", frame.Sequence, frame.Source);
+            pendingPaint = null;
+        };
         fullScreenToolbarTimer.Tick += (_, _) => RefreshFullScreenToolbar();
         resourceRefreshTimer.Tick += async (_, _) => { if (CanRefreshResourcesAutomatically()) await RefreshResourcesAsync(automatic: true); };
         resourceRefreshTimer.Start();

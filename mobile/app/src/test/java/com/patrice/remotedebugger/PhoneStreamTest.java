@@ -10,7 +10,7 @@ import static org.junit.Assert.*;
 public class PhoneStreamTest {
     private static PhoneStream.Frame frame(boolean avc, boolean key) {
         return new PhoneStream.Frame(new PhoneCapture.Geometry(800, 1280, "test"), 800, 1280, 0,
-                new byte[]{1}, avc, key);
+                new byte[]{1}, avc, key, 0);
     }
 
     @Test public void onlyActualRelayUsesEconomyAndBackpressureCannotRaiseItsLimits() throws Exception {
@@ -73,13 +73,37 @@ public class PhoneStreamTest {
             stream.sending(i);
             stream.acknowledge(i, System.nanoTime() + TimeUnit.SECONDS.toNanos(1 + i * 2));
         }
-        assertEquals(960, stream.captureProfile().edge());
-        assertEquals(15, stream.captureProfile().fps());
+        stream.interaction();
+        assertEquals(720, stream.captureProfile().edge());
+        assertEquals(20, stream.captureProfile().fps());
+        assertEquals(stream.profile, stream.captureProfile(System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
         stream.sending(2);
         stream.offer(frame(true, true));
         assertNull(stream.next(0));
         stream.acknowledge(2, System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
         assertNotNull(stream.next(0));
+    }
+
+    @Test public void wanPipelinesTwoFramesAndResumesAtAKeyAfterDroppingAStaleDelta() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "fps", 30);
+        var stream = new PhoneStream(PhoneStream.Profile.requested(args, ConnectionRoute.WAN));
+        stream.interaction();
+        var delta = frame(true, false);
+        stream.offer(frame(true, true));
+        assertNotNull(stream.next(0));
+        stream.sending(0);
+        stream.offer(delta);
+        assertSame(delta, stream.next(0));
+        stream.sending(1);
+        assertFalse(stream.offer(delta));
+        assertNull(stream.next(0));
+        assertTrue(stream.offer(delta));
+        stream.acknowledge(0, System.nanoTime());
+        stream.offer(delta);
+        assertNull(stream.next(0));
+        var sync = frame(true, true);
+        stream.offer(sync);
+        assertSame(sync, stream.next(0));
     }
 
     @Test public void droppingVideoReferencesRequiresAnIndependentFrame() throws Exception {

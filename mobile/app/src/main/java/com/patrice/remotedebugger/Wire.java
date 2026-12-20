@@ -66,16 +66,18 @@ final class Wire {
         input.readDouble(); // Capture and encode duration
         byte[] payload = new byte[size - PACKET_HEADER];
         input.readFully(payload);
+        if (LatencyTrace.enabled && kind == 1) LatencyTrace.mark("receive", sequence, System.identityHashCode(payload));
         return new Packet(kind, sequence, payload);
     }
 
-    static void writePacket(DataOutputStream output, int kind, long sequence, long captured, byte[] payload) throws IOException {
+    static void writePacket(DataOutputStream output, int kind, long sequence, long captured, long encodeUs, byte[] payload) throws IOException {
         if (payload.length > MAX_FRAME - PACKET_HEADER) throw new IOException("Invalid screen packet size.");
         output.writeInt(PACKET_HEADER + payload.length);
         output.writeByte(kind);
         output.writeLong(sequence);
         output.writeLong(captured);
-        output.writeDouble(0);
+        output.writeDouble(encodeUs / 1000.0);
+        if (kind == 2) LatencyTrace.mark("encodeUs", sequence, encodeUs);
         output.write(payload);
         output.flush();
     }

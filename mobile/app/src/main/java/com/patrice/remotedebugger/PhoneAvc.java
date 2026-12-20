@@ -15,7 +15,7 @@ import java.util.Arrays;
 /** Owned by the projection's capture handler, including all codec callbacks. */
 final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
     interface Listener {
-        void frame(byte[] annexB, boolean keyFrame);
+        void frame(byte[] annexB, boolean keyFrame, long encodeUs);
         void failed();
     }
 
@@ -98,8 +98,15 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
                 buffer.position(info.offset).limit(info.offset + info.size);
                 packet = packets.accept(buffer);
             } finally { sender.releaseOutputBuffer(index, false); }
-            if (packet != null) listener.frame(packet.data(), packet.keyFrame());
+            if (packet != null) listener.frame(packet.data(), packet.keyFrame(),
+                    encodeTimeUs(System.nanoTime() / 1000, info.presentationTimeUs));
         } catch (RuntimeException error) { fail(); }
+    }
+
+    // Surface timestamps normally share the monotonic clock. Ignore codec-relative timestamps.
+    static long encodeTimeUs(long nowUs, long presentationUs) {
+        long age = nowUs - presentationUs;
+        return presentationUs > 0 && age >= 0 && age < 5_000_000 ? age : 0;
     }
 
     private void fail() {

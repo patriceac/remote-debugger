@@ -11,6 +11,17 @@ import java.io.IOException;
 import static org.junit.Assert.*;
 
 public class WireTest {
+    @Test public void surfaceEncodeDurationIsSentInMillisecondsOnlyWithMatchingClocks() throws IOException {
+        var buffer = new ByteArrayOutputStream();
+        long elapsed = PhoneAvc.encodeTimeUs(40_012_500, 40_000_000);
+        Wire.writePacket(new DataOutputStream(buffer), 2, 4, 17, elapsed, new byte[]{1});
+        var packet = new DataInputStream(new ByteArrayInputStream(buffer.toByteArray()));
+        packet.skipNBytes(4 + 1 + 8 + 8);
+        assertEquals(12.5, packet.readDouble(), 0.001);
+        assertEquals(0, PhoneAvc.encodeTimeUs(40_012_500, 43_000_000));
+        assertEquals(0, PhoneAvc.encodeTimeUs(40_012_500, 5));
+    }
+
     @Test public void fileAcknowledgementsAndPayloadsUseBigEndianFraming() throws Exception {
         var memory = new ByteArrayOutputStream();
         var output = new DataOutputStream(memory);

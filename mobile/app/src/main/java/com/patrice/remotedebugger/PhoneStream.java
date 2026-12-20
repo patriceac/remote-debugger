@@ -31,7 +31,7 @@ final class PhoneStream implements AutoCloseable {
     }
 
     record Frame(PhoneCapture.Geometry geometry, int width, int height, long captured, byte[] data,
-                 boolean avc, boolean key) {
+                 boolean avc, boolean key, long encodeUs) {
         String codec() { return avc ? "h264" : "jpeg"; }
     }
     private record Sent(long sequence, long time) {}
@@ -43,18 +43,40 @@ final class PhoneStream implements AutoCloseable {
     private IOException failure;
     private long nextReview, nextSend;
     private volatile int pressure;
-    private volatile boolean slowWan;
+    private final boolean wanVideo;
+    private final Profile moving;
+    private int window;
+    private long ackMs, lastVideo, priorityUntil;
+    private volatile long compactUntil;
 
-    PhoneStream(Profile profile) { this.profile = profile; }
+    PhoneStream(Profile profile) {
+        this.profile = profile;
+        wanVideo = profile.avc() && profile.route() == ConnectionRoute.WAN;
+        window = wanVideo ? 2 : 3;
+        moving = wanVideo ? new Profile(true, ConnectionRoute.WAN, Math.min(20, profile.fps()),
+                Math.min(720, profile.edge()), profile.quality(), 360_000) : profile;
+    }
 
-    Profile captureProfile() {
-        if (!slowWan) return profile;
-        return new Profile(true, ConnectionRoute.WAN, Math.min(15, profile.fps()), Math.min(960, profile.edge()),
-                profile.quality(), 360_000);
+    Profile captureProfile() { return captureProfile(System.nanoTime()); }
+    Profile captureProfile(long now) { return now < compactUntil ? moving : profile; }
+
+    // Keep a single smaller capture through a gesture or animation. A static screen's
+    // occasional repeat frame must not prevent the return to full resolution.
+    private void motion(long now) {
+        if (pressure > 0 || ackMs >= 60 || now < compactUntil)
+            compactUntil = now + TimeUnit.SECONDS.toNanos(4);
+    }
+
+    synchronized void interaction() {
+        if (!wanVideo || closed) return;
+        long now = System.nanoTime();
+        priorityUntil = now + TimeUnit.MILLISECONDS.toNanos(350);
+        motion(now);
+        notifyAll();
     }
 
     int bitrate() {
-        if (slowWan) return pressure == 3 ? 180_000 : 360_000;
+        if (wanVideo && captureProfile() == moving) return pressure == 3 ? 180_000 : 360_000;
         return profile.bitrate() * (100 - 22 * pressure) / 100;
     }
     int quality() { return Math.max(20, profile.quality() - 9 * pressure); }
@@ -63,12 +85,19 @@ final class PhoneStream implements AutoCloseable {
     // Drop old JPEGs immediately. After dropping an AVC reference, resume only at a new IDR.
     synchronized boolean offer(Frame frame) {
         if (closed) return false;
+        if (wanVideo && frame.avc()) {
+            long now = System.nanoTime();
+            if (now < priorityUntil || lastVideo != 0 && now - lastVideo < TimeUnit.MILLISECONDS.toNanos(150))
+                motion(now);
+            lastVideo = now;
+        }
         if (frame.key() || !frame.avc()) {
             if (!ready.isEmpty() && !frame.avc()) congested = true;
             ready.clear();
             needKey = !frame.avc();
         } else if (needKey) return false;
-        else if (ready.size() >= 3) {
+        // Keep at most one waiting WAN delta, plus its initial key if still pending.
+        else if (wanVideo ? !ready.isEmpty() && (!ready.getFirst().key() || ready.size() >= 2) : ready.size() >= 3) {
             ready.clear();
             congested = needKey = true;
             return true;
@@ -78,7 +107,7 @@ final class PhoneStream implements AutoCloseable {
         return false;
     }
 
-    synchronized void reset() { ready.clear(); needKey = true; }
+    synchronized void reset() { ready.clear(); needKey = true; lastVideo = 0; }
 
     synchronized Frame next(int timeoutMs) throws InterruptedException, IOException {
         long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
@@ -88,13 +117,14 @@ final class PhoneStream implements AutoCloseable {
             if (!outstanding.isEmpty() && now - outstanding.getFirst().time() > TimeUnit.SECONDS.toNanos(12))
                 throw new IOException("Phone screen acknowledgement timed out.");
             long remaining = end - now;
-            if (!ready.isEmpty() && outstanding.size() < (slowWan ? 1 : 3)) {
-                if (now >= nextSend) {
+            if (!ready.isEmpty() && outstanding.size() < window) {
+                if (now >= nextSend || now < priorityUntil && ready.getFirst().avc()) {
                     var frame = ready.removeFirst();
                     long interval = TimeUnit.SECONDS.toNanos(1) / profile.fps();
                     // Hardware AVC is already paced. Let a direct stream catch up by one frame
                     // after encoder or ACK jitter, without exceeding the sustained frame rate.
-                    nextSend = frame.avc() && profile.route() != ConnectionRoute.RELAY ? Math.max(now, nextSend + interval) : now + interval;
+                    nextSend = now < priorityUntil ? now : frame.avc() && profile.route() != ConnectionRoute.RELAY
+                            ? Math.max(now, nextSend + interval) : now + interval;
                     return frame;
                 }
                 remaining = Math.min(remaining, nextSend - now);
@@ -125,16 +155,16 @@ final class PhoneStream implements AutoCloseable {
         var sent = outstanding.pollFirst();
         if (sent == null || sent.sequence() != sequence)
             throw new IOException("The controller acknowledged a different screen frame.");
+        long latency = TimeUnit.NANOSECONDS.toMillis(now - sent.time());
+        if (wanVideo && sequence >= 0) {
+            ackMs = ackMs == 0 ? latency : (3 * ackMs + latency) / 4;
+            // Pipeline a second picture on usable links, back off on a sustained stall.
+            if (ackMs >= 180) window = 1;
+            else if (ackMs <= 120) window = 2;
+        }
         if (now >= nextReview && sequence >= 0) {
-            long latency = TimeUnit.NANOSECONDS.toMillis(now - sent.time());
             if (congested || latency > Math.max(120, 2500 / profile.fps())) pressure = Math.min(3, pressure + 1);
             else if (latency < Math.max(85, 1800 / profile.fps())) pressure = Math.max(0, pressure - 1);
-            // Don't queue more pictures behind a slow cellular upload. Require recovery
-            // across multiple reviews before restoring the original capture size.
-            if (profile.avc() && profile.route() == ConnectionRoute.WAN) {
-                if (pressure >= 2 && (congested || latency >= 200)) slowWan = true;
-                else if (pressure == 0) slowWan = false;
-            }
             congested = false;
             nextReview = now + TimeUnit.SECONDS.toNanos(1);
         }
