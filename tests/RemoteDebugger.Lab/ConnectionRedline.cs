@@ -35,7 +35,7 @@ internal sealed partial class LabForm
             form.StartPosition = Forms.FormStartPosition.Manual;
             form.Location = display.WorkingArea.Location;
             form.Show();
-            form.ClientSize = new(Math.Min(1585, display.WorkingArea.Width - 16), Math.Min(960, display.WorkingArea.Height - 39));
+            form.ClientSize = new(1672, 912);
         }
         else { form.Show(); form.Location = Point.Empty; }
         form.Activate(); await Task.Delay(150, stop.Token);
@@ -50,18 +50,31 @@ internal sealed partial class LabForm
                 rail.Controls.Clear();
                 Call("BuildRail");
                 AppTheme.Apply(form);
+                var mmfuster = new Peer("MMFUSTER", "127.0.0.3", 45832, new string('a', 64));
+                var pixel = new Peer("Pixel 6 (Android)", "127.0.0.8", 45832, new string('f', 64), Platform: "android");
                 var dorian = new Peer("PC-DORIAN", "127.0.0.5", 45832, new string('d', 64), "dorian-fixture");
                 var bedo = new Peer("PC-BEDO", "127.0.0.4", 45832, new string('b', 64));
                 var devices = new (Peer Peer, string Version, bool Online)[]
                 {
-                    (new("MMFUSTER", "127.0.0.3", 45832, new string('a', 64)), "0.6.15.0", false),
-                    (bedo, "0.6.17.0", false),
-                    (dorian, "0.6.32.0", true),
-                    (new("PC-YOLANDE", "127.0.0.6", 45832, new string('e', 64)), "0.6.15.0", false)
+                    (mmfuster, "0.6.92.0", false),
+                    (new("P10P Patrice (Android)", "127.0.0.7", 45832, new string('c', 64), Platform: "android"), "", true),
+                    (bedo, "0.6.65.0", true),
+                    (dorian, "0.6.38.0", false),
+                    (new("PC-YOLANDE", "127.0.0.6", 45832, new string('e', 64)), "0.6.65.0", false),
+                    (pixel, "", false)
                 };
                 foreach (var device in devices)
-                    Call("RecordDevice", Activator.CreateInstance(type, device.Peer, device.Version, "",
-                        device.Online, device.Online ? "available" : "offline", 0, ""), null);
+                {
+                    var state = !device.Online ? "offline" : device.Peer.IsAndroid ? "phone" : "available";
+                    var record = Activator.CreateInstance(type, device.Peer, device.Version, "", device.Online, state, 0, "")!;
+                    if (device.Peer == mmfuster)
+                    {
+                        type.GetProperty("LastSeenUtc")!.SetValue(record, DateTimeOffset.UtcNow.AddMinutes(-12));
+                        type.GetProperty("LastConnectionUtc")!.SetValue(record, new DateTimeOffset(DateTime.Today.AddDays(-1).AddHours(18).AddMinutes(42)).ToUniversalTime());
+                        type.GetProperty("LastRoute")!.SetValue(record, "Direct LAN");
+                    }
+                    Call("RecordDevice", record, null);
+                }
 
                 var clock = new ConnectionPreviewClock { Now = DateTimeOffset.UtcNow.AddMinutes(-3) };
                 var log = new IncidentLog(root, clock);
@@ -81,12 +94,44 @@ internal sealed partial class LabForm
                 Call("RefreshAdvancedTools", true);
                 Call("SelectControllerPage", 0);
                 var list = Get<RememberedListView>("peers");
+                Forms.Control Control(string name) => form.Controls.Find(name, true).Single();
                 void Select(Peer peer)
                 {
                     list.SelectedIndices.Clear();
                     list.Items.Cast<Forms.ListViewItem>().Single(item => Equals(item.Tag, peer)).Selected = true;
                     Call("SelectPeerFromList");
+                    Call("RefreshControllerControls");
+                    list.Focus();
                 }
+                void CaptureShell(string name)
+                {
+                    var shell = Get<Forms.Control>("shell");
+                    using var bitmap = new Bitmap(shell.ClientSize.Width, shell.ClientSize.Height);
+                    shell.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(output, name + ".png"));
+                }
+                Select(mmfuster);
+                await Task.Yield();
+                CaptureShell("connection-offline-pc");
+                Require(Get<Forms.Control>("peerViewport").Top == Control("connectionToolbar").Bottom &&
+                    Control("pair").Text == UiText.Get("ConnectionRetry") && Control("deviceActions").Visible &&
+                    Control("lastSeen").Visible && Control("lastConnection").Visible && Control("currentRoute").Text == "Direct LAN" &&
+                    Control("currentRouteLabel").Text == UiText.Get("ConnectionLastRoute") && !Control("connectionErrorsContent").Visible,
+                    "connection.offline_retry_and_history");
+                var fullClient = form.ClientSize;
+                form.Size = new(1060, 720);
+                Select(pixel);
+                await Task.Yield();
+                CaptureShell("connection-compact-phone");
+                Require(list.Columns[1].Width == 0 && Control("selectedPeerName").Text == "Pixel 6" &&
+                    !Control("lastSeen").Visible && !Control("currentRoute").Visible &&
+                    Control("connectionFormState").Text == UiText.Get("ConnectionSharePhone"), "connection.compact_phone");
+                var settingsButton = (Forms.Button)Control("connectionSettingsToggle");
+                settingsButton.PerformClick();
+                Require(Control("connectionSettings").Visible && !Control("wakeSection").Visible &&
+                    !Control("wakePc").Visible && !Control("configureWake").Visible, "connection.no_phone_wake_controls");
+                settingsButton.PerformClick();
+                form.ClientSize = fullClient;
                 Select(dorian);
 
                 var collapsed = Get<WorkspaceButton>("navAdvancedTools");
@@ -105,18 +150,15 @@ internal sealed partial class LabForm
                 Set("client", route); Set("supportSession", true); Set("heartbeatHealthy", true);
                 Call("RefreshControllerControls"); Call("UpdateHeader"); Call("RefreshFooter");
 
-                Forms.Control Control(string name) => form.Controls.Find(name, true).Single();
                 await WaitWorkflowAsync(() => Task.FromResult(Control("connectionError0").Text == "Direct LAN connection timed out" &&
                     Control("connectionError1").Text == "Session interrupted during sign-in"), 5);
+                var errorsButton = (Forms.Button)Control("connectionErrorsToggle");
+                Require(errorsButton.Visible && !Control("connectionError0").Visible, "connection.past_errors_collapsed");
+                errorsButton.PerformClick();
                 Require(Control("currentRoute").Text == "Relay" && !Get<Forms.Control>("connectionSettings").Visible &&
                     Control("connectionError1").Visible && Get<Forms.Label>("selectedPeerAddress").Text == "Connected" &&
                     !Get<Forms.Control>("headerCharts").Visible, "connection.live_route_and_recent_errors");
-                var shell = Get<Forms.Control>("shell");
-                using (var bitmap = new Bitmap(shell.ClientSize.Width, shell.ClientSize.Height))
-                {
-                    shell.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-                    bitmap.Save(Path.Combine(output, "connection-advanced-tools.png"));
-                }
+                CaptureShell("connection-advanced-tools");
 
                 Set("heartbeatHealthy", false);
                 processes.PerformClick();
@@ -141,10 +183,12 @@ internal sealed partial class LabForm
                     "connection.recent_errors_fit_compact_inspector");
                 Set("client", null!); Set("supportSession", false); Set("heartbeatHealthy", false);
                 Call("RefreshControllerControls");
-                Require(Control("currentRoute").Text == "—", "connection.disconnected_has_no_route");
+                Require(!Control("currentRoute").Visible, "connection.disconnected_has_no_route");
                 Select(bedo);
                 await WaitWorkflowAsync(() => Task.FromResult(Control("connectionError0").Text == "Support session access denied"), 5);
-                Require(!Control("connectionError1").Visible, "connection.history_isolated_by_peer");
+                Require(!Control("connectionError0").Visible, "connection.collapses_errors_for_new_peer");
+                errorsButton.PerformClick();
+                Require(Control("connectionError0").Visible && !Control("connectionError1").Visible, "connection.history_isolated_by_peer");
                 await FinishAsync();
                 Close();
                 return;

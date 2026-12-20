@@ -19,6 +19,16 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
+    public void ResumeIsOnlyOfferedAfterAutomaticRecoveryStopsInAHealthySession()
+    {
+        Assert.True(MainForm.ShouldOfferStreamResume(true, false, true, false));
+        Assert.False(MainForm.ShouldOfferStreamResume(false, false, true, false));
+        Assert.False(MainForm.ShouldOfferStreamResume(true, true, true, false));
+        Assert.False(MainForm.ShouldOfferStreamResume(true, false, false, false));
+        Assert.False(MainForm.ShouldOfferStreamResume(true, false, true, true));
+    }
+
+    [Fact]
     public void InteractiveHelperAllowsOnlyBoundedCaptureAlongsideInput()
     {
         var request = new Request(Guid.NewGuid().ToString(), "", "desktop.capture", Json.Element(new { monitor = 0 }));

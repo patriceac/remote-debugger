@@ -633,14 +633,8 @@
   <data name="StreamInterruptedPrefix" xml:space="preserve">
     <value>Flux interrompu : </value>
   </data>
-  <data name="StreamInterruptedResume" xml:space="preserve">
-    <value>Flux interrompu · appuyez sur Reprendre</value>
-  </data>
   <data name="StreamMetrics" xml:space="preserve">
     <value>{0} · {1:F1} i/s · {2:F1} Mbit/s · capture {3:F0} ms</value>
-  </data>
-  <data name="StreamStoppedResume" xml:space="preserve">
-    <value>Flux arrêté · appuyez sur Reprendre</value>
   </data>
   <data name="SupportActive" xml:space="preserve">
     <value>Assistance active</value>
@@ -758,9 +752,6 @@
   </data>
   <data name="ViewingPaused" xml:space="preserve">
     <value>Vision en pause</value>
-  </data>
-  <data name="ViewingPausedResume" xml:space="preserve">
-    <value>Vision en pause · appuyez sur Reprendre</value>
   </data>
   <data name="ViewingSuspended" xml:space="preserve">
     <value>Vision suspendue</value>
@@ -1126,7 +1117,7 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="DownloadItems" xml:space="preserve"><value>Télécharger {0} éléments…</value></data>
   <data name="ConnectionNoReply" xml:space="preserve"><value>Aucune réponse. Vérifiez le réseau et réessayez.</value></data>
   <data name="ConnectionCheckSupport" xml:space="preserve"><value>Vérifiez que le PC est allumé et que l’assistance est activée.</value></data>
-  <data name="ConnectionSharePhone" xml:space="preserve"><value>Sur le téléphone, ouvrez Recevoir de l’aide et touchez Démarrer le partage. Actualisez ensuite la liste.</value></data>
+  <data name="ConnectionSharePhone" xml:space="preserve"><value>Sur le téléphone, ouvrez Recevoir de l’aide et touchez Démarrer le partage.</value></data>
   <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Accès refusé. Vérifiez que cet appareil est autorisé à fournir une assistance.</value></data>
   <data name="ConnectionOnline" xml:space="preserve"><value>En ligne</value></data>
   <data name="ConnectionLastSeen" xml:space="preserve"><value>Dernière détection</value></data>

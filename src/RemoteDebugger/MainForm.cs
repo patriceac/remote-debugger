@@ -42,8 +42,8 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Label statusDot = new() { AutoSize = true, Text = "●", Font = new Font("Segoe UI", 9), Margin = new Forms.Padding(10, 7, 4, 0) };
     private readonly Forms.Label statusLabel = new() { AutoSize = true, Font = new Font("Segoe UI", 9.5F), Margin = new Forms.Padding(0, 7, 8, 0) };
     private readonly Forms.Button terminateSession = Button(() => UiText.EndSupport, "terminateSession", destructive: true);
-    private readonly Forms.Label footerLeft = new() { Name = "footerStatus", Dock = Forms.DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = SecondaryText, Font = new Font("Segoe UI", 10.5F) };
-    private readonly Forms.Label footerRight = new() { Name = "footerDetail", Dock = Forms.DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, ForeColor = SecondaryText, Font = new Font("Segoe UI", 9.5F) };
+    private readonly Forms.Label footerLeft = new() { Name = "footerStatus", Dock = Forms.DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = SecondaryText, Font = new Font("Segoe UI", 11.5F) };
+    private readonly Forms.Label footerRight = new() { Name = "footerDetail", Dock = Forms.DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, ForeColor = SecondaryText, Font = new Font("Segoe UI", 11.5F) };
 
     private readonly Forms.Button roleAgent = RailButton(() => UiText.GiveControl, "roleAgent");
     private readonly Forms.Button roleController = RailButton(() => UiText.TakeControl, "roleController");
@@ -107,7 +107,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Panel screenSurface = new() { Dock = Forms.DockStyle.Fill, BackColor = Color.FromArgb(211, 216, 220), Padding = new Forms.Padding(0) };
     private readonly Forms.Label liveBadge = Badge(() => UiText.Live, "liveBadge");
     private readonly Forms.Label streamOverlay = new Forms.Label { Name = "streamOverlay", AutoSize = true, ForeColor = Color.White, BackColor = Color.FromArgb(190, 20, 38, 48), Padding = new Forms.Padding(10, 7, 10, 7), Visible = true }.WithText(() => UiText.WaitingFreshFrameEllipsis);
-    private readonly Forms.Button pauseViewing = Button(() => UiText.Pause, "pauseViewing", 82);
+    private readonly Forms.Button resumeStreamButton = Button(() => UiText.Get("ConnectionRetryStream"), "resumeStream", 160, primary: true);
     private readonly LocalizedComboBox monitor = new ViewerComboBox { Name = "monitor", DropDownStyle = Forms.ComboBoxStyle.DropDownList, Width = 139 };
     private readonly Forms.CheckBox mouseEnabled = new ViewerCheckBox { Name = "mouseKeyboard", Checked = true, AutoSize = true, ForeColor = PrimaryText }.WithText(() => UiText.MouseKeyboardControl);
     private readonly Forms.CheckBox relayEconomy = new ViewerCheckBox { Name = "relayEconomy", Enabled = false, AutoSize = true, ForeColor = PrimaryText, Location = Point.Empty, Margin = Forms.Padding.Empty }.WithText(() => UiText.RelayEconomy);
@@ -241,7 +241,7 @@ public sealed partial class MainForm : Forms.Form
 
         if (startAgent && UnattendedSupport.HasDesktopTransport) StartAgent(refreshUi: false);
 
-        Text = "Remote Debugger";
+        Text = "Remote Debugger " + typeof(MainForm).Assembly.GetName().Version?.ToString(3);
         Name = "RemoteDebuggerMain";
         Icon = LoadApplicationIcon();
         Width = 1280;
@@ -291,7 +291,7 @@ public sealed partial class MainForm : Forms.Form
     {
         shell.Padding = Forms.Padding.Empty;
         shell.BackColor = Canvas;
-        shell.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Absolute, 233));
+        shell.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Absolute, 218));
         shell.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
         shell.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 96));
         shell.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Percent, 100));
@@ -312,18 +312,18 @@ public sealed partial class MainForm : Forms.Form
     {
         var layout = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Forms.Padding(8, 16, 8, 8), BackColor = Rail };
         layout.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
-        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 80));
-        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 112));
+        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 74));
+        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 104));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Percent, 100));
         layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 50));
-        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 128));
+        layout.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.Absolute, 100));
 
         var roles = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, Margin = new(8, 0, 8, 0), Padding = new Forms.Padding(0), BackColor = Rail };
         roles.Controls.Add(roleAgent); roles.Controls.Add(roleController);
         foreach (var button in new[] { roleAgent, roleController, navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) button.Font = new Font("Segoe UI", 12);
-        var brand = new WorkspaceLabel { Name = "appBrand", Text = "Remote\nDebugger", ForeColor = Color.White, Font = new Font("Segoe UI", 17, FontStyle.Bold), Dock = Forms.DockStyle.Fill, Margin = new(0, 0, 0, 3) };
+        var brand = new WorkspaceLabel { Name = "appBrand", Text = "Remote\nDebugger", ForeColor = Color.White, Font = new Font("Segoe UI", 15.5f, FontStyle.Bold), Dock = Forms.DockStyle.Fill, Margin = new(0, 0, 0, 3) };
         var brandPanel = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new(8, 0, 8, 0) };
-        brandPanel.ColumnStyles.Add(new(Forms.SizeType.Absolute, 63)); brandPanel.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
+        brandPanel.ColumnStyles.Add(new(Forms.SizeType.Absolute, 59)); brandPanel.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
         brandPanel.RowStyles.Add(new(Forms.SizeType.Percent, 100));
         var brandIcon = UiGlyph.Icon(UiGlyph.Computer, 42, Color.FromArgb(0, 211, 224)); brandIcon.Margin = new(4, 8, 0, 0);
         brandPanel.Controls.Add(brandIcon, 0, 0); brandPanel.Controls.Add(brand, 1, 0);
@@ -331,9 +331,9 @@ public sealed partial class MainForm : Forms.Form
         brandPanel.Paint += (_, e) => { using var pen = new Pen(AppTheme.Background(SelectedRail)); e.Graphics.DrawLine(pen, 0, brandPanel.Height - 2, brandPanel.Width, brandPanel.Height - 2); };
         layout.Controls.Add(roles, 0, 1);
 
-        var work = new Forms.FlowLayoutPanel { Name = "workspaceNavigation", Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = Forms.Padding.Empty, Padding = new Forms.Padding(0, 10, 0, 0), BackColor = Rail };
+        var work = new Forms.FlowLayoutPanel { Name = "workspaceNavigation", Dock = Forms.DockStyle.Fill, FlowDirection = Forms.FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Margin = Forms.Padding.Empty, Padding = new Forms.Padding(0, 6, 0, 0), BackColor = Rail };
         controllerNavCaption.Margin = new(16, 0, 0, 8);
-        foreach (var button in new[] { navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) { button.Width = 217; button.Padding = new(22, 0, 0, 0); }
+        foreach (var button in new[] { navConnection, navScreen, navProcesses, navFiles, navAdvancedTools, navDiagnostics, restartRemote, shutdownRemote }) { button.Width = 202; button.Height = 45; button.Padding = new(20, 0, 0, 0); button.Margin = new(0, 0, 0, 0); }
         foreach (var button in new[] { navProcesses, navDiagnostics })
         {
             button.Padding = new(46, 0, 0, 0);
@@ -345,28 +345,28 @@ public sealed partial class MainForm : Forms.Form
         work.Controls.Add(navConnection); work.Controls.Add(navScreen); work.Controls.Add(navFiles);
         work.Controls.Add(navAdvancedTools); work.Controls.Add(navProcesses); work.Controls.Add(navDiagnostics);
         InitializePowerControls(work);
-        work.SizeChanged += (_, _) => { foreach (Forms.Control button in work.Controls.OfType<Forms.Button>()) button.Width = Math.Min(HeaderPixels(217), work.ClientSize.Width); };
+        work.SizeChanged += (_, _) => { foreach (Forms.Control button in work.Controls.OfType<Forms.Button>()) button.Width = work.ClientSize.Width; };
         layout.Controls.Add(work, 0, 2);
 
         var local = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = new(11, 3, 11, 3) };
-        var machine = new Forms.Label { Text = Environment.MachineName, AutoSize = false, Width = 160, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 10.5F), Location = new Point(42, 24) };
-        var version = new Forms.Label { AutoSize = false, Width = 160, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 10.5F), Location = new Point(42, isUpdateAdmin ? 74 : 49) }.WithText(() => UiText.DeviceVersion + " " + typeof(MainForm).Assembly.GetName().Version?.ToString(3));
+        var machine = new Forms.Label { Text = Environment.MachineName, AutoSize = false, Width = 138, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 11.5F), Location = new Point(42, 17) };
+        var version = new Forms.Label { AutoSize = false, Width = 138, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 11.5F), Location = new Point(42, isUpdateAdmin ? 67 : 42) }.WithText(() => UiText.DeviceVersion + " " + typeof(MainForm).Assembly.GetName().Version?.ToString(3));
         var settings = RailSubButton(() => UiText.Get("Settings"), "openSettings");
         settings.Dock = Forms.DockStyle.Fill;
         settings.Margin = new(8, 0, 8, 4);
         settings.Click += (_, _) => settingsDialog.ShowModal(this, rail.Width / 3);
         layout.Controls.Add(settings, 0, 3);
         local.Controls.Add(machine);
-        var localIcon = UiGlyph.Icon(UiGlyph.Shield, 22, Color.FromArgb(225, 239, 246)); localIcon.Location = new(8, 24); local.Controls.Add(localIcon);
+        var localIcon = UiGlyph.Icon(UiGlyph.Shield, 22, Color.FromArgb(225, 239, 246)); localIcon.Location = new(8, 17); local.Controls.Add(localIcon);
         local.Paint += (_, e) => { using var pen = new Pen(AppTheme.Line(Color.FromArgb(129, 153, 166))); e.Graphics.DrawLine(pen, 8, 0, local.Width - 8, 0); };
         if (isUpdateAdmin)
-            local.Controls.Add(new Forms.Label { Name = "adminMode", AutoSize = false, Width = 160, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 10.5F), Location = new Point(42, 49) }.WithText(() => UiText.AdminMode));
+            local.Controls.Add(new Forms.Label { Name = "adminMode", AutoSize = false, Width = 138, Height = 23, ForeColor = RailSecondary, Font = new Font("Segoe UI", 11.5F), Location = new Point(42, 42) }.WithText(() => UiText.AdminMode));
         local.Controls.Add(version); layout.Controls.Add(local, 0, 4);
         rail.Controls.Add(layout);
         rail.SizeChanged += (_, _) =>
         {
             bool compact = rail.Height < HeaderPixels(760);
-            layout.RowStyles[4].Height = HeaderPixels(compact ? 106 : 128);
+            layout.RowStyles[4].Height = HeaderPixels(compact ? 96 : 100);
         };
     }
 
@@ -419,7 +419,7 @@ public sealed partial class MainForm : Forms.Form
     {
         if (OnConnectionPage || rolePages.SelectedIndex == 0)
         {
-            int inset = HeaderPixels(28);
+            int inset = HeaderPixels(OnConnectionPage ? 22 : 28);
             if (terminateSession.Font.SizeInPoints != 11.5f) terminateSession.Font = new Font("Segoe UI", 11.5f);
             terminateSession.SetBounds(header.Width - inset - HeaderPixels(128), HeaderPixels(22), HeaderPixels(128), HeaderPixels(44));
             int primaryPillWidth = Math.Max(HeaderPixels(106), statusLabel.PreferredSize.Width + HeaderPixels(32));
@@ -427,8 +427,8 @@ public sealed partial class MainForm : Forms.Form
             statusPill.SetBounds(pillLeft, HeaderPixels(27), primaryPillWidth, HeaderPixels(34));
             statusDot.Location = new(HeaderPixels(12), (statusPill.Height - statusDot.Height) / 2);
             statusLabel.Location = new(HeaderPixels(30), (statusPill.Height - statusLabel.Height) / 2);
-            headerTitle.Location = new(inset, HeaderPixels(18));
-            headerSubtitle.SetBounds(inset, Math.Max(HeaderPixels(60), headerTitle.Bottom + HeaderPixels(2)), Math.Max(0, (statusPill.Visible ? pillLeft - HeaderPixels(12) : terminateSession.Visible ? terminateSession.Left - HeaderPixels(12) : header.Width - inset) - inset), HeaderPixels(30));
+            headerTitle.Location = new(inset, HeaderPixels(15));
+            headerSubtitle.SetBounds(inset, Math.Min(header.Height - HeaderPixels(34), Math.Max(HeaderPixels(60), headerTitle.Bottom + HeaderPixels(2))), Math.Max(0, (statusPill.Visible ? pillLeft - HeaderPixels(12) : terminateSession.Visible ? terminateSession.Left - HeaderPixels(12) : header.Width - inset) - inset), HeaderPixels(30));
             header.Invalidate(); return;
         }
         int center = HeaderPixels(headerCharts.Visible ? HeaderChartsBelow ? 52 : 66 : 48);
@@ -532,7 +532,13 @@ public sealed partial class MainForm : Forms.Form
         top.Controls.Add(toolbar, 0, 0); top.Controls.Add(secureAttention, 1, 0); top.Controls.Add(fullScreenButton, 2, 0);
         toolbarControls[0].ForeColor = Color.FromArgb(91, 105, 121);
         relayEconomy.ForeColor = Color.FromArgb(30, 49, 80);
-        screenSurface.Controls.Add(screen); screenSurface.Controls.Add(liveBadge); screenSurface.Controls.Add(streamOverlay); liveBadge.BringToFront(); streamOverlay.BringToFront(); liveBadge.Location = new Point(16, 14); streamOverlay.Anchor = Forms.AnchorStyles.None; screenSurface.Resize += (_, _) => streamOverlay.Location = new Point(Math.Max(0, (screenSurface.Width - streamOverlay.Width) / 2), Math.Max(0, (screenSurface.Height - streamOverlay.Height) / 2));
+        resumeStreamButton.Visible = false;
+        screenSurface.Controls.AddRange([screen, liveBadge, streamOverlay, resumeStreamButton]);
+        liveBadge.BringToFront(); streamOverlay.BringToFront(); resumeStreamButton.BringToFront(); liveBadge.Location = new Point(16, 14);
+        screenSurface.Resize += CenterStreamOverlay;
+        streamOverlay.SizeChanged += CenterStreamOverlay;
+        resumeStreamButton.SizeChanged += CenterStreamOverlay;
+        resumeStreamButton.VisibleChanged += CenterStreamOverlay;
         var view = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 1, RowCount = 1, Padding = Forms.Padding.Empty, Margin = Forms.Padding.Empty };
         screenSurface.Margin = Forms.Padding.Empty;
         // An automatic column can grow to the bitmap's preferred width when DPI
@@ -657,7 +663,7 @@ public sealed partial class MainForm : Forms.Form
         code.KeyDown += async (_, e) => { if (e.KeyCode == Forms.Keys.Enter) { e.SuppressKeyPress = true; await PairSelectedAsync(); } };
         pairButton.Click += async (_, _) => await PairSelectedAsync();
         updateClientButton.Click += async (_, _) => await UpdateConnectedClientAsync();
-        pauseViewing.Click += (_, _) => { if (liveStream == null) _ = StartStreamAsync(); else StopStream(() => UiText.ViewingPaused); };
+        resumeStreamButton.Click += (_, _) => { if (CanResumeStream) _ = StartStreamAsync(); };
         relayEconomy.CheckedChanged += (_, _) =>
         {
             if (updatingEconomy) return;
@@ -1259,8 +1265,8 @@ public sealed partial class MainForm : Forms.Form
             roles.Margin = onAgent ? new(0, HeaderPixels(2), 0, 0) : new(HeaderPixels(8), 0, HeaderPixels(8), 0);
             foreach (var button in new[] { roleAgent, roleController })
             {
-                button.Width = HeaderPixels(onAgent ? 217 : 201); button.Height = HeaderPixels(onAgent ? 46 : 44);
-                button.Padding = new(HeaderPixels(onAgent ? 22 : 14), 0, 0, 0);
+                button.Width = roles.ClientSize.Width; button.Height = HeaderPixels(onAgent ? 46 : 42);
+                button.Padding = new(HeaderPixels(onAgent ? 20 : 12), 0, 0, 0);
             }
         }
         ((WorkspaceButton)navConnection).Selected = onController && controllerPages.SelectedIndex == 0;
@@ -1401,7 +1407,7 @@ public sealed partial class MainForm : Forms.Form
             if (selectedPeer != null) selectedPeer = PeerDiscovery.Rebind(selectedPeer, discoveredPeers) ?? selectedPeer;
             if (selectedPeer != null)
             {
-                selectedFingerprint = selectedPeer.Fingerprint; host.SetText(selectedPeer.Host); selectedPeerName.SetText(selectedPeer.Name);
+                selectedFingerprint = selectedPeer.Fingerprint; host.SetText(selectedPeer.Host); selectedPeerName.SetText(DeviceDisplayName(selectedPeer));
                 if (PrivateInternet) connectionState.SetText(SelectedConnectionHint);
             }
             else if (PrivateInternet || string.IsNullOrWhiteSpace(host.Text))
@@ -1411,6 +1417,7 @@ public sealed partial class MainForm : Forms.Form
             RenderPeers();
             discoveryState.SetText(() => result.UsedLanFallback
                 ? discoveredPeers.Count > 0 ? UiText.Format(UiText.LanFallbackActive, discoveredPeers.Count) : UiText.InternetUnavailable
+                : PrivateInternet && fleet.Count > 0 ? ""
                 : discoveredPeers.Count == 0
                     ? PrivateInternet ? UiText.NoInternetPcs : UiText.NoPcsFound
                     : UiText.Format(UiText.AvailablePcCount, discoveredPeers.Count));
@@ -1448,7 +1455,7 @@ public sealed partial class MainForm : Forms.Form
             peers.Items.Clear();
             foreach (var peer in fleet.Values.OrderBy(d => d.Peer.Name, StringComparer.CurrentCultureIgnoreCase).Select(d => d.Peer))
             {
-                var item = new Forms.ListViewItem(peer.Name);
+                var item = new Forms.ListViewItem(DeviceDisplayName(peer));
                 if (!PrivateInternet) item.SubItems.Add(peer.Host);
                 if (PrivateInternet && fleet.TryGetValue(DeviceKey(peer), out var device))
                 {
@@ -1476,7 +1483,7 @@ public sealed partial class MainForm : Forms.Form
         if (renderingPeers || supportSession || pairingBusy || terminating) return;
         if (peers.SelectedItems.Count == 0 || peers.SelectedItems[0].Tag is not Peer peer) return;
         InvalidateInputSession();
-        selectedPeer = peer; selectedFingerprint = peer.Fingerprint; host.SetText(peer.Host); selectedPeerName.SetText(peer.Name);
+        selectedPeer = peer; selectedFingerprint = peer.Fingerprint; host.SetText(peer.Host); selectedPeerName.SetText(DeviceDisplayName(peer));
         RefreshWanAddress();
         RefreshWakeControls();
         selectedPeerAddress.SetText(() => PrivateInternet
@@ -1515,8 +1522,13 @@ public sealed partial class MainForm : Forms.Form
             {
                 var fresh = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(1500, token, root),
                     token => InternetSettings.Load(root)!.FindAsync(token, root), pairingCts.Token);
-                selectedPeer = PeerDiscovery.Rebind(previous, fresh.Peers)
-                    ?? throw new IOException(OfflineHint(previous));
+                if (PeerDiscovery.Rebind(previous, fresh.Peers) is not { } found)
+                {
+                    if (fleet.TryGetValue(DeviceKey(previous), out var known))
+                        fleet[DeviceKey(previous)] = known with { Online = false, State = "offline", Detail = "" };
+                    throw new IOException(OfflineHint(previous));
+                }
+                selectedPeer = found;
                 selectedFingerprint = selectedPeer.Fingerprint;
                 host.SetText(selectedPeer.Host);
             }
@@ -1890,7 +1902,8 @@ public sealed partial class MainForm : Forms.Form
         int generation = sessionGeneration;
         var lifetime = new CancellationTokenSource();
         phoneKeepAliveBackoffUntil = null;
-        liveStream = lifetime; streamStartedUtc = DateTimeOffset.UtcNow; streamFrames = 0; streamBytes = 0; streamCodec = ""; pauseViewing.SetText(() => UiText.Pause); streamOverlay.Visible = true; streamOverlay.SetText(() => UiText.ConnectingStream);
+        streamFailed = resumeStreamButton.Visible = false;
+        liveStream = lifetime; streamStartedUtc = DateTimeOffset.UtcNow; streamFrames = 0; streamBytes = 0; streamCodec = ""; streamOverlay.Visible = true; streamOverlay.SetText(() => UiText.ConnectingStream);
         try
         {
             while (!lifetime.IsCancellationRequested && generation == sessionGeneration && ReferenceEquals(target, client))
@@ -1963,7 +1976,8 @@ public sealed partial class MainForm : Forms.Form
             if (ReferenceEquals(liveStream, lifetime))
             {
                 RecordIncident("stream_failed", ex);
-                liveFrameFresh = false; liveBadge.Visible = false; streamOverlay.SetText(() => UiText.StreamInterruptedResume); streamOverlay.Visible = true; streamStatus.SetText(() => UiText.StreamInterruptedPrefix + ex.Message); RefreshInputStatus();
+                streamFailed = true;
+                streamStatus.SetText(() => UiText.StreamInterruptedPrefix + ex.Message);
             }
         }
         finally
@@ -1972,11 +1986,9 @@ public sealed partial class MainForm : Forms.Form
             {
                 liveStream = null;
                 monitor.Enabled = true;
-                pauseViewing.SetText(() => UiText.Resume);
                 liveFrameFresh = false;
                 liveBadge.Visible = false;
-                streamOverlay.Visible = true;
-                streamOverlay.SetText(() => UiText.StreamStoppedResume);
+                RefreshStreamResume();
                 RefreshInputStatus();
             }
             lifetime.Dispose();
@@ -1991,8 +2003,8 @@ public sealed partial class MainForm : Forms.Form
         var running = liveStream;
         liveStream = null;
         running?.Cancel();
-        pauseViewing.SetText(() => UiText.Resume); monitor.Enabled = true;
-        liveFrameFresh = false; liveBadge.Visible = false; streamOverlay.Visible = true; streamOverlay.SetText(() => UiText.ViewingPausedResume); streamStatus.SetText(message); RefreshInputStatus();
+        streamFailed = resumeStreamButton.Visible = false; monitor.Enabled = true;
+        liveFrameFresh = false; liveBadge.Visible = false; streamOverlay.Visible = true; streamOverlay.SetText(message); streamStatus.SetText(message); RefreshInputStatus();
         if (target != null) ReleaseHeldInputForCurrentSession();
     }
 
@@ -2639,7 +2651,7 @@ public sealed partial class MainForm : Forms.Form
         updateProgressArea.Visible = false;
         // Retain the selected PC identity so reconnect refreshes its invitation.
         client = null;
-        selectedPeerName.SetText(() => selectedPeer?.Name ?? UiText.NewConnection); selectedPeerAddress.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.EnterRemoteCode);
+        selectedPeerName.SetText(() => selectedPeer == null ? UiText.NewConnection : DeviceDisplayName(selectedPeer)); selectedPeerAddress.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.EnterRemoteCode);
         geometry = null; inputState.Released(); inputRecoveryTimer.Stop(); code.SetText("");
         processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
         ClearDisplayedFrame(); currentDirectory = ""; fileDirectory.Clear(); remotePath.SetText("");
@@ -2866,7 +2878,7 @@ public sealed partial class MainForm : Forms.Form
     private static Forms.Label SummaryValue(string name) => new WorkspaceLabel { Name = name, Text = "—", AutoSize = true, ForeColor = PrimaryText, Font = new Font("Segoe UI", 13, FontStyle.Bold) };
     private static Forms.Label Eyebrow(string text) => new WorkspaceLabel() { Name = "agentEyebrow", Text = text, AutoSize = true, ForeColor = Teal, Font = new Font("Segoe UI", 9.5F, FontStyle.Bold) };
     private static Forms.Label RailCaption(string text) => new() { Text = text, AutoSize = true, ForeColor = RailSecondary, Font = new Font("Segoe UI", 9.5F), Margin = new Forms.Padding(8, 0, 0, 8) };
-    private static Forms.Button RailButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name == "roleAgent" ? UiGlyph.Give : UiGlyph.Take, Width = 201, Height = 44, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.White, BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 4), UseMnemonic = false };
+    private static Forms.Button RailButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name == "roleAgent" ? UiGlyph.Give : UiGlyph.Take, Width = 186, Height = 42, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.White, BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 4), UseMnemonic = false };
     private static Forms.Button RailSubButton(string text, string name) => new WorkspaceButton() { Name = name, Text = text, AccessibleName = text, AutoSize = false, RailStyle = true, Glyph = name switch { "navConnection" => UiGlyph.Link, "navScreen" => UiGlyph.Computer, "navProcesses" => UiGlyph.Processes, "navFiles" => UiGlyph.Folder, "navAdvancedTools" => UiGlyph.Layers, "restartRemotePc" => UiGlyph.Restart, "shutdownRemotePc" => UiGlyph.Wake, "openSettings" => UiGlyph.Settings, _ => UiGlyph.Diagnostics }, Width = 201, Height = 46, Font = new Font("Segoe UI", 11.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, ForeColor = Color.FromArgb(230, 239, 245), BackColor = Rail, TextAlign = ContentAlignment.MiddleLeft, Padding = new Forms.Padding(14, 0, 0, 0), Margin = new Forms.Padding(0, 0, 0, 3), UseMnemonic = false };
     private static Forms.Button Button(string text, string name, int width = 0, bool primary = false, bool destructive = false) => new WorkspaceButton
     {

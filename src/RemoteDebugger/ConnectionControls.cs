@@ -35,11 +35,12 @@ internal static class UiGlyph
     internal const string Computer = "\uE7F4", Link = "\uE71B", Processes = "\uE8FD", Folder = "\uE8B7",
         Diagnostics = "\uE9D9", Give = "\uE72A", Take = "\uE72B", Refresh = "\uE72C", Update = "\uE898",
         Wake = "\uE7E8", Settings = "\uE713", Down = "\uE70D", Right = "\uE76C", Close = "close", Info = "info", Shield = "shield",
-        Globe = "globe", Moon = "moon", CheckCircle = "checkCircle", Restart = "restart", Layers = "layers";
+        Globe = "globe", Moon = "moon", CheckCircle = "checkCircle", Restart = "restart", Layers = "layers",
+        Phone = "phone", More = "more";
 
     internal static void Draw(Graphics graphics, string glyph, Rectangle bounds, Color color)
     {
-        if (glyph is Computer or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle or Layers)
+        if (glyph is Computer or Phone or More or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle or Layers)
         {
             var state = graphics.Save();
             float size = Math.Min(bounds.Width, bounds.Height);
@@ -58,6 +59,14 @@ internal static class UiGlyph
                         graphics.DrawLines(check, new PointF[] { new(6.5f, 12), new(10, 15.5f), new(17.5f, 8) }); break;
                 case Computer:
                     graphics.DrawRectangle(pen, 2, 3, 20, 14); graphics.DrawLine(pen, 12, 17, 12, 21); graphics.DrawLine(pen, 7, 21, 17, 21); break;
+                case Phone:
+                    using (var outline = ControlRegions.RoundedPath(new(5, 1, 14, 22), 2))
+                        graphics.DrawPath(pen, outline);
+                    graphics.DrawLine(pen, 11, 3, 13, 3); graphics.DrawEllipse(pen, 11.6f, 20, .8f, .8f); break;
+                case More:
+                    using (var dot = new SolidBrush(color))
+                        for (int x = 2; x <= 18; x += 8) graphics.FillEllipse(dot, x, 10, 4, 4);
+                    break;
                 case Folder:
                     graphics.DrawPolygon(pen, new PointF[] { new(2, 6), new(9, 6), new(11, 9), new(22, 9), new(22, 21), new(2, 21) }); break;
                 case Processes:
@@ -104,9 +113,10 @@ internal static class UiGlyph
             Forms.TextFormatFlags.HorizontalCenter | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.NoPadding);
     }
 
-    internal static Forms.Control Icon(string glyph, int size, Color color) => new GlyphView(glyph, color) { Size = new(size, size), Margin = Forms.Padding.Empty };
-    private sealed class GlyphView(string glyph, Color color) : Forms.Control
+    internal static GlyphView Icon(string glyph, int size, Color color) => new(glyph, color) { Size = new(size, size), Margin = Forms.Padding.Empty };
+    internal sealed class GlyphView(string glyph, Color color) : Forms.Control
     {
+        internal string Glyph { get => glyph; set { if (glyph != value) { glyph = value; Invalidate(); } } }
         protected override void OnPaint(Forms.PaintEventArgs e) => Draw(e.Graphics, glyph, ClientRectangle, AppTheme.Ink(color));
     }
 }

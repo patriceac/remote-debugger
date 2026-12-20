@@ -7,20 +7,23 @@ public sealed partial class MainForm
 {
     private readonly Forms.Label computerCount = ConnectionLabel("computerCount", 20.5f, true);
     private readonly Forms.Label computerTotal = ConnectionLabel("computerTotal", 20.5f, true);
-    private readonly Forms.Label computerSummary = ConnectionLabel("computerSummary", 11.5f);
+    private readonly Forms.Label computerSummary = ConnectionLabel("computerSummary", 12.5f);
     private readonly Forms.Label updateExplanation = ConnectionLabel("updateExplanation", 12.5f);
     private readonly Forms.Label updateElapsed = ConnectionLabel("updateElapsed", 22.5f, true);
     private readonly Forms.Label updateRemaining = ConnectionLabel("updateRemaining", 22.5f, true);
     private readonly Forms.Label remainingCaption = ConnectionLabel("updateRemainingCaption", 11.5f);
     private readonly Forms.Label connectionReadyNote = ConnectionLabel("connectionReadyNote", 10.5f);
-    private readonly Forms.Label connectionIdentityDot = new WorkspaceLabel { Text = "●", AutoSize = true,
-        Font = new Font("Segoe UI", 14), ForeColor = ConnectionRouteAccent, Visible = false };
+    private readonly Forms.Control connectionIdentityDot = new() { Size = new(14, 14), Visible = false };
     private readonly UpdateTimeline updateTimeline = new() { Dock = Forms.DockStyle.Top, Height = 52 * UpdateTimeline.StepCount, BackColor = Canvas };
-    private readonly WorkspaceButton connectionSettingsToggle = new() { Name = "connectionSettingsToggle", Glyph = UiGlyph.Right, Dock = Forms.DockStyle.Top,
-        Height = 38, DisclosureStyle = true, Font = new Font("Segoe UI", 12), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 }, BackColor = Canvas, ForeColor = PrimaryText, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly WorkspaceButton connectionSettingsToggle = ConnectionDisclosure("connectionSettingsToggle", "ConnectionSettings");
     private readonly Forms.TableLayoutPanel connectionSettings = ConnectionStack("connectionSettings");
     private readonly Forms.Label connectionSettingsNote = ConnectionLabel("connectionSettingsNote", 10.5f);
-    private readonly Forms.Button removeComputer = Button(() => UiText.Get("ConnectionRemoveComputer"), "removeComputer", 180);
+    private readonly UiGlyph.GlyphView selectedIcon = UiGlyph.Icon(UiGlyph.Computer, 76, PrimaryText);
+    private readonly WorkspaceButton deviceActions = new()
+    {
+        Name = "deviceActions", Glyph = UiGlyph.More, Size = new(46, 36), Margin = new(0, 7, 0, 0),
+        FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderColor = Divider }, BackColor = Surface, ForeColor = PrimaryText
+    };
     private Forms.Panel? peerViewport;
     private Forms.Panel? computerHeader;
     private Forms.Control? connectionPairRow;
@@ -49,13 +52,34 @@ public sealed partial class MainForm
     }
     private static Forms.Control ConnectionRule() => new Forms.Panel { Dock = Forms.DockStyle.Top, Height = 1, BackColor = Divider, Margin = new(0, 16, 0, 12) };
 
+    private static WorkspaceButton ConnectionDisclosure(string name, string key) => new WorkspaceButton
+    {
+        Name = name, Glyph = UiGlyph.Right, Dock = Forms.DockStyle.Top, Height = 49, DisclosureStyle = true,
+        Font = new Font("Segoe UI", 12.5f), FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 },
+        BackColor = Canvas, ForeColor = PrimaryText, TextAlign = ContentAlignment.MiddleLeft, Padding = new(8, 0, 0, 0)
+    }.WithText(() => UiText.Get(key));
+
+    private static void ToggleDisclosure(WorkspaceButton button, Forms.Control content)
+    {
+        content.Visible = !content.Visible;
+        button.Glyph = content.Visible ? UiGlyph.Down : UiGlyph.Right;
+        button.Invalidate();
+    }
+
+    internal static string DeviceDisplayName(Peer peer)
+    {
+        const string suffix = " (Android)";
+        return peer.IsAndroid && peer.Name.EndsWith(suffix, StringComparison.Ordinal) && peer.Name.Length > suffix.Length
+            ? peer.Name[..^suffix.Length] : peer.Name;
+    }
+
     private PagePanel BuildConnectionPage()
     {
-        var page = new PagePanel(() => UiText.Connection) { BackColor = Canvas, Padding = new(28, 16, 28, 12) };
+        var page = new PagePanel(() => UiText.Connection) { BackColor = Canvas, Padding = new(22, 18, 22, 20) };
         var columns = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Forms.Padding.Empty };
-        columns.ColumnStyles.Add(new(Forms.SizeType.Percent, PrivateInternet ? 62.75f : 50));
+        columns.ColumnStyles.Add(new(Forms.SizeType.Percent, PrivateInternet ? 62.2f : 50));
         columns.ColumnStyles.Add(new(Forms.SizeType.Absolute, 1));
-        columns.ColumnStyles.Add(new(Forms.SizeType.Percent, PrivateInternet ? 37.25f : 50));
+        columns.ColumnStyles.Add(new(Forms.SizeType.Percent, PrivateInternet ? 37.8f : 50));
         columns.RowStyles.Add(new(Forms.SizeType.Percent, 100));
         columns.Controls.Add(BuildPeerList(), 0, 0);
         columns.Controls.Add(new Forms.Panel { Dock = Forms.DockStyle.Fill, BackColor = Divider, Margin = Forms.Padding.Empty }, 1, 0);
@@ -64,17 +88,15 @@ public sealed partial class MainForm
 
     private Forms.Control BuildPeerList()
     {
-        var panel = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new(0, 16, 28, 0), Margin = Forms.Padding.Empty };
-        panel.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
-        panel.RowStyles.Add(new(Forms.SizeType.Absolute, 60)); panel.RowStyles.Add(new(Forms.SizeType.Percent, 100)); panel.RowStyles.Add(new(Forms.SizeType.AutoSize));
-        var toolbar = new Forms.Panel { Name = "connectionToolbar", Dock = Forms.DockStyle.Top, Height = 44, Margin = new(0, 0, 0, 16) };
+        var panel = new Forms.Panel { Dock = Forms.DockStyle.Fill, Padding = new(0, 7, 23, 0), Margin = Forms.Padding.Empty };
+        var toolbar = new Forms.Panel { Name = "connectionToolbar", Dock = Forms.DockStyle.Top, Height = 57 };
         computerCount.Anchor = Forms.AnchorStyles.Top | Forms.AnchorStyles.Left; computerCount.Dock = Forms.DockStyle.None;
         computerTotal.Dock = Forms.DockStyle.None; computerTotal.ForeColor = Color.FromArgb(131, 151, 175);
         ((WorkspaceButton)discoverButton).Glyph = UiGlyph.Refresh;
         ((WorkspaceButton)updateAllDevices).Glyph = UiGlyph.Update;
         updateAllDevices.BackColor = Surface; updateAllDevices.ForeColor = PrimaryText; updateAllDevices.FlatAppearance.BorderSize = 1;
         updateAllDevices.MinimumSize = new(130, 42); discoverButton.MinimumSize = new(114, 42);
-        foreach (var button in new[] { discoverButton, updateAllDevices }) { button.Font = new Font("Segoe UI", 10.5f); button.Padding = new(8, 0, 8, 0); }
+        foreach (var button in new[] { discoverButton, updateAllDevices }) { button.Font = new Font("Segoe UI", 11.5f); button.Padding = new(5, 0, 5, 0); }
         var toolbarActions = PrivateInternet ? ControlRow(discoverButton, updateAllDevices) : ControlRow(discoverButton);
         foreach (Forms.Control button in toolbarActions.Controls) button.Margin = new(0, 0, button.Margin.Right, 0);
         toolbarActions.Dock = Forms.DockStyle.None;
@@ -88,20 +110,15 @@ public sealed partial class MainForm
             computerCount.Location = new(0, narrow ? 0 : (rowHeight - computerCount.Height) / 2);
             computerTotal.Location = new(computerCount.Right + HeaderPixels(12), computerCount.Top);
             toolbarActions.SetBounds(narrow ? 0 : Math.Max(0, toolbar.Width - actions.Width), narrow ? computerCount.Height + HeaderPixels(8) : 0, actions.Width, actions.Height);
-            toolbar.Height = narrow ? computerCount.Height + HeaderPixels(8) + rowHeight : rowHeight;
-            int height = toolbar.Height + toolbar.Margin.Vertical;
-            if (panel.RowStyles[0].Height != height)
-            {
-                panel.RowStyles[0].Height = height;
-                if (panel.IsHandleCreated) panel.BeginInvoke((Action)(() => { if (!panel.IsDisposed) panel.PerformLayout(); }));
-            }
+            toolbar.Height = toolbarActions.Top + rowHeight + HeaderPixels(13);
         }
         toolbar.SizeChanged += (_, _) => LayoutToolbar();
         computerCount.TextChanged += (_, _) => LayoutToolbar();
+        computerTotal.TextChanged += (_, _) => LayoutToolbar();
         toolbarActions.SizeChanged += (_, _) => LayoutToolbar();
-        panel.Controls.Add(toolbar, 0, 0);
         peerViewport = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty };
-        peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 53; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
+        peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 48; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
+        peers.ShowItemToolTips = true;
         peerActivityTimer.Tick += (_, _) =>
         {
             if (peers.Visible && WindowState != Forms.FormWindowState.Minimized) peers.Invalidate();
@@ -116,9 +133,9 @@ public sealed partial class MainForm
         peerViewport.Controls.Add(computerSummary); peerViewport.Controls.Add(peers); peerViewport.Controls.Add(computerHeader);
         computerSummary.Dock = Forms.DockStyle.None;
         peerViewport.SizeChanged += (_, _) => LayoutComputerList();
-        panel.Controls.Add(peerViewport, 0, 1);
-        discoveryState.Dock = Forms.DockStyle.Top; discoveryState.Margin = new(0, 8, 0, 0);
-        panel.Controls.Add(discoveryState, 0, 2);
+        discoveryState.Dock = Forms.DockStyle.Bottom; discoveryState.Padding = new(0, 8, 0, 0);
+        discoveryState.TextChanged += (_, _) => discoveryState.Visible = discoveryState.Text.Length > 0;
+        panel.Controls.AddRange([peerViewport, discoveryState, toolbar]);
         InitializeFleet(); return panel;
     }
 
@@ -126,43 +143,60 @@ public sealed partial class MainForm
     {
         if (peerViewport == null || peers.Columns.Count < 3) return;
         int headerHeight = HeaderPixels(38);
-        int rowHeight = peers.Items.Count > 0 && peers.IsHandleCreated ? peers.GetItemRect(0).Height : HeaderPixels(54);
+        int rowHeight = peers.Items.Count > 0 && peers.IsHandleCreated ? peers.GetItemRect(0).Height : HeaderPixels(49);
         int naturalHeight = peers.Items.Count * rowHeight + 1;
-        int availableHeight = Math.Max(HeaderPixels(36), peerViewport.Height - HeaderPixels(76));
+        int availableHeight = Math.Max(HeaderPixels(36), peerViewport.Height - HeaderPixels(82));
         int width = Math.Max(0, peerViewport.ClientSize.Width - (naturalHeight > availableHeight ? Forms.SystemInformation.VerticalScrollBarWidth : 0));
-        peers.Columns[0].Width = width * (width < HeaderPixels(600) ? 48 : 33) / 100;
-        peers.Columns[2].Width = width * (width < HeaderPixels(600) ? 25 : 32) / 100;
-        peers.Columns[1].Width = width - peers.Columns[0].Width - peers.Columns[2].Width;
+        bool compact = PrivateInternet && width < HeaderPixels(640);
+        int name = width * (compact ? 57 : PrivateInternet ? 45 : 40) / 100;
+        int version = compact ? 0 : width * (PrivateInternet ? 225 : 310) / 1000;
+        peers.Columns[0].Width = name;
+        peers.Columns[1].Width = version;
+        peers.Columns[2].Width = width - name - version;
         if (PrivateInternet) peers.Columns[3].Width = 0;
         peers.SetBounds(0, headerHeight, peerViewport.ClientSize.Width, Math.Min(availableHeight, naturalHeight));
         computerHeader?.SetBounds(0, 0, peerViewport.Width, headerHeight); computerHeader?.Invalidate();
-        computerSummary.SetBounds(0, peers.Bottom + HeaderPixels(18), peerViewport.Width, HeaderPixels(28));
+        computerSummary.SetBounds(0, peers.Bottom + HeaderPixels(12), peerViewport.Width, HeaderPixels(28));
     }
 
     private Forms.Control BuildConnectionForm()
     {
-        var viewport = new Forms.Panel { Name = "connectionInspector", Dock = Forms.DockStyle.Fill, AutoScroll = true, Padding = new(28, 0, 0, 0), Margin = Forms.Padding.Empty };
+        var viewport = new Forms.Panel { Name = "connectionInspector", Dock = Forms.DockStyle.Fill, AutoScroll = true, Padding = new(30, 0, 0, 0), Margin = Forms.Padding.Empty };
         var stack = ConnectionStack("connectionContent");
-        var identity = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Top, Height = 110, Padding = new(0, 10, 0, 0), ColumnCount = 2, RowCount = 1, Margin = Forms.Padding.Empty };
+        var identity = new Forms.TableLayoutPanel { Dock = Forms.DockStyle.Top, Height = 105, Padding = new(0, 4, 0, 0), ColumnCount = 3, RowCount = 1, Margin = Forms.Padding.Empty };
         identity.RowStyles.Add(new(Forms.SizeType.Percent, 100));
         identity.ColumnStyles.Add(new(Forms.SizeType.Absolute, 98)); identity.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
+        identity.ColumnStyles.Add(new(Forms.SizeType.AutoSize));
         var identityText = ConnectionStack("selectedComputerIdentity");
         ConnectionRow(identityText, ConnectionLabel("selectedComputerCaption", 10.5f).WithText(() => UiText.Get("ConnectionSelectedComputer")));
-        selectedPeerName.Name = "selectedPeerName"; selectedPeerName.Dock = Forms.DockStyle.Top; selectedPeerName.Font = new Font("Segoe UI", 21, FontStyle.Bold);
-        selectedPeerAddress.Dock = Forms.DockStyle.Top; selectedPeerAddress.Font = new Font("Segoe UI", 12.5f);
+        selectedPeerName.Name = "selectedPeerName"; selectedPeerName.Dock = Forms.DockStyle.Top; selectedPeerName.Font = new Font("Segoe UI", 20, FontStyle.Bold);
+        selectedPeerAddress.Dock = Forms.DockStyle.Top; selectedPeerAddress.Font = new Font("Segoe UI", 12);
         if (PrivateInternet) { selectedPeerName.SetText(() => UiText.SelectComputer); selectedPeerAddress.SetText(""); }
-        ConnectionRow(identityText, selectedPeerName, 4);
+        ConnectionRow(identityText, selectedPeerName);
         var identityStatus = ControlRow(connectionIdentityDot, selectedPeerAddress);
         connectionIdentityDot.Margin = new(0, 4, 10, 4);
+        connectionIdentityDot.Paint += (_, e) => DrawDeviceDot(e.Graphics, connectionIdentityDot.ClientRectangle, connectionIdentityDot.ForeColor);
         ConnectionRow(identityText, identityStatus);
-        var selectedIcon = UiGlyph.Icon(UiGlyph.Computer, 76, PrimaryText); selectedIcon.Margin = new(0, 4, 0, 0);
+        selectedIcon.Margin = new(0, 2, 0, 0);
         identity.Controls.Add(selectedIcon, 0, 0); identity.Controls.Add(identityText, 1, 0);
+        var actions = new Forms.ContextMenuStrip { ShowImageMargin = false };
+        AppTheme.ConfigureMenu(actions);
+        var remove = actions.Items.Add("", null, (_, _) => RemoveSelectedComputer());
+        remove.Name = "removeComputer";
+        deviceActions.Click += (_, _) =>
+        {
+            remove.Text = UiText.Get("ConnectionRemoveComputer");
+            remove.ForeColor = AppTheme.Ink(DestructiveText);
+            actions.Show(deviceActions, new Point(deviceActions.Width, deviceActions.Height), Forms.ToolStripDropDownDirection.BelowLeft);
+        };
+        deviceActions.Disposed += (_, _) => actions.Dispose();
+        identity.Controls.Add(deviceActions, 2, 0);
         ConnectionRow(stack, identity);
         connectionActionRule = ConnectionRule();
         ConnectionRow(stack, connectionActionRule);
         BuildConnectionProgress(); ConnectionRow(stack, updateProgressArea, 20);
-        connectionState.Dock = Forms.DockStyle.Top; connectionState.MaximumSize = Size.Empty; connectionState.Font = new Font("Segoe UI", 12.5f);
-        ConnectionRow(stack, connectionState, 16);
+        connectionState.Dock = Forms.DockStyle.Top; connectionState.MaximumSize = Size.Empty; connectionState.Font = new Font("Segoe UI", 12.5f); connectionState.ForeColor = PrimaryText;
+        ConnectionRow(stack, connectionState, 14);
         if (!PrivateInternet)
         {
             ConnectionRow(stack, ConnectionLabel("connectionAddressLabel").WithText(() => UiText.IpOrManual), 12);
@@ -171,21 +205,17 @@ public sealed partial class MainForm
             code.Width = 150; code.Font = new Font("Consolas", 20); code.MaxLength = 6; code.TextAlign = Forms.HorizontalAlignment.Center;
             ConnectionRow(stack, ControlRow(code, pairButton), 5);
         }
-        else { connectionPairRow = ControlRow(pairButton); ConnectionRow(stack, connectionPairRow, 8); }
-        removeComputer.ForeColor = DestructiveText;
-        removeComputer.Visible = false;
-        removeComputer.Click += (_, _) => RemoveSelectedComputer();
-        ConnectionRow(stack, removeComputer, 14);
-        ConnectionRow(stack, BuildConnectionDetails(), 8);
-        ConnectionRow(stack, ConnectionRule(), 30);
-        connectionSettingsToggle.WithText(() => UiText.Get("ConnectionSettings"));
-        connectionSettingsToggle.Click += (_, _) =>
+        else
         {
-            connectionSettings.Visible = !connectionSettings.Visible;
-            connectionSettingsToggle.Glyph = connectionSettings.Visible ? UiGlyph.Down : UiGlyph.Right;
-            connectionSettingsToggle.Invalidate();
-        };
-        ConnectionRow(stack, connectionSettingsToggle, 4);
+            pairButton.MinimumSize = new(206, 41);
+            pairButton.Font = new Font("Segoe UI", 12);
+            connectionPairRow = ControlRow(pairButton);
+            ConnectionRow(stack, connectionPairRow, 12);
+        }
+        ConnectionRow(stack, BuildConnectionDetails(), 24);
+        ConnectionRow(stack, ConnectionRule());
+        connectionSettingsToggle.Click += (_, _) => ToggleDisclosure(connectionSettingsToggle, connectionSettings);
+        ConnectionRow(stack, connectionSettingsToggle);
         connectionSettings.Padding = new(32, 0, 0, 0);
         ConnectionRow(connectionSettings, BuildCursorNicknameFields());
         if (PrivateInternet) ConnectionRow(connectionSettings, BuildWanAddressFields(), 16);
@@ -201,20 +231,25 @@ public sealed partial class MainForm
         ConnectionRow(connectionSettings, connectionSettingsNote, 2);
         ConnectionRow(stack, connectionSettings);
         connectionSettings.Visible = false;
+        ConnectionRow(stack, ConnectionRule());
         viewport.Controls.Add(stack);
         void LayoutContent()
         {
             int width = Math.Max(180, viewport.ClientSize.Width - viewport.Padding.Horizontal);
             stack.Width = width;
-            int iconColumn = HeaderPixels(width < HeaderPixels(340) ? 60 : 98);
+            bool compact = width < HeaderPixels(365);
+            int iconColumn = HeaderPixels(compact ? 53 : 98);
             identity.ColumnStyles[0].Width = iconColumn;
-            selectedIcon.Size = new(HeaderPixels(width < HeaderPixels(340) ? 48 : 76), HeaderPixels(width < HeaderPixels(340) ? 48 : 76));
-            selectedPeerName.MaximumSize = new(Math.Max(80, width - iconColumn), 0);
-            identity.Height = Math.Max(HeaderPixels(110), identityText.GetPreferredSize(new(Math.Max(80, width - iconColumn), 0)).Height + HeaderPixels(10));
-            selectedPeerAddress.MaximumSize = new(Math.Max(80, width - iconColumn - HeaderPixels(24)), 0);
+            int iconSize = HeaderPixels(compact ? 44 : 76);
+            selectedIcon.Size = new(iconSize, iconSize);
+            int textWidth = Math.Max(80, width - iconColumn - deviceActions.Width);
+            selectedPeerName.MaximumSize = new(textWidth, 0);
+            selectedPeerAddress.MaximumSize = new(Math.Max(80, textWidth - HeaderPixels(24)), 0);
+            identity.Height = Math.Max(HeaderPixels(105), identityText.GetPreferredSize(new(textWidth, 0)).Height + HeaderPixels(12));
             foreach (var label in new[] { connectionState, updateExplanation, connectionSettingsNote }) label.MaximumSize = new(width, 0);
             viewport.AutoScrollMinSize = new(0, stack.Height);
         }
+        selectedPeerName.TextChanged += (_, _) => LayoutContent();
         stack.SizeChanged += (_, _) => LayoutContent(); viewport.SizeChanged += (_, _) => LayoutContent();
         return viewport;
     }
@@ -224,7 +259,7 @@ public sealed partial class MainForm
 
     private void RemoveSelectedComputer()
     {
-        if (selectedPeer is not { } peer || !removeComputer.Enabled) return;
+        if (selectedPeer is not { } peer || !CanRemoveComputer) return;
         string key = DeviceKey(peer);
         if (Forms.MessageBox.Show(this, UiText.Format(UiText.Get("ConnectionRemoveConfirm"), peer.Name),
             UiText.Get("ConnectionRemoveTitle"), Forms.MessageBoxButtons.YesNo, Forms.MessageBoxIcon.Warning,
@@ -298,31 +333,41 @@ public sealed partial class MainForm
         if (online > 0) summary.Add(UiText.Format(UiText.Get("ConnectionOnlineCount"), online));
         if (offline > 0 || fleet.Count == 0) summary.Add(UiText.Format(UiText.Get("ConnectionOfflineCount"), offline));
         computerSummary.SetText(string.Join(" · ", summary));
+        var selected = selectedPeer == null ? null : fleet.GetValueOrDefault(DeviceKey(selectedPeer));
         if ((synchronizingAgent || supportSession || pairingBusy) && client != null)
         {
-            var active = fleet.Values.FirstOrDefault(d => Safety.Equal(d.Peer.Fingerprint, client.Connection.Fingerprint));
-            selectedPeerName.SetText(active?.Peer.Name ?? selectedPeer?.Name ?? client.Connection.Host);
+            selected = fleet.GetValueOrDefault(client.Connection.Fingerprint) ?? selected;
+            selectedPeerName.SetText((selected?.Peer ?? selectedPeer) is { } target ? DeviceDisplayName(target) : client.Connection.Host);
         }
         bool updating = synchronizingAgent || clientUpdateBusy || fleetUpdating;
         bool connected = supportSession && heartbeatHealthy && !updating && !terminating;
         bool hideConnectAction = PrivateInternet && connected;
-        connectionIdentityDot.Visible = hideConnectAction;
+        bool retry = PrivateInternet && selected is { Online: false } && !pairingBusy && !supportSession;
+        selectedIcon.Glyph = (supportSession ? client?.Connection.IsAndroid : selectedPeer?.IsAndroid) == true ? UiGlyph.Phone : UiGlyph.Computer;
+        connectionIdentityDot.Visible = PrivateInternet && (selected != null || connected) && !updating;
+        connectionIdentityDot.ForeColor = connected || selected?.Online == true ? Teal : SecondaryText;
         if (updating) selectedPeerAddress.SetText(() => UiText.Get("ConnectionAgentUpdate"));
         else if (supportSession && PrivateInternet) selectedPeerAddress.SetText(() => heartbeatHealthy ? UiText.Connected : UiText.Reconnecting);
-        else if (!pairingBusy && !supportSession && selectedPeer != null && fleet.TryGetValue(DeviceKey(selectedPeer), out var selected))
-            selectedPeerAddress.SetText(!selected.Online ? UiText.Get("ConnectionOffline") : selected.State == "busy" ? UiText.DeviceInUse : UiText.Available);
+        else if (!pairingBusy && !supportSession && selected != null)
+            selectedPeerAddress.SetText(!selected.Online ? UiText.Get("ConnectionOffline") : selected.State == "busy" ? UiText.DeviceInUse : UiText.Get("ConnectionOnline"));
         foreach (Forms.ListViewItem item in peers.Items)
         {
             if (item.Tag is not Peer peer || !fleet.TryGetValue(DeviceKey(peer), out var device)) continue;
             string state = PeerIsSynchronizing(peer) ? ConnectionStageTitle(FleetBusy ? device.State : connectedUpdateReport?.Stage ?? "preparing")
-                : IsActiveDevice(peer) ? heartbeatHealthy ? UiText.Connected : UiText.Reconnecting : FleetState(device);
+                : IsActiveDevice(peer) ? heartbeatHealthy ? UiText.Connected : UiText.Reconnecting
+                : !device.Online ? UiText.Get("ConnectionOffline")
+                : device.State is "phone" or "current" or "available" ? UiText.Get("ConnectionOnline") : FleetState(device);
             if (item.SubItems[2].Text != state) item.SubItems[2].Text = state;
+            string tip = $"{peer.Name} · {FleetState(device)}" + (device.Version.Length > 0 ? $" · {device.Version}" : "");
+            if (item.ToolTipText != tip) item.ToolTipText = tip;
         }
         connectionState.Visible = !updating && !hideConnectAction;
         pairButton.Visible = !PrivateInternet || !updating && !hideConnectAction;
-        bool hasComputer = selectedPeer != null && fleet.ContainsKey(DeviceKey(selectedPeer));
-        removeComputer.Visible = hasComputer;
-        removeComputer.Enabled = hasComputer && CanRemoveComputer;
+        ((WorkspaceButton)pairButton).Glyph = retry ? UiGlyph.Refresh : "";
+        pairButton.SetText(pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : retry ? UiText.Get("ConnectionRetry") : UiText.Connect);
+        deviceActions.AccessibleName = UiText.Get("ConnectionDeviceActions");
+        deviceActions.Visible = selectedPeer != null && selected != null;
+        deviceActions.Enabled = deviceActions.Visible && CanRemoveComputer;
         if (connectionActionRule != null) connectionActionRule.Visible = !hideConnectAction;
         if (connectionPairRow != null) connectionPairRow.Visible = !updating && !hideConnectAction;
         connectionSettingsNote.Visible = pairingBusy || clientUpdateBusy || FleetBusy;
@@ -347,7 +392,9 @@ public sealed partial class MainForm
         int left = 0;
         foreach (int index in PrivateInternet ? new[] { 0, 2, 1 } : new[] { 0, 1, 2 })
         {
-            int width = peers.Columns[index].Width, inset = HeaderPixels(index == 0 ? 28 : 18);
+            int width = peers.Columns[index].Width;
+            if (width <= 0) continue;
+            int inset = HeaderPixels(peers.Width < HeaderPixels(640) ? 14 : index == 0 ? 34 : 24);
             string caption = index == 0 ? UiText.Get("ConnectionComputer") : peers.Columns[index].Text;
             Forms.TextRenderer.DrawText(graphics, caption.ToUpperInvariant(), font, new Rectangle(left + inset, 0, Math.Max(0, width - inset), computerHeader.Height), AppTheme.Ink(SecondaryText),
                 Forms.TextFormatFlags.NoPadding | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.EndEllipsis);
@@ -356,22 +403,30 @@ public sealed partial class MainForm
         }
     }
 
+    private static void DrawDeviceDot(Graphics graphics, Rectangle bounds, Color color)
+    {
+        using var dot = new SolidBrush(AppTheme.Ink(color));
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        graphics.FillEllipse(dot, bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+    }
+
     private void DrawComputerCell(object? sender, Forms.DrawListViewSubItemEventArgs e)
     {
-        if (e.Item?.Tag is not Peer peer || e.ColumnIndex == 3) return;
+        if (e.Item?.Tag is not Peer peer || e.ColumnIndex == 3 || e.Bounds.Width <= 0) return;
         bool syncing = PeerIsSynchronizing(peer);
         Color background = e.Item.Selected || syncing ? Color.FromArgb(227, 246, 248) : Surface;
         using var back = new SolidBrush(AppTheme.Background(background)); e.Graphics.FillRectangle(back, e.Bounds);
         using var border = new Pen(AppTheme.Line(Divider)); e.Graphics.DrawLine(border, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-        bool compact = peers.Width < HeaderPixels(600);
-        var bounds = Rectangle.Inflate(e.Bounds, -HeaderPixels(e.ColumnIndex == 0 ? compact ? 18 : 28 : compact ? 12 : 18), 0);
+        bool compact = peers.Width < HeaderPixels(640);
+        var bounds = Rectangle.Inflate(e.Bounds, -HeaderPixels(compact ? 14 : e.ColumnIndex == 0 ? 33 : 22), 0);
         string text = e.SubItem?.Text ?? "", detail = "";
         fleet.TryGetValue(DeviceKey(peer), out var device);
         if (e.ColumnIndex == 0)
         {
             if (e.Item.Selected || syncing) { using var accent = new SolidBrush(AppTheme.Ink(Teal)); e.Graphics.FillRectangle(accent, e.Bounds.Left, e.Bounds.Top, HeaderPixels(4), e.Bounds.Height); }
-            UiGlyph.Draw(e.Graphics, UiGlyph.Computer, new(bounds.Left, bounds.Top, HeaderPixels(32), bounds.Height), AppTheme.Ink(PrimaryText));
-            bounds.X += HeaderPixels(48); bounds.Width = Math.Max(0, bounds.Width - HeaderPixels(48));
+            UiGlyph.Draw(e.Graphics, peer.IsAndroid ? UiGlyph.Phone : UiGlyph.Computer, new(bounds.Left, bounds.Top, HeaderPixels(compact ? 28 : 32), bounds.Height), AppTheme.Ink(PrimaryText));
+            int inset = HeaderPixels(compact ? 38 : 54);
+            bounds.X += inset; bounds.Width = Math.Max(0, bounds.Width - inset);
         }
         else if (PrivateInternet && e.ColumnIndex == 1)
         {
@@ -387,7 +442,7 @@ public sealed partial class MainForm
                 detail = UpdateStepNumbers(tracker.Snapshot());
                 if (device.State == "transferring" && device.Detail.Length > 0) detail += " · " + device.Detail;
             }
-            else if (device?.State == "failed") detail = device.Detail;
+            else if (device is { State: "failed", Online: true }) detail = device.Detail;
             if (syncing)
             {
                 var ring = new Rectangle(bounds.X, bounds.Y + bounds.Height / 2 - HeaderPixels(13), HeaderPixels(26), HeaderPixels(26));
@@ -399,13 +454,12 @@ public sealed partial class MainForm
             }
             else
             {
-                using var dot = new SolidBrush(AppTheme.Ink(IsActiveDevice(peer) ? ConnectionRouteAccent :
-                    device?.Online == true ? Teal : Color.FromArgb(129, 151, 174)));
-                e.Graphics.FillEllipse(dot, bounds.X, bounds.Y + bounds.Height / 2 - HeaderPixels(6), HeaderPixels(12), HeaderPixels(12));
+                DrawDeviceDot(e.Graphics, new(bounds.X, bounds.Y + bounds.Height / 2 - HeaderPixels(7), HeaderPixels(14), HeaderPixels(14)),
+                    IsActiveDevice(peer) ? ConnectionRouteAccent : device?.Online == true ? Teal : SecondaryText);
             }
-            int inset = HeaderPixels(syncing ? 38 : 28); bounds.X += inset; bounds.Width = Math.Max(0, bounds.Width - inset);
+            int inset = HeaderPixels(syncing ? 38 : 24); bounds.X += inset; bounds.Width = Math.Max(0, bounds.Width - inset);
         }
-        using var titleFont = new Font("Segoe UI", 13.5f, e.ColumnIndex == 0 ? FontStyle.Bold : FontStyle.Regular);
+        using var titleFont = new Font("Segoe UI", compact ? 11.5f : 12.5f, e.ColumnIndex == 0 ? FontStyle.Bold : FontStyle.Regular);
         var flags = Forms.TextFormatFlags.NoPadding | Forms.TextFormatFlags.NoPrefix | Forms.TextFormatFlags.EndEllipsis | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.SingleLine;
         int lineHeight = HeaderPixels(24);
         int detailTop = bounds.Y + Math.Max(0, (bounds.Height - lineHeight * 2) / 2);

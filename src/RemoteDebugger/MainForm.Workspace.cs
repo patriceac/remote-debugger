@@ -91,9 +91,9 @@ public sealed partial class MainForm
         if (executeButton == null) return;
         int selectedFiles = fileList.SelectedItems.Count;
         var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
-        pairButton.Enabled = host.Enabled = code.Enabled = state.CanPair;
+        host.Enabled = code.Enabled = state.CanPair;
+        pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer != null);
         peers.Enabled = !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
-        pairButton.SetText(() => pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : UiText.Connect);
         updateClientButton.Visible = (supportSession || clientUpdateBusy) && !phone;
         updateClientButton.Enabled = isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;
         updateClientButton.SetText(() => clientUpdateBusy ? UiText.Synchronizing : clientUpToDate ? UiText.ClientUpToDate : UiText.UpdateClient);
@@ -117,7 +117,6 @@ public sealed partial class MainForm
         cancelButton.Enabled = state.CanCancel;
         operations.Enabled = arguments.Enabled = state.CanOperate && action == null;
         pid.Enabled = state.CanOperate && action == null && operations.SelectedItem is string operation && WorkspacePresentation.UsesPid(Templates[operation]);
-        pauseViewing.Enabled = supportSession && !clientUpdateBusy && !terminating;
         monitor.Enabled = state.CanOperate;
         typeText.Enabled = enterKey.Enabled = remoteText.Enabled = state.CanOperate && liveFrameFresh;
         technicalIdentity.SetText(WorkspacePresentation.Identity(supportSession && client != null, heartbeatHealthy,

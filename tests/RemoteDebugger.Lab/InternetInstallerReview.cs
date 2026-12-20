@@ -133,13 +133,13 @@ internal sealed partial class LabForm
             product = loopbackAgent ?? throw new IOException("The Windows startup shortcut did not launch the installed app.");
             WindowState = Forms.FormWindowState.Minimized;
             var trayContext = await OpenTrayContextAsync();
-            if (trayContext.OpenItem == null || Native.NativeWindows().Any(window => window.Pid == product.Id && window.Name == "Remote Debugger"))
+            if (trayContext.OpenItem == null || Native.NativeWindows().Any(window => window.Pid == product.Id && window.Name.StartsWith("Remote Debugger ", StringComparison.Ordinal)))
                 throw new IOException("Automatic startup did not stay in the system tray.");
             Pass("installer.startup", "The installed Windows startup shortcut starts the Release in the system tray");
             CaptureDesktop("installed-startup-tray.png", focusProduct: false);
             using var duplicateStartup = Process.Start(new ProcessStartInfo(startupShortcut) { UseShellExecute = true });
             if (duplicateStartup != null) await duplicateStartup.WaitForExitAsync(stop.Token);
-            if (Native.NativeWindows().Any(window => window.Pid == product.Id && window.Name == "Remote Debugger"))
+            if (Native.NativeWindows().Any(window => window.Pid == product.Id && window.Name.StartsWith("Remote Debugger ", StringComparison.Ordinal)))
                 throw new IOException("A repeated automatic startup restored the hidden window.");
             Pass("installer.startup_quiet", "Repeated automatic startup leaves the existing window in the tray");
             InvokeElement(trayContext.OpenItem);

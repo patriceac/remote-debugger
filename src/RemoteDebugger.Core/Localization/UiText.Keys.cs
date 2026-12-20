@@ -222,9 +222,7 @@ public static partial class UiText
     public static string Sleep => Get(nameof(Sleep));
     public static string State => Get(nameof(State));
     public static string StreamInterruptedPrefix => Get(nameof(StreamInterruptedPrefix));
-    public static string StreamInterruptedResume => Get(nameof(StreamInterruptedResume));
     public static string StreamMetrics => Get(nameof(StreamMetrics));
-    public static string StreamStoppedResume => Get(nameof(StreamStoppedResume));
     public static string SupportActive => Get(nameof(SupportActive));
     public static string SupportConnectedNoticeBody => Get(nameof(SupportConnectedNoticeBody));
     public static string SupportConnectedNoticeTitle => Get(nameof(SupportConnectedNoticeTitle));
@@ -264,7 +262,6 @@ public static partial class UiText
     public static string ViewOnly => Get(nameof(ViewOnly));
     public static string ViewSession => Get(nameof(ViewSession));
     public static string ViewingPaused => Get(nameof(ViewingPaused));
-    public static string ViewingPausedResume => Get(nameof(ViewingPausedResume));
     public static string ViewingSuspended => Get(nameof(ViewingSuspended));
     public static string VolumeReady => Get(nameof(VolumeReady));
     public static string VolumeSpace => Get(nameof(VolumeSpace));

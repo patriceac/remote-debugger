@@ -21,6 +21,7 @@ public sealed class FleetComputerStoreTests
         var start = DateTimeOffset.UtcNow;
         var session = found.Connected(start, "Relay", first: true)
             .Connected(start.AddSeconds(5), "Direct LAN", first: false);
+        Assert.True(session.Online);
         var saved = JsonSerializer.Deserialize<FleetDevice>(Json.Text(session), Json.Options)!;
         Assert.Equal(start.AddSeconds(5), saved.LastSeenUtc);
         Assert.Equal(start, saved.LastConnectionUtc);

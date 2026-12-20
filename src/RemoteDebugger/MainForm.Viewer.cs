@@ -8,6 +8,34 @@ public sealed partial class MainForm
     internal static bool IsRecoverableStreamFailure(Exception error) =>
         error is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException { Code: "stream_failed" };
 
+    private bool streamFailed;
+    internal static bool ShouldOfferStreamResume(bool failed, bool running, bool healthySession, bool busy) =>
+        failed && !running && healthySession && !busy;
+
+    private bool CanResumeStream => ShouldOfferStreamResume(streamFailed, liveStream != null,
+        supportSession && client != null && heartbeatHealthy, clientUpdateBusy || powerBusy || terminating || quitting);
+
+    private void RefreshStreamResume()
+    {
+        bool show = CanResumeStream;
+        if (show && !resumeStreamButton.Visible)
+        {
+            ClearReconnectWarning();
+            streamOverlay.SetText(() => UiText.Get("ConnectionScreenInterrupted"));
+            streamOverlay.Visible = true;
+        }
+        resumeStreamButton.Visible = show;
+    }
+
+    private void CenterStreamOverlay(object? sender, EventArgs e)
+    {
+        int gap = HeaderPixels(8);
+        int height = streamOverlay.Height + (resumeStreamButton.Visible ? gap + resumeStreamButton.Height : 0);
+        int LeftOf(Forms.Control control) => Math.Max(0, (screenSurface.Width - control.Width) / 2);
+        streamOverlay.Location = new(LeftOf(streamOverlay), Math.Max(0, (screenSurface.Height - height) / 2));
+        resumeStreamButton.Location = new(LeftOf(resumeStreamButton), streamOverlay.Bottom + gap);
+    }
+
     private RemoteKeyboardCapture? keyboardCapture;
     private readonly Forms.Panel economyHost = new() { AutoSize = true, Margin = Forms.Padding.Empty };
     private readonly Forms.Button secureAttention = Button(() => "Ctrl+Alt+Del", "secureAttention", 116);
@@ -60,6 +88,7 @@ public sealed partial class MainForm
     {
         reconnectMessage = message;
         reconnectNotice.Interrupt(Environment.TickCount64);
+        resumeStreamButton.Visible = false;
         streamOverlay.Visible = false;
         RefreshReconnectWarning();
     }
@@ -113,6 +142,7 @@ public sealed partial class MainForm
     private void RefreshViewerControls()
     {
         RefreshReconnectWarning();
+        RefreshStreamResume();
         headerCharts.Visible = supportSession && rolePages.SelectedIndex == 1 && !OnConnectionPage;
         if (!CanRefreshResourcesAutomatically() || lastMeasurementUtc == null || DateTimeOffset.UtcNow - lastMeasurementUtc > TimeSpan.FromSeconds(15))
         { headerCharts.SetStale(); fullScreenCharts.SetStale(); }

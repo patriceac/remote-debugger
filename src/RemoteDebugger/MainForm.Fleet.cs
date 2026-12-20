@@ -23,6 +23,7 @@ public sealed partial class MainForm
         { Peer = peer, DirectAddress = AddressOf(peer) ?? KnownDirectAddress, LastSeenUtc = DateTimeOffset.UtcNow };
         internal FleetDevice Connected(DateTimeOffset now, string route, bool first) => this with
         {
+            Online = true, State = Online ? State : Peer.IsAndroid ? "phone" : "current",
             LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
             LastRoute = route.Length > 0 ? route : LastRoute
         };

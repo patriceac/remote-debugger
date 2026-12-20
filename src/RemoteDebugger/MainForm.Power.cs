@@ -6,7 +6,7 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
-    private readonly Forms.Button restartRemote = RailSubButton(() => UiText.RestartRemotePc, "restartRemotePc");
+    private readonly Forms.Button restartRemote = RailSubButton(() => UiText.Get("RestartPcAction"), "restartRemotePc");
     private bool selectingSignInField;
     private TaskCompletionSource? restartDesktopFrame;
     private readonly Forms.Button shutdownRemote = RailSubButton(() => UiText.Get("ShutdownPcAction"), "shutdownRemotePc");
@@ -260,7 +260,7 @@ public sealed partial class MainForm
             selectingSignInField = false;
             restartSignInInstruction = null;
             target.SignInDesktopInput = false;
-            restartRemote.Text = UiText.RestartRemotePc;
+            restartRemote.Text = UiText.Get("RestartPcAction");
         }
     }
 

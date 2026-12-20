@@ -633,14 +633,8 @@
   <data name="StreamInterruptedPrefix" xml:space="preserve">
     <value>Flujo interrumpido: </value>
   </data>
-  <data name="StreamInterruptedResume" xml:space="preserve">
-    <value>Flujo interrumpido · pulse Reanudar</value>
-  </data>
   <data name="StreamMetrics" xml:space="preserve">
     <value>{0} · {1:F1} fps · {2:F1} Mbit/s · captura {3:F0} ms</value>
-  </data>
-  <data name="StreamStoppedResume" xml:space="preserve">
-    <value>Flujo detenido · pulse Reanudar</value>
   </data>
   <data name="SupportActive" xml:space="preserve">
     <value>Asistencia activa</value>
@@ -758,9 +752,6 @@
   </data>
   <data name="ViewingPaused" xml:space="preserve">
     <value>Visualización en pausa</value>
-  </data>
-  <data name="ViewingPausedResume" xml:space="preserve">
-    <value>Visualización en pausa · pulse Reanudar</value>
   </data>
   <data name="ViewingSuspended" xml:space="preserve">
     <value>Visualización suspendida</value>
@@ -1126,7 +1117,7 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="DownloadItems" xml:space="preserve"><value>Descargar {0} elementos…</value></data>
   <data name="ConnectionNoReply" xml:space="preserve"><value>Sin respuesta. Compruebe la red y vuelva a intentarlo.</value></data>
   <data name="ConnectionCheckSupport" xml:space="preserve"><value>Compruebe que el PC esté encendido y la asistencia activada.</value></data>
-  <data name="ConnectionSharePhone" xml:space="preserve"><value>En el teléfono, abra Recibir asistencia y pulse Iniciar uso compartido. Luego actualice la lista.</value></data>
+  <data name="ConnectionSharePhone" xml:space="preserve"><value>En el teléfono, abra Recibir asistencia y pulse Iniciar uso compartido.</value></data>
   <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Acceso denegado. Compruebe que este dispositivo esté autorizado para prestar asistencia.</value></data>
   <data name="ConnectionOnline" xml:space="preserve"><value>En línea</value></data>
   <data name="ConnectionLastSeen" xml:space="preserve"><value>Última detección</value></data>
