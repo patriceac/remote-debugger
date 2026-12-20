@@ -14,6 +14,8 @@ public sealed class SavedConnectionResumeTests
         string root = NewRoot();
         try
         {
+            Assert.True(AutomaticWan.Enabled(root));
+            AutomaticWan.SetEnabled(root, false);
             Assert.False(AutomaticWan.Enabled(root));
             AutomaticWan.SetEnabled(root, true);
             Assert.True(AutomaticWan.Enabled(root));
@@ -40,8 +42,6 @@ public sealed class SavedConnectionResumeTests
             string path = Path.Combine(root, "controller.connection");
             client.Save(path);
             Assert.Equal(target, RemoteClient.Load(path).Connection);
-            AutomaticWan.SetEnabled(root, false);
-            Assert.False(AutomaticWan.Enabled(root));
         }
         finally { Directory.Delete(root, recursive: true); }
     }

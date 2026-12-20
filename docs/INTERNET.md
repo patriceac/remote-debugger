@@ -20,15 +20,15 @@ Routing IDs remain internal and change between support sessions. **End support**
 
 ### Automatic WAN on a Windows PC
 
-Automatic WAN is off by default. On the receiving PC, run the following command before pairing. Use `off` to revoke the opt-in or `status` to read it.
+Automatic WAN is on by default. Run this command on the receiving PC to check the setting. Use `off` to disable it or `on` to enable it again. The setting persists across updates.
 
 ```powershell
-& "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe" cli auto-wan on
+& "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe" cli auto-wan status
 ```
 
 After pairing through the relay, a Windows or Android controller can request a temporary route. The installed Windows support service checks that the active adapter uses the Private profile and limits the TCP 45832 exception to the registered app, local address and controller IPv4 observed by the relay. The PC requests a short lease using PCP, NAT-PMP or UPnP IGD. The controller checks the device identity on the assigned port and keeps the address out of saved settings.
 
-Pausing, losing the session, disabling automatic WAN or ending support closes the exception and releases the router lease. If the gateway is unreachable, the lease expires. Public networks, missing IPv4 information, unsupported routers, upstream NAT or failed authentication can prevent direct access. The relay continues to work without the opt-in. The installed app, support service and relay must all support automatic WAN.
+Pausing, losing the session, disabling automatic WAN or ending support closes the exception and releases the router lease. If the gateway is unreachable, the lease expires. Public networks, missing IPv4 information, unsupported routers, upstream NAT or failed authentication can prevent direct access. The relay still works when automatic WAN is disabled. The installed app, support service and relay must all support automatic WAN.
 
 ### Manual direct WAN access
 

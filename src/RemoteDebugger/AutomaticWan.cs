@@ -20,13 +20,13 @@ internal sealed class AutomaticWan
     private volatile bool directVerified;
     private long retryAt;
 
-    private static string Preference(string root) => Path.Combine(root, "automatic-wan.enabled");
-    internal static bool Enabled(string root) => File.Exists(Preference(root));
+    private static string DisabledMarker(string root) => Path.Combine(root, "automatic-wan.disabled");
+    internal static bool Enabled(string root) => !File.Exists(DisabledMarker(root));
     internal static void SetEnabled(string root, bool enabled)
     {
         Directory.CreateDirectory(root);
-        if (enabled) File.WriteAllText(Preference(root), "");
-        else File.Delete(Preference(root));
+        if (enabled) File.Delete(DisabledMarker(root));
+        else File.WriteAllText(DisabledMarker(root), "");
     }
 
     internal static bool IsPrivate(IPAddress address) => address.GetAddressBytes() is
