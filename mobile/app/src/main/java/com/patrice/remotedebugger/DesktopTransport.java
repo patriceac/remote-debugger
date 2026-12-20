@@ -8,6 +8,7 @@ import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -18,7 +19,10 @@ import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -31,6 +35,7 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509KeyManager;
 import javax.net.ssl.X509TrustManager;
 
+import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -47,6 +52,14 @@ final class DesktopTransport {
     private final OkHttpClient http = new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS).readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .pingInterval(20, TimeUnit.SECONDS).build();
+    private final OkHttpClient wanProbe = http.newBuilder().dns(host -> probeAddresses(Dns.SYSTEM.lookup(host))).build();
+
+    // The Windows firewall needs the controller IPv4 observed on this specific relay channel.
+    static List<InetAddress> probeAddresses(List<InetAddress> resolved) {
+        var addresses = new ArrayList<>(resolved);
+        addresses.sort(Comparator.comparing(address -> !(address instanceof Inet4Address)));
+        return addresses;
+    }
 
     DesktopTransport(PhoneAccess.Identity identity) { this.identity = identity; }
 
@@ -76,12 +89,21 @@ final class DesktopTransport {
     }
 
     Channel open(String host, int port, String invitation, String expectedFingerprint, Network localNetwork) throws Exception {
+        return open(host, port, invitation, expectedFingerprint, localNetwork, http);
+    }
+
+    Channel openWanProbe(String invitation, String expectedFingerprint) throws Exception {
+        return open("", 443, invitation, expectedFingerprint, null, wanProbe);
+    }
+
+    private Channel open(String host, int port, String invitation, String expectedFingerprint, Network localNetwork,
+                         WebSocket.Factory relayClient) throws Exception {
         RelayPipe relay = null;
         Socket raw = null;
         try {
             if (host.isEmpty()) {
                 if (identity.relay() == null || invitation.isEmpty()) throw new UiError.Io(R.string.relay_access_unavailable);
-                relay = new RelayPipe(http, relayRequest("/v1/sessions/" + invitation + "/connect"), true);
+                relay = new RelayPipe(relayClient, relayRequest("/v1/sessions/" + invitation + "/connect"), true);
                 raw = relay.open();
             } else {
                 raw = localNetwork == null ? new Socket() : localNetwork.getSocketFactory().createSocket();

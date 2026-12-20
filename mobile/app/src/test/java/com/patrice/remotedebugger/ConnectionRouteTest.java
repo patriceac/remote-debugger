@@ -11,6 +11,13 @@ import static com.patrice.remotedebugger.ConnectionRoute.*;
 import static org.junit.Assert.*;
 
 public class ConnectionRouteTest {
+    @Test public void wanProbePrefersIpv4WithoutDroppingIpv6Fallback() throws Exception {
+        var v6 = InetAddress.getByName("2001:db8::1");
+        var v4 = InetAddress.getByName("192.0.2.1");
+        assertEquals(List.of(v4, v6), DesktopTransport.probeAddresses(List.of(v6, v4)));
+        assertEquals(List.of(v6), DesktopTransport.probeAddresses(List.of(v6)));
+    }
+
     @Test public void verifiedPcCanSupplyATemporaryWanUnlessOneWasSaved() {
         var pc = new SupportClient.Peer("PC-PATRICE", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         var candidates = new JSONArray()

@@ -199,7 +199,7 @@ final class SupportClient {
                     candidate = openRoute(peer, null, cooldown, false);
                     if (candidate == null) {
                         probe.check();
-                        try (var relay = transport.open("", 443, peer.invitation(), peer.fingerprint(), null)) {
+                        try (var relay = transport.openWanProbe(peer.invitation(), peer.fingerprint())) {
                             probe.attach(relay);
                             var reply = request(relay, "connection.candidates", Wire.json("automaticWan", true), 10);
                             reported = reportedWan(peer, Wire.object(reply.data()));
