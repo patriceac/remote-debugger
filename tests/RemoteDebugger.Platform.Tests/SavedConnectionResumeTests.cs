@@ -7,6 +7,18 @@ using Xunit;
 public sealed class SavedConnectionResumeTests
 {
     [Theory]
+    [InlineData("8.8.8.8", "1.1.1.1", true)]
+    [InlineData("8.8.8.8", "8.8.8.8", false)]
+    [InlineData("100.64.0.5", "1.1.1.1", false)]
+    [InlineData("8.8.8.8", "192.168.1.2", false)]
+    [InlineData("::1", "1.1.1.1", false)]
+    public void PhoneCallbackRequiresTwoDistinctPublicAddresses(string host, string controller, bool expected)
+    {
+        var offers = Json.Element(new { reverse = new { host, controller } });
+        Assert.Equal(expected, RemoteClient.ReadPhoneOffer(offers).HasValue);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task TemporaryWanRequiresAnAuthenticatedProbeAndNeverReplacesSavedSettings(bool reachable)

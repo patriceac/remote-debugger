@@ -38,12 +38,13 @@ public class PhoneLocalizationTest {
         var english = forLocale(Locale.US);
         var french = forLocale(Locale.FRANCE);
         int connected = R.string.connected;
-        assertEquals("Connected · Relay", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.RELAY, false)));
-        assertEquals("Relay → WAN", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, true)));
-        assertEquals("Connected · WAN", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, false)));
-        assertEquals("Connecté · LAN", french.getString(MainActivity.routeLabel(connected, ConnectionRoute.LAN, false)));
-        assertEquals("Relais → WAN", french.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, true)));
-        assertEquals(R.string.reconnecting, MainActivity.routeLabel(R.string.reconnecting, ConnectionRoute.WAN, true));
+        assertEquals("Connected · Relay", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.RELAY, ConnectionRoute.WAN, false)));
+        assertEquals("Relay → WAN", english.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, null, true)));
+        assertEquals("Connected · WAN", english.getString(MainActivity.routeLabel(connected, null, ConnectionRoute.WAN, false)));
+        assertEquals("Connecté · LAN", french.getString(MainActivity.routeLabel(connected, null, ConnectionRoute.LAN, false)));
+        assertEquals("Relais → WAN", french.getString(MainActivity.routeLabel(connected, ConnectionRoute.WAN, null, true)));
+        assertEquals(R.string.reconnecting, MainActivity.routeLabel(R.string.reconnecting, ConnectionRoute.WAN, null, true));
+        assertEquals(R.string.connecting, MainActivity.routeLabel(connected, null, null, false));
     }
 
     @Test public void invalidAddressMessageUsesTheCurrentUiLanguage() {

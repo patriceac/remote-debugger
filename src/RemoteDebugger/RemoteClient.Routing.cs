@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -13,6 +14,7 @@ public sealed partial class RemoteClient
     private DateTimeOffset nextRouteProbe;
     private int observedNetworkVersion;
     private static int networkVersion;
+    private (IPAddress Phone, string Controller)? reverseOffer;
     public string ActiveRoute { get; private set; } = "";
     internal Action<RemoteClient, string, Exception>? RouteFailed { get; set; }
     internal bool DirectOnly { get; init; }
@@ -52,6 +54,54 @@ public sealed partial class RemoteClient
     }
 
     internal static string DirectRouteName(string host) => IsLanAddress(host) ? "Direct LAN" : "Direct WAN";
+
+    internal static (IPAddress Phone, string Controller)? ReadPhoneOffer(JsonElement data)
+    {
+        if (data.TryGetProperty("reverse", out var offer) && offer.ValueKind == JsonValueKind.Object &&
+            IPAddress.TryParse(offer.Str("host"), out var phone) && AutomaticWan.IsPublic(phone) &&
+            IPAddress.TryParse(offer.Str("controller"), out var controller) && AutomaticWan.IsPublic(controller) &&
+            !phone.Equals(controller)) return (phone, controller.ToString());
+        return null;
+    }
+
+    internal void ClosePhoneWan()
+    {
+        reverseOffer = null;
+        if (Connection.PhoneWan is not { } current) return;
+        current.Dispose();
+        Connection = Connection with { PhoneWan = null };
+    }
+
+    private async Task<bool> TryPhoneWanAsync(Connection target, CancellationToken ct)
+    {
+        if (!target.IsAndroid || DirectOnly || !AutomaticWan.Enabled(AdminRoot)) return false;
+        if (target.PhoneWan?.Active == true) return true;
+        if (reverseOffer is not { } offer || target.Token.Length == 0) return false;
+        ClosePhoneWan();
+        var link = new PhoneWan(offer.Phone, offer.Controller);
+        async Task RequestCallback(Stream? channel, string ticket, int port, CancellationToken deadline)
+        {
+            // Only the first socket needs the relay. The rest are requested over pinned direct TLS.
+            await using var bootstrap = channel == null
+                ? await transportFactory(target with { DirectHost = "", DirectPort = 0 }, deadline).ConfigureAwait(false) : null;
+            var stream = channel ?? bootstrap!;
+            var id = Guid.NewGuid().ToString("N");
+            await Wire.WriteAsync(stream, new Request(id, target.Token, "connection.reverse",
+                Json.Element(new { ticket, port }), 5, controllerBinarySha256), deadline).ConfigureAwait(false);
+            var reply = await Wire.ReadAsync<Reply>(stream, deadline).ConfigureAwait(false);
+            if (reply.Id != id || !Require(reply).TryGetProperty("ready", out var ready) || ready.ValueKind != JsonValueKind.True)
+                throw new IOException("Phone did not confirm the direct connection.");
+        }
+        if (!await link.StartAsync(RequestCallback, (raw, deadline) =>
+            OpenAuthenticatedTransportOnceAsync(target, AdminRoot, deadline, raw), ct).ConfigureAwait(false)) return false;
+        if (ct.IsCancellationRequested || target.Token != Connection.Token || !AutomaticWan.Enabled(AdminRoot))
+        {
+            link.Dispose();
+            return false;
+        }
+        Connection = Connection with { PhoneWan = link, DirectHost = "", DirectPort = 0 };
+        return true;
+    }
 
     private bool CoolingDown(DirectEndpoint endpoint) => failedRoutes.TryGetValue($"{endpoint.Host}:{endpoint.Port}", out var until) && until > DateTimeOffset.UtcNow;
     private void CoolDown(string host, int port) => failedRoutes[$"{host}:{port}"] = DateTimeOffset.UtcNow.AddMinutes(2);
@@ -116,7 +166,22 @@ public sealed partial class RemoteClient
                     RouteFailed?.Invoke(this, DirectRouteName(endpoint.Host), ex);
                 }
             }
-            if (ReferenceEquals(Connection, route)) Connection = route with { DirectHost = "", DirectPort = 0 };
+            if (route.PhoneWan is { } phone)
+            {
+                if (phone.Active && AutomaticWan.Enabled(AdminRoot))
+                {
+                    try
+                    {
+                        var direct = await phone.OpenAsync(ct).ConfigureAwait(false);
+                        ActiveRoute = "Direct WAN";
+                        selectedRoute?.Invoke(ActiveRoute);
+                        return direct;
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested) { RouteFailed?.Invoke(this, "Direct WAN", ex); }
+                }
+                phone.Dispose();
+            }
+            if (ReferenceEquals(Connection, route)) Connection = route with { DirectHost = "", DirectPort = 0, PhoneWan = null };
             route = route with { DirectHost = "", DirectPort = 0 };
         }
         var transport = await transportFactory(route, ct).ConfigureAwait(false);
@@ -137,9 +202,10 @@ public sealed partial class RemoteClient
             observedNetworkVersion = currentNetworkVersion;
             if (networkChanged) failedRoutes.Clear();
             nextRouteProbe = DateTimeOffset.UtcNow.AddMinutes(1);
-            if (!networkChanged && Connection.DirectHost.Length > 0 && IsLanAddress(Connection.DirectHost)) return;
+            if (!networkChanged && (Connection.PhoneWan?.Active == true ||
+                Connection.DirectHost.Length > 0 && IsLanAddress(Connection.DirectHost))) return;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            deadline.CancelAfter(TimeSpan.FromSeconds(Connection.IsAndroid ? 14 : 5));
             var nearby = await Discovery.FindAsync(1000, deadline.Token, AdminRoot).ConfigureAwait(false);
             var peer = nearby.FirstOrDefault(p => string.Equals(p.Fingerprint, Connection.Fingerprint, StringComparison.OrdinalIgnoreCase));
             if (peer != null)

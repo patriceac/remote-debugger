@@ -56,6 +56,7 @@ public final class MainActivity extends Activity {
     private static final String REMOVED_COMPUTERS = "removed-computers";
     private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final long RECONNECT_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(15);
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
@@ -423,7 +424,8 @@ public final class MainActivity extends Activity {
         layout.setPadding(ui.dp(16), 0, ui.dp(8), ui.dp(16));
         scroll.addView(layout);
         if (session != null) {
-            ui.device(layout, session.peer(), pcName, routeLabel(connectionStatus, controlRoute, false), connectionStatus == R.string.connected,
+            ui.device(layout, session.peer(), pcName, routeLabel(connectionStatus, null, controlRoute, false),
+                    connectionStatus == R.string.connected && controlRoute != null,
                     () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
         var computers = PhoneComputers.merge(access.computers(), peers, removedComputers());
@@ -644,9 +646,12 @@ public final class MainActivity extends Activity {
     private void pulse() {
         if (!foreground || isDestroyed()) return;
         long now = SystemClock.elapsedRealtime();
-        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage, lastDevicesRefresh, now))
-            refresh();
         var current = session;
+        // A PC restart can drop a direct connection without ever producing a relay 404.
+        boolean recheck = current != null && !phoneTarget() && !paused && connectionStatus == R.string.reconnecting
+                && !current.peer().invitation().isEmpty();
+        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage, recheck, lastDevicesRefresh, now))
+            refresh();
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
         } else if (current != null && !heartbeatPending && !paused && !busy) {
@@ -677,7 +682,7 @@ public final class MainActivity extends Activity {
                 } else {
                     // A relay 404 can also mean the PC is briefly offline. Check for a new invitation.
                     boolean check = error instanceof DesktopTransport.MissingInvitation &&
-                            (connectionStatus != R.string.reconnecting || now - lastDevicesRefresh >= 15_000);
+                            (connectionStatus != R.string.reconnecting || now - lastDevicesRefresh >= RECONNECT_REFRESH_INTERVAL_MS);
                     setStatus(R.string.reconnecting);
                     if (check) refresh();
                 }
@@ -686,8 +691,9 @@ public final class MainActivity extends Activity {
         main.postDelayed(pulse, 5000);
     }
 
-    static boolean devicesRefreshDue(boolean showingDevices, long lastRefresh, long now) {
-        return showingDevices && now - lastRefresh >= DEVICE_REFRESH_INTERVAL_MS;
+    static boolean devicesRefreshDue(boolean showingDevices, boolean recheckingSession, long lastRefresh, long now) {
+        long interval = recheckingSession ? RECONNECT_REFRESH_INTERVAL_MS : DEVICE_REFRESH_INTERVAL_MS;
+        return (showingDevices || recheckingSession) && now - lastRefresh >= interval;
     }
 
     private void setStatus(int status) {
@@ -699,11 +705,13 @@ public final class MainActivity extends Activity {
         else if (session != null && screenName != null) updateStrip();
     }
 
-    static int routeLabel(int status, ConnectionRoute route, boolean changed) {
-        if (status != R.string.connected || route == null) return status;
+    static int routeLabel(int status, ConnectionRoute screen, ConnectionRoute control, boolean changed) {
+        if (status != R.string.connected) return status;
+        var route = screen != null ? screen : control;
+        if (route == null) return R.string.connecting;
         return switch (route) {
             case LAN -> R.string.connected_lan;
-            case WAN -> changed ? R.string.relay_to_wan : R.string.connected_wan;
+            case WAN -> changed && screen != null ? R.string.relay_to_wan : R.string.connected_wan;
             case RELAY -> R.string.connected_relay;
         };
     }
@@ -720,9 +728,10 @@ public final class MainActivity extends Activity {
 
     private void updateStrip() {
         if (screenName == null) return;
-        boolean connected = connectionStatus == R.string.connected;
+        var screen = page == 1 ? screenRoute : null;
+        boolean connected = connectionStatus == R.string.connected && (screen != null || controlRoute != null);
         screenName.setText(pcName);
-        screenStatus.setText(routeLabel(connectionStatus, page == 1 ? screenRoute : controlRoute, main.hasCallbacks(finishRouteChange)));
+        screenStatus.setText(routeLabel(connectionStatus, screen, controlRoute, main.hasCallbacks(finishRouteChange)));
         screenStatus.setTextColor(connected ? GREEN : MUTED);
         statusDot.setBackground(ui.shape(connected ? GREEN : MUTED, 0, 12));
     }

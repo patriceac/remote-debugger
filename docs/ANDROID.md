@@ -139,6 +139,12 @@ Windows remembers **Economy mode** for each device. On a relay connection
 it limits the stream to 3 fps and lowers the data budget. Direct connections
 use the normal budget, even when you leave Economy mode on.
 
+On mobile data, the phone can also open a direct connection back to the
+controlling Windows PC. After pairing, automatic WAN uses the PC's temporary
+mapping and a one-use ticket for each connection. Windows checks the phone's
+certificate before using the connection. The relay remains available if
+the direct connection fails. Screen sharing still requires Android approval.
+
 Receiving uses the existing private setup unlocked by the desktop setup
 password. Each controller proves possession of its enrolled key over TLS
 and completes the same private pairing exchange as desktop support. An

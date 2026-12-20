@@ -55,7 +55,7 @@ final class PhoneReceiver implements Closeable {
     static final long IDLE_MS = 30_000;
     static final long CLOSE_GRACE_MS = 2_000;
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
-            "connection.candidates", "status", "monitors", "screen.stream", "screen.refresh", "screen.lock", "screenshot", "ui.input.open", "ui.input");
+            "connection.candidates", "connection.reverse", "status", "monitors", "screen.stream", "screen.refresh", "screen.lock", "screenshot", "ui.input.open", "ui.input");
 
     record Grant(String token, String publicKey, String binary, String name) {
         boolean authorizes(String key, JSONObject received) {
@@ -63,6 +63,18 @@ final class PhoneReceiver implements Closeable {
                     MessageDigest.isEqual(Wire.utf8(token), Wire.utf8(received.optString("token")));
         }
     }
+
+    record Callback(Grant grant, InetSocketAddress endpoint, byte[] preface) {
+        static Callback request(Grant active, PhoneRelay.Observed peer, Callback parent, JSONObject args) throws Refused {
+            if (active == null || args.length() != 2 || !(args.opt("ticket") instanceof String ticket) || !ticket.matches("[0-9A-F]{64}") ||
+                    !(args.opt("port") instanceof Integer port) || port < 1024 || port > 65535 ||
+                    (parent == null ? peer == null : parent.grant != active || parent.endpoint.getPort() != port))
+                throw new Refused("access_denied", "Direct callback unavailable.");
+            var target = parent == null ? new InetSocketAddress(peer.controller(), port) : parent.endpoint;
+            return new Callback(active, target, Wire.utf8("R" + ticket));
+        }
+    }
+
     private record Challenge(String nonce, long expires) {}
     static final class Refused extends IOException {
         final String code;
@@ -186,35 +198,43 @@ final class PhoneReceiver implements Closeable {
 
     private void accept() {
         while (!closed) {
-            try { serve(listener.accept()); }
+            try { serve(listener.accept(), null, null, null); }
             catch (IOException error) { if (!closed) ended.run(); return; }
         }
     }
 
-    private void serve(Socket raw) { serve(raw, null); }
-
-    private void serveRelay(DesktopTransport.RelayPipe bridge) throws Exception {
-        try { serve(bridge.open(), bridge); }
+    private void serveRelay(DesktopTransport.RelayPipe bridge, PhoneRelay.Observed peer) throws Exception {
+        try { serve(bridge.open(), bridge, peer, null); }
         catch (Exception error) { DesktopTransport.close(bridge); throw error; }
     }
 
-    private void serve(Socket raw, Closeable bridge) {
+    private boolean serve(Socket raw, Closeable bridge, PhoneRelay.Observed peer, Callback callback) {
         if (closed || (!visible && grant == null) || !slots.tryAcquire()) {
-            DesktopTransport.close(raw); DesktopTransport.close(bridge); return;
+            DesktopTransport.close(raw); DesktopTransport.close(bridge); return false;
         }
         sockets.add(raw);
         try {
             workers.execute(() -> {
-                try (raw) { exchange(raw, bridge != null); }
+                try (raw) {
+                    if (callback != null) {
+                        if (closed || callback.grant != grant) return;
+                        raw.connect(callback.endpoint, 3500);
+                        if (closed || callback.grant != grant) return;
+                        raw.getOutputStream().write(callback.preface);
+                    }
+                    exchange(raw, bridge != null, peer, callback);
+                }
                 catch (Exception ignored) { /* Closing an unsuccessful channel leaves receiving available. */ }
                 finally { sockets.remove(raw); slots.release(); }
             });
+            return true;
         } catch (java.util.concurrent.RejectedExecutionException stopped) {
             sockets.remove(raw); slots.release(); DesktopTransport.close(raw); DesktopTransport.close(bridge);
+            return false;
         }
     }
 
-    private void exchange(Socket raw, boolean relayChannel) throws Exception {
+    private void exchange(Socket raw, boolean relayChannel, PhoneRelay.Observed peer, Callback callback) throws Exception {
         raw.setTcpNoDelay(true);
         raw.setSoTimeout(10000);
         try (var socket = (SSLSocket) tls.getSocketFactory().createSocket(raw, "RemoteDebugger", raw.getPort(), true)) {
@@ -227,7 +247,7 @@ final class PhoneReceiver implements Closeable {
             String key = PhoneAccess.controllerKey(certificate, relayBinding);
             var input = new DataInputStream(socket.getInputStream());
             var output = new DataOutputStream(socket.getOutputStream());
-            boolean persistent = false;
+            boolean persistent = false, callbackControl = false;
             PhoneTouch.Input controls = null;
             String id = "";
             try {
@@ -236,14 +256,16 @@ final class PhoneReceiver implements Closeable {
                     id = request.optString("id");
                     String operation = request.optString("operation");
                     if (id.isEmpty() || id.length() > 64) return;
-                    if ("pair.v2".equals(operation)) { pair(request, id, key, input, output); return; }
-                    var active = grant;
+                    if (callback == null && "pair.v2".equals(operation)) { pair(request, id, key, input, output); return; }
+                    var active = callback == null ? grant : callback.grant;
                     if (!permitted(active, certificate) || !active.authorizes(key, request))
                         throw new Refused("access_denied", "This phone support session has ended.");
                     if (!VIEW_OPERATIONS.contains(operation)) throw new Refused("unsupported", "This operation is unavailable on Android.");
                     if (controls != null && !"ui.input".equals(operation))
                         throw new Refused("unsupported", "This channel accepts only remote input.");
-                    lastContact = SystemClock.elapsedRealtime();
+                    if (callbackControl && !"connection.reverse".equals(operation))
+                        throw new Refused("unsupported", "This channel accepts only direct callbacks.");
+                    if (!"connection.reverse".equals(operation)) lastContact = SystemClock.elapsedRealtime();
                     var args = request.optJSONObject("args");
                     if (args == null) args = Wire.json();
                     switch (operation) {
@@ -263,12 +285,24 @@ final class PhoneReceiver implements Closeable {
                         case "connection.candidates" -> {
                             var candidates = new JSONArray();
                             var result = Wire.json("candidates", candidates);
+                            if (peer != null && Boolean.TRUE.equals(args.opt("automaticWan")))
+                                result.put("reverse", Wire.json("host", peer.host(), "controller", peer.controller().getHostAddress()));
                             if (listener != null) {
                                 candidates.put(Wire.json("host", address.getHostAddress(), "port", listener.getLocalPort()));
                                 String wan = relay.publicAddress();
                                 if (!wan.isEmpty()) result.put("wan", Wire.json("host", wan, "port", listener.getLocalPort()));
                             }
                             reply(output, id, result);
+                        }
+                        case "connection.reverse" -> {
+                            var next = Callback.request(active, peer, callback, args);
+                            if (!serve(new Socket(), null, null, next))
+                                throw new Refused("session_busy", "No direct channel available.");
+                            if (callback != null) {
+                                persistent = callbackControl = true;
+                                socket.setSoTimeout(0); // Closed with the grant. Heartbeats use a separate channel.
+                            }
+                            reply(output, id, Wire.json("ready", true));
                         }
                         case "status" -> reply(output, id, Wire.json("machine", name, "platform", PLATFORM));
                         case "monitors" -> { var display = layout(); reply(output, id, new JSONArray().put(Wire.json("index", 0, "primary", true,

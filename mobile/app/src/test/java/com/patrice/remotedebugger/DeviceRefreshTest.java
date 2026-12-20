@@ -18,13 +18,19 @@ import static org.junit.Assert.*;
 public class DeviceRefreshTest {
     @Test public void refreshIsDueFiveMinutesAfterTheLastScanWhileDevicesIsOpen() {
         long fiveMinutes = 300_000;
-        assertFalse(MainActivity.devicesRefreshDue(true, 0, fiveMinutes - 1));
-        assertFalse(MainActivity.devicesRefreshDue(false, 0, fiveMinutes));
-        assertTrue(MainActivity.devicesRefreshDue(true, 0, fiveMinutes));
+        assertFalse(MainActivity.devicesRefreshDue(true, false, 0, fiveMinutes - 1));
+        assertFalse(MainActivity.devicesRefreshDue(false, false, 0, fiveMinutes));
+        assertTrue(MainActivity.devicesRefreshDue(true, false, 0, fiveMinutes));
 
         long manualRefresh = fiveMinutes - 1;
-        assertFalse(MainActivity.devicesRefreshDue(true, manualRefresh, fiveMinutes));
-        assertTrue(MainActivity.devicesRefreshDue(true, manualRefresh, manualRefresh + fiveMinutes));
+        assertFalse(MainActivity.devicesRefreshDue(true, false, manualRefresh, fiveMinutes));
+        assertTrue(MainActivity.devicesRefreshDue(true, false, manualRefresh, manualRefresh + fiveMinutes));
+    }
+
+    @Test public void reconnectingViewerRechecksTheInvitationEvenAfterADirectDisconnect() {
+        assertFalse(MainActivity.devicesRefreshDue(false, true, 1000, 15_999));
+        assertTrue(MainActivity.devicesRefreshDue(false, true, 1000, 16_000));
+        assertFalse(MainActivity.devicesRefreshDue(false, false, 1000, 16_000));
     }
 
     @Test public void searchIndicatorOccupiesTheRefreshSlotAndIgnoresTaps() {

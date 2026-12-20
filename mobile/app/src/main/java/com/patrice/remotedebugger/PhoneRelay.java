@@ -3,6 +3,7 @@ package com.patrice.remotedebugger;
 import org.json.JSONObject;
 
 import java.io.Closeable;
+import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.RejectedExecutionException;
@@ -10,6 +11,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -17,10 +19,11 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 
 final class PhoneRelay implements Closeable {
-    interface Receiver { void accept(DesktopTransport.RelayPipe bridge) throws Exception; }
+    interface Receiver { void accept(DesktopTransport.RelayPipe bridge, Observed peer) throws Exception; }
 
     private final OkHttpClient http = new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .connectTimeout(8, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build();
+    private final OkHttpClient agent = http.newBuilder().dns(host -> DesktopTransport.probeAddresses(Dns.SYSTEM.lookup(host))).build();
     private final PhoneAccess.Relay profile;
     private final String invitation, name, fingerprint, key = DesktopTransport.nonce();
     private final ScheduledExecutorService workers;
@@ -42,14 +45,34 @@ final class PhoneRelay implements Closeable {
     String publicAddress() { return publicAddress; }
     void stopAccepting() { stopping = true; }
 
-    static boolean publicIpv4(String host) {
-        if (!host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) return false;
+    static boolean publicIpv4(String host) { return address(host, false) != null; }
+
+    // Both addresses come from the relay's registration and channel-open messages, never RPC arguments.
+    record Observed(String host, InetAddress controller) {
+        static Observed from(String host, String source) {
+            var controller = address(source, true);
+            return controller == null || address(host, true) == null || host.equals(source) ? null : new Observed(host, controller);
+        }
+    }
+
+    private static InetAddress address(String host, boolean callback) {
+        if (host == null || !host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) return null;
+        var parts = host.split("\\.");
+        byte[] bytes = new byte[4];
+        for (int i = 0; i < bytes.length; i++) {
+            int n = Integer.parseInt(parts[i]);
+            if (n > 255 || (parts[i].length() > 1 && parts[i].startsWith("0"))) return null;
+            bytes[i] = (byte)n;
+        }
         try {
-            var ip = java.net.InetAddress.getByName(host);
-            int first = ip.getAddress()[0] & 255, second = ip.getAddress()[1] & 255;
-            return !ip.isLoopbackAddress() && !ip.isLinkLocalAddress() && !ip.isSiteLocalAddress() &&
-                    first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127);
-        } catch (java.net.UnknownHostException invalid) { return false; }
+            var ip = InetAddress.getByAddress(bytes);
+            int first = bytes[0] & 255, second = bytes[1] & 255;
+            if (ip.isLoopbackAddress() || ip.isLinkLocalAddress() || ip.isSiteLocalAddress() || first == 0 || first >= 224 ||
+                    first == 100 && second >= 64 && second <= 127) return null;
+            if (callback && (host.startsWith("192.0.0.") || host.startsWith("192.0.2.") || host.startsWith("192.88.99.") ||
+                    first == 198 && (second == 18 || second == 19) || host.startsWith("198.51.100.") || host.startsWith("203.0.113."))) return null;
+            return ip;
+        } catch (java.net.UnknownHostException invalid) { return null; }
     }
 
     private Request.Builder request(String route) {
@@ -61,7 +84,7 @@ final class PhoneRelay implements Closeable {
         if (closed || stopping) return;
         if (registration != null && registration.send("ping")) return;
         if (registration != null) registration.cancel();
-        registration = http.newWebSocket(request("agent")
+        registration = agent.newWebSocket(request("agent").header("X-Automatic-WAN", "1")
                 .header("X-Computer-Name", URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20"))
                 .header("X-Computer-Fingerprint", fingerprint).build(), new WebSocketListener() {
             @Override public void onMessage(WebSocket socket, String text) { message(socket, text); }
@@ -82,9 +105,10 @@ final class PhoneRelay implements Closeable {
             } else if (ready && "open".equals(message.optString("type"))) {
                 String channel = message.optString("channel");
                 if (!channel.matches("[a-f0-9]{32}") || !channels.tryAcquire()) return;
+                var peer = Observed.from(publicAddress, message.optString("controllerIp"));
                 try {
                     workers.execute(() -> {
-                        try { if (!closed && !stopping) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build(), false)); }
+                        try { if (!closed && !stopping) receive.accept(new DesktopTransport.RelayPipe(http, request("channels/" + channel).build(), false), peer); }
                         catch (Exception ignored) { /* A cancelled connection owns its retry. */ }
                         finally { channels.release(); }
                     });
@@ -105,6 +129,7 @@ final class PhoneRelay implements Closeable {
     @Override public synchronized void close() {
         closed = true;
         ready = false;
+        publicAddress = "";
         if (registration != null) registration.cancel();
         registration = null;
         http.dispatcher().cancelAll();

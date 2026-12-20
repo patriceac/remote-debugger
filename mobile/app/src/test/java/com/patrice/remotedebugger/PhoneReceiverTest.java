@@ -6,6 +6,39 @@ import static android.accessibilityservice.AccessibilityService.*;
 import static org.junit.Assert.*;
 
 public class PhoneReceiverTest {
+    @Test public void callbackRequiresTwoDistinctRelayObservedPublicIpv4Addresses() {
+        assertNotNull(PhoneRelay.Observed.from("1.1.1.1", "8.8.8.8"));
+        for (String invalid : new String[]{"", "example.org", "::1", "999.1.1.1", "008.8.8.8", "0.1.2.3",
+                "127.0.0.1", "10.1.2.3", "172.20.1.2", "192.168.1.2", "100.64.1.1", "169.254.1.2", "192.0.0.1",
+                "192.0.2.7", "198.18.0.2", "198.51.100.27", "203.0.113.1", "224.1.2.3", "255.255.255.255", "8.8.8.8"}) {
+            assertNull(invalid, PhoneRelay.Observed.from(invalid, "8.8.8.8"));
+            assertNull(invalid, PhoneRelay.Observed.from("8.8.8.8", invalid));
+        }
+    }
+
+    @Test public void directCallbackKeepsTheOriginalGrantAndDestination() throws Exception {
+        var grant = new PhoneReceiver.Grant("AB".repeat(32), "controller", "02".repeat(32), "PC");
+        var peer = PhoneRelay.Observed.from("1.1.1.1", "8.8.8.8");
+        String ticket = "AE".repeat(32);
+        var args = Wire.json("ticket", ticket, "port", 54321);
+        var first = PhoneReceiver.Callback.request(grant, peer, null, args);
+        assertEquals("8.8.8.8", first.endpoint().getAddress().getHostAddress());
+        assertEquals(54321, first.endpoint().getPort());
+        assertArrayEquals(Wire.utf8("R" + ticket), first.preface());
+        var next = PhoneReceiver.Callback.request(grant, null, first, Wire.json("ticket", "BD".repeat(32), "port", 54321));
+        assertSame(first.endpoint(), next.endpoint());
+        var stale = new PhoneReceiver.Grant(grant.token(), grant.publicKey(), grant.binary(), grant.name());
+        assertThrows(PhoneReceiver.Refused.class, () -> PhoneReceiver.Callback.request(stale, null, first, args));
+        assertThrows(PhoneReceiver.Refused.class, () -> PhoneReceiver.Callback.request(grant, null, null, args));
+        assertThrows(PhoneReceiver.Refused.class, () -> PhoneReceiver.Callback.request(grant, null, first,
+                Wire.json("ticket", ticket, "port", 54322)));
+        for (var invalid : new org.json.JSONObject[]{Wire.json("ticket", ticket, "port", 1023),
+                Wire.json("ticket", ticket, "port", 65536), Wire.json("ticket", ticket, "port", "54321"),
+                Wire.json("ticket", ticket.toLowerCase(), "port", 54321),
+                Wire.json("ticket", ticket, "port", 54321, "host", "1.2.3.4")})
+            assertThrows(PhoneReceiver.Refused.class, () -> PhoneReceiver.Callback.request(grant, peer, null, invalid));
+    }
+
     @Test public void phoneGrantRequiresItsPairedKeyTokenAndBuild() {
         String token = "AB".repeat(32), binary = "12".repeat(32);
         var grant = new PhoneReceiver.Grant(token, "enrolled controller", binary, "PC-PATRICE");

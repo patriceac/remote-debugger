@@ -44,6 +44,8 @@ public sealed record Connection(
 {
     internal bool IsAndroid => Platform == "android";
     internal DirectEndpoint? TemporaryWan { get; init; }
+    // Runtime only. A reverse channel belongs to a single authenticated phone session.
+    internal PhoneWan? PhoneWan { get; init; }
 }
 
 public static class Discovery
@@ -650,7 +652,9 @@ public sealed partial class AgentServer : IDisposable
     }
     private async Task ServeAsync(TcpClient tcp)
     {
-        using (tcp) await ServeAsync(tcp.GetStream(), directSource: (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address);
+        var source = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address;
+        if (await PhoneWan.TryAcceptAsync(tcp, source, stop.Token)) { slots.Release(); return; }
+        using (tcp) await ServeAsync(tcp.GetStream(), directSource: source);
     }
     private async Task AcceptInternetAsync(Stream transport)
     {
@@ -1408,6 +1412,7 @@ public sealed partial class RemoteClient
     public async Task PairAsync(string code, CancellationToken ct = default)
     {
         RequireController();
+        ClosePhoneWan();
         await CloseHeartbeatChannelAsync().ConfigureAwait(false);
         await CloseInputChannelAsync().ConfigureAwait(false);
         await CloseUpdateChannelAsync().ConfigureAwait(false);
@@ -1421,13 +1426,16 @@ public sealed partial class RemoteClient
         RestoringLanAfterUpdate = false;
         failedRoutes.TryRemove($"{paired.DirectHost}:{paired.DirectPort}", out _);
     }
-    public bool UsesDirectTransport => Connection.DirectHost.Length > 0;
+    public bool UsesDirectTransport => Connection.DirectHost.Length > 0 || Connection.PhoneWan?.Active == true;
     public string ScreenRoute { get; private set; } = "";
     internal async Task<IReadOnlyList<DirectEndpoint>> GetDirectEndpointsAsync(CancellationToken ct = default, bool includeWan = true)
     {
         if (Connection.RelayUrl.Length == 0) return [];
-        var data = Require(await CallAsync("connection.candidates", new { automaticWan = includeWan }, ct, seconds: 10).ConfigureAwait(false));
+        bool automaticWan = includeWan && (!Connection.IsAndroid || AutomaticWan.Enabled(AdminRoot));
+        var data = Require(await CallAsync("connection.candidates", new { automaticWan }, ct, seconds: 10).ConfigureAwait(false));
         var target = Connection;
+        reverseOffer = automaticWan && target.IsAndroid && target.PhoneWan?.Active != true
+            ? ReadPhoneOffer(data) : null;
         if (includeWan && data.TryGetProperty("wan", out var discovered) && discovered.ValueKind == JsonValueKind.Object &&
             discovered.Deserialize<DirectEndpoint>(Json.Options) is { } wan && wan.Port is > 0 and < 65536 &&
             IPAddress.TryParse(wan.Host, out var address) && AutomaticWan.IsPublic(address) &&
@@ -1488,10 +1496,11 @@ public sealed partial class RemoteClient
             var results = await Task.WhenAll(group.Select(Probe)).ConfigureAwait(false);
             if (results.FirstOrDefault(candidate => candidate != null) is not { } preferred) continue;
             failedRoutes.TryRemove($"{preferred.Host}:{preferred.Port}", out _);
+            ClosePhoneWan();
             Connection = Connection with { DirectHost = preferred.Host, DirectPort = preferred.Port };
             return true;
         }
-        return false;
+        return includeWan && await TryPhoneWanAsync(relay, ct).ConfigureAwait(false);
     }
     public async Task<JsonElement> HeartbeatAsync(CancellationToken ct = default)
     {
@@ -1542,6 +1551,11 @@ public sealed partial class RemoteClient
     }
     public async Task EndSessionAsync(CancellationToken ct = default)
     {
+        try { await EndSessionCoreAsync(ct).ConfigureAwait(false); }
+        finally { ClosePhoneWan(); }
+    }
+    private async Task EndSessionCoreAsync(CancellationToken ct)
+    {
         await CloseHeartbeatChannelAsync().ConfigureAwait(false);
         await CloseInputChannelAsync().ConfigureAwait(false);
         await CloseUpdateChannelAsync().ConfigureAwait(false);
@@ -1564,6 +1578,7 @@ public sealed partial class RemoteClient
         try { Require(await CallAsync("session.disconnect", ct: ct, seconds: 5).ConfigureAwait(false)); }
         finally
         {
+            ClosePhoneWan();
             await CloseInputChannelAsync().ConfigureAwait(false);
             await CloseUpdateChannelAsync().ConfigureAwait(false);
         }
@@ -1729,10 +1744,10 @@ public sealed partial class RemoteClient
     private static bool IsLegacyUpdateChannelUnsupported(RemoteOperationException ex) =>
         ex.Code == "binary_mismatch" ||
         (ex.Code == "operation_failed" && ex.Message.Contains("update.open", StringComparison.OrdinalIgnoreCase));
-    private static async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct)
+    private static async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct, Stream? callback = null)
     {
         using var controllerCertificate = new UpdateAdminStore(controllerRoot).CreateClientCertificate();
-        Stream transport = await ConnectionTransport.OpenAsync(connection, ct, controllerRoot).ConfigureAwait(false);
+        Stream transport = callback ?? await ConnectionTransport.OpenAsync(connection, ct, controllerRoot).ConfigureAwait(false);
         SslStream? tls = null;
         try
         {

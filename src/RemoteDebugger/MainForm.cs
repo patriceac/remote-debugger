@@ -1784,8 +1784,11 @@ public sealed partial class MainForm : Forms.Form
                 else
                 {
                     phoneDeadline?.CancelAfter(phoneGrace);
-                    if (target.RestoringLanAfterUpdate && !powerBusy && !target.SignInDesktopInput && liveFrameFresh && liveStream != null &&
-                        target.ScreenRoute is ("Relay" or "Direct WAN") && RemoteClient.IsLanAddress(target.Connection.DirectHost))
+                    bool switchPhone = target.Connection.IsAndroid && target.ScreenRoute == "Relay" &&
+                        target.HeartbeatRouteName == "Direct WAN" && target.Connection.PhoneWan?.Active == true;
+                    bool restoreLan = target.RestoringLanAfterUpdate && target.ScreenRoute is ("Relay" or "Direct WAN") &&
+                        RemoteClient.IsLanAddress(target.Connection.DirectHost);
+                    if ((switchPhone || restoreLan) && !powerBusy && !target.SignInDesktopInput && liveFrameFresh && liveStream != null)
                     {
                         StopStream(() => UiText.WaitingFreshFrame);
                         await target.CloseInputChannelAsync();
@@ -2512,6 +2515,7 @@ public sealed partial class MainForm : Forms.Form
             }
         }
         catch (Exception) { /* The phone releases an unreachable session after its idle grace period. */ }
+        finally { target.ClosePhoneWan(); }
     }
 
     private void ClearControllerSession()
