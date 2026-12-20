@@ -1064,9 +1064,11 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (r.Operation == "screen.stream")
                         {
-                            if (UnattendedSupport.IsWorker) timeout.CancelAfter(TimeSpan.FromHours(1));
-                            using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             bool mobileWan = mobile != null && directSource != null && AutomaticWan.IsPublic(directSource);
+                            // Keep the screen on the same grant as input. A second five-minute timer used to force a reconnect.
+                            timeout.CancelAfter(UnattendedSupport.IsWorker ? TimeSpan.FromHours(1)
+                                : TimeSpan.FromSeconds(StreamPolicy.StreamSeconds(r.TimeoutSeconds, mobileWan)));
+                            using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             await StreamAsync(tls, r, streamGrant.Token, mobileWan);
                             return;
                         }
@@ -1106,7 +1108,6 @@ public sealed partial class AgentServer : IDisposable
     private async Task StreamAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        if (!UnattendedSupport.IsWorker) cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 300)));
         running[request.Id] = cts;
         if (request.Args.Str("codec") == "auto") { await StreamAdaptiveAsync(tls, request, cts.Token, mobileWan); return; }
         await using var acknowledgements = new StreamAcknowledgements(tls, cts.Token, session.Observe);
@@ -1164,6 +1165,7 @@ public sealed partial class AgentServer : IDisposable
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
+        bool idleNotices = state.RegionsEnabled && request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1241,6 +1243,14 @@ public sealed partial class AgentServer : IDisposable
                 }
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 await acknowledgements.ObserveAsync();
+                if (idleNotices && Environment.TickCount64 - state.LastSend >= 6000)
+                {
+                    // An unchanged desktop sends no JPEG. Keep the 12-second read watchdog live without a full refresh.
+                    await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1,
+                        DateTimeOffset.UtcNow, 0, """{"type":"stream_idle"}"""u8.ToArray()), ct);
+                    await acknowledgements.AddAsync(-1);
+                    state.LastSend = Environment.TickCount64;
+                }
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
@@ -1308,6 +1318,7 @@ public sealed partial class AgentServer : IDisposable
         public int SlowFrames;
         public DesktopGeometry? Geometry;
         public bool RegionsEnabled;
+        public long LastSend;
         public JpegRegions? Regions;
     }
 
@@ -1367,6 +1378,7 @@ public sealed partial class AgentServer : IDisposable
         if (bytes is null) throw new InvalidOperationException("Adaptive stream produced no frame.");
         WanLatency.Frame("send", sequence, capture.CapturedUtc);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
+        state.LastSend = Environment.TickCount64;
         await state.Acknowledgements.AddAsync(sequence);
         return true;
     }

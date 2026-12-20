@@ -4,6 +4,14 @@ using Xunit;
 public sealed class StreamPolicyTests
 {
     [Fact]
+    public void LiveMobileDesktopCanOutlastFiveMinutesWithoutExtendingOtherRequests()
+    {
+        Assert.Equal(43200, StreamPolicy.StreamSeconds(43200, true));
+        Assert.Equal(300, StreamPolicy.StreamSeconds(43200, false));
+        Assert.Equal(30, StreamPolicy.StreamSeconds(30, true));
+    }
+
+    [Fact]
     public async Task InputClearsIdleBackoffEvenIfDesktopHasNotRepaintedYet()
     {
         using var wake = new SemaphoreSlim(1, 1);

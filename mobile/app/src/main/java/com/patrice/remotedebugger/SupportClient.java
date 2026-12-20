@@ -143,7 +143,8 @@ final class SupportClient {
                 boolean mobileDesktop = !phone && connection.route == ConnectionRoute.WAN;
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low || mobileDesktop ? 1280 : 1920,
-                        "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82, "jpegRegions", mobileDesktop), 300).data());
+                        "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82, "jpegRegions", mobileDesktop,
+                        "streamIdle", mobileDesktop), mobileDesktop ? 12 * 3600 : 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);
@@ -157,7 +158,7 @@ final class SupportClient {
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
                         layout = screenControl(control, layout);
-                        hasFullFrame = false;
+                        if (!"stream_idle".equals(control.optString("type"))) hasFullFrame = false;
                     } else if (packet.kind() == 1) hasFullFrame = true;
                     else if (packet.kind() != 4 || !regions || !hasFullFrame) throw new UiError.Io(R.string.unsupported_screen_format);
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));

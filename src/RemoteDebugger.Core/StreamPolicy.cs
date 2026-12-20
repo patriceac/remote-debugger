@@ -7,6 +7,7 @@ public static class StreamPolicy
     public const double H264EncodeBudgetRatio = 0.75;
     public const double H264MinimumEncodeBudgetMs = 50;
     public static int ClampFps(int requested) => Math.Clamp(requested, 1, MaximumFps);
+    public static int StreamSeconds(int requested, bool mobileWan) => Math.Clamp(requested, 1, mobileWan ? 12 * 3600 : 300);
     public static int IdleDelayMs(int unchangedFrames, int fps) =>
         Math.Min(1000, (1000 / ClampFps(fps)) * (1 << Math.Min(5, Math.Max(0, unchangedFrames) / 3)));
     public static async Task<int> WaitForChangeAsync(SemaphoreSlim wake, int unchanged, int requestedFps, int pacedFps, CancellationToken ct)
