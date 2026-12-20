@@ -327,7 +327,7 @@ public final class MainActivity extends Activity {
             checkingUpdate = false;
             var receiver = PhoneReceiveService.state();
             if (apk == null || !foreground || current != identity || busy || capturePrompt ||
-                    receiver.sharing() || receiver.pendingCapture() || session != null && connectionStatus == R.string.connected) return;
+                    receiver.sharing() || receiver.pendingCapture() || session != null) return;
             // Returning from Android's installer must not immediately prompt again.
             nextUpdateCheck = SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(1);
             async(() -> { UpdateInstaller.request(this, apk); return null; }, ignored -> {});

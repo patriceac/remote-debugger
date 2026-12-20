@@ -11,12 +11,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 
 public final class UpdateInstaller extends BroadcastReceiver {
-    static void request(Context context, File apk) throws IOException {
-        var installer = context.getPackageManager().getPackageInstaller();
+    static PackageInstaller.SessionParams selfUpdateParams(Context context) {
         var params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(context.getPackageName());
-        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
-        int id = installer.createSession(params);
+        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        return params;
+    }
+
+    static void request(Context context, File apk) throws IOException {
+        var installer = context.getPackageManager().getPackageInstaller();
+        int id = installer.createSession(selfUpdateParams(context));
         try (var session = installer.openSession(id)) {
             try (var output = session.openWrite("base.apk", 0, apk.length())) {
                 Files.copy(apk.toPath(), output);

@@ -169,9 +169,11 @@ private relay can carry the connection when direct access is unavailable.
 Starting with 0.6.64, opening the enrolled app checks the private relay for a
 newer release. No connection to a PC is required. The phone checks the download
 against the published SHA-256, package name, version and installed signing
-certificate. Confirm the update in Android. The first time, Android may ask
-you to allow installs from Remote Debugger. If a support session is active,
-end it and reopen the app. Updating in place preserves enrollment.
+certificate. Versions before 0.6.78 ask you to confirm the update. Starting
+with 0.6.78, Remote Debugger installs its own updates silently when Android
+allows it. If Android asks, allow installs from Remote Debugger and confirm
+the update. End any active or paused support session and reopen the app to
+retry. Updating in place preserves enrollment.
 
 ## Build a signed APK
 
