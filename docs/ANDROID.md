@@ -183,7 +183,8 @@ under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
 
-To publish a new version, increment `mobile/version.txt` and run
+Android and Windows share the version in `Directory.Build.props`.
+To publish a new version, update `Version` there and run
 `./scripts/Build-Android.ps1 -Publish` with Wrangler authenticated and the
 relay dependencies installed. This also deploys the relay with the signed APK
 and its metadata. Keep the two ignored files in `relay/android-release` for

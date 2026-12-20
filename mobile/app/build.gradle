@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application' version '8.9.1'
 }
 
-def releaseVersion = rootProject.file('version.txt').text.trim()
+def releaseVersion = new groovy.xml.XmlSlurper().parse(rootProject.file('../Directory.Build.props')).PropertyGroup.Version.text().trim()
 def versionParts = releaseVersion.tokenize('.').collect { it.toInteger() }
 def mobileControllerKey = providers.gradleProperty('mobileControllerKeySha256').orElse('').get()
 def controllerActivationFile = providers.gradleProperty('controllerActivationFile').orElse('').get()

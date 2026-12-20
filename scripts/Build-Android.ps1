@@ -24,7 +24,9 @@ if (Test-Path -LiteralPath $ControllerActivationPath -PathType Leaf) {
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
-$version = (Get-Content -LiteralPath (Join-Path $mobile 'version.txt') -Raw).Trim()
+[xml]$buildProperties = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw
+$version = [string]$buildProperties.Project.PropertyGroup.Version
+if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does not define Version.' }
 $apksigner = Join-Path $SdkRoot 'build-tools/36.0.0/apksigner.bat'
 if (!(Test-Path -LiteralPath $apksigner -PathType Leaf)) { throw 'Android SDK build tools 36.0.0 are required.' }
 $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool.exe' } else { (Get-Command keytool.exe).Source }
