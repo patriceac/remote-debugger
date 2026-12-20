@@ -16,10 +16,15 @@ public class ConnectionRouteTest {
         assertEquals(40, MainActivity.pulseInterval(-1));
         assertEquals(250, MainActivity.pulseInterval(0));
         assertEquals(0, MainActivity.pulseInterval(30_000));
+        assertEquals(4500, MainActivity.pulseBackoffUntil(1000, 1500));
     }
 
     @Test public void windowsMappingRetriesQuicklyTwiceThenReturnsToNormalProbes() {
         var pc = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        assertTrue(SupportClient.probeWindowsWan(pc, RELAY));
+        assertFalse(SupportClient.probeWindowsWan(pc, LAN));
+        assertFalse(SupportClient.probeWindowsWan(pc, WAN));
+        assertFalse(SupportClient.probeWindowsWan(pc.paired(pc.fingerprint(), "android"), RELAY));
         assertEquals(TimeUnit.SECONDS.toNanos(2), SupportClient.directRetryNanos(pc, 1));
         assertEquals(TimeUnit.SECONDS.toNanos(5), SupportClient.directRetryNanos(pc, 2));
         assertEquals(TimeUnit.SECONDS.toNanos(20), SupportClient.directRetryNanos(pc, 3));

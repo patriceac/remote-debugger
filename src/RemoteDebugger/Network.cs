@@ -664,6 +664,16 @@ public sealed partial class AgentServer : IDisposable
     }
     private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null, bool localDesktop = false, IPAddress? directSource = null)
     {
+        Task<DirectEndpoint?> RequestedWanAsync(Request request, CancellationToken grant)
+        {
+            if (privateNetworkEnabled && IsListening && Port == 45832 && !updateOnly && SupportEnabled &&
+                transport is WebSocketStream channel && Internet is { } internet && Session.Connected &&
+                request.Args.TryGetProperty("automaticWan", out var requested) && requested.ValueKind == JsonValueKind.True &&
+                AutomaticWan.Enabled(securityRoot))
+                return automaticWan.RequestAsync(channel.ControllerIp, internet.PublicIp, grant, stop.Token);
+            return Task.FromResult<DirectEndpoint?>(null);
+        }
+
         CancellationToken permission;
         bool allowedAtAccept;
         lock (authLock) { allowedAtAccept = SupportEnabled; permission = allowedAtAccept ? supportLifetime.Token : CancellationToken.None; }
@@ -753,6 +763,7 @@ public sealed partial class AgentServer : IDisposable
                         try
                         {
                             handshake.CancelAfter(TimeSpan.FromSeconds(30));
+                            CancellationToken pairedGrant = default;
                             await PairingTransport.AcceptAsync(tls, r, Pairing, Fingerprint, (token, controllerHash) =>
                             {
                                 lock (authLock)
@@ -765,8 +776,11 @@ public sealed partial class AgentServer : IDisposable
                                     updates.ResetControllerSynchronization();
                                     foreach (var job in running.Values) job.Cancel(); requests.Clear();
                                     session.Pair(mobile == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), mobileController: mobile != null);
+                                    pairedGrant = grantLifetime.Token;
                                 }
                             }, handshake.Token);
+                            // Prepare the same scoped lease while the phone opens its viewer. Pairing never waits for the router.
+                            if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
                             _ = Task.Run(() => StartMaintenanceAsync()); Status?.Invoke(mobile == null
                                 ? "Controller paired. Synchronizing the support session." : "Phone controller paired.");
@@ -977,12 +991,7 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (r.Operation == "connection.candidates")
                         {
-                            DirectEndpoint? wan = null;
-                            if (privateNetworkEnabled && IsListening && Port == 45832 && !updateOnly && SupportEnabled &&
-                                transport is WebSocketStream channel && Internet is { } internet && Session.Connected &&
-                                r.Args.TryGetProperty("automaticWan", out var requested) && requested.ValueKind == JsonValueKind.True &&
-                                AutomaticWan.Enabled(securityRoot))
-                                wan = await automaticWan.RequestAsync(channel.ControllerIp, internet.PublicIp, grant, stop.Token);
+                            var wan = await RequestedWanAsync(r, grant);
                             reply = Reply.Success(r.Id, new { candidates = DirectEndpoints(), wan });
                         }
                         else if (!Session.Ready && r.Operation is not ("status" or "maintenance.status" or "cancel"))

@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
     private final Runnable interactivePulse = this::interactivePulse;
-    private long interactiveUntil;
+    private long interactiveUntil, pulseNotBefore;
     private boolean interactivePending;
     private final Runnable finishRouteChange = this::updateStrip;
     private final Runnable receiverListener = this::receiverChanged;
@@ -1017,6 +1017,7 @@ public final class MainActivity extends Activity {
     private void resetInputQueue() {
         main.removeCallbacks(interactivePulse);
         interactiveUntil = 0;
+        pulseNotBefore = 0;
         inputEpoch++;
         inputIo.getQueue().clear();
         if (keyboard != null) keyboard.resetContext();
@@ -1045,26 +1046,40 @@ public final class MainActivity extends Activity {
         return sinceBurst >= 30_000 ? 0 : sinceBurst < 0 ? INTERACTIVE_PULSE_MS : 250;
     }
 
+    static long pulseBackoffUntil(long started, long finished) {
+        return finished - started >= 200 ? finished + 3000 : 0;
+    }
+
     private void interactivePulse() {
         var target = session;
         int interval = pulseInterval(SystemClock.elapsedRealtime() - interactiveUntil);
         if (target == null || !foreground || busy || paused || page != 1 || screenRoute != ConnectionRoute.WAN ||
                 !remoteInput || !inputAllowed || interactiveUntil == 0 || interval == 0) return;
+        if (SystemClock.uptimeMillis() < pulseNotBefore) {
+            main.postAtTime(interactivePulse, pulseNotBefore);
+            return;
+        }
         if (interactivePending || heartbeatPending) {
             main.postDelayed(interactivePulse, interval);
             return;
         }
         interactivePending = true;
+        int epoch = inputEpoch;
         long earliestNext = SystemClock.uptimeMillis() + interval;
         io.execute(() -> {
+            long started = SystemClock.uptimeMillis();
             try { target.heartbeat.pulseDirect(); }
-            finally { main.post(() -> {
-                interactivePending = false;
-                if (session != target || interactiveUntil == 0) return;
-                main.removeCallbacks(interactivePulse);
-                main.postAtTime(interactivePulse, interval > INTERACTIVE_PULSE_MS &&
-                        SystemClock.elapsedRealtime() < interactiveUntil ? 0 : earliestNext);
-            }); }
+            finally {
+                long resume = pulseBackoffUntil(started, SystemClock.uptimeMillis());
+                main.post(() -> {
+                    interactivePending = false;
+                    if (session != target || epoch != inputEpoch || interactiveUntil == 0) return;
+                    main.removeCallbacks(interactivePulse);
+                    pulseNotBefore = resume;
+                    main.postAtTime(interactivePulse, Math.max(resume, interval > INTERACTIVE_PULSE_MS &&
+                            SystemClock.elapsedRealtime() < interactiveUntil ? 0 : earliestNext));
+                });
+            }
         });
     }
 

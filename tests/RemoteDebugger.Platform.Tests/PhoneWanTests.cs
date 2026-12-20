@@ -17,6 +17,15 @@ public sealed class PhoneWanTests
     }
 
     [Fact]
+    public void OnlySlowExtraPhonePulsesBackOffFromReceipt()
+    {
+        Assert.Equal(0, MainForm.PhoneKeepAliveBackoffUntil(40, 1000, 1199));
+        Assert.Equal(4200, MainForm.PhoneKeepAliveBackoffUntil(40, 1000, 1200));
+        Assert.Equal(4600, MainForm.PhoneKeepAliveBackoffUntil(250, 1000, 1600));
+        Assert.Equal(0, MainForm.PhoneKeepAliveBackoffUntil(15_000, 1000, 1600));
+    }
+
+    [Fact]
     public void OnlyDirectPhoneVideoReleasesItsSendSlotBeforeDecode()
     {
         var frame = new StreamPacket(StreamPacketKind.H264, 0, DateTimeOffset.UtcNow, 0, [0, 0, 0, 1, 0x65]);

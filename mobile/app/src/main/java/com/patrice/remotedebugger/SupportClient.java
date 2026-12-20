@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 final class SupportClient {
@@ -168,6 +169,7 @@ final class SupportClient {
         private final class Viewer implements Closeable {
             private final DesktopTransport.Channel initial;
             private final Task probe = new Task();
+            private final CountDownLatch firstProbe = new CountDownLatch(1);
             private final int monitor;
             private final Handoff<Screen> handoff;
             private long retryAt = System.nanoTime();
@@ -182,11 +184,15 @@ final class SupportClient {
 
             void run(boolean economy) throws Exception {
                 try {
-                    // Set up WAN while the first relay frame is still being transferred.
-                    if (!PhoneReceiver.PLATFORM.equals(peer.platform())) retryDirect();
-                    var screen = new Screen(initial, monitor, economy);
-                    while (handoff.direct == null && !probe.cancelled) {
-                        handoff.present(null, screen.next(), screen.layout, initial.route);
+                    // Avoid sending two large desktops at once on cellular. Keep the relay ready if WAN stalls.
+                    if (probeWindowsWan(peer, initial.route)) {
+                        retryDirect();
+                        firstProbe.await(1500, TimeUnit.MILLISECONDS);
+                    }
+                    if (handoff.direct == null && !probe.cancelled) {
+                        var screen = new Screen(initial, monitor, economy);
+                        while (handoff.direct == null && !probe.cancelled)
+                            handoff.present(null, screen.next(), screen.layout, initial.route);
                     }
                 } catch (Exception failure) {
                     if (handoff.finish() == null) throw failure;
@@ -234,6 +240,7 @@ final class SupportClient {
                 } catch (Exception unavailable) {
                     // Keep the live relay until a pinned direct stream proves usable.
                 } finally {
+                    firstProbe.countDown();
                     if (handoff.direct == null) DesktopTransport.close(candidate);
                     synchronized (this) {
                         checking = false;
@@ -251,6 +258,7 @@ final class SupportClient {
             @Override public void close() {
                 handoff.finish();
                 probe.close();
+                firstProbe.countDown();
                 initial.close();
             }
         }
@@ -412,6 +420,7 @@ final class SupportClient {
         try (var channel = openRoute(peer, null, failures, true); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
+                    "automaticWan", probeWindowsWan(peer, channel.route),
                     "controllerName", PhoneReceiveService.deviceName(context), "round", exchange.round1()), "", 30);
             phase = R.string.pairing_challenge_validation;
             exchange.accept1(Wire.object(first.data()));
@@ -441,6 +450,10 @@ final class SupportClient {
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
             throw new UiError.Io(R.string.pairing_connection_closed, e, context.getString(phase));
         }
+    }
+
+    static boolean probeWindowsWan(Peer peer, ConnectionRoute route) {
+        return route == ConnectionRoute.RELAY && !PhoneReceiver.PLATFORM.equals(peer.platform());
     }
 
     static long directRetryNanos(Peer peer, int failures) {

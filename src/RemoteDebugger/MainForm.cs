@@ -172,6 +172,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Timer cursorTimer = new() { Interval = 50 };
     private bool cursorPolling;
     private long nextPhoneInputKeepAlive, phoneInteractionUntil;
+    private long? phoneKeepAliveBackoffUntil;
     private readonly Forms.NotifyIcon tray = new();
     private SupportConnectionNotice? connectionNotice;
     private DateTimeOffset? notifiedAgentSession;
@@ -1864,6 +1865,7 @@ public sealed partial class MainForm : Forms.Form
         RemoteClient target = client;
         int generation = sessionGeneration;
         var lifetime = new CancellationTokenSource();
+        phoneKeepAliveBackoffUntil = null;
         liveStream = lifetime; streamStartedUtc = DateTimeOffset.UtcNow; streamFrames = 0; streamBytes = 0; streamCodec = ""; pauseViewing.SetText(() => UiText.Pause); streamOverlay.Visible = true; streamOverlay.SetText(() => UiText.ConnectingStream);
         try
         {
@@ -2049,9 +2051,15 @@ public sealed partial class MainForm : Forms.Form
                 bool direct = target.ScreenRoute == "Direct WAN" && target.ActiveRoute == "Direct WAN";
                 if (direct && phoneInteractionUntil == 0) phoneInteractionUntil = now;
                 int interval = PhoneKeepAliveMs(direct, now - phoneInteractionUntil);
+                // A gesture may advance the next poll but must not undo congestion backoff.
+                if (interval < 15_000 && now < phoneKeepAliveBackoffUntil.GetValueOrDefault()) return;
                 nextPhoneInputKeepAlive = now + interval;
                 if (interval == 15_000) screen.UpdateCursor(null, null);
+                var stream = liveStream;
                 await target.SendInputAsync(new { kind = "keepAlive" }, seconds: 3);
+                // Opening the input channel can take several round trips on a healthy link.
+                if (direct && generation == sessionGeneration && ReferenceEquals(target, client) && ReferenceEquals(stream, liveStream))
+                    phoneKeepAliveBackoffUntil = phoneKeepAliveBackoffUntil == null ? 0 : PhoneKeepAliveBackoffUntil(interval, now, Environment.TickCount64);
                 return;
             }
             var data = RemoteClient.Require(await target.SendInputAsync(new { kind = "pointer", layoutId = layout }, seconds: 3));
@@ -2064,6 +2072,9 @@ public sealed partial class MainForm : Forms.Form
 
     internal static int PhoneKeepAliveMs(bool direct, long sinceBurst) =>
         !direct || sinceBurst >= 30_000 ? 15_000 : sinceBurst < 0 ? 40 : 250;
+
+    internal static long PhoneKeepAliveBackoffUntil(int interval, long sent, long received) =>
+        interval < 15_000 && received - sent >= 200 ? received + 3_000 : 0;
 
     private void RefreshPowerHold()
     {
