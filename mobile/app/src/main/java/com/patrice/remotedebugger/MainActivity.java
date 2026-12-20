@@ -11,6 +11,11 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Insets;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -34,6 +39,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -92,6 +98,19 @@ public final class MainActivity extends Activity {
     private long lastSessionContact, lastDevicesRefresh;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
+    private final Set<Network> readyLans = new HashSet<>();
+    private final ConnectivityManager.NetworkCallback lanCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) {
+            if (links.getLinkAddresses().stream().noneMatch(link -> link.getAddress() instanceof Inet4Address)) {
+                readyLans.remove(network);
+                return;
+            }
+            if (foreground && !paused && !busy && session != null && readyLans.add(network))
+                session.lanAvailable(network, viewerTask);
+        }
+
+        @Override public void onLost(Network network) { readyLans.remove(network); }
+    };
     private MobileUi ui;
     private ReceiveSupport receiverUi;
     private TouchSetup touchSetup;
@@ -154,6 +173,9 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), lanCallback, main);
         updateBackNavigation();
         lastSessionContact = SystemClock.elapsedRealtime();
         touchSetup.startVisit();
@@ -169,6 +191,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(lanCallback);
+        readyLans.clear();
         updateBackNavigation();
         if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
         PhoneReceiveService.setVisible(false);
@@ -730,9 +754,10 @@ public final class MainActivity extends Activity {
     private void setScreenRoute(ConnectionRoute route) {
         if (screenRoute == route) return;
         main.removeCallbacks(finishRouteChange);
-        if ((route == ConnectionRoute.WAN || route == ConnectionRoute.LAN) && (screenRoute == ConnectionRoute.RELAY ||
-                screenRoute == null && controlRoute == ConnectionRoute.RELAY)) {
-            if (session != null) session.preferDirect();
+        var previous = screenRoute != null ? screenRoute : controlRoute;
+        boolean backOnLan = previous == ConnectionRoute.WAN && route == ConnectionRoute.LAN;
+        if (backOnLan || previous == ConnectionRoute.RELAY && (route == ConnectionRoute.WAN || route == ConnectionRoute.LAN)) {
+            if (session != null) session.preferDirect(route);
             if (route == ConnectionRoute.WAN) main.postDelayed(finishRouteChange, 3000);
             if (!heartbeatPending) {
                 main.removeCallbacks(pulse);
@@ -743,8 +768,9 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 35 && desktop != null)
             desktop.setRequestedFrameRate(route == ConnectionRoute.WAN && remoteInput && inputAllowed
                     ? View.REQUESTED_FRAME_RATE_CATEGORY_HIGH : View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
-        if (route == ConnectionRoute.WAN && !phoneTarget()) {
+        if ((route == ConnectionRoute.WAN || backOnLan) && !phoneTarget())
             queueInput(false, (target, epoch) -> target.input.prepareInput());
+        if (route == ConnectionRoute.WAN && !phoneTarget()) {
             interactiveUntil = SystemClock.elapsedRealtime();
             main.removeCallbacks(interactivePulse);
             main.postDelayed(interactivePulse, 250);

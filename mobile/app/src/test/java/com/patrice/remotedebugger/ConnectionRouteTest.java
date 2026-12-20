@@ -104,4 +104,20 @@ public class ConnectionRouteTest {
         assertEquals("direct", handoff.finish());
         assertEquals(List.of(RELAY, RELAY, WAN), frames);
     }
+
+    @Test public void wifiCanTakeOverALiveWanWithoutAcceptingLateFrames() throws Exception {
+        var frames = new ArrayList<ConnectionRoute>();
+        var handoff = new SupportClient.Handoff<String>((packet, geometry, route) -> packet.payload().length > 0 && frames.add(route));
+        var good = new Wire.Packet(1, 0, new byte[]{1});
+        assertTrue(handoff.present(null, good, null, RELAY));
+        assertTrue(handoff.present("wan", good, null, WAN));
+        assertFalse(handoff.present("lan", new Wire.Packet(1, 0, new byte[0]), null, LAN));
+        assertTrue(handoff.present("wan", good, null, WAN));
+        assertTrue(handoff.present("lan", good, null, LAN));
+        assertFalse(handoff.present("wan", good, null, WAN));
+        assertFalse(handoff.present(null, good, null, RELAY));
+        assertTrue(handoff.present("lan", good, null, LAN));
+        assertEquals("lan", handoff.finish());
+        assertEquals(List.of(RELAY, WAN, WAN, LAN, LAN), frames);
+    }
 }

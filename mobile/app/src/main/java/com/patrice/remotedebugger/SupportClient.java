@@ -91,6 +91,7 @@ final class SupportClient {
         // Reported addresses can change. Keep them out of saved sessions and the device list.
         private volatile Peer routePeer;
         private volatile Address temporaryWan;
+        private volatile JSONObject reportedRoutes;
         private final String token;
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
         final Rpc heartbeat = new Rpc("session.heartbeat");
@@ -100,15 +101,47 @@ final class SupportClient {
         Session(Peer peer, String token) { this.peer = routePeer = peer; this.token = token; }
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
-        boolean heartbeatSwitchPending() { return heartbeat.replaceRelay; }
-        void preferDirect() { input.replaceRelay = heartbeat.replaceRelay = true; }
+        boolean heartbeatSwitchPending() { return heartbeat.preferred != null; }
+        void preferDirect(ConnectionRoute route) { input.preferred = heartbeat.preferred = route; }
+
+        void lanAvailable(Network network, Task task) {
+            if (task != null && task.channel instanceof Viewer viewer) {
+                viewer.retryLan(network);
+            } else if (controlRoute != ConnectionRoute.LAN) {
+                CompletableFuture.runAsync(() -> {
+                    var target = localPeer(network);
+                    if (target == null) return;
+                    try (var channel = openLan(target, network)) {
+                        request(channel, "session.heartbeat", Wire.json(), 5);
+                        routePeer = target;
+                        preferDirect(ConnectionRoute.LAN);
+                    } catch (Exception unavailable) { /* Keep the current control connection. */ }
+                });
+            }
+        }
+
+        private Peer localPeer(Network network) {
+            var target = routePeer;
+            var known = Wire.json("candidates", new JSONArray().put(Wire.json("host", target.host(), "port", target.port())));
+            var address = reportedLan(peer, known, network);
+            var routes = reportedRoutes;
+            if (address == null && routes != null) address = reportedLan(peer, routes, network);
+            return address == null ? null : peer.withLan(address);
+        }
+
+        private DesktopTransport.Channel openLan(Peer target, Network network) throws Exception {
+            // A failure on cellular says nothing about reachability on the new Wi-Fi link.
+            var channel = transport.open(target.host(), target.port(), peer.invitation(), peer.fingerprint(), network);
+            cooldown.remove(target.host() + ":" + target.port());
+            return channel;
+        }
 
         void refreshLan(List<Peer> discovered) {
             if (controlRoute == ConnectionRoute.LAN) return;
             for (var live : discovered) {
                 if (live.host().isEmpty() || !peer.fingerprint().equals(live.fingerprint())) continue;
                 routePeer = peer.withLan(new Address(live.host(), live.port()));
-                if (controlRoute == ConnectionRoute.RELAY) preferDirect();
+                if (controlRoute == ConnectionRoute.RELAY) preferDirect(ConnectionRoute.LAN);
                 return;
             }
         }
@@ -191,6 +224,7 @@ final class SupportClient {
             private long retryAt = System.nanoTime();
             private int failures;
             private boolean checking;
+            private Network pendingLan;
 
             Viewer(DesktopTransport.Channel initial, int monitor, ScreenSink sink) {
                 this.initial = initial;
@@ -199,46 +233,57 @@ final class SupportClient {
             }
 
             void run(boolean economy) throws Exception {
-                try {
-                    // Avoid sending two large desktops at once on cellular. Keep the relay ready if WAN stalls.
-                    if (probeWindowsWan(peer, initial.route)) {
-                        retryDirect();
-                        firstProbe.await(1500, TimeUnit.MILLISECONDS);
-                    }
-                    if (handoff.direct == null && !probe.cancelled) {
-                        var screen = new Screen(initial, monitor, economy);
-                        while (handoff.direct == null && !probe.cancelled)
-                            handoff.present(null, screen.next(), screen.layout, initial.route);
-                    }
-                } catch (Exception failure) {
-                    if (handoff.finish() == null) throw failure;
+                if (probeWindowsWan(peer, initial.route)) {
+                    retryDirect();
+                    firstProbe.await(1500, TimeUnit.MILLISECONDS);
                 }
-                var direct = handoff.direct;
-                while (!probe.cancelled) handoff.sink.frame(direct.next(), direct.layout, direct.connection.route);
+                Screen first = null;
+                while (!probe.cancelled) {
+                    var source = handoff.direct;
+                    try {
+                        if (source == null && first == null) first = new Screen(initial, monitor, economy);
+                        var screen = source == null ? first : source;
+                        handoff.present(source, screen.next(), screen.layout, screen.connection.route);
+                    } catch (Exception failure) {
+                        // A successful handoff closes the old reader, including an idle WAN stream.
+                        if (source == handoff.direct) throw failure;
+                    }
+                }
             }
 
             synchronized void retryDirect() {
                 if (initial.route != ConnectionRoute.RELAY || handoff.direct != null || checking || probe.cancelled ||
                         System.nanoTime() < retryAt) return;
                 checking = true;
-                CompletableFuture.runAsync(this::tryDirect);
+                CompletableFuture.runAsync(() -> tryDirect(null));
             }
 
-            private void tryDirect() {
+            synchronized void retryLan(Network network) {
+                var active = handoff.direct;
+                if (probe.cancelled || (active == null ? initial : active.connection).route == ConnectionRoute.LAN) return;
+                if (checking) { pendingLan = network; return; }
+                checking = true;
+                CompletableFuture.runAsync(() -> tryDirect(network));
+            }
+
+            private void tryDirect(Network network) {
                 DesktopTransport.Channel candidate = null;
+                boolean promoted = false;
                 try {
                     probe.check();
                     // Retry LAN and the saved WAN first. A router may assign a new port on every lease.
                     Address reported = null;
-                    Peer target = routePeer;
-                    candidate = openRoute(target, null, cooldown, false);
+                    Peer target = network == null ? routePeer : localPeer(network);
+                    if (target == null) return;
+                    candidate = network == null ? openRoute(target, null, cooldown, false) : openLan(target, network);
                     if (candidate == null) {
                         probe.check();
                         try (var relay = transport.openWanProbe(peer.invitation(), peer.fingerprint())) {
                             probe.attach(relay);
                             var reply = request(relay, "connection.candidates", Wire.json("automaticWan", true), 10);
                             var routes = Wire.object(reply.data());
-                            Address lan = reportedLan(peer, routes);
+                            reportedRoutes = routes;
+                            Address lan = reportedLan(peer, routes, localNetwork());
                             if (lan != null) target = peer.withLan(lan);
                             reported = reportedWan(peer, routes);
                             // Only a new mapping can reopen a port still on cooldown.
@@ -252,19 +297,25 @@ final class SupportClient {
                     }
                     probe.attach(candidate);
                     var screen = new Screen(candidate, monitor, false);
-                    if (!handoff.present(screen, screen.next(), screen.layout, candidate.route)) return;
+                    var previous = handoff.direct;
+                    promoted = handoff.present(screen, screen.next(), screen.layout, candidate.route);
+                    if (!promoted) return;
                     if (candidate.route == ConnectionRoute.LAN) routePeer = target;
                     if (reported != null) temporaryWan = reported;
-                    preferDirect();
-                    initial.close(); // Wake a reader blocked on an unchanged desktop.
+                    preferDirect(candidate.route);
+                    (previous == null ? initial : previous.connection).close();
                 } catch (Exception unavailable) {
-                    // Keep the live relay until a pinned direct stream proves usable.
+                    // Keep the current stream until a pinned replacement proves usable.
                 } finally {
                     firstProbe.countDown();
-                    if (handoff.direct == null) DesktopTransport.close(candidate);
+                    if (!promoted) DesktopTransport.close(candidate);
                     synchronized (this) {
                         checking = false;
-                        if (handoff.direct == null && !probe.cancelled) {
+                        if (pendingLan != null) {
+                            var next = pendingLan;
+                            pendingLan = null;
+                            retryLan(next);
+                        } else if (initial.route == ConnectionRoute.RELAY && handoff.direct == null && !probe.cancelled) {
                             long delay = directRetryNanos(peer, ++failures);
                             retryAt = System.nanoTime() + delay;
                             // Match the PC's first two mapping retries, then rely on the normal heartbeat.
@@ -276,8 +327,9 @@ final class SupportClient {
             }
 
             @Override public void close() {
-                handoff.finish();
+                var active = handoff.finish();
                 probe.close();
+                if (active != null) active.connection.close();
                 firstProbe.countDown();
                 initial.close();
             }
@@ -287,25 +339,25 @@ final class SupportClient {
             private final String opener;
             private volatile DesktopTransport.Channel channel;
             private volatile int generation;
-            private volatile boolean replaceRelay;
+            private volatile ConnectionRoute preferred;
             Rpc(String opener) { this.opener = opener; }
 
             synchronized DesktopTransport.Channel take() {
                 var active = channel;
                 channel = null;
-                replaceRelay = false;
+                preferred = null;
                 return active;
             }
 
             synchronized void prepareInput() {
-                if (channel != null && !replaceRelay) return;
+                if (channel != null && preferred == null) return;
                 try { call(opener, Wire.json(), true); }
                 catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
             }
 
             synchronized void pulseDirect() {
                 var active = channel;
-                if (active == null || active.route != ConnectionRoute.WAN || replaceRelay) return;
+                if (active == null || active.route != ConnectionRoute.WAN || preferred != null) return;
                 try {
                     long started = System.nanoTime();
                     request(active, "session.heartbeat", Wire.json("interactive", true), 3);
@@ -317,10 +369,12 @@ final class SupportClient {
             Object call(String operation, JSONObject args) throws Exception { return call(operation, args, false); }
 
             private synchronized Object call(String operation, JSONObject args, boolean directOnly) throws Exception {
-                if (replaceRelay) {
-                    replaceRelay = false;
+                if (preferred != null) {
+                    var route = preferred;
+                    preferred = null;
                     var previous = channel;
-                    if (previous != null && previous.route == ConnectionRoute.RELAY) close();
+                    if (previous != null && (previous.route == ConnectionRoute.RELAY ||
+                            previous.route == ConnectionRoute.WAN && route == ConnectionRoute.LAN)) close();
                 }
                 int current = generation;
                 try {
@@ -364,18 +418,21 @@ final class SupportClient {
 
     interface ScreenSink { boolean frame(Wire.Packet packet, Geometry geometry, ConnectionRoute route) throws IOException; }
 
-    // Both readers may have a pending image. Serialize the final relay frame with
-    // the first decoded direct frame so a late relay read can never overwrite it.
+    // A previous reader can finish a frame during a Relay → WAN → LAN handoff.
     static final class Handoff<T> {
         private final ScreenSink sink;
         private volatile T direct;
+        private ConnectionRoute activeRoute;
         private boolean finished;
 
         Handoff(ScreenSink sink) { this.sink = sink; }
 
-        synchronized boolean present(T replacement, Wire.Packet packet, Geometry layout, ConnectionRoute route) throws IOException {
-            if (finished || direct != null || !sink.frame(packet, layout, route)) return false;
-            direct = replacement;
+        synchronized boolean present(T source, Wire.Packet packet, Geometry layout, ConnectionRoute route) throws IOException {
+            if (finished || direct != null && source != direct &&
+                    (source == null || activeRoute != ConnectionRoute.WAN || route != ConnectionRoute.LAN)) return false;
+            if (!sink.frame(packet, layout, route)) return false;
+            activeRoute = route;
+            direct = source;
             return true;
         }
 
@@ -485,8 +542,7 @@ final class SupportClient {
         };
     }
 
-    private Address reportedLan(Peer peer, JSONObject reply) {
-        var network = localNetwork();
+    private Address reportedLan(Peer peer, JSONObject reply, Network network) {
         var links = network == null ? null : networks.getLinkProperties(network);
         if (links != null) for (var link : links.getLinkAddresses()) {
             var lan = reportedLan(peer, reply, link.getAddress(), link.getPrefixLength());
