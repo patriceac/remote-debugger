@@ -137,9 +137,10 @@ final class SupportClient {
                 this.connection = connection;
                 boolean low = economy && connection.route == ConnectionRoute.RELAY;
                 boolean phone = PhoneReceiver.PLATFORM.equals(peer.platform());
+                boolean mobileDesktop = !phone && connection.route == ConnectionRoute.WAN;
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
-                        "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low ? 1280 : 1920,
-                        "monitor", monitor, "quality", low ? 68 : 82), 300).data());
+                        "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low || mobileDesktop ? 1280 : 1920,
+                        "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);
@@ -265,7 +266,22 @@ final class SupportClient {
                 return active;
             }
 
-            synchronized Object call(String operation, JSONObject args) throws Exception {
+            synchronized void prepareInput() {
+                if (channel != null && !replaceRelay) return;
+                try { call(opener, Wire.json(), true); }
+                catch (Exception ignored) { /* A real input can retry or use the relay. */ }
+            }
+
+            synchronized void pulseDirect() {
+                var active = channel;
+                if (active == null || active.route != ConnectionRoute.WAN || replaceRelay) return;
+                try { request(active, "session.heartbeat", Wire.json("interactive", true), 3); }
+                catch (Exception unavailable) { close(); }
+            }
+
+            Object call(String operation, JSONObject args) throws Exception { return call(operation, args, false); }
+
+            private synchronized Object call(String operation, JSONObject args, boolean directOnly) throws Exception {
                 if (replaceRelay) {
                     replaceRelay = false;
                     var previous = channel;
@@ -274,13 +290,15 @@ final class SupportClient {
                 int current = generation;
                 try {
                     if (channel == null) {
-                        var next = open();
+                        var next = directOnly ? openRoute(peer, temporaryWan, cooldown, false) : open();
+                        if (next == null) return null;
                         channel = next;
                         if (current != generation) throw new UiError.Io(R.string.support_view_paused);
                         var started = request(next, opener, opener.equals("session.heartbeat") ? Wire.json("keepAlive", true) : Wire.json(), 10);
                         if (opener.equals("session.heartbeat")) controlRoute = next.route;
                         if (opener.equals(operation)) return started.data();
                     }
+                    if (directOnly) return null;
                     var active = channel;
                     if (active == null) throw new UiError.Io(R.string.support_view_paused);
                     return request(active, operation, args, 10).data();

@@ -53,8 +53,8 @@ final class PhoneStream implements AutoCloseable {
         this.profile = profile;
         wanVideo = profile.avc() && profile.route() == ConnectionRoute.WAN;
         window = wanVideo ? 2 : 3;
-        moving = wanVideo ? new Profile(true, ConnectionRoute.WAN, Math.min(20, profile.fps()),
-                Math.min(720, profile.edge()), profile.quality(), 360_000) : profile;
+        moving = wanVideo ? new Profile(true, ConnectionRoute.WAN, profile.fps(),
+                Math.min(720, profile.edge()), profile.quality(), 320_000) : profile;
     }
 
     Profile captureProfile() { return captureProfile(System.nanoTime()); }
@@ -76,7 +76,7 @@ final class PhoneStream implements AutoCloseable {
     }
 
     int bitrate() {
-        if (wanVideo && captureProfile() == moving) return pressure == 3 ? 180_000 : 360_000;
+        if (wanVideo && captureProfile() == moving) return pressure == 3 ? 180_000 : moving.bitrate();
         return profile.bitrate() * (100 - 22 * pressure) / 100;
     }
     int quality() { return Math.max(20, profile.quality() - 9 * pressure); }
@@ -158,9 +158,11 @@ final class PhoneStream implements AutoCloseable {
         long latency = TimeUnit.NANOSECONDS.toMillis(now - sent.time());
         if (wanVideo && sequence >= 0) {
             ackMs = ackMs == 0 ? latency : (3 * ackMs + latency) / 4;
-            // Pipeline a second picture on usable links, back off on a sustained stall.
+            // At 30 fps a 70-100 ms round trip needs three slots to avoid dropping
+            // reference frames and repeatedly forcing a larger key frame.
             if (ackMs >= 180) window = 1;
-            else if (ackMs <= 120) window = 2;
+            else if (ackMs <= 100 && profile.fps() > 20) window = 3;
+            else if (ackMs <= 120 || window > 2) window = 2;
         }
         if (now >= nextReview && sequence >= 0) {
             if (congested || latency > Math.max(120, 2500 / profile.fps())) pressure = Math.min(3, pressure + 1);

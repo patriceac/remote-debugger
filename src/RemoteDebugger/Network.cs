@@ -855,7 +855,9 @@ public sealed partial class AgentServer : IDisposable
                             }
                             if (persistentHeartbeat) timeout.CancelAfter(SupportSession.HeartbeatTimeout);
                             session.Observe();
-                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
+                            reply = persistentHeartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
+                                ? Reply.Success(r.Id, new { ready = true })
+                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
@@ -1046,7 +1048,8 @@ public sealed partial class AgentServer : IDisposable
                         {
                             if (UnattendedSupport.IsWorker) timeout.CancelAfter(TimeSpan.FromHours(1));
                             using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
-                            await StreamAsync(tls, r, streamGrant.Token);
+                            bool mobileWan = mobile != null && directSource != null && AutomaticWan.IsPublic(directSource);
+                            await StreamAsync(tls, r, streamGrant.Token, mobileWan);
                             return;
                         }
                         else if (r.Operation == "cancel") { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
@@ -1081,12 +1084,12 @@ public sealed partial class AgentServer : IDisposable
             }
         }
     }
-    private async Task StreamAsync(Stream tls, Request request, CancellationToken ct)
+    private async Task StreamAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (!UnattendedSupport.IsWorker) cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 300)));
         running[request.Id] = cts;
-        if (request.Args.Str("codec") == "auto") { await StreamAdaptiveAsync(tls, request, cts.Token); return; }
+        if (request.Args.Str("codec") == "auto") { await StreamAdaptiveAsync(tls, request, cts.Token, mobileWan); return; }
         await using var acknowledgements = new StreamAcknowledgements(tls, cts.Token, session.Observe);
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps)); long sequence = 0; string? previousFingerprint = null;
         using var captureBuffer = new CaptureBuffer();
@@ -1129,7 +1132,7 @@ public sealed partial class AgentServer : IDisposable
         catch (Exception ex) when (ex is not (IOException or OperationCanceledException)) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); }
         finally { running.TryRemove(request.Id, out _); Native.ReleaseAllInput(); Status?.Invoke("Live screen stream ended."); }
     }
-    private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct)
+    private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps));
         int monitor = request.Args.Int("monitor"); int maxWidth = request.Args.Int("maxWidth", 1920); int quality = request.Args.Int("quality", 65);
@@ -1137,7 +1140,8 @@ public sealed partial class AgentServer : IDisposable
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
         await using var acknowledgements = new StreamAcknowledgements(tls, ct, session.Observe);
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements);
-        using var captureBuffer = new CaptureBuffer();
+        using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
+        int repaintRetries = 0;
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
             long start = WanLatency.Timestamp();
@@ -1216,12 +1220,21 @@ public sealed partial class AgentServer : IDisposable
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Capture is not { } current)
                 {
-                    // The input wake can precede the desktop repaint. Retry at the requested
-                    // cadence instead of sleeping for another full idle interval.
-                    unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
+                    // A wake can precede the desktop repaint. Probe for two refreshes
+                    // without raising the send cap or spinning on an idle desktop.
+                    if (repaintRetries > 0)
+                    {
+                        repaintRetries--;
+                        await captureWake.WaitAsync(8, ct);
+                    }
+                    else
+                    {
+                        unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
+                        if (mobileWan && unchanged == 0) repaintRetries = 2;
+                    }
                     continue;
                 }
-                unchanged = 0;
+                unchanged = repaintRetries = 0;
                 using (current)
                 {
                     await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
@@ -1456,10 +1469,12 @@ public sealed partial class RemoteClient
     {
         if (Connection.RelayUrl.Length == 0) return [];
         bool automaticWan = includeWan && (!Connection.IsAndroid || AutomaticWan.Enabled(AdminRoot));
+        WanLatency.Frame("candidatesStart", -1, DateTimeOffset.UnixEpoch);
         var data = Require(await CallAsync("connection.candidates", new { automaticWan }, ct, seconds: 10).ConfigureAwait(false));
         var target = Connection;
         reverseOffer = automaticWan && target.IsAndroid && target.PhoneWan?.Active != true
             ? ReadPhoneOffer(data) : null;
+        WanLatency.Frame("candidatesReady", reverseOffer.HasValue ? 1 : 0, DateTimeOffset.UnixEpoch);
         if (includeWan && data.TryGetProperty("wan", out var discovered) && discovered.ValueKind == JsonValueKind.Object &&
             discovered.Deserialize<DirectEndpoint>(Json.Options) is { } wan && wan.Port is > 0 and < 65536 &&
             IPAddress.TryParse(wan.Host, out var address) && AutomaticWan.IsPublic(address) &&
@@ -1482,12 +1497,18 @@ public sealed partial class RemoteClient
     {
         if (Connection.RelayUrl.Length == 0) return true;
         Connection relay = Connection;
+        // A phone can still advertise its previous Wi-Fi socket after moving to cellular.
+        // Give LAN first chance without spending two full retry windows before a callback.
+        bool canCallBack = includeWan && relay.IsAndroid && reverseOffer.HasValue && !DirectOnly &&
+            relay.Token.Length != 0 && AutomaticWan.Enabled(AdminRoot);
         async Task<DirectEndpoint?> Probe(DirectEndpoint candidate)
         {
-            if (!(IsLanAddress(candidate.Host) || candidate == relay.WanEndpoint || candidate == relay.TemporaryWan) ||
+            bool lan = IsLanAddress(candidate.Host);
+            if (!(lan || candidate == relay.WanEndpoint || candidate == relay.TemporaryWan) ||
                 candidate.Port is not (> 0 and < 65536) || (CoolingDown(candidate) && !retryFailedRoutes)) return null;
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            attempt.CancelAfter(TimeSpan.FromSeconds(retryFailedRoutes ? 5 : 2));
+            attempt.CancelAfter(canCallBack ? TimeSpan.FromMilliseconds(lan ? 500 : 800)
+                : TimeSpan.FromSeconds(retryFailedRoutes ? 5 : 2));
             var direct = relay with
             {
                 Host = candidate.Host,
@@ -1506,7 +1527,7 @@ public sealed partial class RemoteClient
                 // onto the direct endpoint.
                 await Wire.WriteAsync(tls, new Request(id, relay.Token, "status", Json.Element(new { }), 5, controllerBinarySha256), attempt.Token).ConfigureAwait(false);
                 var reply = await Wire.ReadAsync<Reply>(tls, attempt.Token).ConfigureAwait(false);
-                if (reply.Ok) return candidate;
+                if (reply.Id == id && reply.Ok) return candidate;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
             catch (Exception) when (!ct.IsCancellationRequested) { }
@@ -1517,8 +1538,11 @@ public sealed partial class RemoteClient
             .Concat(includeWan ? new[] { relay.WanEndpoint, relay.TemporaryWan }.OfType<DirectEndpoint>() : []).Distinct();
         foreach (var group in endpoints.GroupBy(c => IsLanAddress(c.Host) ? 0 : c == relay.WanEndpoint ? 1 : 2))
         {
+            WanLatency.Frame("probeStart", group.Key, DateTimeOffset.UnixEpoch);
             var results = await Task.WhenAll(group.Select(Probe)).ConfigureAwait(false);
-            if (results.FirstOrDefault(candidate => candidate != null) is not { } preferred) continue;
+            var preferred = results.FirstOrDefault(candidate => candidate != null);
+            WanLatency.Frame(preferred == null ? "probeMiss" : "probeReady", group.Key, DateTimeOffset.UnixEpoch);
+            if (preferred == null) continue;
             failedRoutes.TryRemove($"{preferred.Host}:{preferred.Port}", out _);
             ClosePhoneWan();
             Connection = Connection with { DirectHost = preferred.Host, DirectPort = preferred.Port };

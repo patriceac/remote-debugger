@@ -18,6 +18,28 @@ public sealed class SavedConnectionResumeTests
         Assert.Equal(expected, RemoteClient.ReadPhoneOffer(offers).HasValue);
     }
 
+    [Fact]
+    public async Task PhoneWithCallbackOfferQuicklyMovesPastStaleLanToAuthenticatedWan()
+    {
+        var target = Target(new('a', 64), new('b', 64)) with { Platform = "android" };
+        var lan = new DirectEndpoint("127.0.0.1", 45832);
+        var wan = new DirectEndpoint("8.8.8.8", 45832);
+        var attempts = new List<string>();
+        var client = new RemoteClient(target, async (route, ct) =>
+        {
+            if (route.RelayUrl.Length > 0) return new ReplyStream(r => Reply.Success(r.Id,
+                new { candidates = new[] { lan }, wan, reverse = new { host = wan.Host, controller = "1.1.1.1" } }));
+            attempts.Add(route.Host);
+            if (route.Host == lan.Host) await Task.Delay(Timeout.Infinite, ct);
+            return new ReplyStream(r => Reply.Success(r.Id, new { }));
+        }) { AdminRoot = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) };
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await client.PreferDirectAtSessionStartAsync(deadline.Token);
+        Assert.Equal(new[] { lan.Host, wan.Host }, attempts);
+        Assert.Equal(wan.Host, client.Connection.DirectHost);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

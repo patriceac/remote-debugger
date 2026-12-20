@@ -75,13 +75,27 @@ public class PhoneStreamTest {
         }
         stream.interaction();
         assertEquals(720, stream.captureProfile().edge());
-        assertEquals(20, stream.captureProfile().fps());
+        assertEquals(30, stream.captureProfile().fps());
         assertEquals(stream.profile, stream.captureProfile(System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
         stream.sending(2);
         stream.offer(frame(true, true));
         assertNull(stream.next(0));
         stream.acknowledge(2, System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
         assertNotNull(stream.next(0));
+    }
+
+    @Test public void responsiveWanCanKeepThreeFramesInFlightAtThirtyFps() throws Exception {
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 30), ConnectionRoute.WAN));
+        stream.sending(0);
+        stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(75));
+        stream.interaction();
+        stream.sending(1);
+        stream.sending(2);
+        stream.offer(frame(true, true));
+        assertNotNull(stream.next(0));
+        stream.sending(3);
+        stream.offer(frame(true, false));
+        assertNull(stream.next(0));
     }
 
     @Test public void wanPipelinesTwoFramesAndResumesAtAKeyAfterDroppingAStaleDelta() throws Exception {

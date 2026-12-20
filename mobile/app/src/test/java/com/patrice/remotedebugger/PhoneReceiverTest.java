@@ -1,11 +1,19 @@
 package com.patrice.remotedebugger;
 
 import org.junit.Test;
+import java.net.Inet4Address;
 
 import static android.accessibilityservice.AccessibilityService.*;
 import static org.junit.Assert.*;
 
 public class PhoneReceiverTest {
+    @Test public void listenerFromPreviousWifiIsNotACellularCandidate() throws Exception {
+        var bound = (Inet4Address) Inet4Address.getByName("192.168.1.5");
+        assertTrue(PhoneReceiver.listenerCurrent(bound, bound));
+        assertFalse(PhoneReceiver.listenerCurrent(bound, null));
+        assertFalse(PhoneReceiver.listenerCurrent(bound, (Inet4Address) Inet4Address.getByName("192.168.1.6")));
+    }
+
     @Test public void callbackRequiresTwoDistinctRelayObservedPublicIpv4Addresses() {
         assertNotNull(PhoneRelay.Observed.from("1.1.1.1", "8.8.8.8"));
         for (String invalid : new String[]{"", "example.org", "::1", "999.1.1.1", "008.8.8.8", "0.1.2.3",

@@ -88,9 +88,11 @@ public sealed partial class RemoteClient
         if (target.PhoneWan?.Active == true) return true;
         if (reverseOffer is not { } offer || target.Token.Length == 0) return false;
         ClosePhoneWan();
+        WanLatency.Frame("callbackStart", -1, DateTimeOffset.UnixEpoch);
         var link = new PhoneWan(offer.Phone, offer.Controller);
         async Task RequestCallback(Stream? channel, string ticket, int port, CancellationToken deadline)
         {
+            WanLatency.Frame("callbackRequest", channel == null ? 0 : 1, DateTimeOffset.UnixEpoch);
             // Only the first socket needs the relay. The rest are requested over pinned direct TLS.
             await using var bootstrap = channel == null
                 ? await transportFactory(target with { DirectHost = "", DirectPort = 0 }, deadline).ConfigureAwait(false) : null;
@@ -105,6 +107,7 @@ public sealed partial class RemoteClient
         if (!await link.StartAsync(RequestCallback, (raw, deadline) =>
             OpenAuthenticatedTransportOnceAsync(target, AdminRoot, deadline, raw), ct).ConfigureAwait(false))
         {
+            WanLatency.Frame("callbackFailed", -1, DateTimeOffset.UnixEpoch);
             nextRouteProbe = DateTimeOffset.UtcNow.AddSeconds(AutomaticWan.RetrySeconds(++phoneWanFailures));
             return false;
         }
@@ -115,6 +118,7 @@ public sealed partial class RemoteClient
             return false;
         }
         Connection = Connection with { PhoneWan = link, DirectHost = "", DirectPort = 0 };
+        WanLatency.Frame("callbackReady", 0, DateTimeOffset.UnixEpoch);
         return true;
     }
 
@@ -188,6 +192,7 @@ public sealed partial class RemoteClient
                     try
                     {
                         var direct = await phone.OpenAsync(ct).ConfigureAwait(false);
+                        WanLatency.Frame("callbackReady", 1, DateTimeOffset.UnixEpoch);
                         ActiveRoute = "Direct WAN";
                         selectedRoute?.Invoke(ActiveRoute);
                         return direct;

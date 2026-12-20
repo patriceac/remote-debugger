@@ -163,7 +163,7 @@ public sealed partial class MainForm
         string fingerprint = client?.Connection.Fingerprint ?? "";
         if (fingerprint == viewerFingerprint) return;
         viewerFingerprint = fingerprint;
-        nextPhoneInputKeepAlive = 0;
+        nextPhoneInputKeepAlive = phoneInteractionUntil = 0;
         remoteDeviceName = "";
         headerCharts.Reset(); fullScreenCharts.Reset();
         var saved = ViewerPreferences.Load(root, fingerprint);

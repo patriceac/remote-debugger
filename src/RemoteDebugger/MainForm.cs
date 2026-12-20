@@ -171,7 +171,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly Forms.Timer inputRecoveryTimer = new() { Interval = 750 };
     private readonly Forms.Timer cursorTimer = new() { Interval = 50 };
     private bool cursorPolling;
-    private long nextPhoneInputKeepAlive;
+    private long nextPhoneInputKeepAlive, phoneInteractionUntil;
     private readonly Forms.NotifyIcon tray = new();
     private SupportConnectionNotice? connectionNotice;
     private DateTimeOffset? notifiedAgentSession;
@@ -2009,13 +2009,18 @@ public sealed partial class MainForm : Forms.Form
         if (!CanSendInput() || geometry == null) { applied?.TrySetResult(false); return; }
         var point = geometry.MapLetterbox(screen.Width, screen.Height, e.X, e.Y);
         if (point == null) { applied?.TrySetResult(false); if (kind == "up") QueueInput(new { kind = "release" }); return; }
+        if (client is { Connection.IsAndroid: true, ScreenRoute: "Direct WAN" })
+        {
+            phoneInteractionUntil = Environment.TickCount64 + 2_000;
+            nextPhoneInputKeepAlive = Environment.TickCount64 + 75;
+        }
         QueueInput(new { kind, x = point.Value.X, y = point.Value.Y, layoutId = geometry.LayoutId, button = e.Button == Forms.MouseButtons.Right ? "right" : e.Button == Forms.MouseButtons.Middle ? "middle" : "left", delta = e.Delta, sharedPointer = true, pointerName = CursorUserName.Current }, applied);
     }
 
     private async Task RefreshSharedCursorAsync()
     {
         if (client?.Connection.IsAndroid == true && Environment.TickCount64 < nextPhoneInputKeepAlive) return;
-        screen.Invalidate();
+        if (client?.Connection.IsAndroid != true) screen.Invalidate();
         if (!CanSendFocusedInput() || liveStream == null || geometry == null || inputState.Suspended)
         { screen.UpdateCursor(null, null); return; }
         if (cursorPolling || client is not { } target) return;
@@ -2023,11 +2028,13 @@ public sealed partial class MainForm : Forms.Form
         cursorPolling = true;
         try
         {
-            // Phones have no shared cursor. Keep their 35-second input channel alive without polling at 20 Hz.
+            // Briefly keep the cellular link awake between taps, then return to idle pacing.
             if (target.Connection.IsAndroid)
             {
-                nextPhoneInputKeepAlive = Environment.TickCount64 + 15_000;
-                screen.UpdateCursor(null, null);
+                bool active = Environment.TickCount64 < phoneInteractionUntil &&
+                    target.ScreenRoute == "Direct WAN" && target.ActiveRoute == "Direct WAN";
+                nextPhoneInputKeepAlive = Environment.TickCount64 + (active ? 75 : 15_000);
+                if (!active) screen.UpdateCursor(null, null);
                 await target.SendInputAsync(new { kind = "keepAlive" }, seconds: 3);
                 return;
             }

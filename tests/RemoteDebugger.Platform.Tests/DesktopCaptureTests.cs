@@ -9,6 +9,27 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopCaptureTests
 {
     [Fact]
+    public void DirectMobileJpegAveragesEveryPixelAndPreservesDesktopCoordinates()
+    {
+        using var full = new Bitmap(640, 4);
+        full.SetPixel(0, 0, Color.Red); full.SetPixel(1, 0, Color.Lime);
+        full.SetPixel(0, 1, Color.Blue); full.SetPixel(1, 1, Color.Black);
+        full.SetPixel(639, 3, Color.White);
+        using var standard = new CaptureBuffer();
+        using var mobile = new CaptureBuffer(320);
+        Assert.Same(full, standard.PrepareJpeg(full));
+        var image = mobile.PrepareJpeg(full);
+        Assert.Equal(new Size(320, 2), image.Size);
+        Assert.Equal(Color.FromArgb(64, 64, 64).ToArgb(), image.GetPixel(0, 0).ToArgb());
+        Assert.Equal(Color.FromArgb(64, 64, 64).ToArgb(), image.GetPixel(319, 1).ToArgb());
+        Assert.Same(image, mobile.PrepareJpeg(full));
+        using var source = new CapturedDesktop(image, DateTimeOffset.UtcNow, new(0, 0, 640, 4, "layout"), "", 0, OwnsBitmap: false);
+        var frame = DesktopCapture.EncodeJpeg(source, 320, 65, 1, includeBase64: false).Frame;
+        Assert.Equal(320, frame.EncodedWidth);
+        Assert.Equal(640, frame.Geometry.Width);
+    }
+
+    [Fact]
     public void BinaryJpegPreservesBytesWithoutCreatingBase64()
     {
         using var bitmap = new Bitmap(16, 16);

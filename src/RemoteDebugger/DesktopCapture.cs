@@ -18,9 +18,10 @@ internal sealed record CapturedDesktop(Bitmap Bitmap, DateTimeOffset CapturedUtc
     public double TotalCaptureMs => CaptureMs > 0 ? CaptureMs : CopyMs;
     public void Dispose() { if (OwnsBitmap) Bitmap.Dispose(); }
 }
-internal sealed class CaptureBuffer : IDisposable
+internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
 {
     private Bitmap? bitmap;
+    private Bitmap? preview;
     private DxgiCapture? gpu;
     private bool gpuAttempted;
     private PrivilegedInputSession? privileged;
@@ -29,6 +30,41 @@ internal sealed class CaptureBuffer : IDisposable
     {
         if (bitmap?.Size != size) { bitmap?.Dispose(); bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb); }
         return bitmap;
+    }
+    // At exactly half resolution each output pixel is one 2x2 box. Average channels
+    // in place on the copy, avoiding an extra full-size hash and GDI+ resampling.
+    internal unsafe Bitmap PrepareJpeg(Bitmap source)
+    {
+        if (jpegWidth is < 320 or > 3840 || source.Width != 2 * jpegWidth || source.Height % 2 != 0) return source;
+        if (preview?.Height != source.Height / 2)
+        {
+            preview?.Dispose();
+            preview = new Bitmap(jpegWidth, source.Height / 2, PixelFormat.Format32bppArgb);
+        }
+        var src = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var dst = preview.LockBits(new Rectangle(Point.Empty, preview.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < dst.Height; y++)
+                {
+                    var top = (uint*)(src.Scan0 + 2 * y * src.Stride);
+                    var bottom = (uint*)((byte*)top + src.Stride);
+                    var row = (uint*)(dst.Scan0 + y * dst.Stride);
+                    for (int x = 0; x < jpegWidth; x++, top += 2, bottom += 2)
+                    {
+                        const uint rb = 0x00ff00ff, g = 0x0000ff00;
+                        uint redBlue = ((top[0] & rb) + (top[1] & rb) + (bottom[0] & rb) + (bottom[1] & rb) + 0x20002) >> 2;
+                        uint green = ((top[0] & g) + (top[1] & g) + (bottom[0] & g) + (bottom[1] & g) + 0x200) >> 2;
+                        row[x] = 0xff000000 | (redBlue & rb) | (green & g);
+                    }
+                }
+            }
+            finally { preview.UnlockBits(dst); }
+        }
+        finally { source.UnlockBits(src); }
+        return preview;
     }
     public string? CaptureGpu(string device, Bitmap target)
     {
@@ -56,7 +92,7 @@ internal sealed class CaptureBuffer : IDisposable
         return new(new CapturedDesktop(new Bitmap(image), frame.CapturedUtc, frame.Geometry, result.Fingerprint, frame.CopyMs,
             CaptureMs: frame.CaptureEncodeMs, CaptureMethod: "GDI/service"), result.Fingerprint);
     }
-    public void Dispose() { privileged?.End(); gpu?.Dispose(); bitmap?.Dispose(); }
+    public void Dispose() { privileged?.End(); gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); }
 }
 internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fingerprint);
 internal sealed record EncodedJpeg(ScreenFrame Frame, byte[] Bytes);
@@ -132,7 +168,10 @@ public static class DesktopCapture
             string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, bmp) : null;
             if (fingerprint == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
             double copyMs = sw.Elapsed.TotalMilliseconds - copyStart;
-            fingerprint = fingerprint == null ? Fingerprint(bmp, r, layoutId) : layoutId + "|" + fingerprint;
+            if (fingerprint != null) fingerprint = layoutId + "|" + fingerprint;
+            if (buffer != null && (fingerprint == null || fingerprint != previousFingerprint))
+                bmp = buffer.PrepareJpeg(bmp);
+            fingerprint ??= Fingerprint(bmp, r, layoutId);
             if (previousFingerprint != null && string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal))
             {
                 if (buffer == null) bmp.Dispose();

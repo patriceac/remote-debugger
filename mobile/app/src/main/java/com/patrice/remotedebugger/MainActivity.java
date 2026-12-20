@@ -65,6 +65,9 @@ public final class MainActivity extends Activity {
     private final AtomicReference<Preview> pending = new AtomicReference<>();
     private final AtomicBoolean presentQueued = new AtomicBoolean();
     private final Runnable pulse = this::pulse;
+    private final Runnable interactivePulse = this::interactivePulse;
+    private long interactiveUntil;
+    private boolean interactivePending;
     private final Runnable finishRouteChange = this::updateStrip;
     private final Runnable receiverListener = this::receiverChanged;
     private final OnBackInvokedCallback backNavigation = this::onBackPressed;
@@ -733,6 +736,8 @@ public final class MainActivity extends Activity {
             }
         }
         screenRoute = route;
+        if (route == ConnectionRoute.WAN && !phoneTarget())
+            queueInput(false, (target, epoch) -> target.input.prepareInput());
         updateStrip();
         if (route == ConnectionRoute.RELAY && viewerTask != null) viewerTask.retryDirect();
     }
@@ -997,16 +1002,37 @@ public final class MainActivity extends Activity {
     }
 
     private void resetInputQueue() {
+        main.removeCallbacks(interactivePulse);
         inputEpoch++;
         inputIo.getQueue().clear();
         if (keyboard != null) keyboard.resetContext();
     }
 
     private void sendInput(JSONObject input) {
+        if (screenRoute == ConnectionRoute.WAN && !phoneTarget() && remoteInput && inputAllowed) {
+            interactiveUntil = SystemClock.elapsedRealtime() + 2000;
+            main.removeCallbacks(interactivePulse);
+            main.postDelayed(interactivePulse, 80);
+        }
         queueInput("move".equals(input.optString("kind")), (target, epoch) -> {
             LatencyTrace.mark("input", -1, 0);
             target.input.call("ui.input", input);
         });
+    }
+
+    // Keep the radio responsive between gestures. Never open a socket or queue behind input.
+    private void interactivePulse() {
+        var target = session;
+        if (target == null || !foreground || busy || paused || page != 1 || screenRoute != ConnectionRoute.WAN ||
+                !remoteInput || !inputAllowed || SystemClock.elapsedRealtime() >= interactiveUntil) return;
+        if (!interactivePending && !heartbeatPending) {
+            interactivePending = true;
+            io.execute(() -> {
+                try { target.heartbeat.pulseDirect(); }
+                finally { main.post(() -> interactivePending = false); }
+            });
+        }
+        main.postDelayed(interactivePulse, 80);
     }
 
     private void queueInput(boolean move, InputAction action) {

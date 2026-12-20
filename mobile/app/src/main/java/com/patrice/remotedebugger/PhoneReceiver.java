@@ -95,6 +95,7 @@ final class PhoneReceiver implements Closeable {
     private final ServerSocket listener;
     private final DatagramSocket discovery;
     private final Inet4Address address;
+    private final ConnectivityManager networks;
     private final PhoneRelay relay;
     private volatile long lastContact;
     private volatile Grant grant;
@@ -117,6 +118,7 @@ final class PhoneReceiver implements Closeable {
         tls = SSLContext.getInstance("TLS");
         tls.init(new KeyManager[]{new ReceiverKey(identity)}, new TrustManager[]{new ControllerTrust()}, new SecureRandom());
 
+        this.networks = networks;
         address = localAddress(networks);
         ServerSocket tcp = null;
         DatagramSocket udp = null;
@@ -178,8 +180,10 @@ final class PhoneReceiver implements Closeable {
                 var proof = Wire.object(Wire.read(input));
                 if (!exchange.verifies(proof.optString("proof"), "controller", ""))
                     throw new Refused("pairing_failed", "The controller is enrolled in a different private network.");
+                LatencyTrace.mark("requestCapture", -1, 0);
                 if (!authorizeCapture.getAsBoolean())
                     throw new Refused(CAPTURE_DENIED, "Android screen sharing was not approved. Open Remote Debugger on the phone and try again.");
+                LatencyTrace.mark("captureApproved", -1, 0);
 
                 String label = controllerName(args.optString("controllerName"));
                 String token = DesktopTransport.nonce();
@@ -290,7 +294,11 @@ final class PhoneReceiver implements Closeable {
                             var result = Wire.json("candidates", candidates);
                             if (peer != null && Boolean.TRUE.equals(args.opt("automaticWan")))
                                 result.put("reverse", Wire.json("host", peer.host(), "controller", peer.controller().getHostAddress()));
-                            if (listener != null) {
+                            // A receiver created on Wi-Fi can outlive that network. Its socket
+                            // cannot accept connections on the new mobile interface.
+                            boolean reachable = listener != null && listenerCurrent(address, localAddress(networks));
+                            LatencyTrace.mark("candidates", reachable ? 1 : 0, listener == null ? 0 : 1);
+                            if (reachable) {
                                 candidates.put(Wire.json("host", address.getHostAddress(), "port", listener.getLocalPort()));
                                 String wan = relay.publicAddress();
                                 if (!wan.isEmpty()) result.put("wan", Wire.json("host", wan, "port", listener.getLocalPort()));
@@ -299,6 +307,7 @@ final class PhoneReceiver implements Closeable {
                         }
                         case "connection.reverse" -> {
                             var next = Callback.request(active, peer, callback, args);
+                            LatencyTrace.mark("callback", callback == null ? 0 : 1, 0);
                             if (!serve(new Socket(), null, null, next))
                                 throw new Refused("session_busy", "No direct channel available.");
                             if (callback != null && !callbackControl) {
@@ -335,7 +344,9 @@ final class PhoneReceiver implements Closeable {
                                 default -> true;
                             };
                             if (interactive) LatencyTrace.mark("arrival", -1, 0);
-                            boolean applied = controls.apply(args, this::geometry, () -> allowTouch && permitted(active, certificate));
+                            boolean applied = "keepAlive".equals(args.optString("kind"))
+                                    ? allowTouch && permitted(active, certificate)
+                                    : controls.apply(args, this::geometry, () -> allowTouch && permitted(active, certificate));
                             if (applied && interactive) {
                                 LatencyTrace.mark("applied", -1, 0);
                                 var current = capture.get();
@@ -434,6 +445,7 @@ final class PhoneReceiver implements Closeable {
                                 "codec", codec, "geometry", display.json(), "signedOut", false).toString()));
                     }
                     viewer.sending(sequence);
+                    if (frame.avc()) LatencyTrace.mark(frame.key() ? "videoKey" : "videoDelta", sequence, frame.data().length);
                     LatencyTrace.mark("send", sequence, frame.captured());
                     if (adaptive) Wire.writePacket(output, frame.avc() ? 2 : 1, sequence, frame.captured(), frame.encodeUs(), frame.data());
                     else reply(output, id, screenshot(frame, sequence));
@@ -484,6 +496,10 @@ final class PhoneReceiver implements Closeable {
     private void sendDiscovery(InetSocketAddress sender, JSONObject message) throws IOException {
         byte[] bytes = Wire.utf8(message.toString());
         discovery.send(new DatagramPacket(bytes, bytes.length, sender));
+    }
+
+    static boolean listenerCurrent(Inet4Address bound, Inet4Address current) {
+        return bound != null && bound.equals(current);
     }
 
     private static Inet4Address localAddress(ConnectivityManager manager) {
