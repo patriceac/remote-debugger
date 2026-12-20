@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
     private long interactiveUntil, pulseNotBefore;
     private boolean interactivePending;
     private final Runnable finishRouteChange = this::updateStrip;
+    private final ViewerVideo video = new ViewerVideo();
+    private final Runnable videoCheck = this::checkVideo;
     private final Runnable receiverListener = this::receiverChanged;
     private final OnBackInvokedCallback backNavigation = this::onBackPressed;
     private PhoneAccess access;
@@ -91,6 +93,8 @@ public final class MainActivity extends Activity {
     private String pcName = "", notice = "", workspacePath = "";
     private boolean foreground, busy, refreshing, heartbeatPending, economy, remoteInput = true, fullScreen, paused;
     private boolean checkingUpdate, canLockScreen, inputAllowed = true;
+    private String updateStatus;
+    private TextView updateLabel;
     private ScreenLock screenLock;
     private long nextUpdateCheck;
     private boolean backRegistered;
@@ -139,8 +143,9 @@ public final class MainActivity extends Activity {
     private byte[] activationBundle;
     private boolean capturePrompt;
     private LinearLayout root;
-    private FrameLayout body;
+    private FrameLayout body, pauseAction;
     private DesktopView desktop;
+    private DesktopView.Viewport viewport;
     private RemoteKeyboard keyboard;
     private boolean imeVisible;
     private TextView screenName, screenStatus, screenHint, statusDot;
@@ -240,9 +245,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (fullScreen && phoneTarget() && remoteInput && inputAllowed && !busy && !paused) sendPhoneSystemAction("back");
+        if (fullScreen && phoneTarget() && remoteInput && inputAllowed && !busy && !paused && liveVideo()) sendPhoneSystemAction("back");
         else if (fullScreen) toggleFullScreen();
         else if (receivingPage) closeReceiveSupport();
+        else if (page == 2 && workspace.back()) return;
         else if (page != 0) select(page == 1 ? 0 : 1);
         else super.onBackPressed();
     }
@@ -278,8 +284,11 @@ public final class MainActivity extends Activity {
     }
 
     void render() {
+        if (desktop != null) viewport = desktop.viewport();
+        if (session == null) viewport = null;
         body.removeAllViews();
         desktop = null;
+        pauseAction = null;
         screenName = screenStatus = statusDot = screenHint = null;
         if (page == 0) {
             if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
@@ -339,7 +348,7 @@ public final class MainActivity extends Activity {
             if (!foreground) PhoneReceiveService.unlisten(receiverListener);
         }
         if (!foreground || isFinishing() || isDestroyed()) return;
-        if (receivingPage || client == null) render();
+        if (page == 0) render();
         receiverUi.showNotice();
         if (state.pendingCapture() && !capturePrompt) {
             touchSetup.dismiss();
@@ -350,20 +359,27 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == ReceiveSupport.NOTICE_PERMISSION) armReceiver();
+        if (requestCode == ReceiveSupport.NOTICE_PERMISSION) {
+            armReceiver();
+            if (page == 0) render();
+        }
     }
 
     void enableReceiver() {
+        boolean requested = preferences.getBoolean("receiveSupportEnabled", false);
         preferences.edit().putBoolean("receiveSupportEnabled", true).apply();
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+        if (PhoneReceiveService.canReceive(this)) armReceiver();
+        else if (requested && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        else
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ReceiveSupport.NOTICE_PERMISSION);
-        else armReceiver();
     }
 
     private void armReceiver() {
         if (foreground && identity != null && identity.relay() != null
                 && preferences.getBoolean("receiveSupportEnabled", false)
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                && PhoneReceiveService.canReceive(this))
             PhoneReceiveService.arm(this);
     }
 
@@ -372,15 +388,28 @@ public final class MainActivity extends Activity {
         if (!foreground || current == null || current.relay() == null || checkingUpdate ||
                 SystemClock.elapsedRealtime() < nextUpdateCheck) return;
         checkingUpdate = true;
-        async(() -> AndroidUpdate.check(getApplicationContext(), current.relay()), apk -> {
+        showUpdateStatus(getString(R.string.update_checking));
+        async(() -> AndroidUpdate.check(getApplicationContext(), current.relay()), release -> {
             checkingUpdate = false;
+            if (current != identity) { checkForUpdate(); return; }
+            showUpdateStatus(release == null ? getString(R.string.update_current) :
+                    getString(R.string.update_available, release.version()));
             var receiver = PhoneReceiveService.state();
-            if (apk == null || !foreground || current != identity || busy || capturePrompt ||
+            if (release == null || !foreground || busy || capturePrompt ||
                     receiver.sharing() || receiver.pendingCapture() || session != null) return;
             // Returning from Android's installer must not immediately prompt again.
             nextUpdateCheck = SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(1);
-            async(() -> { UpdateInstaller.request(this, apk); return null; }, ignored -> {});
-        }, ignored -> checkingUpdate = false);
+            async(() -> { UpdateInstaller.request(this, release.apk()); return null; }, ignored -> {});
+        }, ignored -> {
+            checkingUpdate = false;
+            if (current == identity) showUpdateStatus(getString(R.string.update_failed));
+            else checkForUpdate();
+        });
+    }
+
+    private void showUpdateStatus(String status) {
+        updateStatus = status;
+        if (updateLabel != null) updateLabel.setText(status);
     }
 
     private boolean phoneTarget() { return session != null && PhoneReceiver.PLATFORM.equals(session.peer().platform()); }
@@ -483,11 +512,10 @@ public final class MainActivity extends Activity {
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
             boolean checking = recheckingPc != null && peer.fingerprint().equals(recheckingPc.fingerprint());
             boolean online = item.online() || checking && (refreshing || notice.isEmpty());
-            var wake = !checking && !online && item.wake() != null
-                    ? ui.link(R.string.wake, BLUE, () -> workspace.wakeForm(false, item.wake())) : null;
             int status = online ? R.string.online : checking ? R.string.unavailable : R.string.offline;
             ui.device(layout, peer, peer.name(), status, online,
-                    session == null ? () -> connectOptions(peer, online || checking) : null, wake, () -> computerMenu(peer));
+                    session == null ? () -> connectOptions(peer, online || checking) : null, null,
+                    () -> computerMenu(peer, checking || online ? null : item.wake()));
         }
         if (session == null && computers.isEmpty()) {
             ui.space(layout, 16);
@@ -505,17 +533,18 @@ public final class MainActivity extends Activity {
         }
         var spec = new LinearLayout.LayoutParams(FILL, WRAP);
         spec.setMargins(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(10));
-        devices.addView(ui.receiveButton(this::openReceiveSupport), spec);
+        devices.addView(ui.receiveButton(PhoneReceiveService.state(), this::openReceiveSupport), spec);
     }
 
     private Set<String> removedComputers() {
         return preferences.getStringSet(REMOVED_COMPUTERS, Set.of());
     }
 
-    private void computerMenu(SupportClient.Peer peer) {
+    private void computerMenu(SupportClient.Peer peer, PhoneComputers.Wake wake) {
         var menu = ui.sheet(peer.name());
         menu.content.addView(ui.text(getString(peer.routeLabel()), 15, MUTED, false));
         ui.space(menu.content, 12);
+        if (wake != null) menu.add("Wake on LAN", R.string.wake, () -> workspace.wakeForm(false, wake));
         menu.add("Network", R.string.wan_address, () -> wanAddress(peer));
         menu.add("Close", R.string.remove_device, RED, () -> ui.sheet(getString(R.string.remove_device_title, peer.name()))
                 .confirm(R.string.remove_device_prompt, R.string.remove, () -> {
@@ -718,7 +747,7 @@ public final class MainActivity extends Activity {
                 boolean allowed = data.optBoolean("inputAllowed", true);
                 if (allowed != inputAllowed) {
                     inputAllowed = allowed;
-                    if (page == 1) { hideKeyboard(); render(); }
+                    if (page == 1) { hideKeyboard(); stopViewer(); render(); }
                 }
                 setStatus(R.string.connected);
                 if (current.heartbeatSwitchPending()) {
@@ -759,8 +788,9 @@ public final class MainActivity extends Activity {
         if (status == connectionStatus && route == controlRoute && (screenName == null || pcName.equals(screenName.getText().toString()))) return;
         controlRoute = route;
         connectionStatus = status;
+        if (page == 1 && status != R.string.connected) { hideKeyboard(); resetInputQueue(); }
         if (page == 0) render();
-        else if (session != null && screenName != null) updateStrip();
+        else if (session != null) updateStrip();
     }
 
     static int routeLabel(int status, ConnectionRoute screen, ConnectionRoute control, boolean changed) {
@@ -803,11 +833,18 @@ public final class MainActivity extends Activity {
     }
 
     private void updateStrip() {
+        int status = page == 1 ? video.status(connectionStatus, SystemClock.elapsedRealtime()) : connectionStatus;
+        if (page == 1 && screenHint != null) {
+            boolean live = status == R.string.connected;
+            desktop.control(live && remoteInput && inputAllowed);
+            screenHint.setVisibility(live ? View.GONE : View.VISIBLE);
+            if (!live) screenHint.setText(status == R.string.video_interrupted ? R.string.video_retry : status);
+        }
         if (screenName == null) return;
         var screen = page == 1 ? screenRoute : null;
-        boolean connected = connectionStatus == R.string.connected && (screen != null || controlRoute != null);
+        boolean connected = status == R.string.connected && (screen != null || controlRoute != null);
         screenName.setText(pcName);
-        screenStatus.setText(routeLabel(connectionStatus, screen, controlRoute, main.hasCallbacks(finishRouteChange)));
+        screenStatus.setText(routeLabel(status, screen, controlRoute, main.hasCallbacks(finishRouteChange)));
         screenStatus.setTextColor(connected ? GREEN : MUTED);
         statusDot.setBackground(ui.shape(connected ? GREEN : MUTED, 0, 12));
     }
@@ -819,6 +856,20 @@ public final class MainActivity extends Activity {
         ui.sheet(getString(R.string.end_support_title, pcName)).confirm(
                 lock ? R.string.lock_end_prompt : R.string.end_support_prompt, R.string.end_support,
                 () -> { if (current == session) leaveSession(true, lock); });
+    }
+
+    private void updatePauseAction() {
+        if (pauseAction == null || screenLock == null) return;
+        boolean lock = screenLock.enabled();
+        pauseAction.removeAllViews();
+        pauseAction.addView(ui.iconButton(lock ? "Pause lock" : "Pause",
+                getString(lock ? R.string.pause_lock : R.string.pause_session), () -> {
+            var current = session;
+            if (current == null || busy) return;
+            if (!screenLock.enabled()) { leaveSession(false, false); return; }
+            ui.sheet(getString(R.string.pause_lock_title, pcName)).confirm(R.string.pause_lock_prompt, R.string.pause_lock,
+                    () -> { if (session == current) leaveSession(false, true); });
+        }), new FrameLayout.LayoutParams(FILL, FILL));
     }
 
     private void leaveSession(boolean end, boolean lock) {
@@ -946,8 +997,11 @@ public final class MainActivity extends Activity {
         info.addView(state);
         updateStrip();
         header.addView(info, new LinearLayout.LayoutParams(0, WRAP, 1));
-        header.addView(ui.iconButton("Pause", getString(R.string.pause_session), () -> leaveSession(false, screenLock.enabled())),
+        if (page == 1) header.addView(ui.iconButton("Fullscreen", getString(R.string.full_screen), this::toggleFullScreen),
                 new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        pauseAction = new FrameLayout(this);
+        updatePauseAction();
+        header.addView(pauseAction, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         header.addView(ui.link(R.string.end_short, RED, this::endSupport));
         layout.addView(header);
     }
@@ -955,15 +1009,19 @@ public final class MainActivity extends Activity {
     private void screen(LinearLayout layout) {
         var picture = new FrameLayout(this);
         desktop = new DesktopView(this, this::sendPointerInput, this::noteInteraction);
-        desktop.control(remoteInput && inputAllowed);
+        desktop.restore(viewport);
+        desktop.control(false);
         desktop.touchTarget(phoneTarget());
         picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
         keyboard = new RemoteKeyboard(this, this::sendTypingInput);
         picture.addView(keyboard, new FrameLayout.LayoutParams(1, 1));
         screenHint = ui.text(getString(R.string.waiting_for_screen), 16, MUTED, false);
         screenHint.setGravity(Gravity.CENTER);
+        screenHint.setBackgroundColor(0xc0101318);
+        screenHint.setClickable(true);
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
+        updateStrip();
         layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
         if (fullScreen) {
             if (phoneTarget() && remoteInput && inputAllowed) layout.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
@@ -982,7 +1040,10 @@ public final class MainActivity extends Activity {
                 tool(bar, "Tasks", R.string.tasks, () -> sendPhoneSystemAction("overview"));
                 tool(bar, "Keyboard", R.string.keyboard, this::keyboard);
             } else if (!phoneTarget()) {
-                if (remoteInput) tool(bar, "Keyboard", R.string.keyboard, this::keyboard);
+                if (remoteInput && inputAllowed) {
+                    tool(bar, "Keyboard", R.string.keyboard, this::keyboard);
+                    tool(bar, "Clipboard", R.string.paste, this::sendClipboard);
+                }
                 tool(bar, "Fit", R.string.fit, desktop::fit);
                 tool(bar, "Files", R.string.files, () -> select(2));
                 tool(bar, "Tools", R.string.tools, () -> select(3));
@@ -1009,31 +1070,55 @@ public final class MainActivity extends Activity {
                 var decoder = new JpegRegions();
                 target.stream(task, selected, limited, (packet, geometry, route) -> decodePreview(task, decoder, packet, geometry, route));
             } catch (Exception error) {
-                main.post(() -> {
-                    if (viewerTask != task || task.cancelled) return;
-                    if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(target);
-                    else if (screenHint != null && screenHint.getVisibility() == View.VISIBLE)
-                        screenHint.setText(R.string.waiting_for_screen);
+                if (phoneSessionEnded(error)) main.post(() -> {
+                    if (viewerTask == task && phoneTarget()) finishPhoneSession(target);
                 });
             } finally {
-                main.post(() -> {
-                    if (viewerTask != task) return;
-                    viewerTask = null;
-                    setScreenRoute(null);
-                    main.postDelayed(this::startViewer, 1200);
-                });
+                task.cancelled = true;
+                main.post(() -> { if (viewerTask == task) interruptVideo(); });
             }
         });
+    }
+
+    private void interruptVideo() {
+        hideKeyboard();
+        stopViewer();
+        video.reset(true);
+        updateStrip();
+        main.postDelayed(this::startViewer, 1200);
+    }
+
+    private boolean liveVideo() {
+        var task = viewerTask;
+        return task != null && !task.cancelled && video.live(SystemClock.elapsedRealtime());
+    }
+
+    private void checkVideo() {
+        long remaining = video.remaining(SystemClock.elapsedRealtime());
+        if (remaining <= 0) { interruptVideo(); return; }
+        // Older LAN and relay senders suppress identical frames without idle notices.
+        long next = remaining - 4000;
+        if (next <= 0 && !phoneTarget() && screenRoute != ConnectionRoute.WAN) {
+            var target = session;
+            async(() -> target.call("screen.refresh", Wire.json()), ignored -> {}, ignored -> {});
+        }
+        main.postDelayed(videoCheck, next > 0 ? next : remaining);
     }
 
     private boolean decodePreview(SupportClient.Task task, JpegRegions decoder, Wire.Packet packet,
                                   SupportClient.Geometry geometry, ConnectionRoute route) throws IOException {
         if (viewerTask != task || task.cancelled) return false;
+        if (packet.kind() == 3) {
+            main.post(() -> {
+                if (viewerTask == task && screenRoute == route) video.idle(SystemClock.elapsedRealtime());
+            });
+            return true;
+        }
         byte[] jpeg = packet.payload();
         if (LatencyTrace.enabled) LatencyTrace.mark("decodeStart", System.identityHashCode(jpeg), 0);
         Bitmap bitmap = route == ConnectionRoute.WAN ? decoder.decode(packet, geometry.layout())
                 : BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-        if (bitmap == null) return false;
+        if (bitmap == null) throw new UiError.Io(R.string.unsupported_screen_format);
         if (LatencyTrace.enabled) LatencyTrace.mark("decode", System.identityHashCode(jpeg), System.identityHashCode(bitmap));
         if (viewerTask != task || task.cancelled) { bitmap.recycle(); return false; }
         if (route == ConnectionRoute.WAN) bitmap.prepareToDraw();
@@ -1047,16 +1132,19 @@ public final class MainActivity extends Activity {
         presentQueued.set(false);
         Preview frame = pending.getAndSet(null);
         if (frame == null) return;
-        if (frame.task() != viewerTask || desktop == null) { frame.bitmap().recycle(); return; }
+        if (frame.task() != viewerTask || frame.task().cancelled || desktop == null) { frame.bitmap().recycle(); return; }
         lastSessionContact = SystemClock.elapsedRealtime();
         desktop.setFrame(frame.bitmap(), frame.layout());
+        video.frame(lastSessionContact);
+        if (screenRoute == null) main.postDelayed(videoCheck, ViewerVideo.TIMEOUT_MS - 4000);
         setScreenRoute(frame.route());
-        screenHint.setVisibility(View.GONE);
     }
 
     private void stopViewer() {
         var old = viewerTask;
         viewerTask = null;
+        main.removeCallbacks(videoCheck);
+        video.reset(false);
         setScreenRoute(null);
         if (old != null) io.execute(old::close);
         var current = session;
@@ -1137,10 +1225,11 @@ public final class MainActivity extends Activity {
 
     private void queueInput(boolean move, InputAction action) {
         var target = session;
-        if (target == null || !remoteInput || !inputAllowed || !foreground || page != 1 || busy || paused) return;
+        if (target == null || !remoteInput || !inputAllowed || !foreground || page != 1 || busy || paused ||
+                connectionStatus != R.string.connected || !liveVideo()) return;
         int epoch = inputEpoch;
         Runnable send = () -> {
-            if (target != session || epoch != inputEpoch) return;
+            if (target != session || epoch != inputEpoch || !liveVideo()) return;
             try {
                 action.send(target, epoch);
             } catch (Exception e) {
@@ -1173,7 +1262,9 @@ public final class MainActivity extends Activity {
     }
 
     private void keyboard() {
-        if (session == null || !remoteInput || paused || busy) { toast(getString(R.string.keyboard_needs_input)); return; }
+        if (session == null || !remoteInput || !inputAllowed || paused || busy || !liveVideo() || connectionStatus != R.string.connected) {
+            toast(getString(R.string.keyboard_needs_input)); return;
+        }
         if (keyboard.getVisibility() == View.VISIBLE) { hideKeyboard(); return; }
         desktop.keyboardVisible(true);
         keyboard.show();
@@ -1197,25 +1288,19 @@ public final class MainActivity extends Activity {
         }
         if (canLockScreen || preference.enabled())
             menu.content.addView(ui.toggle("Shield", R.string.lock_on_disconnect, getString(R.string.lock_when),
-                    preference.enabled(), preference::setEnabled));
+                    preference.enabled(), on -> { preference.setEnabled(on); updatePauseAction(); }));
         ui.space(menu.content, 6);
         ui.divider(menu.content);
         ui.space(menu.content, 6);
         menu.add("Screen", R.string.display_menu, this::displayOptions);
         if (inputAllowed) menu.add("Keyboard", R.string.input_menu, this::inputOptions);
-        if (!phoneTarget()) menu.add("Clipboard", R.string.clipboard_menu, () -> {
-            var clipboard = ui.sheet(getString(R.string.clipboard_menu));
-            clipboard.add(null, R.string.send_phone_clipboard, this::sendClipboard);
-            clipboard.add(null, R.string.copy_remote_clipboard, this::readClipboard);
-            clipboard.show();
-        });
+        if (!phoneTarget()) menu.add("Clipboard", R.string.copy_remote_clipboard, this::readClipboard);
         menu.add("Camera", R.string.save_screenshot, this::screenshot);
         menu.show();
     }
 
     private void displayOptions() {
         var menu = ui.sheet(getString(R.string.display_menu));
-        menu.add("Fit", R.string.full_screen, this::toggleFullScreen);
         if (!phoneTarget()) menu.add("Screen", R.string.choose_monitor, this::monitors);
         menu.add("Refresh", R.string.refresh_screen, () -> rpc("screen.refresh", Wire.json(), ignored -> {}));
         menu.show();
@@ -1340,7 +1425,9 @@ public final class MainActivity extends Activity {
     }
 
     private void sendClipboard() {
-        if (session == null || !remoteInput || !inputAllowed || paused) { toast(getString(R.string.keyboard_needs_input)); return; }
+        if (session == null || !remoteInput || !inputAllowed || paused || busy || !liveVideo() || connectionStatus != R.string.connected) {
+            toast(getString(R.string.keyboard_needs_input)); return;
+        }
         var clip = getSystemService(ClipboardManager.class).getPrimaryClip();
         CharSequence value = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
         if (value == null || value.length() == 0) { toast(getString(R.string.phone_clipboard_empty)); return; }
@@ -1350,8 +1437,10 @@ public final class MainActivity extends Activity {
         long version = ++clipboardVersion;
         // Keep the write and Ctrl+V together so the next tap cannot change focus between them.
         queueInput(false, (target, epoch) -> {
-            var written = target.call("clipboard.write", Wire.json("session", clipboardId(target), "version", version, "text", text));
-            if (session != target || epoch != inputEpoch) return;
+            var clipboard = clipboardId(target);
+            if (session != target || epoch != inputEpoch || !liveVideo()) return;
+            var written = target.call("clipboard.write", Wire.json("session", clipboard, "version", version, "text", text));
+            if (session != target || epoch != inputEpoch || !liveVideo()) return;
             var pasted = Wire.object(target.input.call("ui.input", RemoteTextEdits.pasteAfterWrite(written)));
             if (!pasted.optBoolean("applied")) throw new UiError.Io(R.string.operation_failed);
             main.post(() -> { if (session == target && epoch == inputEpoch) toast(getString(R.string.sent_to, pcName)); });
@@ -1388,10 +1477,25 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             openDocument(IMPORT_ACCESS);
         });
-        if (client != null) layout.addView(ui.toggle("Network", R.string.relay_economy, null, economy, on -> {
+        if (client != null) layout.addView(ui.toggle("Network", R.string.relay_economy, getString(R.string.relay_economy_hint), economy, on -> {
             economy = on;
             preferences.edit().putBoolean("economy", economy).apply();
         }));
+        ui.divider(layout);
+        ui.space(layout, 16);
+        var updates = ui.row();
+        var version = ui.column();
+        version.addView(ui.text(getString(R.string.installed_version, BuildConfig.VERSION_NAME), 16, TEXT, false));
+        ui.space(version, 4);
+        boolean hasRelay = identity != null && identity.relay() != null;
+        updateLabel = ui.text(hasRelay && updateStatus != null ? updateStatus : getString(R.string.update_setup), 14, MUTED, false);
+        updateLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        version.addView(updateLabel);
+        updates.addView(version, new LinearLayout.LayoutParams(0, WRAP, 1));
+        if (hasRelay) updates.addView(ui.iconButton("Refresh", getString(R.string.check_updates), this::checkForUpdate),
+                new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        layout.addView(updates);
+        dialog.setOnDismissListener(ignored -> updateLabel = null);
         if (identity != null) {
             ui.space(layout, 24);
             layout.addView(ui.option("Close", getString(R.string.forget_phone_access), null, RED, null, () -> {
@@ -1430,6 +1534,11 @@ public final class MainActivity extends Activity {
     void chooseUpload(Consumer<Uri> action) {
         uploadPicked = action;
         openDocument(PICK_UPLOAD);
+    }
+
+    void chooseTree(Consumer<Uri> action) {
+        uploadPicked = action;
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_UPLOAD);
     }
 
     void saveAs(String name, String type, Output output) {

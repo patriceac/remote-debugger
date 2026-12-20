@@ -60,6 +60,19 @@ public class DesktopViewTest {
         assertEquals(0, drawBounds().left, 0.1f);
         view.fit();
         assertEquals(400, drawBounds().width(), 0.1f);
+        reopenViewer();
+        assertEquals(400, drawBounds().width(), 0.1f);
+    }
+
+    private void reopenViewer() {
+        var saved = view.viewport();
+        int width = view.getWidth(), height = view.getHeight();
+        view = new DesktopView(RuntimeEnvironment.getApplication(), remoteInput::add, () -> starts++);
+        view.restore(saved);
+        view.layout(0, 0, width, height);
+        assertTrue(drawBounds().isEmpty());
+        var geometry = saved.geometry();
+        view.setFrame(Bitmap.createBitmap(geometry.width(), geometry.height(), Bitmap.Config.ARGB_8888), geometry);
     }
 
     @Test public void oneFingerPansAfterPinchingAndTapsTargetTheTransformedDesktop() throws Exception {
@@ -78,6 +91,8 @@ public class DesktopViewTest {
         assertEquals(zoomed.top - 30, moved.top, 0.01f);
         assertTrue(remoteInput.isEmpty());
 
+        reopenViewer();
+        assertEquals(moved, drawBounds());
         tap(350, 75);
         tap(140, 190);
         touch(ACTION_DOWN, 260, 100);

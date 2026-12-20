@@ -35,7 +35,9 @@ public final class PhoneReceiveService extends Service {
     private static boolean visible;
 
     record State(boolean listening, boolean sharing, boolean pendingCapture, boolean relay, String address, String controller,
-                 String error, long connectedAt) {}
+                 String error, long connectedAt) {
+        boolean activelySharing() { return sharing && !controller.isEmpty(); }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService network = Executors.newSingleThreadExecutor();
@@ -47,6 +49,9 @@ public final class PhoneReceiveService extends Service {
     private long connectedAt;
 
     static State state() { return state; }
+    static boolean canReceive(Context context) {
+        return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
     static void listen(Runnable callback) { listener = callback; }
     static void unlisten(Runnable callback) { if (listener == callback) listener = null; }
     static String deviceName(Context context) {
@@ -89,7 +94,7 @@ public final class PhoneReceiveService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || STOP.equals(intent.getAction())) finish();
         else if (LISTEN.equals(intent.getAction()) && !listening) {
-            if (!visible || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            if (!visible || !canReceive(this)) {
                 finish();
             } else {
                 running = this;
@@ -114,7 +119,7 @@ public final class PhoneReceiveService extends Service {
             var projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, consent);
             if (projection == null) throw new IllegalStateException(getString(R.string.projection_unavailable));
             capture = new PhoneCapture(this, projection, () -> main.post(this::finish));
-            this.consent.complete(true);
+            if (!this.consent.complete(true)) { finish(); return; }
             this.consent = null;
             publish();
         } catch (RuntimeException problem) { failed(problem); }
@@ -141,13 +146,13 @@ public final class PhoneReceiveService extends Service {
         main.post(() -> {
             if (closed || !visible || approval.isDone()) { approval.complete(false); return; }
             consent = approval;
+            error = "";
             publish();
         });
-        boolean approved = false;
-        try { approved = approval.get(45, TimeUnit.SECONDS); }
+        try { return approval.get(45, TimeUnit.SECONDS); }
         catch (InterruptedException stopped) { approval.complete(false); Thread.currentThread().interrupt(); }
         catch (Exception expired) { approval.complete(false); }
-        return approved;
+        return approval.getNow(false);
     }
 
     private void failed(Exception problem) {
@@ -194,6 +199,8 @@ public final class PhoneReceiveService extends Service {
 
     private void publish() {
         if (closed) return;
+        if (consent != null && Boolean.FALSE.equals(consent.getNow(null)))
+            error = getString(R.string.projection_permission_missing);
         var host = receiver;
         String controller = host == null ? "" : host.controller();
         boolean connected = capture != null && !controller.isEmpty();
@@ -203,7 +210,9 @@ public final class PhoneReceiveService extends Service {
         var snapshot = new State(listening, capture != null, consent != null && !consent.isDone(), host != null && host.relayReady(),
                 host == null ? "" : host.endpoint(), controller, error, connectedAt);
         state = snapshot;
-        if (newlyConnected && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+        if (newlyConnected && canReceive(this)) {
+            getSystemService(NotificationManager.class).notify(SHARING_NOTIFICATION,
+                    notice(SHARING, getString(R.string.sharing_this_phone), description(this, snapshot)));
             getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
                     notice(CONTROLLER, getString(PhoneTouch.ready() ? R.string.remote_control_active : R.string.phone_screen_shared),
                             description(this, snapshot)));

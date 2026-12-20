@@ -1,5 +1,8 @@
 package com.patrice.remotedebugger;
 
+import android.content.ContentResolver;
+import android.net.Uri;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
@@ -11,11 +14,23 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 
 final class MobileFiles {
-    private static final long MAX_BYTES = 16L * 1024 * 1024 * 1024;
+    static final long MAX_BYTES = 16L * 1024 * 1024 * 1024;
     private static final int CHUNK = 256 * 1024, WINDOW = 8 * CHUNK;
 
     interface Progress { void report(long written, long size); }
+    record Entry(String name, String path, boolean directory, long size) {}
     record Download(File data, File checksum) {
+        void save(ContentResolver resolver, Uri target, SupportClient.Task job) throws IOException {
+            try (var input = new FileInputStream(data); var output = resolver.openOutputStream(target)) {
+                if (output == null) throw new UiError.Io(R.string.cannot_open_location);
+                byte[] buffer = new byte[CHUNK];
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    if (job != null) job.check();
+                    output.write(buffer, 0, count);
+                }
+            }
+        }
+
         void remove() throws IOException {
             Files.deleteIfExists(data.toPath());
             Files.deleteIfExists(checksum.toPath());
@@ -125,7 +140,8 @@ final class MobileFiles {
     }
 
     static String target(String directory, String name) {
-        if (name.isBlank() || name.equals(".") || name.equals("..") || name.matches(".*[\\\\/:*?\"<>|\\p{Cntrl}].*") || name.endsWith(".") || name.endsWith(" "))
+        if (name == null || name.isBlank() || name.matches("(?s).*[\\\\/:*?\"<>|\\p{Cntrl}].*") || name.endsWith(".") || name.endsWith(" ") ||
+                name.matches("(?i)(CON|PRN|AUX|NUL|COM\\d|LPT\\d)(\\..*)?"))
             throw new UiError.Input(R.string.invalid_windows_filename);
         if (directory.isBlank()) return name;
         return directory.endsWith("\\") ? directory + name : directory + "\\" + name;

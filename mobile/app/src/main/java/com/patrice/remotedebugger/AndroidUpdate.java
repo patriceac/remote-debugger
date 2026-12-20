@@ -22,8 +22,10 @@ final class AndroidUpdate {
             .followRedirects(false).followSslRedirects(false).connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS).build();
 
-    static File check(Context context, PhoneAccess.Relay relay) throws Exception {
-        if (relay == null || !"https".equals(relay.origin().getScheme())) return null;
+    record Release(String version, File apk) {}
+
+    static Release check(Context context, PhoneAccess.Relay relay) throws Exception {
+        if (relay == null || !"https".equals(relay.origin().getScheme())) throw new IOException("Update unavailable");
         var metadata = new JSONObject(new String(get(relay, "latest.json", 4096), StandardCharsets.UTF_8));
         var manager = context.getPackageManager();
         var flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES);
@@ -44,8 +46,8 @@ final class AndroidUpdate {
             var candidate = manager.getPackageArchiveInfo(staged.toString(), flags);
             if (!matches(installed, candidate, version, metadata.getString("versionName")))
                 throw new IOException("Update identity mismatch");
-            return Files.move(staged, dir.resolve("RemoteDebugger.apk"), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING).toFile();
+            return new Release(candidate.versionName, Files.move(staged, dir.resolve("RemoteDebugger.apk"),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING).toFile());
         } finally { Files.deleteIfExists(staged); }
     }
 

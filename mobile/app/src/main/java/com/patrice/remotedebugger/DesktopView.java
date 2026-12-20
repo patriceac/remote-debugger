@@ -41,6 +41,19 @@ final class DesktopView extends View {
     private long lastMove;
 
     record Point(int x, int y, String layout) {}
+    record Viewport(SupportClient.Geometry geometry, float zoom, float panX, float panY, Point typingTarget) {}
+
+    Viewport viewport() { return new Viewport(geometry, zoom, panX, panY, typingTarget); }
+
+    void restore(Viewport previous) {
+        if (previous == null) return;
+        geometry = previous.geometry();
+        zoom = previous.zoom();
+        panX = previous.panX();
+        panY = previous.panY();
+        typingTarget = previous.typingTarget();
+    }
+
     private static final class PhoneStroke {
         final ArrayList<Point> points = new ArrayList<>();
         final long start;
@@ -94,8 +107,10 @@ final class DesktopView extends View {
             typingTarget = null;
             fit();
         }
+        boolean resuming = frame == null && !first;
         frame = bitmap;
         geometry = layout;
+        if (resuming && getWidth() > 0) clampPan();
         if (LatencyTrace.enabled && isHardwareAccelerated()) {
             int id = System.identityHashCode(bitmap);
             getViewTreeObserver().registerFrameCommitCallback(() -> LatencyTrace.mark("commit", id, 0));
@@ -129,6 +144,7 @@ final class DesktopView extends View {
 
     @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (frame == null) return;
         clampPan();
         revealTypingTarget();
     }
@@ -279,6 +295,7 @@ final class DesktopView extends View {
 
     private void cancelGesture() {
         gesture = Gesture.NONE;
+        phoneStrokes.clear();
         if (mouseDrag != null) {
             input.accept(Wire.json("kind", "release"));
             mouseDrag = null;

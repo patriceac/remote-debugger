@@ -203,10 +203,10 @@ final class SupportClient {
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low || mobileDesktop ? 1280 : 1920,
                         "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82, "jpegRegions", mobileDesktop,
-                        "streamIdle", mobileDesktop), mobileDesktop ? 12 * 3600 : 300).data());
+                        "streamIdle", !phone), mobileDesktop ? 12 * 3600 : 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
-                connection.timeout(12000);
+                connection.timeout(accepted.optBoolean("streamIdle") ? 5000 : 12000);
                 regions = mobileDesktop && accepted.optBoolean("jpegRegions");
                 layout = Geometry.parse(accepted.optJSONObject("geometry"));
             }
@@ -221,7 +221,8 @@ final class SupportClient {
                     } else if (packet.kind() == 1) hasFullFrame = true;
                     else if (packet.kind() != 4 || !regions || !hasFullFrame) throw new UiError.Io(R.string.unsupported_screen_format);
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));
-                    if (packet.kind() != 3) return packet;
+                    // Only an idle notice following a complete image can keep the visible frame live.
+                    if (packet.kind() != 3 || hasFullFrame) return packet;
                 }
             }
         }

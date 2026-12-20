@@ -3,6 +3,10 @@
     <string name="online">Online</string>
     <string name="end_short">End</string>
     <string name="pause_session">Pause session</string>
+    <string name="pause_lock">Pause and lock</string>
+    <string name="pause_lock_title">Pause and lock %1$s?</string>
+    <string name="pause_lock_prompt">Lock on disconnect is on. The remote screen will lock when you pause. You can resume this session later.</string>
+    <string name="paste">Paste</string>
     <string name="session_controls">Session controls</string>
     <string name="lock_now">Lock screen now</string>
     <string name="lock_on_disconnect">Lock on disconnect</string>
@@ -16,7 +20,6 @@
     <string name="lock_end_prompt">The remote screen will lock before the session ends.</string>
     <string name="display_menu">Display</string>
     <string name="input_menu">Input</string>
-    <string name="clipboard_menu">Clipboard</string>
     <string name="activate">Activate</string>
     <string name="activate_control">Enable control</string>
     <string name="activation_failed">Incorrect passphrase or invalid activation file.</string>
@@ -196,6 +199,14 @@
     <string name="refreshing_devices">Refreshing devices</string>
     <string name="relay_access_unavailable">Private relay access is unavailable.</string>
     <string name="relay_economy">Relay economy mode</string>
+    <string name="relay_economy_hint">Limits video to 3 fps when connected through the relay.</string>
+    <string name="installed_version">Installed version %1$s</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="update_current">Up to date</string>
+    <string name="update_available">Update available · %1$s</string>
+    <string name="update_failed">Couldn’t check for updates.</string>
+    <string name="update_setup">Set up relay access to check for updates.</string>
     <string name="relay_http_error">Private relay returned HTTP %1$d. Check that it supports phone controllers.</string>
     <string name="relay_is_offline">Private relay is offline.</string>
     <string name="relay_send_timeout">Private relay send queue timed out.</string>
@@ -221,7 +232,6 @@
     <string name="scroll_up">Scroll up</string>
     <string name="send">Send</string>
     <string name="send_from_phone">Send from phone</string>
-    <string name="send_phone_clipboard">Paste on remote device</string>
     <string name="send_through_windows">Send through the Windows device</string>
     <string name="sent_to">Paste sent to %1$s</string>
     <string name="services">Services</string>
@@ -262,7 +272,14 @@
     <string name="waiting_for_android_sharing">Waiting for Android screen sharing</string>
     <string name="waiting_for_controller">Waiting for a controller</string>
     <string name="waiting_for_enrolled_controller">Waiting for an enrolled controller</string>
-    <string name="waiting_for_screen">Waiting for the remote screen…</string>
+    <string name="waiting_for_screen">Waiting for video…</string>
+    <string name="video_interrupted">Video interrupted</string>
+    <string name="video_retry">Video interrupted. Reconnecting…\nRemote input is paused.</string>
+    <string name="sharing_with">Sharing with %1$s</string>
+    <string name="receive_no_viewer">Screen capture is ready. No one is connected yet.</string>
+    <string name="notifications_required">Notifications required</string>
+    <string name="receive_notifications_hint">Allow notifications so you can see who’s connected and stop sharing from any app.</string>
+    <string name="allow_notifications">Allow notifications</string>
     <string name="wake">Wake</string>
     <string name="wake_on_lan">Wake on LAN</string>
     <string name="wake_packet_sent">Wake packet sent</string>

@@ -3,6 +3,10 @@
     <string name="online">En ligne</string>
     <string name="end_short">Fin</string>
     <string name="pause_session">Mettre la session en pause</string>
+    <string name="pause_lock">Pause et verrouillage</string>
+    <string name="pause_lock_title">Mettre en pause et verrouiller %1$s\u00a0?</string>
+    <string name="pause_lock_prompt">Le verrouillage à la déconnexion est activé. La mise en pause verrouillera l’écran distant. Vous pourrez reprendre cette session plus tard.</string>
+    <string name="paste">Coller</string>
     <string name="session_controls">Commandes de la session</string>
     <string name="lock_now">Verrouiller l’écran maintenant</string>
     <string name="lock_on_disconnect">Verrouiller à la déconnexion</string>
@@ -16,7 +20,6 @@
     <string name="lock_end_prompt">L’écran distant sera verrouillé avant la fin de la session.</string>
     <string name="display_menu">Affichage</string>
     <string name="input_menu">Contrôle</string>
-    <string name="clipboard_menu">Presse-papiers</string>
     <string name="activate">Activer</string>
     <string name="activate_control">Activer le contrôle</string>
     <string name="activation_failed">Phrase secrète incorrecte ou fichier d’activation non valide.</string>
@@ -195,6 +198,14 @@
     <string name="refreshing_devices">Actualisation des appareils</string>
     <string name="relay_access_unavailable">L’accès au relais privé est indisponible.</string>
     <string name="relay_economy">Mode économie du relais</string>
+    <string name="relay_economy_hint">Limite la vidéo à 3 images par seconde lors d’une connexion par relais.</string>
+    <string name="installed_version">Version installée %1$s</string>
+    <string name="update_checking">Recherche de mises à jour…</string>
+    <string name="check_updates">Rechercher des mises à jour</string>
+    <string name="update_current">À jour</string>
+    <string name="update_available">Mise à jour disponible · %1$s</string>
+    <string name="update_failed">Impossible de vérifier les mises à jour.</string>
+    <string name="update_setup">Configurez l’accès au relais pour rechercher les mises à jour.</string>
     <string name="relay_http_error">Le relais privé a renvoyé une erreur HTTP %1$d. Vérifiez qu’il prend en charge les contrôleurs sur téléphone.</string>
     <string name="relay_is_offline">Le relais privé est hors ligne.</string>
     <string name="relay_send_timeout">Le délai d’attente d’envoi via le relais privé est dépassé.</string>
@@ -220,7 +231,6 @@
     <string name="scroll_up">Défiler vers le haut</string>
     <string name="send">Envoyer</string>
     <string name="send_from_phone">Envoyer depuis le téléphone</string>
-    <string name="send_phone_clipboard">Coller sur l’appareil distant</string>
     <string name="send_through_windows">Envoyer via l’appareil Windows</string>
     <string name="sent_to">Commande de collage envoyée à %1$s</string>
     <string name="services">Services</string>
@@ -261,7 +271,14 @@
     <string name="waiting_for_android_sharing">En attente du partage d’écran Android</string>
     <string name="waiting_for_controller">En attente d’un contrôleur</string>
     <string name="waiting_for_enrolled_controller">En attente d’un contrôleur inscrit</string>
-    <string name="waiting_for_screen">En attente de l’écran distant…</string>
+    <string name="waiting_for_screen">En attente de vidéo…</string>
+    <string name="video_interrupted">Vidéo interrompue</string>
+    <string name="video_retry">Vidéo interrompue. Reconnexion…\nLes commandes à distance sont suspendues.</string>
+    <string name="sharing_with">Partage avec %1$s</string>
+    <string name="receive_no_viewer">La capture d’écran est prête. Personne n’est encore connecté.</string>
+    <string name="notifications_required">Notifications requises</string>
+    <string name="receive_notifications_hint">Autorisez les notifications pour voir qui est connecté et arrêter le partage depuis n’importe quelle application.</string>
+    <string name="allow_notifications">Autoriser les notifications</string>
     <string name="wake">Réveiller</string>
     <string name="wake_on_lan">Réveil réseau</string>
     <string name="wake_packet_sent">Paquet de réveil envoyé</string>

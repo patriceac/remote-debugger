@@ -96,6 +96,15 @@ public sealed class MobileControllerTests
         Assert.False(MobileController.Allows(operation));
 
     [Fact]
+    public void PhoneCanTransferFoldersWithoutControllingExplorer()
+    {
+        Assert.True(MobileController.Allows("files.manifest"));
+        Assert.True(MobileController.Allows("files.createDirectories"));
+        Assert.False(MobileController.Allows("shell.selection"));
+        Assert.False(MobileController.Allows("shell.dropTarget"));
+    }
+
+    [Fact]
     public void PhoneSupportBecomesReadyWithoutClaimingBinaryMatch()
     {
         var session = new SupportSession();

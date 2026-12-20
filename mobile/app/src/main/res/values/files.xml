@@ -1,0 +1,9 @@
+<resources>
+    <string name="files_select">Select</string>
+    <string name="files_retry">Retry</string>
+    <string name="files_download_count">Download (%1$d)</string>
+    <string name="upload_file">Upload file</string>
+    <string name="upload_folder">Upload folder</string>
+    <string name="folder_host_update">Update Remote Debugger on the PC to transfer folders.</string>
+    <string name="folder_limit">Choose up to 10,000 files and folders per transfer.</string>
+</resources>

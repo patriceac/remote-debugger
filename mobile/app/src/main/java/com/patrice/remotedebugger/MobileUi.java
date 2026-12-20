@@ -136,16 +136,25 @@ final class MobileUi {
 
     View icon(String name, int color) { return new Icon(name, color); }
 
-    View receiveButton(Runnable click) {
+    View receiveButton(PhoneReceiveService.State state, Runnable click) {
         var result = row();
         result.setMinimumHeight(dp(56));
         result.setPadding(dp(16), dp(8), dp(16), dp(8));
         result.setBackground(shape(0xff2b3039, 0, 10));
-        result.addView(icon("Receive", TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        boolean active = state.activelySharing();
+        String title = active ? context.getString(R.string.sharing_with, state.controller()) :
+                context.getString(state.pendingCapture() ? R.string.waiting_for_android_sharing :
+                        state.listening() ? R.string.waiting_for_controller : R.string.receive_support);
+        if (active || state.listening()) {
+            var dot = new View(context);
+            dot.setBackground(shape(active ? GREEN : BLUE, 0, 7));
+            result.addView(dot, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        } else result.addView(icon("Receive", TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
         var label = new LinearLayout.LayoutParams(0, WRAP, 1); label.leftMargin = dp(18);
-        result.addView(text(context.getString(R.string.receive_support), 18, TEXT, true), label);
+        result.addView(text(title, 18, TEXT, true), label);
         result.addView(icon("Next", TEXT), new LinearLayout.LayoutParams(dp(22), dp(22)));
-        result.setContentDescription(context.getString(R.string.receive_support));
+        result.setContentDescription(title);
+        result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         action(result, click);
         return result;
     }
@@ -197,7 +206,9 @@ final class MobileUi {
         layout.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(23), dp(23)));
         TextView value = text(name, 13, TEXT, false);
         value.setGravity(Gravity.CENTER);
-        var spec = new LinearLayout.LayoutParams(WRAP, WRAP); spec.topMargin = dp(5);
+        value.setMaxLines(1);
+        value.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        var spec = new LinearLayout.LayoutParams(FILL, WRAP); spec.topMargin = dp(5);
         layout.addView(value, spec);
         layout.setContentDescription(name);
         action(layout, click);
@@ -344,6 +355,14 @@ final class MobileUi {
                 }
                 case "Plus" -> { poly(c, 12, 3, 12, 21); poly(c, 3, 12, 21, 12); }
                 case "Pause" -> { p.setStrokeWidth(3.6f); poly(c, 8, 5, 8, 19); poly(c, 16, 5, 16, 19); }
+                case "Pause lock" -> {
+                    p.setStrokeWidth(3.4f);
+                    poly(c, 4, 5, 4, 18); poly(c, 11, 5, 11, 18);
+                    p.setStrokeWidth(1.7f);
+                    c.drawRoundRect(14, 14, 23, 21, 1, 1, p);
+                    c.drawArc(16, 9, 21, 15, 180, 180, false, p);
+                    poly(c, 16, 12, 16, 14); poly(c, 21, 12, 21, 14); poly(c, 18.5f, 17, 18.5f, 18);
+                }
                 case "Collapse" -> {
                     poly(c, 3, 9, 9, 9, 9, 3); poly(c, 15, 3, 15, 9, 21, 9);
                     poly(c, 3, 15, 9, 15, 9, 21); poly(c, 15, 21, 15, 15, 21, 15);
@@ -372,6 +391,18 @@ final class MobileUi {
                     poly(c, 12, 17, 12, 21); poly(c, 7, 21, 17, 21);
                 }
                 case "Files" -> poly(c, 2, 5, 9, 5, 11, 7, 22, 7, 22, 20, 2, 20, 2, 5);
+                case "Document" -> {
+                    poly(c, 5, 2, 14, 2, 20, 8, 20, 22, 5, 22, 5, 2);
+                    poly(c, 14, 2, 14, 8, 20, 8);
+                }
+                case "Upload" -> {
+                    poly(c, 3, 16, 3, 21, 21, 21, 21, 16);
+                    poly(c, 6, 9, 12, 3, 18, 9); poly(c, 12, 3, 12, 16);
+                }
+                case "Select" -> {
+                    c.drawRoundRect(3, 3, 21, 21, 1.5f, 1.5f, p);
+                    poly(c, 7, 12, 11, 16, 17, 8);
+                }
                 case "Refresh" -> {
                     c.drawArc(3, 3, 21, 21, 193, 142, false, p);
                     c.drawArc(3, 3, 21, 21, 13, 142, false, p);
@@ -383,9 +414,13 @@ final class MobileUi {
                     for (int y : new int[]{9, 12}) for (int x : new int[]{6, 10, 14, 18}) c.drawPoint(x, y, p);
                     poly(c, 8, 16, 16, 16);
                 }
-                case "Fit" -> {
+                case "Fit", "Fullscreen" -> {
                     poly(c, 9, 3, 3, 3, 3, 9); poly(c, 15, 3, 21, 3, 21, 9);
                     poly(c, 3, 15, 3, 21, 9, 21); poly(c, 21, 15, 21, 21, 15, 21);
+                    if (name.equals("Fullscreen")) {
+                        poly(c, 3, 3, 9, 9); poly(c, 21, 3, 15, 9);
+                        poly(c, 3, 21, 9, 15); poly(c, 21, 21, 15, 15);
+                    }
                 }
                 case "More", "Options" -> {
                     p.setStyle(Paint.Style.FILL);

@@ -27,7 +27,7 @@ screen later when the installer includes an activation file for that phone.
    with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
    support enabled. The blue spinner shows while the search runs. The access file also brings over the Windows controller's
    saved Windows device list and configured connection addresses. Saved devices stay listed
-   while offline. Tap **Wake** beside an offline device to open its saved
+   while offline. Tap **⋮ → Wake** on an offline device to open its saved
    Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
    the private support ID when entering a private device's address manually.
 
@@ -71,7 +71,8 @@ mobile signing keys are removed from Android Keystore during this migration.
 
 - Tap an online device in **Devices** to connect. Enter a pairing code if asked.
   The phone remembers verified PCs after disconnect, even while the PC renews
-  its relay invitation. The device menu contains the WAN address and removal action.
+  its relay invitation. Open **⋮** for the WAN address, removal, or **Wake**
+  on an offline PC with saved Wake-on-LAN settings.
   In a Windows session, pinch to zoom, drag one finger to pan the view,
   or tap **Fit** to see the entire desktop. Swipe up or down with two
   fingers to scroll the window where the swipe starts. Tap to click
@@ -82,23 +83,25 @@ mobile signing keys are removed from Android Keystore during this migration.
   typing, and voice dictation directly to the focused Windows app. Slide
   on the keyboard's spacebar to move the Windows caret left or right.
   To paste text from your phone, tap the destination on Windows and choose
-  **More → Clipboard → Paste on remote device**. The phone sends Ctrl+V
-  once Windows confirms the clipboard update. **More** also includes
-  display and input settings and screenshots.
+  **Paste**. The phone sends Ctrl+V once Windows confirms the clipboard update.
+  Tap the expand icon beside **Pause** for full screen. Returning from **Files**
+  or **Tools** restores the zoom and position for that display.
 - The status under the device name shows **LAN**, **WAN** or **Relay**. In the
-  viewer it follows the actual screen stream. **Relay → WAN** appears for three
+  viewer it follows the actual screen stream. Input stays off while the viewer
+  waits for video or recovers from an interruption. **Relay → WAN** appears for three
   seconds when the stream switches, then the status reads **Connected · WAN**.
   Android tries LAN and the saved **WAN address** first. If both fail, the
   phone can request a temporary port from a paired PC with [automatic WAN](INTERNET.md#automatic-wan-on-a-windows-pc)
   enabled. Without a saved or mapped address, it still tries the PC’s reported
   public IPv4 address on TCP 45832. The phone keeps the relay until it decodes a direct screen frame
   from the same verified device. It never saves an automatically reported address.
-- **Files** browses the Windows workspace or a folder you enter. Uploads and
-  downloads verify SHA-256. Select the same source and destination again
-  to retry a paused transfer. Android's system picker controls where files
-  are read and saved.
+- **Files** opens the Windows workspace. **Back** retraces the folders you opened.
+  Use **Select** to download several files or folders into one Android location.
+  **Upload** accepts a file or a folder. Folder transfers require Windows
+  Remote Debugger 0.8.2 or newer. Files are verified with SHA-256.
 - **Tools** shows system, process, network, service and event diagnostics,
-  support history, connection details, and Wake-on-LAN. Wake can send from
+  support history, connection details, and Wake-on-LAN. Choose **Show raw JSON**
+  below a summary to inspect the full response. Wake can send from
   the phone or from an already connected Windows device.
 - **Pause** disconnects temporarily. Tap the device again to resume within its
   reconnect window. **End** revokes the session. Back returns from Files or Tools
@@ -107,7 +110,8 @@ mobile signing keys are removed from Android Keystore during this migration.
   you when the action only completed locally. A requested lock still needs confirmation.
 - With a 0.6.65 or newer receiver, open **More → Lock screen now** to lock the
   remote device. **Lock on disconnect** is off by default and remembered separately
-  for each device. It requests a lock when you tap **Pause** or confirm **End**.
+  for each device. When enabled, a padlock appears on **Pause** and both
+  **Pause** and **End** ask for confirmation before locking.
   Switching apps pauses the viewer and input. Neither that nor a network outage
   sends a lock request. If the receiver cannot confirm locking, the app warns you.
   Android requires touch control and may stop screen sharing when locked.
@@ -121,7 +125,9 @@ returns on later visits if touch control is off on a phone set up to
 receive support. You can also open it from **Receive support**.
 
 For initial setup, open **Devices → Receive support** on the phone.
-Tap **Start sharing** and allow notifications.
+Allow notifications so you can see the active connection and stop it.
+While waiting, nobody can see the screen. Once connected, a green dot
+and the controller name appear at the bottom of **Devices**.
 
 After setup, open Remote Debugger on the phone. An enrolled Windows or
 Android controller can select the phone from **Take control** or
@@ -156,7 +162,7 @@ gestures on the remote screen. Swipe inward from a screen edge for Back,
 up from the bottom for Home or hold for Overview, and down from the top
 for Notifications. Two fingers from the top open Quick settings. The
 viewer toolbar also offers Back, Home and Tasks. Open **More → Input** for
-Notifications and Quick settings. Use **More → Display → Full screen** to
+Notifications and Quick settings. Use the expand icon beside **Pause** to
 hide the toolbar and the collapse icon to restore it.
 
 The controllers first try a Wi-Fi route. On a relay connection they look
@@ -165,6 +171,9 @@ up the phone's public IPv4 address, then try the phone directly on TCP
 private relay can carry the connection when direct access is unavailable.
 
 ## Update over the internet
+
+**Settings** shows the installed version and the result of the signed update
+check. **Relay economy mode** limits relay video to 3 fps.
 
 Starting with 0.6.64, opening the enrolled app checks the private relay for a
 newer release. No connection to a PC is required. The phone checks the download

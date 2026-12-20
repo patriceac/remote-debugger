@@ -1165,7 +1165,7 @@ public sealed partial class AgentServer : IDisposable
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
-        bool idleNotices = state.RegionsEnabled && request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
+        bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1222,7 +1222,7 @@ public sealed partial class AgentServer : IDisposable
                 }
                 var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
                     capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker,
-                    jpegRegions = state.RegionsEnabled });
+                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices });
                 await Wire.WriteAsync(tls, start, ct);
                 Status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
                 if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
@@ -1243,9 +1243,9 @@ public sealed partial class AgentServer : IDisposable
                 }
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 await acknowledgements.ObserveAsync();
-                if (idleNotices && Environment.TickCount64 - state.LastSend >= 6000)
+                if (idleNotices && Environment.TickCount64 - state.LastSend >= 2000)
                 {
-                    // An unchanged desktop sends no JPEG. Keep the 12-second read watchdog live without a full refresh.
+                    // Confirm the capture loop is alive without sending an unchanged desktop.
                     await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1,
                         DateTimeOffset.UtcNow, 0, """{"type":"stream_idle"}"""u8.ToArray()), ct);
                     await acknowledgements.AddAsync(-1);

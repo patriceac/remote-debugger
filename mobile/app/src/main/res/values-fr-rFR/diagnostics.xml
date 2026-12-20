@@ -1,0 +1,16 @@
+<resources>
+    <string name="diagnostic_raw">Afficher le JSON brut</string>
+    <string name="diagnostic_hide_raw">Masquer le JSON brut</string>
+    <string name="diagnostic_empty">Aucun résultat</string>
+    <string name="diagnostic_incomplete">Impossible de résumer cette réponse. Consultez le JSON brut pour plus de détails.</string>
+    <string name="diagnostic_memory">RAM · %1$s utilisés sur %2$s</string>
+    <string name="diagnostic_drive">%1$s · %2$s libres sur %3$s</string>
+    <string name="diagnostic_services">Services en cours d’exécution · %1$d sur %2$d</string>
+    <string name="diagnostic_threads">Threads · %1$d</string>
+    <string name="diagnostic_unresponsive">Ne répond pas</string>
+    <string name="diagnostic_more">Consultez le JSON brut pour voir les %1$d éléments restants.</string>
+    <string-array name="diagnostic_service_states">
+        <item>Inconnu</item><item>Arrêté</item><item>Démarrage</item><item>Arrêt</item>
+        <item>En cours d’exécution</item><item>Reprise</item><item>Mise en pause</item><item>En pause</item>
+    </string-array>
+</resources>

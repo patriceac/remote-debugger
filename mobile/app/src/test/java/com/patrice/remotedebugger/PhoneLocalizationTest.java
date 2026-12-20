@@ -21,7 +21,7 @@ public class PhoneLocalizationTest {
     @Test public void frenchFranceUsesFrenchForLabelsAndFormattedMessages() {
         var french = forLocale(Locale.FRANCE);
         assertEquals("Appareils", french.getString(R.string.devices));
-        assertEquals("Recevoir de l’aide", new MobileUi(french).receiveButton(() -> {}).getContentDescription());
+        assertEquals("Recevoir de l’aide", new MobileUi(french).receiveButton(PhoneReceiveService.state(), () -> {}).getContentDescription());
         assertEquals("Retirer PC-LAB\u00a0?", french.getString(R.string.remove_device_title, "PC-LAB"));
     }
 
@@ -29,9 +29,15 @@ public class PhoneLocalizationTest {
         for (Locale locale : new Locale[]{Locale.US, Locale.GERMANY}) {
             var context = forLocale(locale);
             assertEquals("Devices", context.getString(R.string.devices));
-            assertEquals("Receive support", new MobileUi(context).receiveButton(() -> {}).getContentDescription());
+            assertEquals("Receive support", new MobileUi(context).receiveButton(PhoneReceiveService.state(), () -> {}).getContentDescription());
             assertEquals("Remove PC-LAB?", context.getString(R.string.remove_device_title, "PC-LAB"));
         }
+    }
+
+    @Test public void deviceListNamesOnlyTheActiveController() {
+        var ui = new MobileUi(forLocale(Locale.US));
+        var active = new PhoneReceiveService.State(true, true, false, true, "", "PC-PATRICE", "", 100);
+        assertEquals("Sharing with PC-PATRICE", ui.receiveButton(active, () -> {}).getContentDescription());
     }
 
     @Test public void routeOnlyAppearsWhileConnectedAndConfirmsTheWanSwitch() {

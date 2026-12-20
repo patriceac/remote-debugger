@@ -1,0 +1,16 @@
+<resources>
+    <string name="diagnostic_raw">Show raw JSON</string>
+    <string name="diagnostic_hide_raw">Hide raw JSON</string>
+    <string name="diagnostic_empty">No results</string>
+    <string name="diagnostic_incomplete">Could not summarize this response. Open the raw JSON for details.</string>
+    <string name="diagnostic_memory">RAM · %1$s of %2$s used</string>
+    <string name="diagnostic_drive">%1$s · %2$s of %3$s free</string>
+    <string name="diagnostic_services">Services running · %1$d of %2$d</string>
+    <string name="diagnostic_threads">Threads · %1$d</string>
+    <string name="diagnostic_unresponsive">Not responding</string>
+    <string name="diagnostic_more">See raw JSON for the remaining %1$d.</string>
+    <string-array name="diagnostic_service_states">
+        <item>Unknown</item><item>Stopped</item><item>Starting</item><item>Stopping</item>
+        <item>Running</item><item>Resuming</item><item>Pausing</item><item>Paused</item>
+    </string-array>
+</resources>

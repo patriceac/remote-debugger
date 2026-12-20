@@ -8,19 +8,27 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.format.Formatter;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.patrice.remotedebugger.MobileFiles.Entry;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -31,13 +39,15 @@ final class SupportWorkspace {
     private final MainActivity app;
     private final MobileUi ui;
     private final SharedPreferences preferences;
+    private final ArrayDeque<String> history = new ArrayDeque<>();
+    private final LinkedHashSet<Entry> selected = new LinkedHashSet<>();
     private String folder = "";
     private List<Entry> entries;
-    private boolean loading;
+    private Exception listingError;
+    private boolean loading, selecting;
     private int listing;
     private SupportClient.Task transfer;
 
-    record Entry(String name, String path, boolean directory, long size) {}
     interface Transfer<T> { T run(SupportClient.Task task, MobileFiles.Progress progress) throws Exception; }
 
     SupportWorkspace(MainActivity app, MobileUi ui, SharedPreferences preferences) {
@@ -49,7 +59,11 @@ final class SupportWorkspace {
     void reset() {
         if (transfer != null) cancelTransfer(transfer);
         listing++;
+        history.clear();
+        selected.clear();
+        selecting = false;
         folder = "";
+        listingError = null;
         entries = null;
         loading = false;
     }
@@ -58,38 +72,150 @@ final class SupportWorkspace {
         if (transfer != null) cancelTransfer(transfer);
     }
 
+    boolean back() {
+        if (selecting) { selectFiles(false); return true; }
+        if (history.isEmpty()) return false;
+        reload(history.pop());
+        return true;
+    }
+
     void files(ViewGroup parent) {
         var layout = ui.content(parent);
+        layout.setPadding(ui.dp(20), ui.dp(8), ui.dp(16), ui.dp(20));
         ui.title(layout, app.getString(R.string.files), ui.refreshButton(false, () -> load(folder)));
         String path = folder.isEmpty() ? app.workspacePath() : folder;
-        if (!path.isEmpty()) layout.addView(ui.text(path, 14, MUTED, false));
-        ui.space(layout, 12);
+        if (!path.isEmpty()) layout.addView(ui.text(path, 17, MUTED, false));
+        ui.space(layout, 21);
         var actions = ui.row();
-        actions.addView(ui.button(app.getString(R.string.go_to_folder), this::chooseFolder), new LinearLayout.LayoutParams(0, WRAP, 1));
-        var uploadSpec = new LinearLayout.LayoutParams(0, WRAP, 1); uploadSpec.leftMargin = ui.dp(8);
-        actions.addView(ui.button(app.getString(R.string.upload), this::chooseUpload), uploadSpec);
+        TextView download = null;
+        if (selecting) {
+            fileButton(actions, "Back", R.string.cancel, 1, () -> selectFiles(false));
+            download = fileButton(actions, "Receive", R.string.download, 1.5f, this::downloadSelection);
+            updateDownload(download);
+        } else {
+            fileButton(actions, "Files", R.string.go_to_folder, 1.2f, this::chooseFolder);
+            fileButton(actions, "Upload", R.string.upload, 1, this::uploadMenu);
+            fileButton(actions, "Select", R.string.files_select, 1, () -> selectFiles(true));
+            enable(actions.getChildAt(1), entries != null);
+            enable(actions.getChildAt(2), entries != null && !entries.isEmpty());
+        }
         layout.addView(actions);
-        ui.space(layout, 16);
-        if (!path.isEmpty() && !MobileFiles.parent(path).isEmpty()) ui.item(layout, "Files", app.getString(R.string.parent_folder), null, () -> load(MobileFiles.parent(path)));
-        if (entries == null) {
-            layout.addView(ui.text(app.getString(R.string.loading_files), 16, MUTED, false));
-            if (!loading) load(folder);
+        ui.space(layout, 20);
+        ui.divider(layout);
+        if (listingError != null) {
+            ui.space(layout, 16);
+            layout.addView(ui.text(app.getString(R.string.could_not_open_folder), 17, TEXT, true));
+            ui.space(layout, 5);
+            layout.addView(ui.text(UiError.message(app, listingError, R.string.operation_failed), 15, MUTED, false));
+            layout.addView(ui.link(R.string.files_retry, BLUE, () -> reload(folder)));
             return;
         }
+        if (entries == null) {
+            ui.space(layout, 16);
+            layout.addView(ui.text(app.getString(R.string.loading_files), 16, MUTED, false));
+            if (!loading) reload(folder);
+            return;
+        }
+        String up = MobileFiles.parent(path);
+        if (!selecting && !up.isEmpty())
+            fileRow(layout, new Entry("..", up, true, 0), null).setContentDescription(app.getString(R.string.parent_folder));
         if (entries.isEmpty()) layout.addView(ui.text(app.getString(R.string.empty_folder), 16, MUTED, false));
-        for (Entry file : entries)
-            ui.item(layout, file.directory() ? "Files" : "Document", file.name(),
-                    file.directory() ? null : Formatter.formatFileSize(app, file.size()), () -> {
-                        if (file.directory()) load(file.path());
-                        else fileMenu(file);
-                    });
+        for (Entry file : entries) fileRow(layout, file, download);
+    }
+
+    private TextView fileButton(LinearLayout actions, String icon, int label, float weight, Runnable click) {
+        var button = ui.row();
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(ui.dp(44));
+        button.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        button.setBackground(ui.shape(BACK, 0xff858e99, 6));
+        boolean narrow = app.getResources().getConfiguration().screenWidthDp < 390;
+        int size = ui.dp(narrow ? 19 : 23);
+        button.addView(ui.icon(icon, TEXT), new LinearLayout.LayoutParams(size, size));
+        var text = ui.text(app.getString(label), 14, TEXT, false);
+        text.setGravity(Gravity.CENTER);
+        text.setMaxLines(1);
+        text.setAutoSizeTextTypeUniformWithConfiguration(11, 14, 1, TypedValue.COMPLEX_UNIT_SP);
+        var caption = new LinearLayout.LayoutParams(WRAP, WRAP);
+        caption.leftMargin = ui.dp(narrow ? 5 : 10);
+        button.addView(text, caption);
+        ui.action(button, click);
+        var spec = new LinearLayout.LayoutParams(0, WRAP, weight);
+        if (actions.getChildCount() != 0) spec.leftMargin = ui.dp(10);
+        actions.addView(button, spec);
+        return text;
+    }
+
+    private View fileRow(LinearLayout layout, Entry file, TextView download) {
+        var row = ui.row();
+        row.setMinimumHeight(ui.dp(file.directory() ? 57 : 70));
+        row.setPadding(ui.dp(7), ui.dp(6), ui.dp(2), ui.dp(6));
+        row.addView(ui.icon(file.directory() ? "Files" : "Document", TEXT), new LinearLayout.LayoutParams(ui.dp(29), ui.dp(29)));
+        var labels = ui.column();
+        labels.addView(ui.text(file.name(), 18, TEXT, false));
+        if (!file.directory()) {
+            ui.space(labels, 4);
+            labels.addView(ui.text(Formatter.formatShortFileSize(app, file.size()), 16, MUTED, false));
+        }
+        var spec = new LinearLayout.LayoutParams(0, WRAP, 1);
+        spec.setMargins(ui.dp(20), 0, ui.dp(8), 0);
+        row.addView(labels, spec);
+        if (download != null) {
+            var check = new CheckBox(app);
+            check.setContentDescription(file.name());
+            check.setChecked(selected.contains(file));
+            check.setOnCheckedChangeListener((v, checked) -> {
+                if (checked) selected.add(file); else selected.remove(file);
+                updateDownload(download);
+            });
+            row.addView(check);
+            ui.action(row, check::toggle);
+        } else {
+            row.addView(ui.icon("Next", TEXT), new LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)));
+            ui.action(row, () -> { if (file.directory()) load(file.path()); else fileMenu(file); });
+        }
+        layout.addView(row);
+        ui.divider(layout);
+        return row;
+    }
+
+    private void selectFiles(boolean active) {
+        selected.clear();
+        selecting = active;
+        if (app.showingFiles()) app.render();
+    }
+
+    private static void enable(View button, boolean enabled) {
+        button.setEnabled(enabled);
+        button.setAlpha(enabled ? 1f : .45f);
+    }
+
+    private void updateDownload(TextView caption) {
+        caption.setText(app.getString(R.string.files_download_count, selected.size()));
+        enable((View) caption.getParent(), !selected.isEmpty());
     }
 
     private void load(String path) {
+        String destination = path.equalsIgnoreCase(app.workspacePath()) ? "" : path;
+        if (!destination.equalsIgnoreCase(folder)) {
+            if (destination.equalsIgnoreCase(history.peek())) history.pop();
+            else history.push(folder);
+        }
+        reload(destination);
+    }
+
+    private void reload(String path) {
         var session = app.currentSession();
-        if (session == null) { app.toast(app.getString(R.string.connect_to_windows_first)); return; }
+        boolean repaint = loading || entries != null || listingError != null;
         int revision = ++listing;
-        loading = true;
+        folder = path;
+        selected.clear();
+        selecting = false;
+        entries = null;
+        listingError = session == null ? new UiError.Io(R.string.connect_to_windows_first) : null;
+        loading = session != null;
+        if ((repaint || session == null) && app.showingFiles()) app.render();
+        if (session == null) return;
         app.async(() -> {
             Object response = session.call("files", Wire.json("path", path));
             if (!(response instanceof JSONArray array)) throw new IOException(app.getString(R.string.invalid_file_listing));
@@ -101,22 +227,24 @@ final class SupportWorkspace {
             files.sort(Comparator.comparing(Entry::directory).reversed().thenComparing(Entry::name, String.CASE_INSENSITIVE_ORDER));
             return files;
         }, result -> {
-            if (listing != revision || session != app.currentSession()) return;
-            folder = path;
-            entries = result;
+            if (listing != revision) return;
             loading = false;
+            if (session != app.currentSession()) return;
+            entries = result;
             if (app.showingFiles()) app.render();
         }, error -> {
-            if (listing != revision || session != app.currentSession()) return;
+            if (listing != revision) return;
             loading = false;
-            if (app.showingFiles()) app.showError(app.getString(R.string.could_not_open_folder), error);
+            if (session != app.currentSession()) return;
+            listingError = error;
+            if (app.showingFiles()) app.render();
         });
     }
 
     private void chooseFolder() {
         EditText path = app.field(app.getString(R.string.windows_folder_path), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         path.setText(folder.isEmpty() ? app.workspacePath() : folder);
-        app.form(app.getString(R.string.go_to_folder), path, R.string.open, () -> load(MainActivity.value(path)));
+        app.form(app.getString(R.string.go_to_folder), path, R.string.open, () -> load(MainActivity.value(path).replace('/', '\\')));
     }
 
     private void fileMenu(Entry file) {
@@ -125,6 +253,42 @@ final class SupportWorkspace {
         menu.add("Document", R.string.file_details,
                 () -> app.rpc("file.info", Wire.json("path", file.path()), result -> details(file.name(), result)));
         menu.show();
+    }
+
+    private void uploadMenu() {
+        var menu = ui.sheet(app.getString(R.string.upload));
+        menu.add("Document", R.string.upload_file, this::chooseUpload);
+        menu.add("Files", R.string.upload_folder, () -> {
+            var session = app.currentSession();
+            if (session == null) return;
+            String directory = folder.isEmpty() ? app.workspacePath() : folder;
+            app.chooseTree(tree -> {
+                if (app.currentSession() != session) return;
+                runTransfer(app.getString(R.string.upload_folder), (task, progress) -> {
+                    new FolderTransfer(app, session, task, progress).upload(tree, directory);
+                    return null;
+                }, result -> { app.toast(app.getString(R.string.upload_verified)); if (app.showingFiles()) load(folder); });
+            });
+        });
+        menu.show();
+    }
+
+    private void downloadSelection() {
+        var session = app.currentSession();
+        if (session == null || selected.isEmpty()) return;
+        var files = List.copyOf(selected);
+        if (files.size() == 1 && !files.get(0).directory()) {
+            selectFiles(false);
+            download(files.get(0));
+            return;
+        }
+        app.chooseTree(tree -> {
+            if (app.currentSession() != session) return;
+            runTransfer(app.getString(R.string.files_download_count, files.size()), (task, progress) -> {
+                new FolderTransfer(app, session, task, progress).download(files, tree);
+                return null;
+            }, result -> { selectFiles(false); app.toast(app.getString(R.string.saved)); });
+        });
     }
 
     private void chooseUpload() {
@@ -163,11 +327,7 @@ final class SupportWorkspace {
         if (session == null) return;
         runTransfer(app.getString(R.string.downloading_file, file.name()), (task, progress) -> MobileFiles.download(app.getCacheDir(), session, file.path(), task, progress), result ->
                 app.saveAs(file.name(), "application/octet-stream", target -> {
-                    try (var incoming = new java.io.FileInputStream(result.data());
-                         var outgoing = app.getContentResolver().openOutputStream(target)) {
-                        if (outgoing == null) throw new IOException(app.getString(R.string.cannot_open_location));
-                        incoming.transferTo(outgoing);
-                    }
+                    result.save(app.getContentResolver(), target, null);
                     result.remove();
                 }));
     }
@@ -248,10 +408,11 @@ final class SupportWorkspace {
                 JSONObject entry = list.optJSONObject(i);
                 if (entry == null || entry.optInt("pid") <= 0) continue;
                 pids.add(entry.optInt("pid"));
-                labels.add(entry.optString("name", app.getString(R.string.process)) + " · " + entry.optInt("pid"));
+                labels.add(DiagnosticReport.process(app, entry));
             }
             new AlertDialog.Builder(app).setTitle(R.string.processes).setItems(labels.toArray(String[]::new),
-                            (dialog, index) -> query(labels.get(index), "process.info", Wire.json("pid", pids.get(index))))
+                            (dialog, index) -> query(app.getString(R.string.process) + " " + pids.get(index), "process.info", Wire.json("pid", pids.get(index))))
+                    .setNeutralButton(R.string.diagnostic_raw, (d, n) -> details(app.getString(R.string.processes), result, true))
                     .setPositiveButton(R.string.done, null).show();
         });
     }
@@ -267,27 +428,35 @@ final class SupportWorkspace {
     }
 
     private void details(String title, Object value) {
-        String report = format(value);
-        var scroll = new ScrollView(app);
-        scroll.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), 0);
-        TextView content = ui.text(report, 15, TEXT, false);
-        content.setTextIsSelectable(true);
-        content.setLineSpacing(ui.dp(3), 1f);
-        scroll.addView(content);
-        new AlertDialog.Builder(app).setTitle(title).setView(scroll).setPositiveButton(R.string.done, null)
-                .setNeutralButton(R.string.copy, (d, n) -> app.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(title, report))).show();
+        details(title, value, false);
     }
 
-    private static String format(Object value) {
-        try {
-            if (value instanceof JSONArray array) return array.toString(2);
-            if (value instanceof JSONObject obj) {
-                String stdout = obj.optString("stdout", "");
-                if (!stdout.isBlank()) return stdout;
-                return obj.toString(2);
-            }
-        } catch (org.json.JSONException ignored) {}
-        return String.valueOf(value);
+    private void details(String title, Object value, boolean expanded) {
+        var scroll = new ScrollView(app);
+        scroll.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), 0);
+        var content = ui.column();
+        var summary = ui.text(DiagnosticReport.summary(app, value), 16, TEXT, false);
+        summary.setTextIsSelectable(true);
+        summary.setLineSpacing(ui.dp(4), 1f);
+        content.addView(summary);
+        var raw = ui.text("", 13, MUTED, false);
+        raw.setTypeface(android.graphics.Typeface.MONOSPACE);
+        raw.setTextIsSelectable(true);
+        var toggle = ui.link(R.string.diagnostic_raw, BLUE, () -> {});
+        raw.setVisibility(View.GONE);
+        toggle.setOnClickListener(v -> {
+            if (raw.length() == 0) raw.setText(DiagnosticReport.raw(value));
+            boolean show = raw.getVisibility() == View.GONE;
+            raw.setVisibility(show ? View.VISIBLE : View.GONE);
+            toggle.setText(show ? R.string.diagnostic_hide_raw : R.string.diagnostic_raw);
+        });
+        if (expanded) toggle.performClick();
+        content.addView(toggle);
+        content.addView(raw);
+        scroll.addView(content);
+        new AlertDialog.Builder(app).setTitle(title).setView(scroll).setPositiveButton(R.string.done, null)
+                .setNeutralButton(R.string.copy, (d, n) -> app.getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText(title, raw.getVisibility() == View.VISIBLE ? raw.getText() : summary.getText()))).show();
     }
 
     private void wake() {

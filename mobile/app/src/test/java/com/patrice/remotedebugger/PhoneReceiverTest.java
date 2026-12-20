@@ -7,6 +7,13 @@ import static android.accessibilityservice.AccessibilityService.*;
 import static org.junit.Assert.*;
 
 public class PhoneReceiverTest {
+    @Test public void activeSharingRequiresAndroidCaptureAndAConnectedController() {
+        assertFalse(new PhoneReceiveService.State(true, false, true, true, "", "PC", "", 0).activelySharing());
+        assertFalse(new PhoneReceiveService.State(true, true, false, true, "", "", "", 0).activelySharing());
+        assertTrue(new PhoneReceiveService.State(true, true, false, true, "", "PC", "", 100).activelySharing());
+        assertFalse(new PhoneReceiveService.State(false, false, false, false, "", "", "", 0).activelySharing());
+    }
+
     @Test public void listenerFromPreviousWifiIsNotACellularCandidate() throws Exception {
         var bound = (Inet4Address) Inet4Address.getByName("192.168.1.5");
         assertTrue(PhoneReceiver.listenerCurrent(bound, bound));

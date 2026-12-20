@@ -56,17 +56,18 @@ final class ReceiveSupport {
 
     record Panel(int status, String name, int message, int action) {}
 
-    static Panel panel(PhoneReceiveService.State state, String phone, boolean enrolled, boolean touch) {
-        if (state.sharing()) {
-            if (state.controller().isEmpty())
-                return new Panel(R.string.receive_sharing_on, phone, R.string.waiting_for_controller, R.string.stop_sharing);
+    static Panel panel(PhoneReceiveService.State state, String phone, boolean enrolled, boolean touch, boolean notifications) {
+        if (state.activelySharing())
             return new Panel(R.string.receive_sharing_on, state.controller(),
                     touch ? R.string.receive_can_control : R.string.receive_can_view, R.string.stop_sharing);
-        }
+        if (state.sharing())
+            return new Panel(R.string.waiting_for_controller, phone, R.string.receive_no_viewer, R.string.stop_sharing);
         if (state.pendingCapture())
             return new Panel(R.string.waiting_for_android_sharing, phone, R.string.receive_approval_hint, R.string.cancel);
         if (state.listening())
             return new Panel(R.string.waiting_for_controller, phone, R.string.receive_waiting_hint, R.string.receive_stop_waiting);
+        if (enrolled && !notifications)
+            return new Panel(R.string.notifications_required, phone, R.string.receive_notifications_hint, R.string.allow_notifications);
         if (enrolled)
             return new Panel(R.string.ready_to_share, phone, R.string.receive_approval_hint, R.string.start_sharing);
         return new Panel(R.string.receive_setup_required, phone, R.string.receive_setup_hint, R.string.set_up_phone_access);
@@ -75,7 +76,7 @@ final class ReceiveSupport {
     void render(FrameLayout parent, boolean enrolled, boolean back) {
         var state = PhoneReceiveService.state();
         boolean touch = PhoneTouch.ready();
-        var panel = panel(state, PhoneReceiveService.deviceName(activity), enrolled, touch);
+        var panel = panel(state, PhoneReceiveService.deviceName(activity), enrolled, touch, PhoneReceiveService.canReceive(activity));
         var page = ui.column();
         parent.addView(page, new FrameLayout.LayoutParams(FILL, FILL));
         page.addView(ui.pageHeader(activity.getString(R.string.receive_support), back ? activity::closeReceiveSupport : null,
@@ -94,7 +95,7 @@ final class ReceiveSupport {
         content.addView(devices, new LinearLayout.LayoutParams(ui.dp(216), ui.dp(90)));
         ui.space(content, 30);
 
-        int tint = state.sharing() ? GREEN : state.listening() ? BLUE : MUTED;
+        int tint = state.activelySharing() ? GREEN : state.listening() ? BLUE : MUTED;
         var status = ui.row();
         status.setGravity(Gravity.CENTER);
         var dot = new View(activity);
@@ -171,7 +172,7 @@ final class ReceiveSupport {
             line(fields, activity.getString(R.string.local_address), state.address().isEmpty() ? activity.getString(R.string.unavailable) : state.address(), TEXT);
             line(fields, activity.getString(R.string.private_relay), activity.getString(state.relay() ? R.string.ready : R.string.connecting), BLUE);
         }
-        line(fields, activity.getString(R.string.screen_sharing), activity.getString(state.sharing() ? R.string.on : R.string.off), state.sharing() ? GREEN : MUTED);
+        line(fields, activity.getString(R.string.screen_sharing), activity.getString(state.activelySharing() ? R.string.on : R.string.off), state.activelySharing() ? GREEN : MUTED);
         line(fields, activity.getString(R.string.touch_control), activity.getString(touch ? R.string.on : R.string.off), touch ? GREEN : MUTED);
         content.addView(fields, new LinearLayout.LayoutParams(FILL, WRAP));
         Runnable update = () -> {
