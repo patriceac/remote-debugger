@@ -7,7 +7,7 @@ namespace RemoteDebugger;
 internal static class ConnectedWorker
 {
     internal static async Task RunAsync(TextReader input, TextWriter output, Func<IConnectedRemote> load,
-        CancellationToken ct, Func<IncidentLog>? reports = null)
+        CancellationToken ct, Func<IncidentLog>? reports = null, string? localScope = null)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task active = Task.CompletedTask;
@@ -31,7 +31,7 @@ internal static class ConnectedWorker
                 var token = requestLifetime.Token;
                 active = Task.Run(async () =>
                 {
-                    var reply = await ConnectedCli.ExecuteAsync(request, load, token, reports);
+                    var reply = await ConnectedCli.ExecuteAsync(request, load, token, reports, localScope);
                     await output.WriteLineAsync(Json.Text(reply));
                     await output.FlushAsync();
                 }, CancellationToken.None);

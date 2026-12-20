@@ -43,7 +43,17 @@ public sealed class SupportSession(TimeProvider? clock = null)
     {
         lock (sync) { if (paired && !ended && disconnected == null) { disconnected = time.GetTimestamp(); disconnectUtc = time.GetUtcNow(); } }
     }
-    public void End() { lock (sync) { ended = true; paired = false; matched = false; mobile = false; } }
+    public void End() => TryEnd(null);
+    public bool TryEnd(SupportSessionSnapshot? expected)
+    {
+        lock (sync)
+        {
+            // Observe() can restore a disconnected session while a local command is in flight.
+            if (expected != null && (!expected.HasPaired || expected != Snapshot)) return false;
+            ended = true; paired = false; matched = false; mobile = false;
+            return true;
+        }
+    }
     public void ResetForPairing()
     {
         lock (sync) { paired = false; matched = false; mobile = false; ended = false; disconnected = null; disconnectUtc = null; startedUtc = null; restartDeadline = null; }

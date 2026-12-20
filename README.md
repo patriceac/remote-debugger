@@ -49,7 +49,7 @@ on a remote LAN. See [Wake-on-LAN](docs/WAKE_ON_LAN.md) for setup and network re
 
 ## Development
 
-Codex can use [local MCP tools](docs/MCP.md) for Windows diagnostics and for screenshots, gestures, typing and navigation on an Android phone already sharing its screen. Local incident reports remain available after disconnection.
+Codex can use [MCP tools](docs/MCP.md) to inspect the local RD client, switch views and end a specific support session, including an interrupted one. It can also run Windows diagnostics and use screenshots, gestures, typing and navigation on an Android phone already sharing its screen. Local incident reports remain available after disconnection.
 The stdio adapter wraps the signed CLI with target binding, bounded requests,
 structured errors and image results. Build it with `./scripts/Build-Mcp.ps1`.
 

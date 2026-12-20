@@ -534,11 +534,20 @@ public sealed partial class AgentServer : IDisposable
         }
         catch (OperationCanceledException) { }
     }
-    public async Task TerminateAsync(CancellationToken ct = default)
+    public async Task TerminateAsync(CancellationToken ct = default, SupportSessionSnapshot? expected = null)
     {
         if (Volatile.Read(ref disposed) != 0) return;
-        if (Interlocked.CompareExchange(ref terminating, 1, 0) == 2) return;
-        session.End(); Native.ReleaseAllInput();
+        lock (authLock)
+        {
+            int prior = Interlocked.CompareExchange(ref terminating, 1, 0);
+            if (prior == 2) return;
+            if (!session.TryEnd(expected))
+            {
+                if (prior == 0) Interlocked.CompareExchange(ref terminating, 0, 1);
+                throw new RemoteOperationException("session_changed", "Check local_status again.");
+            }
+        }
+        Native.ReleaseAllInput();
         foreach (var job in running.Values) job.Cancel();
         await updateGate.WaitAsync(ct);
         try
@@ -768,7 +777,7 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 lock (authLock)
                                 {
-                                    if (!SupportEnabled) throw new AuthenticationException("Receiving support is disabled on this device.");
+                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0) throw new AuthenticationException("Receiving support is disabled on this device.");
                                     if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The device is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
                                     controllerMobileKey = mobile?.PublicKey;

@@ -53,7 +53,8 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
       active = { request, stop, finish(reply) {
         clearTimeout(timeout); clearTimeout(killTimer); signal?.removeEventListener('abort', abort); active = undefined;
         if (stopReason) reply = { ...reply, ok: false, error: stopReason,
-          message: request.operation.startsWith('android.')
+          message: request.operation.startsWith('local.') ? 'The call was interrupted. Check local_status before taking any further action.'
+            : request.operation.startsWith('android.')
             ? 'The call was interrupted. Check the phone screen. Do not replay the input.'
             : 'The call was interrupted. Inspect its result before retrying with the same request ID.' };
         resolve(reply);

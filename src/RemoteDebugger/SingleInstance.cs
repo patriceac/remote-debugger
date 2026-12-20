@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
@@ -68,13 +69,47 @@ internal sealed class SingleInstance : IDisposable
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException) { return false; }
     }
 
-    public void StartListening(Action activate)
+    private static void CheckPeer(uint pid)
     {
-        if (!ownsMutex || listener != null) throw new InvalidOperationException("Only the primary desktop instance may listen once.");
-        listener = ListenAsync(activate);
+        if (pid is 0 or > int.MaxValue) throw new UnauthorizedAccessException("Invalid local process.");
+        var peer = ProcessIdentity.Capture((int)pid);
+        using var self = Process.GetCurrentProcess();
+        if (peer.SessionId != self.SessionId || !string.Equals(peer.ExecutablePath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Use the same Remote Debugger installation and Windows session as the desktop.");
     }
 
-    private async Task ListenAsync(Action activate)
+    internal async Task<ConnectedReply> SendLocalAsync(LocalCommand request, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
+        var token = deadline.Token;
+        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        try { await pipe.ConnectAsync(1500, token); }
+        catch (TimeoutException) { throw new RemoteOperationException("local_unavailable", "Open Remote Debugger in this Windows session first."); }
+        var hello = new byte[4];
+        await pipe.ReadExactlyAsync(hello, token);
+        if (!SupportPipeIdentity.GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid) || pid != BitConverter.ToUInt32(hello))
+            throw new UnauthorizedAccessException("Cannot verify the local desktop.");
+        CheckPeer(pid);
+        await pipe.WriteAsync(new byte[] { 2 }, token);
+        var ack = new byte[1];
+        await pipe.ReadExactlyAsync(ack, token);
+        if (ack[0] != 3) throw new RemoteOperationException("local_unsupported", "Update the desktop client to use local controls.");
+        await Wire.WriteAsync(pipe, request, token);
+        var reply = await Wire.ReadAsync<ConnectedReply>(pipe, token);
+        if (reply.Id != request.Id || reply.Ok && request.TargetId.Length > 0 && reply.TargetId != request.TargetId)
+            throw new RemoteOperationException("invalid_reply", "The local desktop did not confirm the requested target.");
+        return reply;
+    }
+
+    public void StartListening(Action activate, Func<LocalCommand, CancellationToken, Task<ConnectedReply>> local)
+    {
+        if (!ownsMutex || listener != null) throw new InvalidOperationException("Only the primary desktop instance may listen once.");
+        listener = ListenAsync(activate, local);
+    }
+
+    private async Task ListenAsync(Action activate, Func<LocalCommand, CancellationToken, Task<ConnectedReply>> local)
     {
         while (!lifetime.IsCancellationRequested)
         {
@@ -88,10 +123,23 @@ internal sealed class SingleInstance : IDisposable
                 await pipe.WriteAsync(BitConverter.GetBytes(Environment.ProcessId), deadline.Token).ConfigureAwait(false);
                 var command = new byte[1];
                 await pipe.ReadExactlyAsync(command, deadline.Token).ConfigureAwait(false);
+                if (command[0] == 2)
+                {
+                    if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid)) continue;
+                    CheckPeer(pid);
+                    await pipe.WriteAsync(new byte[] { 3 }, deadline.Token).ConfigureAwait(false);
+                    var request = await Wire.ReadAsync<LocalCommand>(pipe, deadline.Token).ConfigureAwait(false);
+                    request.Validate();
+                    deadline.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
+                    var reply = await local(request, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+                    await Wire.WriteAsync(pipe, reply, deadline.Token).ConfigureAwait(false);
+                    continue;
+                }
                 if (command[0] == 1) activate();
                 await pipe.WriteAsync(command, deadline.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException
+                or InvalidDataException or System.Text.Json.JsonException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
             {
                 if (lifetime.IsCancellationRequested) return;
                 // A disconnected or stalled duplicate must not disable later activation.

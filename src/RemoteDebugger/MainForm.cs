@@ -2561,15 +2561,16 @@ public sealed partial class MainForm : Forms.Form
             await TerminateControllerSessionAsync();
     }
 
-    private async Task TerminateAgentSessionAsync()
+    private async Task<bool> TerminateAgentSessionAsync(SupportSessionSnapshot? expected = null)
     {
-        if (terminating || agent is not { } oldAgent) return;
+        if (terminating || agent is not { } oldAgent) return false;
         connectionNotice?.Close();
         terminating = true; terminateSession.Enabled = false; roleAgent.Enabled = roleController.Enabled = false;
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
         bool stopped = true;
         suppressTerminationEvent = true;
-        try { await oldAgent.TerminateAsync(CancellationToken.None); }
+        try { await oldAgent.TerminateAsync(CancellationToken.None, expected); }
+        catch (RemoteOperationException ex) when (ex.Code == "session_changed") { stopped = false; }
         catch (Exception ex) { stopped = false; SetFooterDetail(() => UiText.TargetOfflineExpiration); output.SetText(Pretty(new { ok = false, message = ex.Message })); }
         finally { suppressTerminationEvent = false; }
         if (stopped && ReferenceEquals(agent, oldAgent))
@@ -2581,11 +2582,12 @@ public sealed partial class MainForm : Forms.Form
         {
             SetFooterMessage(() => UiText.WaitingForController); SetFooterDetail(() => UiText.CloseToTray); RefreshFooter();
         }
+        return stopped;
     }
 
-    private async Task TerminateControllerSessionAsync(bool remoteSessionEnded = false)
+    private async Task<bool> TerminateControllerSessionAsync(bool remoteSessionEnded = false)
     {
-        if (terminating || (client == null && !pairingBusy)) return;
+        if (terminating || (client == null && !pairingBusy)) return false;
         powerLifetime?.Cancel();
         terminating = true; operationGeneration++; terminateSession.Enabled = false; roleAgent.Enabled = roleController.Enabled = false;
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
@@ -2620,6 +2622,7 @@ public sealed partial class MainForm : Forms.Form
         if (!confirmed) connectionState.SetText(() => UiText.Get("ConnectionEndUnconfirmed"));
         SetFooterMessage(() => confirmed ? UiText.SupportEnded : UiText.Get("ConnectionEndUnconfirmed"));
         SetFooterDetail(() => confirmed ? UiText.SelectPcToRestart : UiText.TargetOfflineExpiration); RefreshFooter();
+        return confirmed;
     }
 
     private static async Task ClosePhoneControllerSessionAsync(RemoteClient target, bool remoteSessionEnded)
@@ -2716,7 +2719,9 @@ public sealed partial class MainForm : Forms.Form
         resumeViewingOnRestore = false;
     }
 
-    internal void ActivateExistingWindow() => PostUi(() =>
+    internal void ActivateExistingWindow() => PostUi(ShowWorkspace);
+
+    private void ShowWorkspace()
     {
         if (quitting) return;
         if (trayVisible) RestoreFromTray();
@@ -2725,7 +2730,7 @@ public sealed partial class MainForm : Forms.Form
             if (WindowState == Forms.FormWindowState.Minimized) WindowState = Forms.FormWindowState.Normal;
             Show(); Activate();
         }
-    });
+    }
 
     private void RestoreWindowPlacement()
     {

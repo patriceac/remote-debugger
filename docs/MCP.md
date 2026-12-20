@@ -1,15 +1,16 @@
 # Local MCP tools
 
 The adapter runs on the controlling device over stdio and invokes the signed Release
-CLI's persistent `connected --worker` process. It uses the existing authenticated client, verified
-transfers, and provisioned administrator broker. It adds no listener, remote
-component, credentials, pairing, or automatic synchronization.
+CLI's persistent `connected --worker` process. Local controls use the desktop's
+existing same-user activation pipe. Both ends check the Windows session and
+executable path. Remote operations use the existing authenticated client, verified
+transfers, and provisioned administrator broker.
 
 Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
 Building the adapter requires Node 20+. Use the same signed Windows release for
 the viewer and the CLI. A Windows receiver also needs a matching binary.
-Connect through Remote Debugger before using action tools.
+Connect through Remote Debugger before using remote action tools.
 Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
 
 ## Build and configure
@@ -41,6 +42,25 @@ Codex settings after configuration changes. See the
 [official MCP configuration reference](https://developers.openai.com/codex/mcp/).
 
 ## Workflow
+
+### Local Windows client
+
+With desktop 0.8.3 and adapter 0.3.0 or later, the following tools work even
+when RD is in the tray or has no connected device. They leave the saved remote
+profile alone. They cannot pair a device or change support permissions.
+
+| Tool | Purpose |
+| --- | --- |
+| `local_status` | Read the running client's view, receiver and controller state, and current controller route. |
+| `local_view` | Pass the local `targetId` and a `view` of `restore`, `tray`, `give_control` or `take_control`. |
+| `local_end_support` | End one authorized session using the local `targetId`, `role` (`receiver` or `controller`) and that role's `sessionId`. |
+
+To clear an interrupted incoming session, first check that `data.receiver.state`
+is `reconnecting`. Use `data.receiver.sessionId` and role `receiver`. The client
+rejects an old ID if the session has reconnected or the desktop has restarted.
+Inspect `local_status` again after an error. Never automatically repeat a local action.
+
+### Remote sessions
 
 For remote actions, call `remote_status` first and pass its opaque `targetId` to subsequent tools. Local `remote_reports` works independently.
 The CLI reloads the protected profile and checks the session before each action.
@@ -104,13 +124,14 @@ Read-only annotations help clients present permissions but do not enforce the
 operator's intent. `remote_run` uses `maintenance.session` and fails if Admin
 maintenance or the protected broker is unavailable; it never starts provisioning
 or requests UAC. Explicitly naming PowerShell or cmd still launches a shell;
-commands must stay within the authorized support task. Desktop input and
-session-ending operations remain in the existing CLI workflow.
+commands must stay within the authorized support task. Desktop input remains
+in the existing CLI workflow.
 
 ## Guarded CLI and tests
 
 `cli connected --request FILE` accepts the usual UTF-8 JSON request envelope,
-plus `targetId` for every operation except `status` and local `reports`. Use `--request -` for stdin.
+plus `targetId` for every operation except `status`, `local.status` and `reports`. Use `--request -` for stdin.
+The three local operations are `local.status`, `local.view` and `local.end_support`.
 The adapter sends one JSON line per request to `cli connected --worker`.
 Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
 Text and key use `android.text` and `android.key`. Windows commands use

@@ -82,7 +82,7 @@ public static class Program
         }
         var form = new MainForm(!controllerOnly, dataRoot, loopbackOnly, startupPreparationError, languageOverride,
             enableSupport: args.Contains("--enable-support") || args.Contains("--resume-update") || args.Contains("--resume-restart"), startInTray: startInTray);
-        form.Shown += (_, _) => instance.StartListening(form.ActivateExistingWindow);
+        form.Shown += (_, _) => instance.StartListening(form.ActivateExistingWindow, form.LocalCommandAsync);
         if (args.Contains("--security")) form.Shown += (_, _) => form.BeginInvoke(form.ShowSecuritySetup);
         SupportPlatform.ManagedRelaunchRequested += () =>
         {
@@ -276,6 +276,7 @@ public static class Program
             }
             if (verb == "connected")
             {
+                string? localScope = args.Contains("--loopback-only") ? Option("--data-root") : null;
                 if (args.Contains("--worker"))
                 {
                     Connection? saved = null; ConnectedRemote? cached = null;
@@ -291,7 +292,7 @@ public static class Program
                         return cached;
                     }
                     await ConnectedWorker.RunAsync(Console.In, Console.Out, Load, ct.Token,
-                        () => new IncidentLog(Option("--data-root", Vault.DefaultRoot)));
+                        () => new IncidentLog(Option("--data-root", Vault.DefaultRoot)), localScope);
                     return 0;
                 }
                 string path = Option("--request");
@@ -301,7 +302,7 @@ public static class Program
                 var connectedRequest = JsonSerializer.Deserialize<JsonElement>(input);
                 if (monitorInput) _ = Task.Run(() => CancelWhenInputClosesAsync(ct));
                 var result = await ConnectedCli.ExecuteAsync(connectedRequest, () => new ConnectedRemote(RemoteClient.Load(config)), ct.Token,
-                    () => new IncidentLog(Option("--data-root", Vault.DefaultRoot)));
+                    () => new IncidentLog(Option("--data-root", Vault.DefaultRoot)), localScope);
                 Console.WriteLine(Json.Text(result)); return result.Ok ? 0 : 1;
             }
             var remote = RemoteClient.Load(config);

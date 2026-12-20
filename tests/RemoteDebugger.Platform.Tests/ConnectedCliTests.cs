@@ -7,6 +7,30 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConnectedCliTests
 {
     [Fact]
+    public void ReconnectedReceiverCannotBeEndedWithAnInterruptedSnapshot()
+    {
+        var session = new SupportSession();
+        session.Pair(true);
+        session.Disconnect();
+        var stale = session.Snapshot;
+        session.Observe();
+        Assert.False(session.TryEnd(stale));
+        Assert.True(session.Snapshot.Connected);
+        session.Disconnect();
+        Assert.True(session.TryEnd(session.Snapshot));
+        Assert.False(session.Snapshot.HasPaired);
+    }
+
+    [Fact]
+    public async Task LocalCommandsRejectUnscopedActionsBeforeOpeningAnyConnection()
+    {
+        var request = Json.Element(new { operation = "local.end_support", args = new { role = "receiver", sessionId = new string('A', 64) } });
+        var reply = await ConnectedCli.ExecuteAsync(request, () => throw new Exception("Loaded a remote profile"), default);
+        Assert.Equal("invalid_request", reply.Error);
+        Assert.Contains("local_status", reply.Message);
+    }
+
+    [Fact]
     public async Task StoredReportsAreAvailableWithoutLoadingOrContactingARemoteConnection()
     {
         string root = Path.Combine(Path.GetTempPath(), "rd-reports-" + Guid.NewGuid().ToString("N"));

@@ -46,7 +46,7 @@ internal sealed record ConnectedReply(string Id, bool Ok, string? TargetId, stri
 
 internal static class ConnectedCli
 {
-    internal static async Task<ConnectedReply> ExecuteAsync(JsonElement request, Func<IConnectedRemote> load, CancellationToken ct, Func<IncidentLog>? reports = null)
+    internal static async Task<ConnectedReply> ExecuteAsync(JsonElement request, Func<IConnectedRemote> load, CancellationToken ct, Func<IncidentLog>? reports = null, string? localScope = null)
     {
         string id = Guid.NewGuid().ToString(), operation = "", expected = "";
         string? target = null, machine = null;
@@ -62,6 +62,14 @@ internal static class ConnectedCli
             if (seconds is < 1 or > 300) throw new ArgumentException("timeoutSeconds must be between 1 and 300.");
             var args = request.TryGetProperty("args", out var a) ? a : Json.Element(new { });
             var input = ValidateAndMapInput(operation, args);
+            if (operation.StartsWith("local.", StringComparison.Ordinal))
+            {
+                if (localScope != null) ArgumentException.ThrowIfNullOrWhiteSpace(localScope);
+                var command = new LocalCommand(id, operation, expected, args.Str("view"), args.Str("role"), args.Str("sessionId"), seconds);
+                command.Validate();
+                using var desktop = SingleInstance.ForCurrentSession(localScope != null, localScope);
+                return await desktop.SendLocalAsync(command, ct);
+            }
             if (operation == "reports")
             {
                 ct.ThrowIfCancellationRequested();
@@ -167,7 +175,9 @@ internal static class ConnectedCli
         if (args.ValueKind != JsonValueKind.Object) throw new ArgumentException("args must be an object.");
         string[] allowed = operation switch
         {
-            "status" or "system" or "processes" => [],
+            "status" or "system" or "processes" or "local.status" => [],
+            "local.view" => ["view"],
+            "local.end_support" => ["role", "sessionId"],
             "reports" => ["reportId"],
             "process.info" => ["pid"],
             "file.info" => ["path"],
