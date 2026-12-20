@@ -104,6 +104,29 @@ public final class MainActivity extends Activity {
     private volatile SupportClient.Task viewerTask;
     private int heartbeatEpoch;
     private final Set<Network> readyLans = new HashSet<>();
+    private Network defaultWithDns;
+    private SupportClient.Session pendingRelay;
+    // Wi-Fi loss can precede the default route change. A DNS miss in that gap is cached.
+    private final ConnectivityManager.NetworkCallback defaultCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) {
+            defaultWithDns = links.getDnsServers().isEmpty() ? null : network;
+            if (defaultWithDns != null) resumeRelay();
+        }
+
+        @Override public void onLost(Network network) {
+            if (network.equals(defaultWithDns)) defaultWithDns = null;
+        }
+    };
+
+    private void resumeRelay() {
+        var current = pendingRelay;
+        pendingRelay = null;
+        if (current == null || current != session || !foreground) return;
+        startViewer();
+        main.removeCallbacks(pulse);
+        main.post(pulse);
+    }
+
     private final ConnectivityManager.NetworkCallback lanCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onLinkPropertiesChanged(Network network, LinkProperties links) {
             if (links.getLinkAddresses().stream().noneMatch(link -> link.getAddress() instanceof Inet4Address)) {
@@ -123,13 +146,13 @@ public final class MainActivity extends Activity {
             main.removeCallbacks(pulse);
             stopViewer();
             setStatus(R.string.reconnecting);
-            startViewer();
             io.execute(() -> {
                 current.heartbeat.close();
                 main.post(() -> {
                     if (foreground && session == current) {
-                        main.removeCallbacks(pulse);
-                        main.post(pulse);
+                        pendingRelay = current;
+                        if (defaultWithDns != null && !network.equals(defaultWithDns)) resumeRelay();
+                        else main.postDelayed(MainActivity.this::resumeRelay, 5000);
                     }
                 });
             });
@@ -198,6 +221,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(defaultCallback, main);
         getSystemService(ConnectivityManager.class).registerNetworkCallback(new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), lanCallback, main);
@@ -216,6 +240,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(defaultCallback);
+        defaultWithDns = null;
+        pendingRelay = null;
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(lanCallback);
         readyLans.clear();
         updateBackNavigation();
