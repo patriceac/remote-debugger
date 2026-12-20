@@ -23,7 +23,8 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     private Bitmap? bitmap;
     private Bitmap? preview;
     private DxgiCapture? gpu;
-    private bool gpuAttempted;
+    private long nextGpuAttempt;
+    private int gpuRetries;
     private PrivilegedInputSession? privileged;
     public bool UsesGpu => gpu != null;
     internal bool WaitForRepaint { get; set; }
@@ -71,17 +72,28 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     {
         try
         {
-            if (!gpuAttempted) { gpuAttempted = true; gpu = DxgiCapture.Create(device, target.Size); }
+            if (gpu == null && Environment.TickCount64 >= nextGpuAttempt)
+            {
+                nextGpuAttempt = long.MaxValue;
+                gpu = DxgiCapture.Create(device, target.Size);
+            }
             return gpu?.Capture(target, WaitForRepaint ? 40u : 0u);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
-        { gpu?.Dispose(); gpu = null; return null; }
+        {
+            // The outgoing relay stream may still own this output during the first
+            // direct capture. Keep delivering GDI frames while it releases duplication.
+            gpu?.Dispose(); gpu = null;
+            if (jpegWidth > 0 && gpuRetries < 2)
+                nextGpuAttempt = Environment.TickCount64 + 2000 * ++gpuRetries;
+            return null;
+        }
     }
     public BitmapCaptureResult CapturePrivileged(int monitor, string? fingerprint)
     {
         // Keep the agent's authenticated stream in the user process. Only pixels
         // cross the verified service pipe while Windows owns the input desktop.
-        gpu?.Dispose(); gpu = null; gpuAttempted = false;
+        gpu?.Dispose(); gpu = null; nextGpuAttempt = gpuRetries = 0;
         privileged ??= new PrivilegedInputSession(async ct => await SupportPlatform.OpenBrokerPipeAsync(ct), () => { });
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var data = Task.Run(() => privileged.SendAsync(new { monitor, fingerprint = PairingExchange.ValidHash(fingerprint ?? "") ? fingerprint : null },

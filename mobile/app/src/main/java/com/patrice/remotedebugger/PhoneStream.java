@@ -117,7 +117,7 @@ final class PhoneStream implements AutoCloseable {
             if (!outstanding.isEmpty() && now - outstanding.getFirst().time() > TimeUnit.SECONDS.toNanos(12))
                 throw new IOException("Phone screen acknowledgement timed out.");
             long remaining = end - now;
-            if (!ready.isEmpty() && canSend(ready.getFirst())) {
+            if (!ready.isEmpty() && canSend(ready.getFirst(), now)) {
                 if (now >= nextSend || now < priorityUntil && ready.getFirst().avc()) {
                     var frame = ready.removeFirst();
                     long interval = TimeUnit.SECONDS.toNanos(1) / profile.fps();
@@ -135,12 +135,14 @@ final class PhoneStream implements AutoCloseable {
         return null;
     }
 
-    private boolean canSend(Frame frame) {
+    private boolean canSend(Frame frame, long now) {
         if (outstanding.size() < window) return true;
         // A small delta costs much less than the IDR we'd need after dropping it.
-        // Allow one short burst within a byte budget on a responsive direct link.
-        return wanVideo && frame.avc() && !frame.key() && ackMs > 0 && ackMs < 180 &&
-                window > 1 && outstanding.size() < 5 && bytesInFlight + frame.data().length <= 4096;
+        // Use the age of the current burst. A previous stall can otherwise pin
+        // the stream to one large key frame per round trip even after recovery.
+        return wanVideo && frame.avc() && !frame.key() && ackMs > 0 &&
+                now - outstanding.getFirst().time() < TimeUnit.MILLISECONDS.toNanos(160) &&
+                outstanding.size() < 5 && bytesInFlight + frame.data().length <= 4096;
     }
 
     synchronized void sending(long sequence, int bytes) {

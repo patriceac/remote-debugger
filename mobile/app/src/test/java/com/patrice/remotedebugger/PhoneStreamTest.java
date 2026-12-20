@@ -98,10 +98,10 @@ public class PhoneStreamTest {
         assertNull(stream.next(0));
     }
 
-    @Test public void smallWanDeltasHaveABoundedBurstAndAcksFreeTheByteBudget() throws Exception {
+    @Test public void smallWanDeltasRecoverAfterAStallWithinTheByteAndFrameBudgets() throws Exception {
         var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 30), ConnectionRoute.WAN));
         stream.sending(0, 3000);
-        stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(110));
+        stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(460));
         stream.interaction();
         stream.offer(frame(true, true));
         assertNotNull(stream.next(0));

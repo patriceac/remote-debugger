@@ -1151,6 +1151,7 @@ public sealed partial class AgentServer : IDisposable
             {
                 WanLatency.Frame("captureStart", sequence, desktop.CapturedUtc, start);
                 WanLatency.Frame("capture", sequence, desktop.CapturedUtc);
+                WanLatency.Frame(desktop.CaptureMethod == "DXGI" ? "gpu" : "gdi", sequence, desktop.CapturedUtc);
             }
             return result;
         }
