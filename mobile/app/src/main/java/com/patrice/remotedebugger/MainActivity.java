@@ -719,8 +719,13 @@ public final class MainActivity extends Activity {
     private void setScreenRoute(ConnectionRoute route) {
         if (screenRoute == route) return;
         main.removeCallbacks(finishRouteChange);
-        if (screenRoute == ConnectionRoute.RELAY && route == ConnectionRoute.WAN)
+        if (screenRoute == ConnectionRoute.RELAY && route == ConnectionRoute.WAN) {
             main.postDelayed(finishRouteChange, 3000);
+            if (!heartbeatPending) {
+                main.removeCallbacks(pulse);
+                main.post(pulse);
+            }
+        }
         screenRoute = route;
         updateStrip();
         if (route == ConnectionRoute.RELAY && viewerTask != null) viewerTask.retryDirect();

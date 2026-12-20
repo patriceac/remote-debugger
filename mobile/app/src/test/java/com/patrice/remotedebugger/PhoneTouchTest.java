@@ -78,6 +78,16 @@ public class PhoneTouchTest {
         assertEquals(1, sent.size());
     }
 
+    @Test public void quickTapLiftsAfterOneFrameEvenWhenReleasePrecedesTheDownCallback() {
+        send("down", 10);
+        send("up", 10);
+        assertEquals(1, sent.size());
+        complete(0);
+        var lift = sent.get(1).description().getStroke(0);
+        assertFalse(lift.willContinue());
+        assertEquals(16, lift.getDuration());
+    }
+
     @Test public void aRightClickStillHoldsTheTouch() {
         send("down", 10);
         assertTrue(input.applyOnPhone(Wire.json("kind", "up", "button", "right", "layoutId", display.id(), "x", 10, "y", 50),

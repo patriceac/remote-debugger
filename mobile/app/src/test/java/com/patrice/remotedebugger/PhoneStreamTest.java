@@ -50,6 +50,19 @@ public class PhoneStreamTest {
         assertThrows(IOException.class, () -> stream.acknowledge(2, System.nanoTime()));
     }
 
+    @Test public void directVideoCanCatchUpOneFrameButEconomyStillPacesEveryFrame() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "relayEconomy", true, "fps", 30);
+        for (boolean relay : new boolean[]{true, false}) {
+            var stream = new PhoneStream(PhoneStream.Profile.requested(args, relay));
+            var key = frame(true, true);
+            var change = frame(true, false);
+            stream.offer(key);
+            stream.offer(change);
+            assertSame(key, stream.next(0));
+            assertSame(relay ? null : change, stream.next(0));
+        }
+    }
+
     @Test public void droppingVideoReferencesRequiresAnIndependentFrame() throws Exception {
         var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true), false));
         var delta = frame(true, false);

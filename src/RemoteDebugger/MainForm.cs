@@ -2178,9 +2178,13 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
+    // Android completes a tap on "up". Send it on the ordered stream without waiting for the "down" reply.
+    internal static bool CanPipelineInput(string kind, bool android) =>
+        kind == "move" || android && kind is ("down" or "up");
+
     private async Task PumpInputAsync()
     {
-        var moves = new Queue<Task>();
+        var inFlight = new Queue<Task>();
         await foreach (QueuedInput item in inputQueue.ReadAllAsync())
         {
             string kind = Json.Element(item.Payload).Str("kind");
@@ -2188,14 +2192,14 @@ public sealed partial class MainForm : Forms.Form
             if (kind is not ("release" or "secureAttention"))
                 batch.AddRange(inputQueue.TakePending(15, next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
                     ReferenceEquals(next.Client, item.Client)));
-            bool onlyMoves = batch.All(value => Json.Element(value.Payload).Str("kind") == "move");
-            if (!onlyMoves) { await Task.WhenAll(moves); moves.Clear(); }
-            while (moves.TryPeek(out var completed) && completed.IsCompleted) { await moves.Dequeue(); }
+            bool pipeline = batch.All(value => CanPipelineInput(Json.Element(value.Payload).Str("kind"), item.Client.Connection.IsAndroid));
+            if (!pipeline) { await Task.WhenAll(inFlight); inFlight.Clear(); }
+            while (inFlight.TryPeek(out var completed) && completed.IsCompleted) { await inFlight.Dequeue(); }
             var sent = SendAsync(batch);
-            if (onlyMoves) { moves.Enqueue(sent); if (moves.Count >= 4) await moves.Dequeue(); }
+            if (pipeline) { inFlight.Enqueue(sent); if (inFlight.Count >= 4) await inFlight.Dequeue(); }
             else await sent;
         }
-        await Task.WhenAll(moves);
+        await Task.WhenAll(inFlight);
 
         async Task SendAsync(List<QueuedInput> batch)
         {

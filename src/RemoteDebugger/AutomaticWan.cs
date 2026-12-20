@@ -15,6 +15,7 @@ internal sealed class AutomaticWan
     // Keep an active mapping longer, but remove an unverified one within a minute.
     private const int UpnpLeaseSeconds = 1800;
     internal static int RenewalSeconds(int granted) => Math.Clamp(granted / 2, 1, UpnpLeaseSeconds / 2);
+    internal static int RetrySeconds(int failures) => failures switch { 1 => 2, 2 => 5, 3 => 15, 4 => 30, _ => 60 };
     private readonly object sync = new();
     private CancellationTokenSource? lifetime;
     private volatile Task worker = Task.CompletedTask;
@@ -22,6 +23,8 @@ internal sealed class AutomaticWan
     private volatile DirectEndpoint? endpoint;
     private IPAddress? controller;
     private volatile bool directVerified;
+    private int failures;
+    private CancellationToken currentGrant;
     private long retryAt;
 
     private static string DisabledMarker(string root) => Path.Combine(root, "automatic-wan.disabled");
@@ -51,7 +54,9 @@ internal sealed class AutomaticWan
             if (!worker.IsCompleted && !remote.Equals(controller)) lifetime!.Cancel();
             if (worker.IsCompleted)
             {
-                if (remote.Equals(controller) && Environment.TickCount64 < retryAt) return null;
+                if (!remote.Equals(controller) || grant != currentGrant) failures = 0;
+                else if (Environment.TickCount64 < retryAt) return null;
+                currentGrant = grant;
                 lifetime?.Dispose();
                 lifetime = CancellationTokenSource.CreateLinkedTokenSource(grant, stop);
                 controller = remote;
@@ -105,8 +110,9 @@ internal sealed class AutomaticWan
             // The broker checks the Private profile before we contact the router.
             using var firewall = await WanFirewall.OpenAsync(local, remote, start.Token).ConfigureAwait(false);
             var closed = firewall.ReadAsync(new byte[1], ct).AsTask();
-            lease = await UdpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false)
-                ?? await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
+            // A responsive IGD can grant the lease before two silent UDP protocols time out.
+            lease = await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false)
+                ?? await UdpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false);
             while (lease != null && !ct.IsCancellationRequested && !closed.IsCompleted)
             {
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||
@@ -133,7 +139,8 @@ internal sealed class AutomaticWan
             NetworkChange.NetworkAddressChanged -= NetworkChanged;
             endpoint = null;
             ready!.TrySetResult();
-            if (!ct.IsCancellationRequested) retryAt = Environment.TickCount64 + 60000;
+            if (directVerified || ct.IsCancellationRequested) failures = 0;
+            retryAt = ct.IsCancellationRequested ? 0 : Environment.TickCount64 + RetrySeconds(++failures) * 1000;
             if (lease != null)
             {
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));

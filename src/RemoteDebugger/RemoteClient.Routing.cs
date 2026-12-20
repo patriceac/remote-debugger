@@ -12,6 +12,7 @@ public sealed partial class RemoteClient
     private readonly SemaphoreSlim routeProbe = new(1, 1);
     private readonly bool discoverRoutes;
     private DateTimeOffset nextRouteProbe;
+    private int phoneWanFailures;
     private int observedNetworkVersion;
     private static int networkVersion;
     private (IPAddress Phone, string Controller)? reverseOffer;
@@ -102,7 +103,12 @@ public sealed partial class RemoteClient
                 throw new IOException("Phone did not confirm the direct connection.");
         }
         if (!await link.StartAsync(RequestCallback, (raw, deadline) =>
-            OpenAuthenticatedTransportOnceAsync(target, AdminRoot, deadline, raw), ct).ConfigureAwait(false)) return false;
+            OpenAuthenticatedTransportOnceAsync(target, AdminRoot, deadline, raw), ct).ConfigureAwait(false))
+        {
+            nextRouteProbe = DateTimeOffset.UtcNow.AddSeconds(AutomaticWan.RetrySeconds(++phoneWanFailures));
+            return false;
+        }
+        phoneWanFailures = 0;
         if (ct.IsCancellationRequested || target.Token != Connection.Token || !AutomaticWan.Enabled(AdminRoot))
         {
             link.Dispose();

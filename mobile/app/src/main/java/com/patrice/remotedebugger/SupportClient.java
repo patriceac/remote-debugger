@@ -35,6 +35,7 @@ final class SupportClient {
     private static final int DISCOVERY_PORT = 45833;
     static final int DEFAULT_PORT = 45832;
     private static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(20);
+
     private final Context context;
     private final PhoneAccess.Identity identity;
     private final DesktopTransport transport;
@@ -163,6 +164,7 @@ final class SupportClient {
             private final int monitor;
             private final Handoff<Screen> handoff;
             private long retryAt = System.nanoTime();
+            private int failures;
             private boolean checking;
 
             Viewer(DesktopTransport.Channel initial, int monitor, ScreenSink sink) {
@@ -204,12 +206,14 @@ final class SupportClient {
                         try (var relay = transport.openWanProbe(peer.invitation(), peer.fingerprint())) {
                             probe.attach(relay);
                             var reply = request(relay, "connection.candidates", Wire.json("automaticWan", true), 10);
-                            reported = reportedWan(peer, Wire.object(reply.data()));
+                            var routes = Wire.object(reply.data());
+                            reported = reportedWan(peer, routes);
+                            // Only a new mapping can reopen a port still on cooldown.
+                            if (reported != null && routes.optJSONObject("wan") != null)
+                                cooldown.remove(reported.host() + ":" + reported.port());
                         }
                         if (reported == null) return;
                         probe.check();
-                        // The lease may just have opened a port that failed before the request.
-                        cooldown.remove(reported.host() + ":" + reported.port());
                         candidate = openRoute(peer, reported, cooldown, false);
                         if (candidate == null) return;
                     }
@@ -224,7 +228,16 @@ final class SupportClient {
                     // Keep the live relay until a pinned direct stream proves usable.
                 } finally {
                     if (handoff.direct == null) DesktopTransport.close(candidate);
-                    synchronized (this) { checking = false; retryAt = System.nanoTime() + RETRY_NANOS; }
+                    synchronized (this) {
+                        checking = false;
+                        if (handoff.direct == null && !probe.cancelled) {
+                            long delay = directRetryNanos(peer, ++failures);
+                            retryAt = System.nanoTime() + delay;
+                            // Match the PC's first two mapping retries, then rely on the normal heartbeat.
+                            if (delay < RETRY_NANOS)
+                                CompletableFuture.delayedExecutor(delay, TimeUnit.NANOSECONDS).execute(this::retryDirect);
+                        }
+                    }
                 }
             }
 
@@ -400,6 +413,15 @@ final class SupportClient {
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
             throw new UiError.Io(R.string.pairing_connection_closed, e, context.getString(phase));
         }
+    }
+
+    static long directRetryNanos(Peer peer, int failures) {
+        if (PhoneReceiver.PLATFORM.equals(peer.platform())) return RETRY_NANOS;
+        return switch (failures) {
+            case 1 -> TimeUnit.SECONDS.toNanos(2);
+            case 2 -> TimeUnit.SECONDS.toNanos(5);
+            default -> RETRY_NANOS;
+        };
     }
 
     static Address reportedWan(Peer peer, JSONObject reply) {

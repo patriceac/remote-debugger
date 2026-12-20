@@ -17,6 +17,10 @@ public sealed class UpnpPortMapperTests
         Assert.Equal(delay, AutomaticWan.RenewalSeconds(granted));
 
     [Fact]
+    public void OneFailedSetupDoesNotDelayDirectHandoffForAMinute() =>
+        Assert.Equal(new[] { 2, 5, 15, 30, 60, 60 }, Enumerable.Range(1, 6).Select(AutomaticWan.RetrySeconds));
+
+    [Fact]
     public async Task IgdPreservesOccupiedPortsAndOnlyRenewsOrRemovesItsOwnLease()
     {
         var router = new FakeRouter();
@@ -38,7 +42,7 @@ public sealed class UpnpPortMapperTests
     [Fact]
     public async Task IgdRetriesAnotherPortWhenAnApparentlyFreePortConflictsOnAdd()
     {
-        var router = new FakeRouter { ConflictOnAdd = true };
+        var router = new FakeRouter { ConflictOnAdd = true, BlockedAlternatives = 2 };
         using var http = new HttpClient(router);
         var lease = Assert.IsType<PortLease>(await Map(http));
         Assert.InRange(lease.ExternalPort, 49152, 65535);
@@ -62,7 +66,7 @@ public sealed class UpnpPortMapperTests
     private sealed class FakeRouter : HttpMessageHandler
     {
         public string Control = "/wan", Owner = "";
-        public int Adds, Deletes, Duration = 120;
+        public int Adds, Deletes, BlockedAlternatives, Duration = 120;
         public bool ConflictOnAdd;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -75,7 +79,7 @@ public sealed class UpnpPortMapperTests
             if (action == "GetExternalIPAddress") result = "<NewExternalIPAddress>203.0.113.1</NewExternalIPAddress>";
             else if ((int?)args.Element("NewExternalPort") == 45832 && !ConflictOnAdd)
                 Assert.Equal("GetSpecificPortMappingEntry", action);
-            else if (action == "AddPortMapping" && (int?)args.Element("NewExternalPort") == 45832)
+            else if (action == "AddPortMapping" && ((int?)args.Element("NewExternalPort") == 45832 || BlockedAlternatives-- > 0))
                 return new(HttpStatusCode.InternalServerError) { Content = new StringContent("<Fault><errorCode>718</errorCode></Fault>") };
             else if (action == "GetSpecificPortMappingEntry")
             {

@@ -148,7 +148,8 @@ public final class PhoneTouch extends AccessibilityService {
 
             void finish(boolean right) {
                 ending = true;
-                if (!moved) hold = right || SystemClock.uptimeMillis() - downAt >= 450 ? 600 : 45;
+                // Even a down/up pair in one batch should register for about one display frame.
+                if (!moved) hold = right || SystemClock.uptimeMillis() - downAt >= 450 ? 600 : 16;
             }
 
             void release() {

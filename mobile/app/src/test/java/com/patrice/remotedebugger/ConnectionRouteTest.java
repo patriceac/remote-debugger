@@ -6,11 +6,20 @@ import org.junit.Test;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static com.patrice.remotedebugger.ConnectionRoute.*;
 import static org.junit.Assert.*;
 
 public class ConnectionRouteTest {
+    @Test public void windowsMappingRetriesQuicklyTwiceThenReturnsToNormalProbes() {
+        var pc = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        assertEquals(TimeUnit.SECONDS.toNanos(2), SupportClient.directRetryNanos(pc, 1));
+        assertEquals(TimeUnit.SECONDS.toNanos(5), SupportClient.directRetryNanos(pc, 2));
+        assertEquals(TimeUnit.SECONDS.toNanos(20), SupportClient.directRetryNanos(pc, 3));
+        assertEquals(TimeUnit.SECONDS.toNanos(20), SupportClient.directRetryNanos(pc.paired(pc.fingerprint(), "android"), 1));
+    }
+
     @Test public void wanProbePrefersIpv4WithoutDroppingIpv6Fallback() throws Exception {
         var v6 = InetAddress.getByName("2001:db8::1");
         var v4 = InetAddress.getByName("192.0.2.1");

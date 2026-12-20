@@ -73,7 +73,10 @@ internal static class UpnpPortMapper
             var router = new Router(client, control, type);
             var address = await router.ExternalAsync(ct);
             if (address == null) continue;
-            foreach (int external in new[] { port, Random.Shared.Next(49152, 65536) })
+            // Some gateways reserve whole port ranges. Try one free port in each part
+            // of the dynamic range before abandoning this gateway discovery.
+            var alternatives = Enumerable.Range(0, 4).Select(i => 65535 - i * 4096 - Random.Shared.Next(4096));
+            foreach (int external in alternatives.Prepend(port))
             {
                 var mapping = new Mapping(router, local, port, external, lifetimeSeconds);
                 if (await mapping.EntryAsync(ct) != null) continue;

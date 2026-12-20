@@ -10,6 +10,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class InputBatchTests
 {
     [Fact]
+    public void PhoneTapsUseTheOrderedInputWindowWhileReleaseAndDesktopClicksStillWait()
+    {
+        Assert.True(MainForm.CanPipelineInput("down", true));
+        Assert.True(MainForm.CanPipelineInput("up", true));
+        Assert.False(MainForm.CanPipelineInput("release", true));
+        Assert.False(MainForm.CanPipelineInput("down", false));
+        Assert.False(MainForm.CanPipelineInput("up", false));
+    }
+
+    [Fact]
     public async Task PersistentInputWritesAgainBeforeFirstReplyAndPreservesReplyOrder()
     {
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

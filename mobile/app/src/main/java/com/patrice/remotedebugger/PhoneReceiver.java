@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -247,7 +248,8 @@ final class PhoneReceiver implements Closeable {
             var certificate = (X509Certificate) socket.getSession().getPeerCertificates()[0];
             String key = PhoneAccess.controllerKey(certificate, relayBinding);
             var input = new DataInputStream(socket.getInputStream());
-            var output = new DataOutputStream(socket.getOutputStream());
+            // Wire flushes every message. Group the frame header and small payloads into one TLS write.
+            var output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
             boolean persistent = false, callbackControl = false;
             PhoneTouch.Input controls = null;
             String id = "";

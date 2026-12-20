@@ -9,12 +9,12 @@ import java.util.concurrent.TimeUnit;
 
 /** One controller stream. The encoder never waits on the network. */
 final class PhoneStream implements AutoCloseable {
-    record Profile(boolean avc, int fps, int edge, int quality, int bitrate) {
+    record Profile(boolean avc, boolean relay, int fps, int edge, int quality, int bitrate) {
         static Profile requested(JSONObject args, boolean relay) {
             int requested = Math.max(1, args.optInt("fps", 30));
             // Older controllers express their relay preference through the 3 fps request.
             boolean low = relay && args.optBoolean("relayEconomy", requested <= 3);
-            return new Profile("auto".equals(args.optString("codec")) && args.optBoolean("h264"),
+            return new Profile("auto".equals(args.optString("codec")) && args.optBoolean("h264"), relay,
                     Math.min(requested, low ? 3 : 30),
                     Math.max(320, Math.min(args.optInt("maxWidth", 1440), low ? 1280 : 1440)),
                     Math.max(20, Math.min(args.optInt("quality", 76), low ? 55 : 90)),
@@ -22,7 +22,7 @@ final class PhoneStream implements AutoCloseable {
         }
 
         Profile limit(Profile other) {
-            return new Profile(avc && other.avc, Math.min(fps, other.fps), Math.min(edge, other.edge),
+            return new Profile(avc && other.avc, relay || other.relay, Math.min(fps, other.fps), Math.min(edge, other.edge),
                     Math.min(quality, other.quality), Math.min(bitrate, other.bitrate));
         }
     }
@@ -77,8 +77,12 @@ final class PhoneStream implements AutoCloseable {
             long remaining = end - now;
             if (!ready.isEmpty() && outstanding.size() < 3) {
                 if (now >= nextSend) {
-                    nextSend = now + TimeUnit.SECONDS.toNanos(1) / profile.fps();
-                    return ready.removeFirst();
+                    var frame = ready.removeFirst();
+                    long interval = TimeUnit.SECONDS.toNanos(1) / profile.fps();
+                    // Hardware AVC is already paced. Let a direct stream catch up by one frame
+                    // after encoder or ACK jitter, without exceeding the sustained frame rate.
+                    nextSend = frame.avc() && !profile.relay() ? Math.max(now, nextSend + interval) : now + interval;
+                    return frame;
                 }
                 remaining = Math.min(remaining, nextSend - now);
             }
