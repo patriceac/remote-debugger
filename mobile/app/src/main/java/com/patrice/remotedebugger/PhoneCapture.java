@@ -104,7 +104,7 @@ final class PhoneCapture implements AutoCloseable {
     // Keep a single projection display across rotation, reconnects and relay-to-direct handoff.
     private void configure() {
         PhoneStream.Profile next = null;
-        for (var viewer : viewers) next = next == null ? viewer.profile : next.limit(viewer.profile);
+        for (var viewer : viewers) next = next == null ? viewer.captureProfile() : next.limit(viewer.captureProfile());
         if (geometry == null || java.util.Objects.equals(next, profile)) return;
         profile = next;
         try {
@@ -157,6 +157,10 @@ final class PhoneCapture implements AutoCloseable {
                 if (closed || generation != current) return;
                 lastFrame = SystemClock.elapsedRealtimeNanos();
                 publish(new PhoneStream.Frame(layout, width, height, System.currentTimeMillis(), data, true, key));
+                if (viewers.size() == 1 && !profile.equals(viewers.get(0).captureProfile())) {
+                    capture.post(() -> { if (!closed && generation == current) configure(); });
+                    return;
+                }
                 int target = profile.bitrate();
                 for (var viewer : viewers) target = Math.min(target, viewer.bitrate());
                 if (target != bitrate && avc != null) avc.setBitrate(bitrate = target);

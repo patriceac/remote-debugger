@@ -66,6 +66,22 @@ public class PhoneStreamTest {
         }
     }
 
+    @Test public void sustainedSlowWanLimitsCaptureAndStopsQueuingBehindAnUnacknowledgedPicture() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "fps", 30);
+        var stream = new PhoneStream(PhoneStream.Profile.requested(args, ConnectionRoute.WAN));
+        for (int i = 0; i < 2; i++) {
+            stream.sending(i);
+            stream.acknowledge(i, System.nanoTime() + TimeUnit.SECONDS.toNanos(1 + i * 2));
+        }
+        assertEquals(960, stream.captureProfile().edge());
+        assertEquals(15, stream.captureProfile().fps());
+        stream.sending(2);
+        stream.offer(frame(true, true));
+        assertNull(stream.next(0));
+        stream.acknowledge(2, System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
+        assertNotNull(stream.next(0));
+    }
+
     @Test public void droppingVideoReferencesRequiresAnIndependentFrame() throws Exception {
         var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true), ConnectionRoute.LAN));
         var delta = frame(true, false);
