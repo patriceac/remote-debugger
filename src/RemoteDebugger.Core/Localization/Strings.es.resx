@@ -1014,7 +1014,7 @@ Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Quitar dispositivo</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Quitar dispositivo</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>¿Quitar {0} de la lista de dispositivos en este dispositivo?</value></data>
-  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Los ajustes y el despertar no están disponibles durante esta operación.</value></data>
+  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Los ajustes de conexión no están disponibles durante esta operación.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Orden: LAN → WAN → relé.
 Deje el campo vacío para la selección automática de ruta. Puerto predeterminado 45832.</value></data>
   <data name="ConnectionElapsed" xml:space="preserve"><value>Transcurrido</value></data>
@@ -1049,7 +1049,6 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN debe estar activado en el firmware y el adaptador de red del dispositivo de destino.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Use Activar dispositivo después de guardar.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Actualizar todos</value></data>
-  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Active este PC y conéctese cuando esté en línea.</value></data>
   <data name="ConnectionComputer" xml:space="preserve"><value>Dispositivo</value></data>
   <data name="ConnectionOnlineCount" xml:space="preserve"><value>{0} en línea</value></data>
   <data name="ConnectionOfflineCount" xml:space="preserve"><value>{0} sin conexión</value></data>
@@ -1126,7 +1125,7 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="DiagnosticPidReserved" xml:space="preserve"><value>Indique el identificador del proceso en el campo PID y quite «pid» de los argumentos JSON.</value></data>
   <data name="DownloadItems" xml:space="preserve"><value>Descargar {0} elementos…</value></data>
   <data name="ConnectionNoReply" xml:space="preserve"><value>Sin respuesta. Compruebe la red y vuelva a intentarlo.</value></data>
-  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Compruebe que el PC esté encendido y la asistencia activada. Actualice la lista.</value></data>
+  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Compruebe que el PC esté encendido y la asistencia activada.</value></data>
   <data name="ConnectionSharePhone" xml:space="preserve"><value>En el teléfono, abra Recibir asistencia y pulse Iniciar uso compartido. Luego actualice la lista.</value></data>
   <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Acceso denegado. Compruebe que este dispositivo esté autorizado para prestar asistencia.</value></data>
   <data name="ConnectionOnline" xml:space="preserve"><value>En línea</value></data>

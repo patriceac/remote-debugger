@@ -1014,7 +1014,7 @@ Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les application
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Retirer l’appareil</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Retirer l’appareil</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Retirer {0} de la liste des appareils sur cet appareil ?</value></data>
-  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Les paramètres et le réveil sont indisponibles pendant cette opération.</value></data>
+  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Les paramètres de connexion sont indisponibles pendant cette opération.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Ordre de connexion : LAN → WAN → relais.
 Laissez vide pour le choix automatique de la route. Port par défaut 45832.</value></data>
   <data name="ConnectionElapsed" xml:space="preserve"><value>Écoulé</value></data>
@@ -1049,7 +1049,6 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="WakePrerequisite" xml:space="preserve"><value>Le réveil réseau doit être activé dans le micrologiciel et la carte réseau de l’appareil cible.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Choisissez Réveiller l’appareil après l’enregistrement.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Tout mettre à jour</value></data>
-  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Réveillez ce PC, puis connectez-vous dès qu’il est en ligne.</value></data>
   <data name="ConnectionComputer" xml:space="preserve"><value>Appareil</value></data>
   <data name="ConnectionOnlineCount" xml:space="preserve"><value>{0} en ligne</value></data>
   <data name="ConnectionOfflineCount" xml:space="preserve"><value>{0} hors ligne</value></data>
@@ -1126,7 +1125,7 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="DiagnosticPidReserved" xml:space="preserve"><value>Indiquez le numéro du processus dans le champ PID et retirez « pid » des arguments JSON.</value></data>
   <data name="DownloadItems" xml:space="preserve"><value>Télécharger {0} éléments…</value></data>
   <data name="ConnectionNoReply" xml:space="preserve"><value>Aucune réponse. Vérifiez le réseau et réessayez.</value></data>
-  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Vérifiez que le PC est allumé et l’assistance activée, puis actualisez.</value></data>
+  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Vérifiez que le PC est allumé et que l’assistance est activée.</value></data>
   <data name="ConnectionSharePhone" xml:space="preserve"><value>Sur le téléphone, ouvrez Recevoir de l’aide et touchez Démarrer le partage. Actualisez ensuite la liste.</value></data>
   <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Accès refusé. Vérifiez que cet appareil est autorisé à fournir une assistance.</value></data>
   <data name="ConnectionOnline" xml:space="preserve"><value>En ligne</value></data>

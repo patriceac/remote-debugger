@@ -1492,11 +1492,10 @@ public sealed partial class MainForm : Forms.Form
         !PrivateInternet ? UiText.EnterDisplayedCode :
         selectedPeer == null ? UiText.PrivateConnectInstructions :
         fleet.TryGetValue(DeviceKey(selectedPeer), out var device) && !device.Online
-            ? OfflineHint(selectedPeer, wakeSettings != null) : UiText.ConnectionInstructions;
+            ? OfflineHint(selectedPeer) : UiText.ConnectionInstructions;
 
-    internal static string OfflineHint(Peer peer, bool canWake) =>
-        peer.IsAndroid ? UiText.Get("ConnectionSharePhone") :
-        canWake ? UiText.ConnectionWakeToContinue : UiText.Get("ConnectionCheckSupport");
+    internal static string OfflineHint(Peer peer) =>
+        UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
     private async Task PairSelectedAsync()
     {
@@ -1517,7 +1516,7 @@ public sealed partial class MainForm : Forms.Form
                 var fresh = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(1500, token, root),
                     token => InternetSettings.Load(root)!.FindAsync(token, root), pairingCts.Token);
                 selectedPeer = PeerDiscovery.Rebind(previous, fresh.Peers)
-                    ?? throw new IOException(UiText.Get(previous.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport"));
+                    ?? throw new IOException(OfflineHint(previous));
                 selectedFingerprint = selectedPeer.Fingerprint;
                 host.SetText(selectedPeer.Host);
             }

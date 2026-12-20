@@ -189,7 +189,7 @@ public sealed partial class MainForm
         connectionSettings.Padding = new(32, 0, 0, 0);
         ConnectionRow(connectionSettings, BuildCursorNicknameFields());
         if (PrivateInternet) ConnectionRow(connectionSettings, BuildWanAddressFields(), 16);
-        ConnectionRow(connectionSettings, ConnectionLabel("wakeSection", 10.5f).WithText(() => UiText.Get("ConnectionWakeSection")), 8);
+        ConnectionRow(connectionSettings, wakeSection, 8);
         ((WorkspaceButton)wakePc).Glyph = UiGlyph.Wake; ((WorkspaceButton)configureWake).Glyph = UiGlyph.Settings;
         wakePc.MinimumSize = new(192, 38); configureWake.MinimumSize = new(192, 38);
         wakePc.Font = configureWake.Font = new Font("Segoe UI", 11);

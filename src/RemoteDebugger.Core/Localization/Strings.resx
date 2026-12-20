@@ -1014,7 +1014,7 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Remove device</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Remove device</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Remove {0} from the Devices list on this device?</value></data>
-  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Settings and wake actions are unavailable during this operation.</value></data>
+  <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Connection settings are unavailable during this operation.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Connection order: LAN → WAN → relay.
 Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionElapsed" xml:space="preserve"><value>Elapsed</value></data>
@@ -1049,7 +1049,6 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN must be enabled in the target device’s firmware and network adapter.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Use Wake device after saving.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Update all</value></data>
-  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Wake this PC, then connect when it’s online.</value></data>
   <data name="ConnectionComputer" xml:space="preserve"><value>Device</value></data>
   <data name="ConnectionOnlineCount" xml:space="preserve"><value>{0} online</value></data>
   <data name="ConnectionOfflineCount" xml:space="preserve"><value>{0} offline</value></data>
@@ -1126,7 +1125,7 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="DiagnosticPidReserved" xml:space="preserve"><value>Set the process ID in the PID field and remove “pid” from the JSON arguments.</value></data>
   <data name="DownloadItems" xml:space="preserve"><value>Download {0} items…</value></data>
   <data name="ConnectionNoReply" xml:space="preserve"><value>No response. Check the network and retry.</value></data>
-  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Check that the PC is on and support is enabled, then refresh.</value></data>
+  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Check that the PC is on and support is enabled.</value></data>
   <data name="ConnectionSharePhone" xml:space="preserve"><value>On the phone, open Receive support and tap Start sharing. Then refresh this list.</value></data>
   <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Access denied. Check that this device is authorized for support.</value></data>
   <data name="ConnectionOnline" xml:space="preserve"><value>Online</value></data>

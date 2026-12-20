@@ -6,6 +6,7 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
+    private readonly Forms.Label wakeSection = ConnectionLabel("wakeSection", 10.5f).WithText(() => UiText.Get("ConnectionWakeSection"));
     private readonly Forms.Button wakePc = Button(() => UiText.WakePc, "wakePc", 92);
     private readonly Forms.Button configureWake = Button(() => UiText.WakeSettings, "configureWake", 156);
     private bool wakeBusy;
@@ -23,12 +24,14 @@ public sealed partial class MainForm
 
     private void RefreshWakeControls()
     {
-        string fingerprint = selectedPeer?.Fingerprint ?? "";
+        bool pc = selectedPeer is { IsAndroid: false } && !(supportSession && client?.Connection.IsAndroid == true);
+        wakeSection.Visible = wakePc.Visible = configureWake.Visible = pc;
+        string fingerprint = pc ? selectedPeer!.Fingerprint : "";
         if (wakeFingerprint != fingerprint)
         {
             wakeFingerprint = fingerprint; wakeSettings = DeviceWakeSettings.Load(root, fingerprint);
         }
-        configureWake.Enabled = selectedPeer is { IsAndroid: false } && isUpdateAdmin && PairingExchange.ValidHash(fingerprint) && !wakeBusy && !pairingBusy && !FleetBusy && !terminating;
+        configureWake.Enabled = pc && isUpdateAdmin && PairingExchange.ValidHash(fingerprint) && !wakeBusy && !pairingBusy && !FleetBusy && !terminating;
         wakePc.Enabled = configureWake.Enabled && wakeSettings != null && !supportSession && !clientUpdateBusy;
     }
 

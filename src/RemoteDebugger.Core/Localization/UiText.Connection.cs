@@ -39,7 +39,6 @@ public static partial class UiText
     public static string WakePrerequisite => Get(nameof(WakePrerequisite));
     public static string WakeAfterSaving => Get(nameof(WakeAfterSaving));
     public static string ConnectionUpdateAll => Get(nameof(ConnectionUpdateAll));
-    public static string ConnectionWakeToContinue => Get(nameof(ConnectionWakeToContinue));
     public static string ConnectionComputer => Get(nameof(ConnectionComputer));
     public static string ConnectionOnlineCount => Get(nameof(ConnectionOnlineCount));
     public static string ConnectionOfflineCount => Get(nameof(ConnectionOfflineCount));

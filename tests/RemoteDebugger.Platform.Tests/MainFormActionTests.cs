@@ -157,9 +157,8 @@ public sealed class MainFormActionTests
     public void OfflineGuidanceReflectsWhatTheDeviceCanDo()
     {
         var pc = new Peer("PC", "host", 45832, "");
-        Assert.Equal(UiText.ConnectionWakeToContinue, MainForm.OfflineHint(pc, true));
-        Assert.Equal(UiText.Get("ConnectionCheckSupport"), MainForm.OfflineHint(pc, false));
-        Assert.Equal(UiText.Get("ConnectionSharePhone"), MainForm.OfflineHint(pc with { Platform = "android" }, true));
+        Assert.Equal(UiText.Get("ConnectionCheckSupport"), MainForm.OfflineHint(pc));
+        Assert.Equal(UiText.Get("ConnectionSharePhone"), MainForm.OfflineHint(pc with { Platform = "android" }));
     }
 
     [Fact]
