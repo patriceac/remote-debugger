@@ -54,6 +54,25 @@ public class ConnectionRouteTest {
         assertNull(SupportClient.reportedWan(unverified, reply));
     }
 
+    @Test public void relayCanRecoverTheVerifiedPcOnThisWifiBeforeTryingWan() throws Exception {
+        var pc = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
+        var local = InetAddress.getByName("192.168.1.16");
+        var candidates = new JSONArray();
+        for (String host : List.of("172.24.0.1", "192.168.1.16", "192.168.1.127", "192.168.1.128", "pc.example", "203.0.113.17"))
+            candidates.put(Wire.json("host", host, "port", 45832));
+        candidates.put(Wire.json("host", "192.168.1.18", "port", 65536));
+        var reply = Wire.json("candidates", candidates);
+        assertNull(SupportClient.reportedLan(pc, reply, local, 25));
+        candidates.put(Wire.json("host", "192.168.1.18", "port", 45832));
+        assertNull(SupportClient.reportedLan(pc.paired("", ""), reply, local, 25));
+        var lan = SupportClient.reportedLan(pc, reply, local, 25);
+        assertEquals(new SupportClient.Address("192.168.1.18", 45832), lan);
+        var target = pc.withLan(lan);
+        assertEquals(List.of(lan, new SupportClient.Address("pc.example", 55001)), SupportClient.directAddresses(target, null));
+        assertEquals(pc.invitation(), target.invitation());
+        assertTrue(pc.host().isEmpty());
+    }
+
     @Test public void mappedPortFollowsLanAndSavedWanAndStaysOutOfTheSavedPeer() {
         var pc = new SupportClient.Peer("PC", "192.168.1.18", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
         var reply = Wire.json("wan", Wire.json("host", "203.0.113.17", "port", 51234));
@@ -77,6 +96,7 @@ public class ConnectionRouteTest {
         var handoff = new SupportClient.Handoff<String>((packet, geometry, route) -> packet.payload().length > 0 && frames.add(route));
         var good = new Wire.Packet(1, 0, new byte[]{1});
         assertTrue(handoff.present(null, good, null, RELAY));
+        assertFalse(handoff.present("failed LAN", new Wire.Packet(1, 0, new byte[0]), null, LAN));
         assertFalse(handoff.present("failed", new Wire.Packet(1, 0, new byte[0]), null, WAN));
         assertTrue(handoff.present(null, good, null, RELAY));
         assertTrue(handoff.present("direct", good, null, WAN));

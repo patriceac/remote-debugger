@@ -55,7 +55,7 @@ final class PhoneRelay implements Closeable {
         }
     }
 
-    private static InetAddress address(String host, boolean callback) {
+    static InetAddress ipv4(String host) {
         if (host == null || !host.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")) return null;
         var parts = host.split("\\.");
         byte[] bytes = new byte[4];
@@ -64,15 +64,20 @@ final class PhoneRelay implements Closeable {
             if (n > 255 || (parts[i].length() > 1 && parts[i].startsWith("0"))) return null;
             bytes[i] = (byte)n;
         }
-        try {
-            var ip = InetAddress.getByAddress(bytes);
-            int first = bytes[0] & 255, second = bytes[1] & 255;
-            if (ip.isLoopbackAddress() || ip.isLinkLocalAddress() || ip.isSiteLocalAddress() || first == 0 || first >= 224 ||
-                    first == 100 && second >= 64 && second <= 127) return null;
-            if (callback && (host.startsWith("192.0.0.") || host.startsWith("192.0.2.") || host.startsWith("192.88.99.") ||
-                    first == 198 && (second == 18 || second == 19) || host.startsWith("198.51.100.") || host.startsWith("203.0.113."))) return null;
-            return ip;
-        } catch (java.net.UnknownHostException invalid) { return null; }
+        try { return InetAddress.getByAddress(bytes); }
+        catch (java.net.UnknownHostException invalid) { return null; }
+    }
+
+    private static InetAddress address(String host, boolean callback) {
+        var ip = ipv4(host);
+        if (ip == null) return null;
+        byte[] bytes = ip.getAddress();
+        int first = bytes[0] & 255, second = bytes[1] & 255;
+        if (ip.isLoopbackAddress() || ip.isLinkLocalAddress() || ip.isSiteLocalAddress() || first == 0 || first >= 224 ||
+                first == 100 && second >= 64 && second <= 127) return null;
+        if (callback && (host.startsWith("192.0.0.") || host.startsWith("192.0.2.") || host.startsWith("192.88.99.") ||
+                first == 198 && (second == 18 || second == 19) || host.startsWith("198.51.100.") || host.startsWith("203.0.113."))) return null;
+        return ip;
     }
 
     private Request.Builder request(String route) {

@@ -17,12 +17,14 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,6 +59,7 @@ final class SupportClient {
                     data.optString("invitation"), data.optString("wanHost"), data.optInt("wanPort", DEFAULT_PORT), data.optString("platform"));
         }
         Peer paired(String fingerprint, String platform) { return new Peer(name, host, port, fingerprint, invitation, wanHost, wanPort, platform); }
+        Peer withLan(Address address) { return new Peer(name, address.host(), address.port(), fingerprint, invitation, wanHost, wanPort, platform); }
         Peer withWan(String host, int port) { return new Peer(name, this.host, this.port, fingerprint, invitation, host, port, platform); }
     }
 
@@ -86,6 +89,7 @@ final class SupportClient {
     final class Session {
         private final Peer peer;
         // Reported addresses can change. Keep them out of saved sessions and the device list.
+        private volatile Peer routePeer;
         private volatile Address temporaryWan;
         private final String token;
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
@@ -93,10 +97,21 @@ final class SupportClient {
         final Rpc input = new Rpc("ui.input.open");
         private volatile ConnectionRoute controlRoute;
 
-        Session(Peer peer, String token) { this.peer = peer; this.token = token; }
+        Session(Peer peer, String token) { this.peer = routePeer = peer; this.token = token; }
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
         boolean heartbeatSwitchPending() { return heartbeat.replaceRelay; }
+        void preferDirect() { input.replaceRelay = heartbeat.replaceRelay = true; }
+
+        void refreshLan(List<Peer> discovered) {
+            if (controlRoute == ConnectionRoute.LAN) return;
+            for (var live : discovered) {
+                if (live.host().isEmpty() || !peer.fingerprint().equals(live.fingerprint())) continue;
+                routePeer = peer.withLan(new Address(live.host(), live.port()));
+                if (controlRoute == ConnectionRoute.RELAY) preferDirect();
+                return;
+            }
+        }
 
         Object call(String operation, JSONObject args) throws Exception {
             try (var connection = open()) { return exchange(connection, operation, args, token, 20).data(); }
@@ -109,7 +124,7 @@ final class SupportClient {
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
 
         DesktopTransport.Channel open() throws Exception {
-            return openRoute(peer, temporaryWan, cooldown, true);
+            return openRoute(routePeer, temporaryWan, cooldown, true);
         }
 
         void pause() { input.close(); heartbeat.close(); }
@@ -215,28 +230,32 @@ final class SupportClient {
                     probe.check();
                     // Retry LAN and the saved WAN first. A router may assign a new port on every lease.
                     Address reported = null;
-                    candidate = openRoute(peer, null, cooldown, false);
+                    Peer target = routePeer;
+                    candidate = openRoute(target, null, cooldown, false);
                     if (candidate == null) {
                         probe.check();
                         try (var relay = transport.openWanProbe(peer.invitation(), peer.fingerprint())) {
                             probe.attach(relay);
                             var reply = request(relay, "connection.candidates", Wire.json("automaticWan", true), 10);
                             var routes = Wire.object(reply.data());
+                            Address lan = reportedLan(peer, routes);
+                            if (lan != null) target = peer.withLan(lan);
                             reported = reportedWan(peer, routes);
                             // Only a new mapping can reopen a port still on cooldown.
                             if (reported != null && routes.optJSONObject("wan") != null)
                                 cooldown.remove(reported.host() + ":" + reported.port());
                         }
-                        if (reported == null) return;
+                        if (target.host().isEmpty() && reported == null) return;
                         probe.check();
-                        candidate = openRoute(peer, reported, cooldown, false);
+                        candidate = openRoute(target, reported, cooldown, false);
                         if (candidate == null) return;
                     }
                     probe.attach(candidate);
                     var screen = new Screen(candidate, monitor, false);
                     if (!handoff.present(screen, screen.next(), screen.layout, candidate.route)) return;
-                    temporaryWan = reported;
-                    input.replaceRelay = heartbeat.replaceRelay = true;
+                    if (candidate.route == ConnectionRoute.LAN) routePeer = target;
+                    if (reported != null) temporaryWan = reported;
+                    preferDirect();
                     initial.close(); // Wake a reader blocked on an unchanged desktop.
                 } catch (Exception unavailable) {
                     // Keep the live relay until a pinned direct stream proves usable.
@@ -306,7 +325,7 @@ final class SupportClient {
                 int current = generation;
                 try {
                     if (channel == null) {
-                        var next = directOnly ? openRoute(peer, temporaryWan, cooldown, false) : open();
+                        var next = directOnly ? openRoute(routePeer, temporaryWan, cooldown, false) : open();
                         if (next == null) return null;
                         channel = next;
                         if (current != generation) throw new UiError.Io(R.string.support_view_paused);
@@ -466,6 +485,33 @@ final class SupportClient {
         };
     }
 
+    private Address reportedLan(Peer peer, JSONObject reply) {
+        var network = localNetwork();
+        var links = network == null ? null : networks.getLinkProperties(network);
+        if (links != null) for (var link : links.getLinkAddresses()) {
+            var lan = reportedLan(peer, reply, link.getAddress(), link.getPrefixLength());
+            if (lan != null) return lan;
+        }
+        return null;
+    }
+
+    static Address reportedLan(Peer peer, JSONObject reply, InetAddress local, int prefix) {
+        var endpoints = reply.optJSONArray("candidates");
+        if (!Wire.hashValue(peer.fingerprint()) || endpoints == null || local.getAddress().length != 4 ||
+                prefix < 1 || prefix > 30) return null;
+        int mask = -1 << (32 - prefix), subnet = ByteBuffer.wrap(local.getAddress()).getInt() & mask;
+        for (int i = 0; i < endpoints.length(); i++) {
+            var endpoint = endpoints.optJSONObject(i);
+            if (endpoint == null || endpoint.optInt("port") < 1 || endpoint.optInt("port") > 65535) continue;
+            var ip = PhoneRelay.ipv4(endpoint.optString("host"));
+            if (ip == null || !ip.isSiteLocalAddress() || ip.equals(local)) continue;
+            int address = ByteBuffer.wrap(ip.getAddress()).getInt();
+            if ((address & mask) == subnet && address != subnet && address != (subnet | ~mask))
+                return new Address(ip.getHostAddress(), endpoint.optInt("port"));
+        }
+        return null;
+    }
+
     static Address reportedWan(Peer peer, JSONObject reply) {
         if (!Wire.hashValue(peer.fingerprint())) return null;
         var wan = reply.optJSONObject("wan");
@@ -565,6 +611,29 @@ final class SupportClient {
         return new Discovery(sorted, remote.notice());
     }
 
+    // Windows can issue a different nonce for each broadcast, in either arrival order.
+    static final class DiscoveryChallenges {
+        private final LinkedHashMap<InetSocketAddress, HashSet<String>> signed = new LinkedHashMap<>();
+        private final HashSet<InetSocketAddress> answered = new HashSet<>();
+        private final int broadcasts;
+        private int remaining = 32;
+
+        DiscoveryChallenges(int broadcasts) { this.broadcasts = broadcasts; }
+
+        boolean shouldSign(InetSocketAddress endpoint, String nonce) {
+            if (remaining == 0 || answered.contains(endpoint) || !Wire.hashValue(nonce)) return false;
+            var nonces = signed.computeIfAbsent(endpoint, ignored -> new HashSet<>());
+            if (nonces.size() >= broadcasts || !nonces.add(nonce)) return false;
+            remaining--;
+            return true;
+        }
+
+        boolean accept(InetSocketAddress endpoint, String nonce) {
+            var nonces = signed.get(endpoint);
+            return nonces != null && nonces.contains(nonce) && answered.add(endpoint);
+        }
+    }
+
     private List<Peer> lanPeers() throws Exception {
         Network network = localNetwork();
         if (network == null) return List.of();
@@ -574,12 +643,13 @@ final class SupportClient {
             network.bindSocket(socket);
             socket.setBroadcast(true);
             byte[] query = Wire.utf8(DISCOVERY);
-            for (InetAddress destination : broadcasts(network))
+            var destinations = broadcasts(network);
+            for (InetAddress destination : destinations)
                 try { socket.send(new DatagramPacket(query, query.length, destination, DISCOVERY_PORT)); }
                 catch (IOException ignored) {}
 
             var peers = new LinkedHashMap<String, Peer>();
-            var challenges = new LinkedHashMap<InetSocketAddress, String>();
+            var challenges = new DiscoveryChallenges(destinations.size());
             long until = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(2400);
             while (System.nanoTime() < until) {
                 socket.setSoTimeout((int) Math.max(1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime())));
@@ -593,17 +663,16 @@ final class SupportClient {
                     String nonce = message.optString("nonce");
                     JSONObject info = message.optJSONObject("peer");
                     if (info == null) {
-                        if (!Wire.hashValue(nonce) || challenges.size() >= 32 || challenges.containsKey(endpoint)) continue;
-                        challenges.put(endpoint, nonce);
+                        if (!challenges.shouldSign(endpoint, nonce)) continue;
                         var proof = Wire.json("nonce", nonce, "binary", binary, "proof", identity.sign(nonce, identityHash, "support.discover", binary),
                                 "mobile", identity.credential());
                         byte[] bytes = Wire.utf8(proof.toString());
                         socket.send(new DatagramPacket(bytes, bytes.length, endpoint));
-                    } else if (!nonce.isEmpty() && nonce.equals(challenges.remove(endpoint))) {
+                    } else {
                         String fp = info.optString("fingerprint").toUpperCase(Locale.ROOT);
                         String name = name(info.optString("name"));
                         int port = info.optInt("port");
-                        if (!Wire.hashValue(fp) || name.isEmpty() || port < 1 || port > 65535) continue;
+                        if (!Wire.hashValue(fp) || name.isEmpty() || port < 1 || port > 65535 || !challenges.accept(endpoint, nonce)) continue;
                         peers.put(fp, new Peer(name, endpoint.getAddress().getHostAddress(), port, fp,
                                 invitation(info.optString("supportId")), "", DEFAULT_PORT, info.optString("platform")));
                     }
