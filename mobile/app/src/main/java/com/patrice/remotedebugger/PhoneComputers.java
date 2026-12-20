@@ -55,10 +55,27 @@ final class PhoneComputers {
         return List.copyOf(result);
     }
 
+    private static boolean replacesInvitation(SupportClient.Peer current, SupportClient.Peer peer) {
+        return !current.invitation().isEmpty() && current.fingerprint().equals(peer.fingerprint())
+                && !peer.invitation().isEmpty() && !current.invitation().equals(peer.invitation());
+    }
+
     static boolean invitationReplaced(SupportClient.Peer current, List<SupportClient.Peer> discovered) {
-        return !current.invitation().isEmpty() && discovered.stream().anyMatch(peer ->
-                current.fingerprint().equals(peer.fingerprint()) && !peer.invitation().isEmpty()
-                        && !current.invitation().equals(peer.invitation()));
+        return discovered.stream().anyMatch(peer -> replacesInvitation(current, peer));
+    }
+
+    interface PairAttempt { SupportClient.Session open(SupportClient.Peer peer) throws Exception; }
+
+    static SupportClient.Session pair(SupportClient.Peer peer, String code, Callable<SupportClient.Discovery> scan,
+                                      PairAttempt attempt) throws Exception {
+        try { return attempt.open(peer); }
+        catch (DesktopTransport.MissingInvitation missing) {
+            // Windows can restart between the last device scan and the tap. Retry only a pre-pairing 404.
+            if (!code.isEmpty() || peer.invitation().isEmpty() || !Wire.hashValue(peer.fingerprint())) throw missing;
+            for (var live : scan.call().peers())
+                if (replacesInvitation(peer, live)) return attempt.open(withSavedWan(live, peer));
+            throw missing;
+        }
     }
 
     static boolean readyAfterEnd(SupportClient.Peer ended, List<SupportClient.Peer> discovered) {

@@ -34,6 +34,31 @@ public class PhoneComputersTest {
         assertTrue(PhoneComputers.invitationReplaced(old, List.of(other, fresh)));
     }
 
+    @Test public void missingInvitationRetriesOnceWithSameIdentityAndSavedWan() {
+        var old = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
+        var other = new SupportClient.Peer("PC", "", 45832, "B2".repeat(32), "2222222222222222", "", 45832);
+        var fresh = new SupportClient.Peer("Renamed", "", 45832, old.fingerprint(), "3333333333333333", "", 45832);
+        var scans = List.of(new SupportClient.Discovery(List.of(old, other, fresh), "")).iterator();
+        var attempts = new java.util.ArrayList<SupportClient.Peer>();
+        assertThrows(DesktopTransport.MissingInvitation.class, () -> PhoneComputers.pair(old, "", scans::next, target -> {
+            attempts.add(target);
+            throw new DesktopTransport.MissingInvitation();
+        }));
+        assertEquals(List.of(old, fresh.withWan(old.wanHost(), old.wanPort())), attempts);
+    }
+
+    @Test public void manualPairingAndOtherFailuresNeverTriggerDiscovery() {
+        var pinned = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
+        var manual = pinned.paired("", "");
+        java.util.concurrent.Callable<SupportClient.Discovery> noScan = () -> { throw new AssertionError("Unexpected scan"); };
+        PhoneComputers.PairAttempt missing = peer -> { throw new DesktopTransport.MissingInvitation(); };
+        assertThrows(DesktopTransport.MissingInvitation.class, () -> PhoneComputers.pair(manual, "", noScan, missing));
+        assertThrows(DesktopTransport.MissingInvitation.class, () -> PhoneComputers.pair(pinned, "123456", noScan, missing));
+        var failure = new java.io.IOException("Not a 404");
+        assertSame(failure, assertThrows(java.io.IOException.class, () ->
+                PhoneComputers.pair(pinned, "", noScan, peer -> { throw failure; })));
+    }
+
     @Test public void discoveryAfterEndWaitsForTheNewInvitationButCanStillReportOffline() throws Exception {
         var ended = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         var fresh = new SupportClient.Peer("PC", "", 45832, ended.fingerprint(), "2222222222222222", "", 45832);

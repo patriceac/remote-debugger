@@ -596,7 +596,8 @@ public final class MainActivity extends Activity {
                     break;
                 }
             }
-            var connected = current.pair(route, code, this::knownAddress);
+            var connected = PhoneComputers.pair(route, code, current::discover,
+                    target -> current.pair(target, code, this::knownAddress));
             try { access.saveSession(identity, connected); }
             catch (Exception storageError) {
                 try { connected.call("session.end", Wire.json()); } catch (Exception ignored) {}
