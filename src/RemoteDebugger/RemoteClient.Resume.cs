@@ -14,6 +14,8 @@ public sealed partial class RemoteClient
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException) { return false; }
         if (saved == null || !PairingExchange.ValidHash(saved.Fingerprint) ||
             !Safety.Equal(saved.Fingerprint.ToUpperInvariant(), Connection.Fingerprint.ToUpperInvariant()) || !PairingExchange.ValidHash(saved.Token)) return false;
+        // Android creates a new invitation and an empty grant on each receiver start.
+        if (Connection.IsAndroid && !string.Equals(saved.Host, Connection.Host, StringComparison.OrdinalIgnoreCase)) return false;
 
         // A paired agent closes its pairing gate. Reuse its still-valid grant
         // instead of starting another exchange against that closed gate.

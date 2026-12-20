@@ -676,7 +676,17 @@ public sealed partial class MainForm : Forms.Form
         screen.MouseUp += (_, e) => { QueueMouse("up", e); viewerDragOrigin = null; viewerDragCandidate = null; };
         screen.MouseMove += async (_, e) =>
         {
-            if (client?.Connection.IsAndroid == true && e.Button == Forms.MouseButtons.None) return;
+            if (client?.Connection.IsAndroid == true && e.Button == Forms.MouseButtons.None)
+            {
+                // Wake the existing WAN link while aiming, without sending a touch.
+                if (client is { ScreenRoute: "Direct WAN", ActiveRoute: "Direct WAN" } && CanSendInput())
+                {
+                    long now = Environment.TickCount64;
+                    if (now >= phoneInteractionUntil) nextPhoneInputKeepAlive = now;
+                    phoneInteractionUntil = now + 2_000;
+                }
+                return;
+            }
             if (await ContinueViewerFileGestureAsync(e) || !screen.ShouldForwardMouseMove(e.Location, Environment.TickCount64)) return;
             QueueMouse("move", e);
         };

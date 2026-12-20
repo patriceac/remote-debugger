@@ -895,7 +895,7 @@ public final class MainActivity extends Activity {
 
     private void screen(LinearLayout layout) {
         var picture = new FrameLayout(this);
-        desktop = new DesktopView(this, this::sendPointerInput);
+        desktop = new DesktopView(this, this::sendPointerInput, this::noteInteraction);
         desktop.control(remoteInput && inputAllowed);
         desktop.touchTarget(phoneTarget());
         picture.addView(desktop, new FrameLayout.LayoutParams(FILL, FILL));
@@ -1005,17 +1005,24 @@ public final class MainActivity extends Activity {
 
     private void resetInputQueue() {
         main.removeCallbacks(interactivePulse);
+        interactiveUntil = 0;
         inputEpoch++;
         inputIo.getQueue().clear();
         if (keyboard != null) keyboard.resetContext();
     }
 
-    private void sendInput(JSONObject input) {
-        if (screenRoute == ConnectionRoute.WAN && !phoneTarget() && remoteInput && inputAllowed) {
-            interactiveUntil = SystemClock.elapsedRealtime() + 2000;
+    private void noteInteraction() {
+        if (screenRoute != ConnectionRoute.WAN || phoneTarget() || !remoteInput || !inputAllowed) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now >= interactiveUntil) {
             main.removeCallbacks(interactivePulse);
-            main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
+            main.post(interactivePulse);
         }
+        interactiveUntil = now + 2000;
+    }
+
+    private void sendInput(JSONObject input) {
+        noteInteraction();
         queueInput("move".equals(input.optString("kind")), (target, epoch) -> {
             LatencyTrace.mark("input", -1, 0);
             target.input.call("ui.input", input);
@@ -1027,14 +1034,21 @@ public final class MainActivity extends Activity {
         var target = session;
         if (target == null || !foreground || busy || paused || page != 1 || screenRoute != ConnectionRoute.WAN ||
                 !remoteInput || !inputAllowed || SystemClock.elapsedRealtime() >= interactiveUntil) return;
-        if (!interactivePending && !heartbeatPending) {
-            interactivePending = true;
-            io.execute(() -> {
-                try { target.heartbeat.pulseDirect(); }
-                finally { main.post(() -> interactivePending = false); }
-            });
+        if (interactivePending || heartbeatPending) {
+            main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
+            return;
         }
-        main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
+        interactivePending = true;
+        long earliestNext = SystemClock.uptimeMillis() + INTERACTIVE_PULSE_MS;
+        io.execute(() -> {
+            try { target.heartbeat.pulseDirect(); }
+            finally { main.post(() -> {
+                interactivePending = false;
+                if (session != target || SystemClock.elapsedRealtime() >= interactiveUntil) return;
+                main.removeCallbacks(interactivePulse);
+                main.postAtTime(interactivePulse, earliestNext);
+            }); }
+        });
     }
 
     private void queueInput(boolean move, InputAction action) {

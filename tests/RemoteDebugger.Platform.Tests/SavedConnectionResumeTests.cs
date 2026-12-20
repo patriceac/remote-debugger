@@ -264,20 +264,26 @@ public sealed class SavedConnectionResumeTests
         finally { await client.CloseHeartbeatChannelAsync(); }
     }
 
-    [Fact]
-    public async Task ExpiredSavedGrantFallsBackWithoutRetainingItsToken()
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("android", false)]
+    [InlineData("android", true)]
+    public async Task ExpiredSavedGrantFallsBackWithoutRetryingRotatedPhoneInvitations(string platform, bool rotated)
     {
         string root = NewRoot();
         try
         {
             string fingerprint = new('a', 64), token = new('b', 64);
-            SaveConnection(root, Target(fingerprint, token));
+            var target = Target(fingerprint) with { Platform = platform };
+            SaveConnection(root, target with { Token = token });
             var stream = new ReplyStream(request => Reply.Failure(request.Id, "access_denied", "The support session has ended."));
-            var client = CreateClient(root, Target(fingerprint), (_, _) => Task.FromResult<Stream>(stream));
+            if (rotated) target = target with { Host = "RD-FEDC-BA98-7654-3210" };
+            var client = CreateClient(root, target, (_, _) => Task.FromResult<Stream>(stream));
 
             Assert.False(await client.TryResumeSavedConnectionAsync(CancellationToken.None));
             Assert.Empty(client.Connection.Token);
-            Assert.Equal(token, Assert.Single(stream.Requests).Token);
+            if (rotated) Assert.Empty(stream.Requests);
+            else Assert.Equal(token, Assert.Single(stream.Requests).Token);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

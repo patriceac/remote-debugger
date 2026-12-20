@@ -55,8 +55,8 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
                     settings.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
                     settings.setInteger(MediaFormat.KEY_LEVEL, level);
                     // Avoid near-lossless bursts after sustained low-detail motion.
-                    if (profile.edge() <= 720 && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds))
-                        settings.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, 18);
+                    if (caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds))
+                        settings.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, profile.edge() <= 720 ? 26 : 18);
                 }
                 int cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
                 if (caps.getEncoderCapabilities().isBitrateModeSupported(cbr))

@@ -32,13 +32,23 @@ import static org.robolectric.Shadows.shadowOf;
 public class DesktopViewTest {
     private final List<JSONObject> remoteInput = new ArrayList<>();
     private DesktopView view;
+    private int starts;
     private long downTime;
 
     @Before public void setUp() {
-        view = new DesktopView(RuntimeEnvironment.getApplication(), remoteInput::add);
+        view = new DesktopView(RuntimeEnvironment.getApplication(), remoteInput::add, () -> starts++);
         view.layout(0, 0, 400, 300);
         view.setFrame(Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888),
                 new SupportClient.Geometry(0, 0, 800, 600, "test"));
+    }
+
+    @Test public void touchWarmsTheLinkWithoutSendingAPrematureClick() {
+        touch(ACTION_DOWN, 130, 150);
+        assertEquals(1, starts);
+        assertTrue(remoteInput.isEmpty());
+        touch(ACTION_MOVE, 80, 140);
+        touch(ACTION_UP, 80, 140);
+        assertTrue(remoteInput.isEmpty());
     }
 
     @Test public void portraitStartsAtTheLeftOfTheDesktopAndFitRestoresTheWholeImage() {

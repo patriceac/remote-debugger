@@ -21,6 +21,7 @@ import java.util.function.Consumer;
 final class DesktopView extends View {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Consumer<JSONObject> input;
+    private final Runnable beginTouch;
     private final GestureDetector singleFinger;
     private final int touchSlop;
     private final float wheelStep;
@@ -47,9 +48,10 @@ final class DesktopView extends View {
         PhoneStroke(long start) { this.start = start; }
     }
 
-    DesktopView(Context context, Consumer<JSONObject> input) {
+    DesktopView(Context context, Consumer<JSONObject> input, Runnable beginTouch) {
         super(context);
         this.input = input;
+        this.beginTouch = beginTouch;
         setBackgroundColor(0xff000000);
         setContentDescription(context.getString(R.string.live_windows_desktop));
         setFocusable(true);
@@ -168,7 +170,10 @@ final class DesktopView extends View {
                     System.currentTimeMillis() - android.os.SystemClock.uptimeMillis() + event.getEventTime());
         if (touchTarget && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return phoneTouch(event);
         int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) gesture = frame == null ? Gesture.NONE : Gesture.SINGLE;
+        if (action == MotionEvent.ACTION_DOWN) {
+            gesture = frame == null ? Gesture.NONE : Gesture.SINGLE;
+            if (controlling && frame != null && !touchTarget) beginTouch.run();
+        }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
             cancelGesture();
             if (event.getPointerCount() == 2 && frame != null) twoFingers(event);
