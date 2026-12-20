@@ -1,22 +1,33 @@
 ---
 name: remote
-description: "Use Remote Debugger's local MCP tools or authenticated CLI to support the authorized Windows PC already connected to the current session."
+description: "Use Remote Debugger's local MCP tools or authenticated CLI to support the Windows PC or Android phone already connected to the current session."
 ---
 
 # Remote
 
-Use this skill for an existing Remote Debugger support session: inspecting, diagnosing, transferring a file to, or operating the connected Windows PC whose owner has authorized the work. The connection may be direct or relay-backed. This is not a session-setup, relay-configuration, general remote-shell, or unattended-administration workflow.
+Use this skill for an existing, authorized Remote Debugger support session over a direct connection or the relay.
 
 ## Use the connected machine
 
-- Apply the request only to the Windows PC already connected to the current Remote Debugger session. If no machine is connected, report that and stop; do not discover, establish, or select a session.
+- Apply the request only to the connected Windows PC or Android phone. If no device is connected, report that and stop. Do not discover, establish, or select a session.
 - Use the signed Release `RemoteDebugger.exe` on the controlling PC. Do not use a development build for an actual support session.
 - Use the CLI's current authenticated connection. Do not discover, establish, synchronize, or switch sessions from this skill.
 
-## Diagnose before changing
+## Identify the device
 
 Prefer the `remote-debugger` MCP tools when available. Start with `remote_status`,
-confirm its computer name, and pass the returned `targetId` to subsequent tools.
+confirm the device and platform, and pass the returned `targetId` to subsequent tools.
+Inspect the session again after a target change.
+
+## Android
+
+- When `data.platform` is `android`, use `remote_screenshot` before and after each action. If `data.inputAllowed` is false, stay in view-only mode. Only the phone owner can enable Remote Debugger touch control in Accessibility.
+- Use `remote_android_tap` (600 ms for a long press), `remote_android_swipe` or `remote_android_gesture` with the latest `geometry.layoutId`. Scale image coordinates by `geometry.width / encodedWidth` and `geometry.height / encodedHeight`, rounding down. Take a new screenshot after rotation.
+- Use `remote_android_key` for navigation and editing. Verify focus before `remote_android_text`. Android input is not deduplicated. After a timeout or rejection, check the screen and never replay input automatically.
+- Stay within the approved sharing session. The remaining diagnostics, commands and transfers are for Windows.
+
+## Windows
+
 Use the typed diagnostics, `remote_run`, `remote_screenshot`, and file-transfer
 tools within the authorized task. Preserve the returned request `id`; reuse it as
 `requestId` only for an uncertain command retry in the same session. A target change
@@ -40,6 +51,6 @@ Send structured operations through `cli call --request <file>` (or `--request -`
 
 ## Retry and finish deliberately
 
-For a dropped connection or timeout, do not repeat a consequential operation with a new UUID or establish a replacement session. If the same authenticated session reconnects, inspect the state and retry the same request ID while the same agent process remains alive. Otherwise report that no machine is connected and stop. Preserve remote errors and messages for the operator.
+For a dropped Windows connection or timeout, do not repeat a consequential operation with a new UUID or establish a replacement session. If the same authenticated session reconnects, inspect the state and retry the same request ID while the same agent process remains alive. Otherwise report that no machine is connected and stop. Preserve remote errors and messages for the operator.
 
 Leave the session available when further support is expected. Send `session.disconnect` only when the user asks to disconnect the current session; send `session.end` only when the user asks to end assistance, because it revokes access and stops maintenance. Disconnection or termination must leave the Remote Debugger application running and available for a new connection; there is no automatic-exit countdown.

@@ -13,7 +13,7 @@ class FakeWorker extends EventEmitter {
     this.requests = [];
     let pending = '';
     this.stdin.on('data', chunk => {
-      pending += chunk.toString();
+      pending += chunk.toString('latin1'); // Simulate a worker whose console does not use UTF-8.
       let end;
       while ((end = pending.indexOf('\n')) >= 0) {
         const line = pending.slice(0, end);
@@ -61,12 +61,13 @@ test('cached worker cancels one request and sends the next request once', async 
   assert.equal(cancelled.ok, false);
   assert.equal(cancelled.error, 'cancelled');
 
-  const second = { id: 'second', operation: 'status', timeoutSeconds: 1 };
+  const second = { id: 'second', operation: 'android.text', args: { text: 'Été à Lyon 🏔' }, timeoutSeconds: 1 };
   const next = runner(second);
   await waitFor(() => children[0].requests.some(request => request.id === second.id));
   children[0].reply(ok(second.id));
   assert.equal((await next).ok, true);
   assert.equal(children.length, 1);
+  assert.deepEqual(children[0].requests.at(-1), second);
   assert.deepEqual(children[0].requests.map(request => request.id ?? request.cancel), ['first', 'first', 'second']);
   runner.close();
 });

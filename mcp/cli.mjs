@@ -59,7 +59,9 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
         resolve(reply);
       }};
       signal?.addEventListener('abort', abort, { once: true });
-      child.stdin.write(JSON.stringify(request) + '\n');
+      // The Windows worker can inherit an OEM code page. JSON escapes preserve UTF-16 pairs on every console.
+      const line = JSON.stringify(request).replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+      child.stdin.write(line + '\n');
       if (signal?.aborted) abort();
     }));
     tail = task.catch(() => {});

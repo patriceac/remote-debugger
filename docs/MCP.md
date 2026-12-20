@@ -5,11 +5,11 @@ CLI's persistent `connected --worker` process. It uses the existing authenticate
 transfers, and provisioned administrator broker. It adds no listener, remote
 component, credentials, pairing, or automatic synchronization.
 
-Remote tools require an enrolled controller and a receiver with **Support enabled** ON. Each worker request rechecks local controller authority; a saved connection cannot restore revoked authority.
+Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
-Requires Node 20+ to build and Remote Debugger 0.5.2+ on the controller. The normal
-exact-binary requirement still applies to the receiving agent. Connect and
-synchronize through the Remote Debugger application before using action tools.
+Building the adapter requires Node 20+. Use the same signed Windows release for
+the viewer and the CLI. A Windows receiver also needs a matching binary.
+Connect through Remote Debugger before using action tools.
 Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
 
 ## Build and configure
@@ -43,20 +43,46 @@ Codex settings after configuration changes. See the
 ## Workflow
 
 For remote actions, call `remote_status` first and pass its opaque `targetId` to subsequent tools. Local `remote_reports` works independently.
-This binds the certificate/credential and agent process/session start. The CLI
-reloads the small protected profile for each request, reuses connections while it is unchanged, rejects another device before contacting it, and
-rejects a changed session before dispatch. Status also reports binary mismatches;
-other operations fail until the binaries match, without attempting an update.
+The CLI reloads the protected profile and checks the session before each action.
+The target includes the certificate and session token, plus the agent process and
+start time on Windows. Android grants a new token on each sharing approval.
+After a target change, inspect the new session before acting.
+
+### Android
+
+1. Check that `remote_status` returns `data.platform = "android"`. If
+   `data.inputAllowed` is false, screenshots still work. The phone owner can
+   enable **Remote Debugger touch control** in Android Accessibility settings.
+2. Call `remote_screenshot` with the returned `targetId`. For touch, copy
+   `data.geometry.layoutId` and use full phone pixels. If the image is scaled,
+   multiply its x coordinate by `geometry.width / encodedWidth` and y by
+   `geometry.height / encodedHeight`, then round down. Rotation invalidates the layout.
+3. Send one action and check a new screenshot. An `applied` response means
+   Android accepted the input. If an action times out, inspect the screen before
+   deciding what to do. Android input has no replay protection.
+
+| Tool | Purpose |
+| --- | --- |
+| `remote_android_tap` | Tap at `x, y`. Set `durationMs` to 600 for a long press. |
+| `remote_android_swipe` | Swipe from `x, y` to `endX, endY` over `durationMs` (default 300). |
+| `remote_android_gesture` | Send up to ten strokes for multi-finger gestures. Each has a start offset and duration in ms and a list of `[x, y]` points. |
+| `remote_android_text` | Insert text into the focused editor. |
+| `remote_android_key` | Use Back, Home, Overview, notifications, quick settings or an editing key. |
+
+The phone can stop sharing at any time. Commands, file transfers and process
+diagnostics are Windows-only. No USB debugging or ADB is required.
+
+### Shared and Windows tools
 
 | Tool | Purpose |
 | --- | --- |
 | `remote_reports` | Local 30-day incident summaries/details, available without a connected device |
-| `remote_status` | Current device, session and binary match state |
+| `remote_status` | Device, session and Android input permission or Windows binary match |
 | `remote_system` | CPU, RAM, uptime and storage |
 | `remote_processes` | Processes and sampled resource use |
 | `remote_process_info` | Actual executable path, hash and version for a PID |
 | `remote_file_info` | Remote size, hash and version |
-| `remote_screenshot` | Fresh JPEG image content and capture geometry |
+| `remote_screenshot` | JPEG and geometry on either platform. Monitor, width and quality options apply to Windows. |
 | `remote_run` | Named executable and argument array run by the provisioned administrator broker |
 | `remote_upload` | Resumable upload with SHA-256 verification |
 | `remote_download` | Verified download before replacing the local destination |
@@ -85,10 +111,10 @@ session-ending operations remain in the existing CLI workflow.
 
 `cli connected --request FILE` accepts the usual UTF-8 JSON request envelope,
 plus `targetId` for every operation except `status` and local `reports`. Use `--request -` for stdin.
-The MCP adapter adds `--cancel-on-stdin-close`: it sends one JSON line, holds stdin
-open during execution, and closes it to cancel. Supported operation names match
-the table, with `maintenance.session` for `remote_run` and
-`localPath`/`remotePath` for transfers.
+The adapter sends one JSON line per request to `cli connected --worker`.
+Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
+Text and key use `android.text` and `android.key`. Windows commands use
+`maintenance.session` and transfers take `localPath` and `remotePath`.
 
 The Node unit tests use the SDK's in-memory transport and fake CLI responses.
 `ConnectedCliTests` test guards, arguments, cancellation and success rules without
