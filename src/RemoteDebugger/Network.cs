@@ -1150,6 +1150,8 @@ public sealed partial class AgentServer : IDisposable
             if (start != 0 && result.Capture is { } desktop)
             {
                 WanLatency.Frame("captureStart", sequence, desktop.CapturedUtc, start);
+                if (buffer != null && buffer.GpuReadyTicks >= start)
+                    WanLatency.Frame("gpuReady", sequence, desktop.CapturedUtc, buffer.GpuReadyTicks);
                 WanLatency.Frame("capture", sequence, desktop.CapturedUtc);
                 WanLatency.Frame(desktop.CaptureMethod == "DXGI" ? "gpu" : "gdi", sequence, desktop.CapturedUtc);
             }
@@ -1223,8 +1225,8 @@ public sealed partial class AgentServer : IDisposable
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Capture is not { } current)
                 {
-                    // DXGI waits directly for the first present after input.
-                    // Only the GDI fallback needs to poll for a repaint.
+                    // A pointer-only update can wake DXGI before the desktop repaints.
+                    // Allow four short waits before falling back to idle polling.
                     if (repaintRetries > 0)
                     {
                         repaintRetries--;
@@ -1233,7 +1235,7 @@ public sealed partial class AgentServer : IDisposable
                     else
                     {
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
-                        if (mobileWan && unchanged == 0) repaintRetries = captureBuffer.UsesGpu ? 1 : 2;
+                        if (mobileWan && unchanged == 0) repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
                     }
                     continue;
                 }

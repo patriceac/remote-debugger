@@ -17,6 +17,8 @@ public sealed class SupportPipeIdentityTests
         await connected;
 
         var identity = ProcessIdentity.Capture(Environment.ProcessId);
+        using var currentProcess = System.Diagnostics.Process.GetCurrentProcess();
+        Assert.Equal(currentProcess.SessionId, identity.SessionId);
         var configuration = new SupportConfiguration(SupportPlatformPaths.ProtocolVersion,
             identity.ExecutablePath, identity.UserSid, "not-a-publisher-pin", DateTimeOffset.UtcNow, "test");
 

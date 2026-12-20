@@ -90,11 +90,20 @@ public final class PhoneTouch extends AccessibilityService {
             if ("batch".equals(kind)) {
                 var events = request.optJSONArray("events");
                 if (events == null || events.length() < 1 || events.length() > 16) return false;
+                boolean applied = true;
                 for (int i = 0; i < events.length(); i++) {
                     var item = events.optJSONObject(i);
-                    if (item == null || "batch".equals(item.optString("kind")) || !allowed.getAsBoolean() || !applyOnPhone(item, layout, allowed)) return false;
+                    if (item == null || "batch".equals(item.optString("kind")) || !allowed.getAsBoolean()) {
+                        release();
+                        return false;
+                    }
+                    // A rejected key must not swallow a later finger-up in the same batch.
+                    if (!applyOnPhone(item, layout, allowed)) {
+                        LatencyTrace.mark("batchRejected", i, events.length());
+                        applied = false;
+                    }
                 }
-                return true;
+                return applied;
             }
             if ("text".equals(kind) || "keyDown".equals(kind) || "keyUp".equals(kind)) return keyboard(device, request, kind);
             if (layout == null || !layout.id().equals(request.optString("layoutId"))) { release(); return false; }

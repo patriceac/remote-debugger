@@ -275,7 +275,11 @@ final class SupportClient {
             synchronized void pulseDirect() {
                 var active = channel;
                 if (active == null || active.route != ConnectionRoute.WAN || replaceRelay) return;
-                try { request(active, "session.heartbeat", Wire.json("interactive", true), 3); }
+                try {
+                    long started = System.nanoTime();
+                    request(active, "session.heartbeat", Wire.json("interactive", true), 3);
+                    LatencyTrace.mark("pulseUs", -1, (System.nanoTime() - started) / 1000);
+                }
                 catch (Exception unavailable) { close(); }
             }
 

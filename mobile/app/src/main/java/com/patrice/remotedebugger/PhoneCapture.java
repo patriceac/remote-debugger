@@ -158,7 +158,7 @@ final class PhoneCapture implements AutoCloseable {
     private void startVideo(Geometry layout, int width, int height) throws Exception {
         int current = generation;
         bitrate = profile.bitrate();
-        avc = new PhoneAvc(capture, width, height, profile.fps(), bitrate, new PhoneAvc.Listener() {
+        avc = new PhoneAvc(capture, width, height, profile, new PhoneAvc.Listener() {
             public void frame(byte[] data, boolean key, long encodeUs) {
                 if (closed || generation != current) return;
                 lastFrame = SystemClock.elapsedRealtimeNanos();

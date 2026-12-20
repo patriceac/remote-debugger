@@ -1,5 +1,7 @@
 package com.patrice.remotedebugger;
 
+import android.media.MediaCodecInfo.CodecProfileLevel;
+
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
@@ -7,6 +9,16 @@ import java.nio.ByteBuffer;
 import static org.junit.Assert.*;
 
 public class PhoneAvcTest {
+    @Test public void onlyDirectWanTriesHighBeforeTheDefaultEncoderProfile() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "relayEconomy", true);
+        for (var route : new ConnectionRoute[]{ConnectionRoute.LAN, ConnectionRoute.RELAY})
+            assertArrayEquals(new int[]{0}, PhoneAvc.highLevels(PhoneStream.Profile.requested(args, route)));
+        assertArrayEquals(new int[]{CodecProfileLevel.AVCLevel4, 0},
+                PhoneAvc.highLevels(PhoneStream.Profile.requested(args, ConnectionRoute.WAN)));
+        assertArrayEquals(new int[]{CodecProfileLevel.AVCLevel31, 0},
+                PhoneAvc.highLevels(PhoneStream.Profile.requested(args.put("maxWidth", 720), ConnectionRoute.WAN)));
+    }
+
     @Test public void gatesDeltasAndPrefixesEveryIdrWithTheCurrentParameterSets() {
         var packets = new PhoneAvc.Packets();
         var delta = ByteBuffer.wrap(new byte[]{0, 0, 1, 0x41, 5});

@@ -92,7 +92,10 @@ internal static class ProcessIdentity
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
         {
             string sid = identity.User?.Value ?? throw new UnauthorizedAccessException("Process user SID is unavailable.");
-            return new(process.Id, process.StartTime.ToUniversalTime().Ticks, process.SessionId, sid, path);
+            // Every input event revalidates the caller. Query just its session instead
+            // of enumerating the system process list through Process.SessionId.
+            if (!ProcessIdToSessionId(process.Id, out int sessionId)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return new(process.Id, process.StartTime.ToUniversalTime().Ticks, sessionId, sid, path);
         }
     }
 
@@ -101,6 +104,8 @@ internal static class ProcessIdentity
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out SafeAccessTokenHandle tokenHandle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(int processId, out int sessionId);
 }
 
 internal static class SupportPipeSecurity

@@ -15,6 +15,7 @@ internal sealed class DxgiCapture : IDisposable
     private ID3D11Texture2D? staging;
     private bool hasFrame;
     private long version;
+    internal long ReadyTicks { get; private set; }
     private readonly string identity = Guid.NewGuid().ToString("N");
 
     private DxgiCapture(IDXGIAdapter adapter, IDXGIOutput1 output, Size size)
@@ -70,6 +71,7 @@ internal sealed class DxgiCapture : IDisposable
             using (resource)
             {
                 if (hasFrame && info.LastPresentTime == 0) return identity + ":" + version;
+                ReadyTicks = WanLatency.Timestamp();
                 using var texture = resource.QueryInterface<ID3D11Texture2D>();
                 var description = texture.Description;
                 if (description.Width != target.Width || description.Height != target.Height || description.Format != Format.B8G8R8A8_UNorm)
@@ -83,9 +85,9 @@ internal sealed class DxgiCapture : IDisposable
                     var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                     try
                     {
-                        for (int y = 0; y < target.Height; y++)
+                        for (int y = 0; y < pixels.Height; y++)
                             Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
-                                (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), target.Width * 4);
+                                (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
                     }
                     finally { target.UnlockBits(pixels); }
                 }

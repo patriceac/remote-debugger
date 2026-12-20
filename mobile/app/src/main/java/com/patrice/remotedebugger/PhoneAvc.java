@@ -24,14 +24,22 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
     private MediaCodec codec;
     private Surface surface;
 
-    PhoneAvc(Handler handler, int width, int height, int fps, int bitrate, Listener listener) throws IOException {
+    // High allows CABAC to compress large screen changes. Retry the same encoder
+    // with its default profile if the advertised format fails to start.
+    static int[] highLevels(PhoneStream.Profile profile) {
+        if (profile.route() != ConnectionRoute.WAN) return new int[]{0};
+        return new int[]{profile.edge() <= 720 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                : MediaCodecInfo.CodecProfileLevel.AVCLevel4, 0};
+    }
+
+    PhoneAvc(Handler handler, int width, int height, PhoneStream.Profile profile, Listener listener) throws IOException {
         this.listener = listener;
         var type = MediaFormat.MIMETYPE_VIDEO_AVC;
         var format = MediaFormat.createVideoFormat(type, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, profile.fps());
+        format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, profile.fps());
+        format.setInteger(MediaFormat.KEY_BIT_RATE, profile.bitrate());
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         format.setInteger(MediaFormat.KEY_LATENCY, 0);
@@ -40,9 +48,16 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
         for (var info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (!info.isEncoder() || !info.isHardwareAccelerated() || info.isAlias() ||
                     !Arrays.asList(info.getSupportedTypes()).contains(type)) continue;
-            try {
+            for (int level : highLevels(profile)) try {
                 var caps = info.getCapabilitiesForType(type);
                 var settings = new MediaFormat(format);
+                if (level != 0) {
+                    settings.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+                    settings.setInteger(MediaFormat.KEY_LEVEL, level);
+                    // Avoid near-lossless bursts after sustained low-detail motion.
+                    if (profile.edge() <= 720 && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds))
+                        settings.setInteger(MediaFormat.KEY_VIDEO_QP_MIN, 18);
+                }
                 int cbr = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
                 if (caps.getEncoderCapabilities().isBitrateModeSupported(cbr))
                     settings.setInteger(MediaFormat.KEY_BITRATE_MODE, cbr);
@@ -52,6 +67,7 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
                 codec.configure(settings, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 surface = codec.createInputSurface();
                 codec.start();
+                LatencyTrace.mark("avcConfig", level, settings.getInteger(MediaFormat.KEY_VIDEO_QP_MIN, -1));
                 return;
             } catch (IOException | RuntimeException unsupported) { close(); }
         }

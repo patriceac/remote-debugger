@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
     private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final long RECONNECT_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(15);
+    private static final int INTERACTIVE_PULSE_MS = 40;
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
@@ -972,6 +973,7 @@ public final class MainActivity extends Activity {
         if (bitmap == null) return false;
         if (LatencyTrace.enabled) LatencyTrace.mark("decode", System.identityHashCode(jpeg), System.identityHashCode(bitmap));
         if (viewerTask != task || task.cancelled) { bitmap.recycle(); return false; }
+        if (route == ConnectionRoute.WAN) bitmap.prepareToDraw();
         Preview prior = pending.getAndSet(new Preview(task, bitmap, geometry, route));
         if (prior != null) prior.bitmap().recycle();
         if (presentQueued.compareAndSet(false, true)) main.post(this::showPreview);
@@ -1012,7 +1014,7 @@ public final class MainActivity extends Activity {
         if (screenRoute == ConnectionRoute.WAN && !phoneTarget() && remoteInput && inputAllowed) {
             interactiveUntil = SystemClock.elapsedRealtime() + 2000;
             main.removeCallbacks(interactivePulse);
-            main.postDelayed(interactivePulse, 80);
+            main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
         }
         queueInput("move".equals(input.optString("kind")), (target, epoch) -> {
             LatencyTrace.mark("input", -1, 0);
@@ -1032,7 +1034,7 @@ public final class MainActivity extends Activity {
                 finally { main.post(() -> interactivePending = false); }
             });
         }
-        main.postDelayed(interactivePulse, 80);
+        main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
     }
 
     private void queueInput(boolean move, InputAction action) {

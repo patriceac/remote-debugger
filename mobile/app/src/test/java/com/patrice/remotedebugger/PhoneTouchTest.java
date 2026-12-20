@@ -3,6 +3,7 @@ package com.patrice.remotedebugger;
 import android.graphics.RectF;
 import android.os.Looper;
 
+import org.json.JSONArray;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -86,6 +87,25 @@ public class PhoneTouchTest {
         var lift = sent.get(1).description().getStroke(0);
         assertFalse(lift.willContinue());
         assertEquals(16, lift.getDuration());
+    }
+
+    @Test public void rejectedKeyBetweenDownAndUpStillLiftsTheFinger() {
+        var events = new JSONArray()
+                .put(Wire.json("kind", "down", "x", 10, "y", 50, "layoutId", display.id()))
+                .put(Wire.json("kind", "keyDown", "virtualKey", 0x11))
+                .put(Wire.json("kind", "up", "x", 10, "y", 50, "layoutId", display.id()));
+        assertFalse(input.applyOnPhone(Wire.json("kind", "batch", "events", events), display, () -> true));
+        complete(0);
+        assertFalse(sent.get(1).description().getStroke(0).willContinue());
+    }
+
+    @Test public void rejectedKeyDoesNotInterruptADrag() {
+        send("down", 10);
+        var events = new JSONArray().put(Wire.json("kind", "keyDown", "virtualKey", 0x11))
+                .put(Wire.json("kind", "move", "x", 30, "y", 50, "layoutId", display.id()));
+        assertFalse(input.applyOnPhone(Wire.json("kind", "batch", "events", events), display, () -> true));
+        complete(0);
+        assertTrue(sent.get(1).description().getStroke(0).willContinue());
     }
 
     @Test public void aRightClickStillHoldsTheTouch() {
