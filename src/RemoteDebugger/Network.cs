@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Drawing;
 using System.Net;
@@ -1003,6 +1004,14 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 inputOpen = r;
                                 persistentInputGrant = grant.Register(timeout.Cancel);
+                                // Prime the helper inside the authenticated open. A separate round trip can
+                                // time out on cellular and tear down an otherwise healthy input channel.
+                                if (mobile != null && directSource != null && AutomaticWan.IsPublic(directSource))
+                                {
+                                    var warmup = Json.Element(new { kind = "batch", events = new[] { new { kind = "keepAlive" } } });
+                                    await ExecuteAsync(r with { Operation = "ui.input", Args = warmup, TimeoutSeconds = 1 }, grant);
+                                    WanLatency.Frame("inputReady", -1, DateTimeOffset.UnixEpoch);
+                                }
                             }
                             timeout.CancelAfter(TimeSpan.FromHours(12));
                             reply = Reply.Success(r.Id, new { ready = true, inputBatches = true });
@@ -1140,7 +1149,11 @@ public sealed partial class AgentServer : IDisposable
         var pacing = new AdaptiveFrameRate(fps);
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
         await using var acknowledgements = new StreamAcknowledgements(tls, ct, session.Observe);
-        long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements);
+        long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements)
+        {
+            RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
+                request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
+        };
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
         int repaintRetries = 0;
         void ResumeOnInput()
@@ -1197,11 +1210,11 @@ public sealed partial class AgentServer : IDisposable
                     catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
                 }
                 var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
-                    capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker });
+                    capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker,
+                    jpegRegions = state.RegionsEnabled });
                 await Wire.WriteAsync(tls, start, ct);
                 Status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
-                await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct);
-                sequence++;
+                if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
                 double firstWait = 1000.0 / fps; if (firstWait > 0) await Task.Delay(TimeSpan.FromMilliseconds(firstWait), ct);
             }
 
@@ -1220,7 +1233,7 @@ public sealed partial class AgentServer : IDisposable
                 var started = System.Diagnostics.Stopwatch.StartNew();
                 await acknowledgements.ObserveAsync();
                 long currentEpoch = Volatile.Read(ref captureEpoch);
-                if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; }
+                if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
                 captureBuffer.WaitForRepaint = repaintRetries > 0;
                 try { capture = Capture(previousFingerprint, captureBuffer); }
@@ -1249,8 +1262,7 @@ public sealed partial class AgentServer : IDisposable
                 unchanged = repaintRetries = 0;
                 using (current)
                 {
-                    await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
-                    sequence++;
+                    if (await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct)) sequence++;
                 }
                 pacing.Observe(started.Elapsed);
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed);
@@ -1286,9 +1298,11 @@ public sealed partial class AgentServer : IDisposable
         public string? FallbackReason;
         public int SlowFrames;
         public DesktopGeometry? Geometry;
+        public bool RegionsEnabled;
+        public JpegRegions? Regions;
     }
 
-    private async Task SendAdaptiveFrameAsync(Stream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
+    private async Task<bool> SendAdaptiveFrameAsync(Stream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
     {
         if (state.Geometry != null && state.Geometry != capture.Geometry)
         {
@@ -1322,12 +1336,30 @@ public sealed partial class AgentServer : IDisposable
         }
         if (state.Codec == "jpeg")
         {
-            var encoded = DesktopCapture.EncodeJpeg(capture, maxWidth, quality, sequence, includeBase64: false); bytes = encoded.Bytes; encodeMs = encoded.Frame.CaptureEncodeMs; kind = StreamPacketKind.Jpeg;
+            // Region coordinates are in output pixels. A resize or reconnect needs a complete image.
+            if (state.RegionsEnabled && capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
+                state.Regions ??= new JpegRegions();
+            else state.Regions = null;
+            var region = state.Regions?.Update(capture.Bitmap, capture.Geometry.LayoutId);
+            if (region is { IsEmpty: true }) return false;
+            using var crop = region is { } area ? capture.Bitmap.Clone(area, capture.Bitmap.PixelFormat) : null;
+            var encoded = DesktopCapture.EncodeJpeg(crop == null ? capture : capture with { Bitmap = crop }, maxWidth, quality, sequence, includeBase64: false);
+            bytes = encoded.Bytes; encodeMs = encoded.Frame.CaptureEncodeMs;
+            if (region is { } rect)
+            {
+                kind = StreamPacketKind.JpegRegion;
+                bytes = new byte[4 + encoded.Bytes.Length];
+                BinaryPrimitives.WriteUInt16BigEndian(bytes, (ushort)rect.Left);
+                BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(2), (ushort)rect.Top);
+                encoded.Bytes.CopyTo(bytes, 4);
+            }
+            if (state.RegionsEnabled) WanLatency.VideoSize(sequence, region != null, bytes.Length);
         }
         if (bytes is null) throw new InvalidOperationException("Adaptive stream produced no frame.");
         WanLatency.Frame("send", sequence, capture.CapturedUtc);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
         await state.Acknowledgements.AddAsync(sequence);
+        return true;
     }
 
     private async Task SendCodecChangeAsync(Stream tls, AdaptiveStreamState state, CancellationToken ct)

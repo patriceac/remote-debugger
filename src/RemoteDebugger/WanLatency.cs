@@ -28,6 +28,11 @@ internal static class WanLatency
         if (Enabled) Samples!.Writer.TryWrite(new(phase, sequence, ticks == 0 ? Timestamp() : ticks, source.ToUnixTimeMilliseconds()));
     }
 
+    public static void VideoSize(long sequence, bool region, int bytes)
+    {
+        if (Enabled) Samples!.Writer.TryWrite(new(region ? "regionBytes" : "fullBytes", sequence, Timestamp(), bytes));
+    }
+
     public static void Input(string phase, JsonElement args)
     {
         if (!Enabled) return;

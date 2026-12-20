@@ -26,7 +26,8 @@ public enum StreamPacketKind : byte
 {
     Jpeg = 1,
     H264 = 2,
-    Control = 3
+    Control = 3,
+    JpegRegion = 4 // Two big-endian UInt16 offsets (x, y), then a JPEG at the negotiated scale.
 }
 public sealed record StreamPacket(StreamPacketKind Kind, long Sequence, DateTimeOffset CapturedUtc, double CaptureEncodeMs, byte[] Payload);
 public static class Wire

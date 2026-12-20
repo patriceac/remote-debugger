@@ -954,7 +954,8 @@ public final class MainActivity extends Activity {
         boolean limited = economy;
         screenIo.execute(() -> {
             try {
-                target.stream(task, selected, limited, (jpeg, geometry, route) -> decodePreview(task, jpeg, geometry, route));
+                var decoder = new JpegRegions();
+                target.stream(task, selected, limited, (packet, geometry, route) -> decodePreview(task, decoder, packet, geometry, route));
             } catch (Exception error) {
                 main.post(() -> {
                     if (viewerTask != task || task.cancelled) return;
@@ -973,10 +974,13 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private boolean decodePreview(SupportClient.Task task, byte[] jpeg, SupportClient.Geometry geometry, ConnectionRoute route) {
+    private boolean decodePreview(SupportClient.Task task, JpegRegions decoder, Wire.Packet packet,
+                                  SupportClient.Geometry geometry, ConnectionRoute route) throws IOException {
         if (viewerTask != task || task.cancelled) return false;
+        byte[] jpeg = packet.payload();
         if (LatencyTrace.enabled) LatencyTrace.mark("decodeStart", System.identityHashCode(jpeg), 0);
-        Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        Bitmap bitmap = route == ConnectionRoute.WAN ? decoder.decode(packet, geometry.layout())
+                : BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         if (bitmap == null) return false;
         if (LatencyTrace.enabled) LatencyTrace.mark("decode", System.identityHashCode(jpeg), System.identityHashCode(bitmap));
         if (viewerTask != task || task.cancelled) { bitmap.recycle(); return false; }

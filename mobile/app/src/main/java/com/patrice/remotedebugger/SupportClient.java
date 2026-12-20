@@ -131,7 +131,9 @@ final class SupportClient {
 
         private final class Screen {
             final DesktopTransport.Channel connection;
+            final boolean regions;
             Geometry layout;
+            boolean hasFullFrame;
 
             Screen(DesktopTransport.Channel connection, int monitor, boolean economy) throws Exception {
                 this.connection = connection;
@@ -140,22 +142,25 @@ final class SupportClient {
                 boolean mobileDesktop = !phone && connection.route == ConnectionRoute.WAN;
                 var accepted = Wire.object(request(connection, "screen.stream", Wire.json("codec", "auto", "h264", false,
                         "relayEconomy", low, "fps", low ? 3 : phone ? 30 : 24, "maxWidth", low || mobileDesktop ? 1280 : 1920,
-                        "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82), 300).data());
+                        "monitor", monitor, "quality", mobileDesktop ? 65 : low ? 68 : 82, "jpegRegions", mobileDesktop), 300).data());
                 if (!"stream_started".equals(accepted.optString("type")) || !"jpeg".equals(accepted.optString("codec")))
                     throw new UiError.Io(R.string.incompatible_screen_stream);
                 connection.timeout(12000);
+                regions = mobileDesktop && accepted.optBoolean("jpegRegions");
                 layout = Geometry.parse(accepted.optJSONObject("geometry"));
             }
 
-            byte[] next() throws Exception {
+            Wire.Packet next() throws Exception {
                 while (true) {
                     Wire.Packet packet = Wire.readPacket(connection.input);
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
                         layout = screenControl(control, layout);
-                    } else if (packet.kind() != 1) throw new UiError.Io(R.string.unsupported_screen_format);
+                        hasFullFrame = false;
+                    } else if (packet.kind() == 1) hasFullFrame = true;
+                    else if (packet.kind() != 4 || !regions || !hasFullFrame) throw new UiError.Io(R.string.unsupported_screen_format);
                     Wire.write(connection.output, Wire.json("sequence", packet.sequence()));
-                    if (packet.kind() == 1) return packet.payload();
+                    if (packet.kind() != 3) return packet;
                 }
             }
         }
@@ -181,8 +186,7 @@ final class SupportClient {
                     if (!PhoneReceiver.PLATFORM.equals(peer.platform())) retryDirect();
                     var screen = new Screen(initial, monitor, economy);
                     while (handoff.direct == null && !probe.cancelled) {
-                        byte[] jpeg = screen.next();
-                        handoff.present(null, jpeg, screen.layout, initial.route);
+                        handoff.present(null, screen.next(), screen.layout, initial.route);
                     }
                 } catch (Exception failure) {
                     if (handoff.finish() == null) throw failure;
@@ -223,8 +227,7 @@ final class SupportClient {
                     }
                     probe.attach(candidate);
                     var screen = new Screen(candidate, monitor, false);
-                    byte[] jpeg = screen.next();
-                    if (!handoff.present(screen, jpeg, screen.layout, candidate.route)) return;
+                    if (!handoff.present(screen, screen.next(), screen.layout, candidate.route)) return;
                     temporaryWan = reported;
                     input.replaceRelay = heartbeat.replaceRelay = true;
                     initial.close(); // Wake a reader blocked on an unchanged desktop.
@@ -268,17 +271,8 @@ final class SupportClient {
 
             synchronized void prepareInput() {
                 if (channel != null && !replaceRelay) return;
-                try {
-                    var opened = call(opener, Wire.json(), true);
-                    var active = channel;
-                    if (active == null) return;
-                    var warmup = wanInputWarmup(active.route, opened);
-                    if (warmup != null) {
-                        active.timeout(500);
-                        request(active, "ui.input", warmup, 1);
-                        active.timeout(DesktopTransport.TIMEOUT_MS);
-                    }
-                } catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
+                try { call(opener, Wire.json(), true); }
+                catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
             }
 
             synchronized void pulseDirect() {
@@ -327,12 +321,6 @@ final class SupportClient {
         }
     }
 
-    // Prime the Windows batch handler and input helper without moving the pointer or pressing anything.
-    static JSONObject wanInputWarmup(ConnectionRoute route, Object opened) {
-        if (route != ConnectionRoute.WAN || !(opened instanceof JSONObject ready) || !ready.optBoolean("inputBatches")) return null;
-        return Wire.json("kind", "batch", "events", new JSONArray().put(Wire.json("kind", "keepAlive")));
-    }
-
     static Geometry screenControl(JSONObject control, Geometry layout) throws IOException {
         return switch (control.optString("type")) {
             case PhoneReceiver.SESSION_ENDED -> throw new Rejected(PhoneReceiver.SESSION_ENDED, control.optString("message"));
@@ -346,7 +334,7 @@ final class SupportClient {
         };
     }
 
-    interface ScreenSink { boolean frame(byte[] jpeg, Geometry geometry, ConnectionRoute route); }
+    interface ScreenSink { boolean frame(Wire.Packet packet, Geometry geometry, ConnectionRoute route) throws IOException; }
 
     // Both readers may have a pending image. Serialize the final relay frame with
     // the first decoded direct frame so a late relay read can never overwrite it.
@@ -357,8 +345,8 @@ final class SupportClient {
 
         Handoff(ScreenSink sink) { this.sink = sink; }
 
-        synchronized boolean present(T replacement, byte[] jpeg, Geometry layout, ConnectionRoute route) {
-            if (finished || direct != null || !sink.frame(jpeg, layout, route)) return false;
+        synchronized boolean present(T replacement, Wire.Packet packet, Geometry layout, ConnectionRoute route) throws IOException {
+            if (finished || direct != null || !sink.frame(packet, layout, route)) return false;
             direct = replacement;
             return true;
         }

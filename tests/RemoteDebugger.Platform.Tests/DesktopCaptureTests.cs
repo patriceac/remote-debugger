@@ -9,6 +9,25 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopCaptureTests
 {
     [Fact]
+    public void JpegRegionsTrackEveryPixelOfTheReusedBitmapAndClipEdgeBlocks()
+    {
+        using var bitmap = new Bitmap(65, 49);
+        var regions = new JpegRegions();
+        Assert.Null(regions.Update(bitmap, "one"));
+        bitmap.SetPixel(21, 3, Color.FromArgb(255, 0, 0, 1));
+        bitmap.SetPixel(34, 17, Color.White);
+        Assert.Equal(new Rectangle(16, 0, 32, 32), regions.Update(bitmap, "one"));
+        Assert.Equal(Rectangle.Empty, regions.Update(bitmap, "one"));
+        bitmap.SetPixel(0, 0, Color.Blue);
+        bitmap.SetPixel(64, 48, Color.Red);
+        Assert.Null(regions.Update(bitmap, "one"));
+        bitmap.SetPixel(64, 48, Color.FromArgb(255, 254, 0, 0));
+        Assert.Equal(new Rectangle(64, 48, 1, 1), regions.Update(bitmap, "one"));
+        bitmap.SetPixel(1, 1, Color.White);
+        Assert.Null(regions.Update(bitmap, "two"));
+    }
+
+    [Fact]
     public void MappedDesktopAveragesPaddedRowsWithExactRoundingAndOddTail()
     {
         const int width = 19, height = 3, pitch = width * 8 + 12;

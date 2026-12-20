@@ -60,13 +60,13 @@ final class Wire {
     static Packet readPacket(DataInputStream input) throws IOException {
         int size = frameSize(input, PACKET_HEADER);
         int kind = input.readUnsignedByte();
-        if (kind < 1 || kind > 3) throw new IOException("Unknown screen packet.");
+        if (kind < 1 || kind > 4) throw new IOException("Unknown screen packet.");
         long sequence = input.readLong();
         input.readLong(); // Capture timestamp
         input.readDouble(); // Capture and encode duration
         byte[] payload = new byte[size - PACKET_HEADER];
         input.readFully(payload);
-        if (LatencyTrace.enabled && kind == 1) LatencyTrace.mark("receive", sequence, System.identityHashCode(payload));
+        if (LatencyTrace.enabled && (kind == 1 || kind == 4)) LatencyTrace.mark("receive", sequence, System.identityHashCode(payload));
         return new Packet(kind, sequence, payload);
     }
 

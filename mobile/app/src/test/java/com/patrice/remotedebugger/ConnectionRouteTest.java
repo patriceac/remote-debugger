@@ -18,18 +18,6 @@ public class ConnectionRouteTest {
         assertEquals(0, MainActivity.pulseInterval(30_000));
     }
 
-    @Test public void onlyDirectWanWarmsAnOpenedBatchChannelWithOneKeepAlive() throws Exception {
-        var opened = Wire.json("inputBatches", true);
-        assertNull(SupportClient.wanInputWarmup(LAN, opened));
-        assertNull(SupportClient.wanInputWarmup(RELAY, opened));
-        assertNull(SupportClient.wanInputWarmup(WAN, Wire.json()));
-        var warmup = SupportClient.wanInputWarmup(WAN, opened);
-        assertEquals("batch", warmup.getString("kind"));
-        var events = warmup.getJSONArray("events");
-        assertEquals(1, events.length());
-        assertEquals("keepAlive", events.getJSONObject(0).getString("kind"));
-    }
-
     @Test public void windowsMappingRetriesQuicklyTwiceThenReturnsToNormalProbes() {
         var pc = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         assertEquals(TimeUnit.SECONDS.toNanos(2), SupportClient.directRetryNanos(pc, 1));
@@ -79,12 +67,12 @@ public class ConnectionRouteTest {
         assertEquals(WAN, direct(InetAddress.getByName("203.0.113.17")));
     }
 
-    @Test public void onlyADecodedDirectFrameCanRetireTheRelay() {
+    @Test public void onlyADecodedDirectFrameCanRetireTheRelay() throws Exception {
         var frames = new ArrayList<ConnectionRoute>();
-        var handoff = new SupportClient.Handoff<String>((jpeg, geometry, route) -> jpeg.length > 0 && frames.add(route));
-        byte[] good = {1};
+        var handoff = new SupportClient.Handoff<String>((packet, geometry, route) -> packet.payload().length > 0 && frames.add(route));
+        var good = new Wire.Packet(1, 0, new byte[]{1});
         assertTrue(handoff.present(null, good, null, RELAY));
-        assertFalse(handoff.present("failed", new byte[0], null, WAN));
+        assertFalse(handoff.present("failed", new Wire.Packet(1, 0, new byte[0]), null, WAN));
         assertTrue(handoff.present(null, good, null, RELAY));
         assertTrue(handoff.present("direct", good, null, WAN));
         assertFalse(handoff.present(null, good, null, RELAY));
