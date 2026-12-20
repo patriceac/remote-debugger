@@ -1262,10 +1262,17 @@ public sealed partial class AgentServer : IDisposable
                     continue;
                 }
                 previousFingerprint = capture.Fingerprint;
-                if (capture.Capture is not { } current)
+                bool sent = false;
+                if (capture.Capture is { } current)
                 {
-                    // A pointer-only update can wake DXGI before the desktop repaints.
-                    // Allow four short waits before falling back to idle polling.
+                    using (current)
+                        sent = await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
+                    unchanged = 0;
+                }
+                if (!sent)
+                {
+                    // DXGI can wake before the repaint, even with an identical JPEG region.
+                    // Only a transmitted frame should consume the input wake-up.
                     if (repaintRetries > 0)
                     {
                         repaintRetries--;
@@ -1278,11 +1285,8 @@ public sealed partial class AgentServer : IDisposable
                     }
                     continue;
                 }
-                unchanged = repaintRetries = 0;
-                using (current)
-                {
-                    if (await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct)) sequence++;
-                }
+                repaintRetries = 0;
+                sequence++;
                 pacing.Observe(started.Elapsed);
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed);
                 if (mobileWan && pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
