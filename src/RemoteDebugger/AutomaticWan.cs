@@ -11,6 +11,10 @@ internal sealed record PortLease(IPAddress ExternalAddress, int ExternalPort, in
 internal sealed class AutomaticWan
 {
     private const int LeaseSeconds = 120;
+    // Re-adding a live UPnP rule resets existing TCP flows on some Liveboxes.
+    // Keep an active mapping longer, but remove an unverified one within a minute.
+    private const int UpnpLeaseSeconds = 1800;
+    internal static int RenewalSeconds(int granted) => Math.Clamp(granted / 2, 1, UpnpLeaseSeconds / 2);
     private readonly object sync = new();
     private CancellationTokenSource? lifetime;
     private volatile Task worker = Task.CompletedTask;
@@ -102,16 +106,19 @@ internal sealed class AutomaticWan
             using var firewall = await WanFirewall.OpenAsync(local, remote, start.Token).ConfigureAwait(false);
             var closed = firewall.ReadAsync(new byte[1], ct).AsTask();
             lease = await UdpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false)
-                ?? await UpnpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false);
+                ?? await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
             while (lease != null && !ct.IsCancellationRequested && !closed.IsCompleted)
             {
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||
                     IPAddress.TryParse(publicIp, out var observed) && IsPublic(observed) && !observed.Equals(lease.ExternalAddress)) break;
                 endpoint = new(lease.ExternalAddress.ToString(), lease.ExternalPort);
                 ready!.TrySetResult();
-                var refresh = Task.Delay(TimeSpan.FromSeconds(Math.Clamp(lease.LifetimeSeconds / 2, 1, LeaseSeconds)), ct);
+                var refresh = Task.Delay(TimeSpan.FromSeconds(RenewalSeconds(lease.LifetimeSeconds)), ct);
                 // A router's successful reply does not prove that the controller can reach us.
-                if (await Task.WhenAny(refresh, closed).ConfigureAwait(false) == closed || !directVerified) break;
+                if (!directVerified)
+                    await Task.WhenAny(refresh, closed, Task.Delay(TimeSpan.FromSeconds(60), ct)).ConfigureAwait(false);
+                if (!directVerified) break;
+                if (await Task.WhenAny(refresh, closed).ConfigureAwait(false) == closed) break;
                 ct.ThrowIfCancellationRequested();
                 using var renewal = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 renewal.CancelAfter(TimeSpan.FromSeconds(5));

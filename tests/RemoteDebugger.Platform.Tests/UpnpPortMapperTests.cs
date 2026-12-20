@@ -9,6 +9,13 @@ public sealed class UpnpPortMapperTests
     private static Task<PortLease?> Map(HttpClient http) => UpnpPortMapper.MapAsync(http, new Uri("http://192.168.1.1/igd.xml"),
         Local, Gateway, 45832, 120, default);
 
+    [Theory]
+    [InlineData(1800, 900)]
+    [InlineData(120, 60)]
+    [InlineData(1, 1)]
+    public void RenewalFollowsActualRouterLifetime(int granted, int delay) =>
+        Assert.Equal(delay, AutomaticWan.RenewalSeconds(granted));
+
     [Fact]
     public async Task IgdPreservesOccupiedPortsAndOnlyRenewsOrRemovesItsOwnLease()
     {

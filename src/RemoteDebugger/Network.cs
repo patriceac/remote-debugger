@@ -1521,7 +1521,12 @@ public sealed partial class RemoteClient
             {
                 await heartbeatChannel.DisposeAsync().ConfigureAwait(false); heartbeatChannel = null;
             }
-            if (heartbeatChannel != null) return Require(await heartbeatChannel.CallAsync("session.heartbeat", null, timeout.Token, 5).ConfigureAwait(false));
+            if (heartbeatChannel != null)
+            {
+                // Allow time to reconnect before Android's 30-second sharing grace expires.
+                if (heartbeatRoute?.PhoneWan != null) timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                return Require(await heartbeatChannel.CallAsync("session.heartbeat", null, timeout.Token, 5).ConfigureAwait(false));
+            }
             string openingRoute = "";
             heartbeatChannel = new PersistentChannel(await OpenTransportAsync(timeout.Token, route => openingRoute = route).ConfigureAwait(false),
                 Connection.Token, controllerBinarySha256, "session.heartbeat");

@@ -89,6 +89,7 @@ final class PhoneReceiver implements Closeable {
     private final SSLContext tls;
     private final ScheduledExecutorService workers = Executors.newScheduledThreadPool(10);
     private final Semaphore slots = new Semaphore(7);
+    private final java.util.concurrent.atomic.AtomicReference<Socket> callbackChannel = new java.util.concurrent.atomic.AtomicReference<>();
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final ServerSocket listener;
     private final DatagramSocket discovery;
@@ -298,7 +299,9 @@ final class PhoneReceiver implements Closeable {
                             var next = Callback.request(active, peer, callback, args);
                             if (!serve(new Socket(), null, null, next))
                                 throw new Refused("session_busy", "No direct channel available.");
-                            if (callback != null) {
+                            if (callback != null && !callbackControl) {
+                                // A replaced router mapping can silently strand the previous control socket.
+                                DesktopTransport.close(callbackChannel.getAndSet(raw));
                                 persistent = callbackControl = true;
                                 socket.setSoTimeout(0); // Closed with the grant. Heartbeats use a separate channel.
                             }
@@ -333,7 +336,10 @@ final class PhoneReceiver implements Closeable {
             } catch (Refused denied) {
                 try { Wire.write(output, Wire.json("id", id, "ok", false, "error", denied.code, "message", denied.getMessage())); }
                 finally { if (CAPTURE_DENIED.equals(denied.code)) ended.run(); }
-            } finally { if (controls != null) controls.close(); }
+            } finally {
+                if (callbackControl) callbackChannel.compareAndSet(raw, null);
+                if (controls != null) controls.close();
+            }
         }
     }
 

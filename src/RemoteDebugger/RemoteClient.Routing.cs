@@ -72,6 +72,15 @@ public sealed partial class RemoteClient
         Connection = Connection with { PhoneWan = null };
     }
 
+    internal bool ResetLostPhoneWan()
+    {
+        if (heartbeatRoute?.PhoneWan == null) return false;
+        heartbeatRoute = null;
+        ClosePhoneWan();
+        nextRouteProbe = DateTimeOffset.MinValue;
+        return true;
+    }
+
     private async Task<bool> TryPhoneWanAsync(Connection target, CancellationToken ct)
     {
         if (!target.IsAndroid || DirectOnly || !AutomaticWan.Enabled(AdminRoot)) return false;

@@ -1815,6 +1815,16 @@ public sealed partial class MainForm : Forms.Form
                 if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 RecordIncident("connection_lost", ex);
                 heartbeatHealthy = false; liveFrameFresh = false; ReleaseHeldInputForCurrentSession(); SetFooterMessage(() => UiText.Reconnecting); footerDetail = ex.Message;
+                if (target.ResetLostPhoneWan())
+                {
+                    // Router renewal can invalidate the viewer and input sockets together.
+                    bool restartViewer = liveStream != null;
+                    if (restartViewer) StopStream(() => UiText.WaitingFreshFrame);
+                    await target.CloseInputChannelAsync();
+                    if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
+                    if (restartViewer && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
+                    continue;
+                }
                 PostUi(() =>
                 {
                     if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) return;
