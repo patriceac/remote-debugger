@@ -54,14 +54,14 @@ internal sealed class DxgiCapture : IDisposable
 
     // Some drivers return a transparent first surface. Release it and acquire
     // one fresh frame before falling back to GDI for the rest of the stream.
-    public string Capture(Bitmap target, uint waitMs = 0)
+    public string Capture(Bitmap target, Bitmap? half, uint waitMs)
     {
-        if (Acquire(target, waitMs) is { } frame) return frame;
+        if (Acquire(target, half, waitMs) is { } frame) return frame;
         Thread.Sleep(20); // An immediate retry can return the same uninitialised surface.
-        return Acquire(target, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
+        return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
-    private unsafe string? Acquire(Bitmap target, uint waitMs)
+    private unsafe string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
     {
         var result = duplication!.AcquireNextFrame(hasFrame ? waitMs : 100u, out var info, out var resource);
         if (result.Code == unchecked((int)0x887A0027)) return hasFrame ? identity + ":" + version : null; // WAIT_TIMEOUT
@@ -82,14 +82,19 @@ internal sealed class DxgiCapture : IDisposable
                 {
                     if (!hasFrame && IsEmptyFrame(mapped.DataPointer, checked((int)mapped.RowPitch), target.Width, target.Height))
                         return null;
-                    var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                    try
+                    // Mobile JPEG can read the mapped rows directly, skipping the full-size bitmap copy.
+                    if (half != null) CaptureBuffer.CopyHalf(mapped.DataPointer, checked((int)mapped.RowPitch), half);
+                    else
                     {
-                        for (int y = 0; y < pixels.Height; y++)
-                            Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
-                                (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
+                        var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        try
+                        {
+                            for (int y = 0; y < pixels.Height; y++)
+                                Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
+                                    (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
+                        }
+                        finally { target.UnlockBits(pixels); }
                     }
-                    finally { target.UnlockBits(pixels); }
                 }
                 finally { context.Unmap(staging!, 0); }
                 hasFrame = true; version++;

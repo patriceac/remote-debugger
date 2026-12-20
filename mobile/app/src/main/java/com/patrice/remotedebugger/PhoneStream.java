@@ -9,24 +9,30 @@ import java.util.concurrent.TimeUnit;
 
 /** One controller stream. The encoder never waits on the network. */
 final class PhoneStream implements AutoCloseable {
-    record Profile(boolean avc, ConnectionRoute route, int fps, int edge, int quality, int bitrate) {
+    record Profile(boolean avc, ConnectionRoute route, int fps, int edge, int quality, int bitrate, boolean fastMotion) {
         static Profile requested(JSONObject args, ConnectionRoute route) {
             boolean relay = route == ConnectionRoute.RELAY;
             int requested = Math.max(1, args.optInt("fps", 30));
             // Older controllers express their relay preference through the 3 fps request.
             boolean low = relay && args.optBoolean("relayEconomy", requested <= 3);
-            return new Profile("auto".equals(args.optString("codec")) && args.optBoolean("h264"), route,
+            boolean avc = "auto".equals(args.optString("codec")) && args.optBoolean("h264");
+            return new Profile(avc, route,
                     Math.min(requested, low ? 3 : 30),
                     Math.max(320, Math.min(args.optInt("maxWidth", 1440), low ? 1280 : 1440)),
                     Math.max(20, Math.min(args.optInt("quality", 76), low ? 55 : 90)),
-                    low ? 280_000 : relay ? 2_000_000 : route == ConnectionRoute.WAN ? 2_400_000 : 4_000_000);
+                    low ? 280_000 : relay ? 2_000_000 : route == ConnectionRoute.WAN ? 2_400_000 : 4_000_000,
+                    avc && route == ConnectionRoute.WAN && requested >= 30 && args.optInt("interactiveFps") >= 60);
         }
 
         Profile limit(Profile other) {
             var shared = route == ConnectionRoute.RELAY || other.route == ConnectionRoute.RELAY ? ConnectionRoute.RELAY
                     : route == ConnectionRoute.WAN || other.route == ConnectionRoute.WAN ? ConnectionRoute.WAN : ConnectionRoute.LAN;
             return new Profile(avc && other.avc, shared, Math.min(fps, other.fps), Math.min(edge, other.edge),
-                    Math.min(quality, other.quality), Math.min(bitrate, other.bitrate));
+                    Math.min(quality, other.quality), Math.min(bitrate, other.bitrate), fastMotion && other.fastMotion);
+        }
+
+        Profile compact(boolean fast) {
+            return new Profile(true, ConnectionRoute.WAN, fast ? 60 : fps, Math.min(720, edge), quality, 320_000, false);
         }
     }
 
@@ -44,7 +50,7 @@ final class PhoneStream implements AutoCloseable {
     private long nextReview, nextSend;
     private volatile int pressure;
     private final boolean wanVideo;
-    private final Profile moving;
+    private volatile Profile moving;
     private int window, bytesInFlight;
     private long ackMs, lastVideo, priorityUntil;
     private volatile long compactUntil;
@@ -53,9 +59,10 @@ final class PhoneStream implements AutoCloseable {
         this.profile = profile;
         wanVideo = profile.avc() && profile.route() == ConnectionRoute.WAN;
         window = wanVideo ? 2 : 3;
-        moving = wanVideo ? new Profile(true, ConnectionRoute.WAN, profile.fps(),
-                Math.min(720, profile.edge()), profile.quality(), 320_000) : profile;
+        moving = wanVideo ? profile.compact(profile.fastMotion()) : profile;
     }
+
+    void disableFastMotion() { if (moving.fps() > 30) moving = profile.compact(false); }
 
     Profile captureProfile() { return captureProfile(System.nanoTime()); }
     Profile captureProfile(long now) { return now < compactUntil ? moving : profile; }
@@ -120,7 +127,7 @@ final class PhoneStream implements AutoCloseable {
             if (!ready.isEmpty() && canSend(ready.getFirst(), now)) {
                 if (now >= nextSend || now < priorityUntil && ready.getFirst().avc()) {
                     var frame = ready.removeFirst();
-                    long interval = TimeUnit.SECONDS.toNanos(1) / profile.fps();
+                    long interval = TimeUnit.SECONDS.toNanos(1) / (frame.avc() ? captureProfile(now) : profile).fps();
                     // Hardware AVC is already paced. Let a direct stream catch up by one frame
                     // after encoder or ACK jitter, without exceeding the sustained frame rate.
                     nextSend = now < priorityUntil ? now : frame.avc() && profile.route() != ConnectionRoute.RELAY
@@ -142,7 +149,7 @@ final class PhoneStream implements AutoCloseable {
         // the stream to one large key frame per round trip even after recovery.
         return wanVideo && frame.avc() && !frame.key() && ackMs > 0 &&
                 now - outstanding.getFirst().time() < TimeUnit.MILLISECONDS.toNanos(160) &&
-                outstanding.size() < 5 && bytesInFlight + frame.data().length <= 4096;
+                outstanding.size() < (captureProfile(now).fps() > 30 ? 9 : 5) && bytesInFlight + frame.data().length <= 4096;
     }
 
     synchronized void sending(long sequence, int bytes) {

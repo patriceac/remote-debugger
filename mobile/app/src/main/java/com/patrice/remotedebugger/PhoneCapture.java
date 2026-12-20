@@ -122,7 +122,7 @@ final class PhoneCapture implements AutoCloseable {
             int height = Math.max(1, (int)Math.round(layout.height() * scale));
             if (profile.avc() && !avcFailed && width >= 16 && height >= 16) {
                 try { startVideo(layout, width & ~15, height & ~15); return; }
-                catch (Exception unsupported) { avcFailed = true; detach(); }
+                catch (Exception unsupported) { fallback(generation); return; }
             }
             reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
             reader.setOnImageAvailableListener(this::queueJpeg, capture);
@@ -179,7 +179,9 @@ final class PhoneCapture implements AutoCloseable {
 
     private void fallback(int current) {
         if (closed || current != generation) return;
-        avcFailed = true;
+        // A rejected high-rate mode falls back once for this viewer, even after an idle period.
+        if (profile.fps() > 30) viewers.forEach(PhoneStream::disableFastMotion);
+        else avcFailed = true;
         profile = null;
         configure();
     }

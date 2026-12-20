@@ -98,6 +98,32 @@ public class PhoneStreamTest {
         assertNull(stream.next(0));
     }
 
+    @Test public void fastMotionRequiresDirectAvcOptInAndFallsBackOnceWithoutRaisingTheByteBudget() throws Exception {
+        var args = Wire.json("codec", "auto", "h264", true, "fps", 30, "interactiveFps", 60);
+        assertFalse(PhoneStream.Profile.requested(args, ConnectionRoute.RELAY).fastMotion());
+        assertFalse(PhoneStream.Profile.requested(args, ConnectionRoute.LAN).fastMotion());
+        var stream = new PhoneStream(PhoneStream.Profile.requested(args, ConnectionRoute.WAN));
+        assertFalse(PhoneStream.Profile.requested(args.put("fps", 20), ConnectionRoute.WAN).fastMotion());
+        assertEquals(30, stream.captureProfile().fps());
+        stream.sending(0, 100);
+        stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(75));
+        stream.interaction();
+        assertEquals(60, stream.captureProfile().fps());
+        assertEquals(320_000, stream.bitrate());
+        stream.offer(frame(true, true));
+        assertNotNull(stream.next(0));
+        for (int i = 1; i <= 6; i++) {
+            stream.sending(i, i == 6 ? 3596 : 100);
+            stream.offer(frame(true, false));
+            if (i < 6) assertNotNull(stream.next(0));
+        }
+        assertNull(stream.next(0));
+        stream.disableFastMotion();
+        stream.interaction();
+        assertEquals(30, stream.captureProfile().fps());
+        assertEquals(720, stream.captureProfile().edge());
+    }
+
     @Test public void smallWanDeltasRecoverAfterAStallWithinTheByteAndFrameBudgets() throws Exception {
         var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 30), ConnectionRoute.WAN));
         stream.sending(0, 3000);

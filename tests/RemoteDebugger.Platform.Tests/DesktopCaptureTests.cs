@@ -9,6 +9,25 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopCaptureTests
 {
     [Fact]
+    public void MappedDesktopAveragesPaddedRowsWithExactRoundingAndOddTail()
+    {
+        const int width = 19, height = 3, pitch = width * 8 + 12;
+        var source = new byte[height * 2 * pitch];
+        new Random(91).NextBytes(source);
+        using var half = new Bitmap(width, height);
+        var pin = GCHandle.Alloc(source, GCHandleType.Pinned);
+        try { CaptureBuffer.CopyHalf(pin.AddrOfPinnedObject(), pitch, half); }
+        finally { pin.Free(); }
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            int i = y * 2 * pitch + x * 8;
+            int Mean(int p) => (source[p] + source[p + 4] + source[p + pitch] + source[p + pitch + 4] + 2) / 4;
+            Assert.Equal(Color.FromArgb(Mean(i + 2), Mean(i + 1), Mean(i)).ToArgb(), half.GetPixel(x, y).ToArgb());
+        }
+    }
+
+    [Fact]
     public void DirectMobileJpegAveragesEveryPixelAndPreservesDesktopCoordinates()
     {
         using var full = new Bitmap(640, 4);

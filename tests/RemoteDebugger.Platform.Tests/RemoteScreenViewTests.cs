@@ -108,7 +108,7 @@ public sealed class RemoteScreenViewTests
         if (left != 0 || top != 0)
         {
             Assert.Contains(Color.LightGray.ToArgb(), margins);
-            Assert.Contains(margins, color => Color.FromArgb(color).R < Color.LightGray.R);
+            Assert.Contains(Color.FromArgb(178, 178, 178).ToArgb(), margins); // Same as black at 40/255 over LightGray.
         }
         else Assert.Empty(margins);
     }

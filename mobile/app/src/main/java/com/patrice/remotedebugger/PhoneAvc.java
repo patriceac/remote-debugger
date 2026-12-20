@@ -28,6 +28,8 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
     // with its default profile if the advertised format fails to start.
     static int[] highLevels(PhoneStream.Profile profile) {
         if (profile.route() != ConnectionRoute.WAN) return new int[]{0};
+        // At 60 fps keep High compression or retry the regular 30 fps profile in PhoneCapture.
+        if (profile.fps() > 30) return new int[]{MediaCodecInfo.CodecProfileLevel.AVCLevel32};
         return new int[]{profile.edge() <= 720 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31
                 : MediaCodecInfo.CodecProfileLevel.AVCLevel4, 0};
     }
@@ -68,6 +70,7 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
                 surface = codec.createInputSurface();
                 codec.start();
                 LatencyTrace.mark("avcConfig", level, settings.getInteger(MediaFormat.KEY_VIDEO_QP_MIN, -1));
+                LatencyTrace.mark("avcRate", profile.fps(), profile.bitrate());
                 return;
             } catch (IOException | RuntimeException unsupported) { close(); }
         }

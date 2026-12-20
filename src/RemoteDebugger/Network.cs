@@ -1934,6 +1934,7 @@ public sealed partial class RemoteClient
         await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
         {
             codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
+            interactiveFps = Connection.IsAndroid && openedRoute == "Direct WAN" && fps >= 30 ? 60 : 0,
             maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy
         }), seconds, controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);

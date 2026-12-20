@@ -2032,7 +2032,8 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task RefreshSharedCursorAsync()
     {
-        if (client?.Connection.IsAndroid == true && Environment.TickCount64 < nextPhoneInputKeepAlive) return;
+        if (client?.Connection.IsAndroid == true && Environment.TickCount64 < nextPhoneInputKeepAlive &&
+            (phoneInteractionUntil != 0 || client.ScreenRoute != "Direct WAN" || client.ActiveRoute != "Direct WAN")) return;
         if (client?.Connection.IsAndroid != true) screen.Invalidate();
         if (!CanSendFocusedInput() || liveStream == null || geometry == null || inputState.Suspended)
         { screen.UpdateCursor(null, null); return; }
@@ -2041,13 +2042,15 @@ public sealed partial class MainForm : Forms.Form
         cursorPolling = true;
         try
         {
-            // Briefly keep the cellular link awake between taps, then return to idle pacing.
+            // Taper after a gesture so a short reading pause doesn't cold-start the cellular link.
             if (target.Connection.IsAndroid)
             {
-                bool active = Environment.TickCount64 < phoneInteractionUntil &&
-                    target.ScreenRoute == "Direct WAN" && target.ActiveRoute == "Direct WAN";
-                nextPhoneInputKeepAlive = Environment.TickCount64 + (active ? 40 : 15_000);
-                if (!active) screen.UpdateCursor(null, null);
+                long now = Environment.TickCount64;
+                bool direct = target.ScreenRoute == "Direct WAN" && target.ActiveRoute == "Direct WAN";
+                if (direct && phoneInteractionUntil == 0) phoneInteractionUntil = now;
+                int interval = PhoneKeepAliveMs(direct, now - phoneInteractionUntil);
+                nextPhoneInputKeepAlive = now + interval;
+                if (interval == 15_000) screen.UpdateCursor(null, null);
                 await target.SendInputAsync(new { kind = "keepAlive" }, seconds: 3);
                 return;
             }
@@ -2058,6 +2061,9 @@ public sealed partial class MainForm : Forms.Form
         catch { screen.UpdateCursor(null, null); }
         finally { cursorPolling = false; }
     }
+
+    internal static int PhoneKeepAliveMs(bool direct, long sinceBurst) =>
+        !direct || sinceBurst >= 30_000 ? 15_000 : sinceBurst < 0 ? 40 : 250;
 
     private void RefreshPowerHold()
     {

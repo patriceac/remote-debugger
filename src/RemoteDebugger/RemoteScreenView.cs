@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using RemoteDebugger.Core;
 
@@ -61,10 +62,20 @@ internal sealed class RemoteScreenView : PictureBox
         base.OnPaintBackground(e);
         if (Image == null) return;
         float scale = DeviceDpi / 96f;
-        using var pen = new Pen(Color.FromArgb(40, Color.Black), scale);
+        // Blend the black stripes with a solid background once, then draw them in one pass.
+        const int alpha = 40;
+        static int Shade(byte channel) => (channel * (255 - alpha) + 127) / 255;
+        var color = BackColor is { A: 255 } bg && BackgroundImage == null
+            ? Color.FromArgb(Shade(bg.R), Shade(bg.G), Shade(bg.B)) : Color.FromArgb(alpha, Color.Black);
+        using var pen = new Pen(color, scale);
+        using var stripes = new GraphicsPath();
         int spacing = Math.Max(1, (int)Math.Round(28 * scale));
         // The opaque screen image paints over this, leaving stripes only in its margins.
         for (int x = -Height; x < Width; x += spacing)
-            e.Graphics.DrawLine(pen, x, Height, x + Height, 0);
+        {
+            stripes.StartFigure();
+            stripes.AddLine(x, Height, x + Height, 0);
+        }
+        e.Graphics.DrawPath(pen, stripes);
     }
 }

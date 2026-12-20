@@ -3,6 +3,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,42 +36,66 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
         if (bitmap?.Size != size) { bitmap?.Dispose(); bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb); }
         return bitmap;
     }
-    // At exactly half resolution each output pixel is one 2x2 box. Average channels
-    // in place on the copy, avoiding an extra full-size hash and GDI+ resampling.
-    internal unsafe Bitmap PrepareJpeg(Bitmap source)
+    private Bitmap? HalfSize(Size source)
     {
-        if (jpegWidth is < 320 or > 3840 || source.Width != 2 * jpegWidth || source.Height % 2 != 0) return source;
+        if (jpegWidth is < 320 or > 3840 || source.Width != 2 * jpegWidth || source.Height % 2 != 0) return null;
         if (preview?.Height != source.Height / 2)
         {
             preview?.Dispose();
             preview = new Bitmap(jpegWidth, source.Height / 2, PixelFormat.Format32bppArgb);
         }
-        var src = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            var dst = preview.LockBits(new Rectangle(Point.Empty, preview.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                for (int y = 0; y < dst.Height; y++)
-                {
-                    var top = (uint*)(src.Scan0 + 2 * y * src.Stride);
-                    var bottom = (uint*)((byte*)top + src.Stride);
-                    var row = (uint*)(dst.Scan0 + y * dst.Stride);
-                    for (int x = 0; x < jpegWidth; x++, top += 2, bottom += 2)
-                    {
-                        const uint rb = 0x00ff00ff, g = 0x0000ff00;
-                        uint redBlue = ((top[0] & rb) + (top[1] & rb) + (bottom[0] & rb) + (bottom[1] & rb) + 0x20002) >> 2;
-                        uint green = ((top[0] & g) + (top[1] & g) + (bottom[0] & g) + (bottom[1] & g) + 0x200) >> 2;
-                        row[x] = 0xff000000 | (redBlue & rb) | (green & g);
-                    }
-                }
-            }
-            finally { preview.UnlockBits(dst); }
-        }
-        finally { source.UnlockBits(src); }
         return preview;
     }
-    public string? CaptureGpu(string device, Bitmap target)
+    internal Bitmap PrepareJpeg(Bitmap source)
+    {
+        if (HalfSize(source.Size) is not { } half) return source;
+        var src = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try { CopyHalf(src.Scan0, src.Stride, half); }
+        finally { source.UnlockBits(src); }
+        return half;
+    }
+    // Sum adjacent BGRA pixels in 16-bit lanes. Round only once, after summing both rows.
+    private static unsafe Vector256<short> PairSums(uint* pixels)
+    {
+        var order = Vector128.Create((byte)0, 4, 1, 5, 2, 6, 3, 7, 8, 12, 9, 13, 10, 14, 11, 15);
+        var pairs = Avx2.Shuffle(Avx.LoadVector256((byte*)pixels), Vector256.Create(order, order));
+        return Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((sbyte)1));
+    }
+    internal static unsafe void CopyHalf(IntPtr source, int stride, Bitmap half)
+    {
+        var dst = half.LockBits(new Rectangle(Point.Empty, half.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < dst.Height; y++)
+            {
+                var top = (uint*)(source + 2 * y * stride);
+                var bottom = (uint*)((byte*)top + stride);
+                var row = (uint*)(dst.Scan0 + y * dst.Stride);
+                int x = 0;
+                if (Avx2.IsSupported)
+                {
+                    for (; x <= dst.Width - 8; x += 8, top += 16, bottom += 16)
+                    {
+                        var round = Vector256.Create((short)2);
+                        var first = (PairSums(top) + PairSums(bottom) + round) >> 2;
+                        var last = (PairSums(top + 8) + PairSums(bottom + 8) + round) >> 2;
+                        // Packing acts on each 128-bit lane separately. Restore pixel order.
+                        var packed = Avx2.Permute4x64(Avx2.PackUnsignedSaturate(first, last).AsInt64(), 0xd8);
+                        Avx.Store(row + x, packed.AsUInt32() | Vector256.Create(0xff000000u));
+                    }
+                }
+                for (; x < dst.Width; x++, top += 2, bottom += 2)
+                {
+                    const uint rb = 0x00ff00ff, g = 0x0000ff00;
+                    uint redBlue = ((top[0] & rb) + (top[1] & rb) + (bottom[0] & rb) + (bottom[1] & rb) + 0x20002) >> 2;
+                    uint green = ((top[0] & g) + (top[1] & g) + (bottom[0] & g) + (bottom[1] & g) + 0x200) >> 2;
+                    row[x] = 0xff000000 | (redBlue & rb) | (green & g);
+                }
+            }
+        }
+        finally { half.UnlockBits(dst); }
+    }
+    public string? CaptureGpu(string device, ref Bitmap target)
     {
         try
         {
@@ -78,7 +104,11 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
                 nextGpuAttempt = long.MaxValue;
                 gpu = DxgiCapture.Create(device, target.Size);
             }
-            return gpu?.Capture(target, WaitForRepaint ? 16u : 0u);
+            if (gpu == null) return null;
+            var half = HalfSize(target.Size);
+            var fingerprint = gpu.Capture(target, half, WaitForRepaint ? 16u : 0u);
+            if (half != null) target = half;
+            return fingerprint;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -179,12 +209,11 @@ public static class DesktopCapture
             string layoutId = LayoutId(); DateTimeOffset captured = DateTimeOffset.UtcNow;
             double copyStart = sw.Elapsed.TotalMilliseconds;
             var bmp = buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
-            string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, bmp) : null;
+            string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, ref bmp) : null;
             if (fingerprint == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
             double copyMs = sw.Elapsed.TotalMilliseconds - copyStart;
             if (fingerprint != null) fingerprint = layoutId + "|" + fingerprint;
-            if (buffer != null && (fingerprint == null || fingerprint != previousFingerprint))
-                bmp = buffer.PrepareJpeg(bmp);
+            else if (buffer != null) bmp = buffer.PrepareJpeg(bmp);
             fingerprint ??= Fingerprint(bmp, r, layoutId);
             if (previousFingerprint != null && string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal))
             {

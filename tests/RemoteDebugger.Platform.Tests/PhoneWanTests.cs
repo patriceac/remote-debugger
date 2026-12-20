@@ -8,6 +8,15 @@ using Xunit;
 public sealed class PhoneWanTests
 {
     [Fact]
+    public void CellularKeepAliveTapersOnlyOnDirectWan()
+    {
+        Assert.Equal(40, MainForm.PhoneKeepAliveMs(true, -1));
+        Assert.Equal(250, MainForm.PhoneKeepAliveMs(true, 0));
+        Assert.Equal(15_000, MainForm.PhoneKeepAliveMs(true, 30_000));
+        Assert.Equal(15_000, MainForm.PhoneKeepAliveMs(false, -1));
+    }
+
+    [Fact]
     public void OnlyDirectPhoneVideoReleasesItsSendSlotBeforeDecode()
     {
         var frame = new StreamPacket(StreamPacketKind.H264, 0, DateTimeOffset.UtcNow, 0, [0, 0, 0, 1, 0x65]);

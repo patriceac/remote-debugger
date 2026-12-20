@@ -737,8 +737,15 @@ public final class MainActivity extends Activity {
             }
         }
         screenRoute = route;
-        if (route == ConnectionRoute.WAN && !phoneTarget())
+        if (android.os.Build.VERSION.SDK_INT >= 35 && desktop != null)
+            desktop.setRequestedFrameRate(route == ConnectionRoute.WAN && remoteInput && inputAllowed
+                    ? View.REQUESTED_FRAME_RATE_CATEGORY_HIGH : View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
+        if (route == ConnectionRoute.WAN && !phoneTarget()) {
             queueInput(false, (target, epoch) -> target.input.prepareInput());
+            interactiveUntil = SystemClock.elapsedRealtime();
+            main.removeCallbacks(interactivePulse);
+            main.postDelayed(interactivePulse, 250);
+        }
         updateStrip();
         if (route == ConnectionRoute.RELAY && viewerTask != null) viewerTask.retryDirect();
     }
@@ -1029,24 +1036,30 @@ public final class MainActivity extends Activity {
         });
     }
 
-    // Keep the radio responsive between gestures. Never open a socket or queue behind input.
+    // Keep a fresh WAN connection warm through a short reading pause, then stop entirely.
+    static int pulseInterval(long sinceBurst) {
+        return sinceBurst >= 30_000 ? 0 : sinceBurst < 0 ? INTERACTIVE_PULSE_MS : 250;
+    }
+
     private void interactivePulse() {
         var target = session;
+        int interval = pulseInterval(SystemClock.elapsedRealtime() - interactiveUntil);
         if (target == null || !foreground || busy || paused || page != 1 || screenRoute != ConnectionRoute.WAN ||
-                !remoteInput || !inputAllowed || SystemClock.elapsedRealtime() >= interactiveUntil) return;
+                !remoteInput || !inputAllowed || interactiveUntil == 0 || interval == 0) return;
         if (interactivePending || heartbeatPending) {
-            main.postDelayed(interactivePulse, INTERACTIVE_PULSE_MS);
+            main.postDelayed(interactivePulse, interval);
             return;
         }
         interactivePending = true;
-        long earliestNext = SystemClock.uptimeMillis() + INTERACTIVE_PULSE_MS;
+        long earliestNext = SystemClock.uptimeMillis() + interval;
         io.execute(() -> {
             try { target.heartbeat.pulseDirect(); }
             finally { main.post(() -> {
                 interactivePending = false;
-                if (session != target || SystemClock.elapsedRealtime() >= interactiveUntil) return;
+                if (session != target || interactiveUntil == 0) return;
                 main.removeCallbacks(interactivePulse);
-                main.postAtTime(interactivePulse, earliestNext);
+                main.postAtTime(interactivePulse, interval > INTERACTIVE_PULSE_MS &&
+                        SystemClock.elapsedRealtime() < interactiveUntil ? 0 : earliestNext);
             }); }
         });
     }

@@ -12,6 +12,12 @@ import static com.patrice.remotedebugger.ConnectionRoute.*;
 import static org.junit.Assert.*;
 
 public class ConnectionRouteTest {
+    @Test public void wanInteractionPulseTapersThenStops() {
+        assertEquals(40, MainActivity.pulseInterval(-1));
+        assertEquals(250, MainActivity.pulseInterval(0));
+        assertEquals(0, MainActivity.pulseInterval(30_000));
+    }
+
     @Test public void onlyDirectWanWarmsAnOpenedBatchChannelWithOneKeepAlive() throws Exception {
         var opened = Wire.json("inputBatches", true);
         assertNull(SupportClient.wanInputWarmup(LAN, opened));
