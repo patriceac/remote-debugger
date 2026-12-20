@@ -51,10 +51,19 @@ internal sealed class DxgiCapture : IDisposable
         return null;
     }
 
-    public unsafe string Capture(Bitmap target)
+    // Some drivers return a transparent first surface. Release it and acquire
+    // one fresh frame before falling back to GDI for the rest of the stream.
+    public string Capture(Bitmap target, uint waitMs = 0)
     {
-        var result = duplication!.AcquireNextFrame(hasFrame ? 0u : 100u, out var info, out var resource);
-        if (result.Code == unchecked((int)0x887A0027) && hasFrame) return identity + ":" + version; // WAIT_TIMEOUT
+        if (Acquire(target, waitMs) is { } frame) return frame;
+        Thread.Sleep(20); // An immediate retry can return the same uninitialised surface.
+        return Acquire(target, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
+    }
+
+    private unsafe string? Acquire(Bitmap target, uint waitMs)
+    {
+        var result = duplication!.AcquireNextFrame(hasFrame ? waitMs : 100u, out var info, out var resource);
+        if (result.Code == unchecked((int)0x887A0027)) return hasFrame ? identity + ":" + version : null; // WAIT_TIMEOUT
         result.CheckError();
         try
         {
@@ -69,10 +78,8 @@ internal sealed class DxgiCapture : IDisposable
                 context.Map(staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped).CheckError();
                 try
                 {
-                    // Some drivers initially expose an unpopulated surface despite a successful acquire.
-                    // Let CaptureBuffer use GDI instead of publishing a transparent black first frame.
                     if (!hasFrame && IsEmptyFrame(mapped.DataPointer, checked((int)mapped.RowPitch), target.Width, target.Height))
-                        throw new InvalidOperationException("Desktop duplication returned an empty initial surface.");
+                        return null;
                     var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                     try
                     {

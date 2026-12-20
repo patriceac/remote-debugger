@@ -4,6 +4,7 @@ import android.net.Network;
 
 import org.json.JSONArray;
 
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -77,7 +78,8 @@ final class DesktopTransport {
             this.pipe = pipe;
             route = pipe == null ? ConnectionRoute.direct(socket.getInetAddress()) : ConnectionRoute.RELAY;
             input = new DataInputStream(socket.getInputStream());
-            output = new DataOutputStream(socket.getOutputStream());
+            // Wire flushes every request. Keep its length and body in one TLS write.
+            output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
         }
 
         void timeout(int millis) throws IOException { socket.setSoTimeout(millis); }

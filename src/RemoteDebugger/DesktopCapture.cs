@@ -26,6 +26,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     private bool gpuAttempted;
     private PrivilegedInputSession? privileged;
     public bool UsesGpu => gpu != null;
+    internal bool WaitForRepaint { get; set; }
     public Bitmap Get(Size size)
     {
         if (bitmap?.Size != size) { bitmap?.Dispose(); bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb); }
@@ -71,7 +72,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
         try
         {
             if (!gpuAttempted) { gpuAttempted = true; gpu = DxgiCapture.Create(device, target.Size); }
-            return gpu?.Capture(target);
+            return gpu?.Capture(target, WaitForRepaint ? 40u : 0u);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         { gpu?.Dispose(); gpu = null; return null; }

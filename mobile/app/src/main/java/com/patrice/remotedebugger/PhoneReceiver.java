@@ -440,11 +440,11 @@ final class PhoneReceiver implements Closeable {
                     if (adaptive && (!display.equals(frame.geometry()) || !codec.equals(frame.codec()))) {
                         display = frame.geometry();
                         codec = frame.codec();
-                        viewer.sending(-1);
+                        viewer.sending(-1, 0);
                         Wire.writePacket(output, 3, -1, frame.captured(), 0, Wire.utf8(Wire.json("type", "stream_geometry",
                                 "codec", codec, "geometry", display.json(), "signedOut", false).toString()));
                     }
-                    viewer.sending(sequence);
+                    viewer.sending(sequence, frame.data().length);
                     if (frame.avc()) LatencyTrace.mark(frame.key() ? "videoKey" : "videoDelta", sequence, frame.data().length);
                     LatencyTrace.mark("send", sequence, frame.captured());
                     if (adaptive) Wire.writePacket(output, frame.avc() ? 2 : 1, sequence, frame.captured(), frame.encodeUs(), frame.data());

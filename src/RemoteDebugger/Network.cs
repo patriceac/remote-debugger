@@ -1069,6 +1069,7 @@ public sealed partial class AgentServer : IDisposable
                     if (r.Operation == "session.disconnect" || (!reply.Ok && (persistentHeartbeat || persistentCommand)) ||
                         (inputOpen == null && updateOpen == null && !persistentHeartbeat && !persistentCommand)) return;
                     r = await Wire.ReadAsync<Request>(tls, timeout.Token);
+                    if (inputOpen != null && r.Operation == "ui.input") WanLatency.Input("received", r.Args);
                 }
             }
             catch (OperationCanceledException) { }
@@ -1211,6 +1212,7 @@ public sealed partial class AgentServer : IDisposable
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; }
                 BitmapCaptureResult capture;
+                captureBuffer.WaitForRepaint = repaintRetries > 0;
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -1220,17 +1222,17 @@ public sealed partial class AgentServer : IDisposable
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Capture is not { } current)
                 {
-                    // A wake can precede the desktop repaint. Probe for two refreshes
-                    // without raising the send cap or spinning on an idle desktop.
+                    // DXGI waits directly for the first present after input.
+                    // Only the GDI fallback needs to poll for a repaint.
                     if (repaintRetries > 0)
                     {
                         repaintRetries--;
-                        await captureWake.WaitAsync(8, ct);
+                        if (!captureBuffer.UsesGpu) await captureWake.WaitAsync(8, ct);
                     }
                     else
                     {
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
-                        if (mobileWan && unchanged == 0) repaintRetries = 2;
+                        if (mobileWan && unchanged == 0) repaintRetries = captureBuffer.UsesGpu ? 1 : 2;
                     }
                     continue;
                 }

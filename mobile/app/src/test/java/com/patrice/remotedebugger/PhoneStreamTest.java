@@ -27,11 +27,11 @@ public class PhoneStreamTest {
         assertEquals(30, PhoneStream.Profile.requested(args.put("relayEconomy", false), ConnectionRoute.RELAY).fps());
         assertEquals(low, PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 3), ConnectionRoute.RELAY));
         var stream = new PhoneStream(low);
-        stream.sending(0);
+        stream.sending(0, 1500);
         stream.acknowledge(0, System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
         assertTrue(stream.bitrate() < low.bitrate());
         assertTrue(stream.quality() < low.quality());
-        stream.sending(1);
+        stream.sending(1, 1500);
         stream.acknowledge(1, System.nanoTime() + TimeUnit.SECONDS.toNanos(3));
         assertTrue(stream.jpegFps() <= 3);
     }
@@ -42,7 +42,7 @@ public class PhoneStreamTest {
             var next = frame(false, true);
             stream.offer(next);
             assertSame(next, stream.next(500));
-            stream.sending(i);
+            stream.sending(i, 1500);
         }
         stream.offer(frame(false, true));
         var fresh = frame(false, true);
@@ -70,14 +70,14 @@ public class PhoneStreamTest {
         var args = Wire.json("codec", "auto", "h264", true, "fps", 30);
         var stream = new PhoneStream(PhoneStream.Profile.requested(args, ConnectionRoute.WAN));
         for (int i = 0; i < 2; i++) {
-            stream.sending(i);
+            stream.sending(i, 1500);
             stream.acknowledge(i, System.nanoTime() + TimeUnit.SECONDS.toNanos(1 + i * 2));
         }
         stream.interaction();
         assertEquals(720, stream.captureProfile().edge());
         assertEquals(30, stream.captureProfile().fps());
         assertEquals(stream.profile, stream.captureProfile(System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
-        stream.sending(2);
+        stream.sending(2, 1500);
         stream.offer(frame(true, true));
         assertNull(stream.next(0));
         stream.acknowledge(2, System.nanoTime() + TimeUnit.SECONDS.toNanos(5));
@@ -86,14 +86,31 @@ public class PhoneStreamTest {
 
     @Test public void responsiveWanCanKeepThreeFramesInFlightAtThirtyFps() throws Exception {
         var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 30), ConnectionRoute.WAN));
-        stream.sending(0);
+        stream.sending(0, 1500);
         stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(75));
         stream.interaction();
-        stream.sending(1);
-        stream.sending(2);
+        stream.sending(1, 1500);
+        stream.sending(2, 1500);
         stream.offer(frame(true, true));
         assertNotNull(stream.next(0));
-        stream.sending(3);
+        stream.sending(3, 1500);
+        stream.offer(frame(true, false));
+        assertNull(stream.next(0));
+    }
+
+    @Test public void smallWanDeltasHaveABoundedBurstAndAcksFreeTheByteBudget() throws Exception {
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 30), ConnectionRoute.WAN));
+        stream.sending(0, 3000);
+        stream.acknowledge(0, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(110));
+        stream.interaction();
+        stream.offer(frame(true, true));
+        assertNotNull(stream.next(0));
+        stream.sending(1, 2800);
+        for (int i = 2; i <= 5; i++) {
+            stream.offer(frame(true, false));
+            assertNotNull(stream.next(0));
+            stream.sending(i, 100);
+        }
         stream.offer(frame(true, false));
         assertNull(stream.next(0));
     }
@@ -105,10 +122,10 @@ public class PhoneStreamTest {
         var delta = frame(true, false);
         stream.offer(frame(true, true));
         assertNotNull(stream.next(0));
-        stream.sending(0);
+        stream.sending(0, 1500);
         stream.offer(delta);
         assertSame(delta, stream.next(0));
-        stream.sending(1);
+        stream.sending(1, 1500);
         assertFalse(stream.offer(delta));
         assertNull(stream.next(0));
         assertTrue(stream.offer(delta));

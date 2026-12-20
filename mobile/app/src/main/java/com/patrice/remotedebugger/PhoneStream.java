@@ -34,7 +34,7 @@ final class PhoneStream implements AutoCloseable {
                  boolean avc, boolean key, long encodeUs) {
         String codec() { return avc ? "h264" : "jpeg"; }
     }
-    private record Sent(long sequence, long time) {}
+    private record Sent(long sequence, long time, int bytes) {}
 
     final Profile profile;
     private final ArrayDeque<Frame> ready = new ArrayDeque<>();
@@ -45,7 +45,7 @@ final class PhoneStream implements AutoCloseable {
     private volatile int pressure;
     private final boolean wanVideo;
     private final Profile moving;
-    private int window;
+    private int window, bytesInFlight;
     private long ackMs, lastVideo, priorityUntil;
     private volatile long compactUntil;
 
@@ -117,7 +117,7 @@ final class PhoneStream implements AutoCloseable {
             if (!outstanding.isEmpty() && now - outstanding.getFirst().time() > TimeUnit.SECONDS.toNanos(12))
                 throw new IOException("Phone screen acknowledgement timed out.");
             long remaining = end - now;
-            if (!ready.isEmpty() && outstanding.size() < window) {
+            if (!ready.isEmpty() && canSend(ready.getFirst())) {
                 if (now >= nextSend || now < priorityUntil && ready.getFirst().avc()) {
                     var frame = ready.removeFirst();
                     long interval = TimeUnit.SECONDS.toNanos(1) / profile.fps();
@@ -135,8 +135,17 @@ final class PhoneStream implements AutoCloseable {
         return null;
     }
 
-    synchronized void sending(long sequence) {
-        outstanding.addLast(new Sent(sequence, System.nanoTime()));
+    private boolean canSend(Frame frame) {
+        if (outstanding.size() < window) return true;
+        // A small delta costs much less than the IDR we'd need after dropping it.
+        // Allow one short burst within a byte budget on a responsive direct link.
+        return wanVideo && frame.avc() && !frame.key() && ackMs > 0 && ackMs < 180 &&
+                window > 1 && outstanding.size() < 5 && bytesInFlight + frame.data().length <= 4096;
+    }
+
+    synchronized void sending(long sequence, int bytes) {
+        bytesInFlight += bytes;
+        outstanding.addLast(new Sent(sequence, System.nanoTime(), bytes));
     }
 
     void readAcks(DataInputStream input) {
@@ -155,6 +164,7 @@ final class PhoneStream implements AutoCloseable {
         var sent = outstanding.pollFirst();
         if (sent == null || sent.sequence() != sequence)
             throw new IOException("The controller acknowledged a different screen frame.");
+        bytesInFlight -= sent.bytes();
         long latency = TimeUnit.NANOSECONDS.toMillis(now - sent.time());
         if (wanVideo && sequence >= 0) {
             ackMs = ackMs == 0 ? latency : (3 * ackMs + latency) / 4;

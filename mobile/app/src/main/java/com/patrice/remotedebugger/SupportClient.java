@@ -467,6 +467,7 @@ final class SupportClient {
         String id = UUID.randomUUID().toString();
         Wire.write(channel.output, Wire.json("id", id, "token", token, "operation", operation, "args", args,
                 "timeoutSeconds", seconds, "binarySha256", binary));
+        if ("ui.input".equals(operation)) LatencyTrace.mark("inputWritten", -1, 0);
         return readReply(channel, id);
     }
 
