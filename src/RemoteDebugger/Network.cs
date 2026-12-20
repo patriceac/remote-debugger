@@ -1143,6 +1143,13 @@ public sealed partial class AgentServer : IDisposable
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements);
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
         int repaintRetries = 0;
+        void ResumeOnInput()
+        {
+            // A previous radio stall can leave pacing at 1 fps. The first DXGI frame
+            // after input may still predate the repaint, so resume at the requested cap.
+            if (pacing.FramesPerSecond < fps) pacing = new(fps);
+            repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
+        }
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
             long start = WanLatency.Timestamp();
@@ -1235,7 +1242,7 @@ public sealed partial class AgentServer : IDisposable
                     else
                     {
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
-                        if (mobileWan && unchanged == 0) repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
+                        if (mobileWan && unchanged == 0) ResumeOnInput();
                     }
                     continue;
                 }
@@ -1247,6 +1254,12 @@ public sealed partial class AgentServer : IDisposable
                 }
                 pacing.Observe(started.Elapsed);
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed);
+                if (mobileWan && pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
+                {
+                    if (!await captureWake.WaitAsync(wait, ct)) continue;
+                    ResumeOnInput();
+                    wait = pacing.DelayAfter(started.Elapsed);
+                }
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
             }
         }
