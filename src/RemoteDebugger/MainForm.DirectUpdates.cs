@@ -45,7 +45,7 @@ public sealed partial class MainForm
                     var nearby = await Discovery.FindAsync(1000, lifetime.Token, root);
                     foreach (var device in pending)
                         if (nearby.FirstOrDefault(peer => string.Equals(peer.Fingerprint, device.Peer.Fingerprint, StringComparison.OrdinalIgnoreCase)) is { } peer)
-                            fleet[DeviceKey(peer)] = device.Observe(peer);
+                            fleet[DeviceKey(peer)] = fleet[DeviceKey(peer)].Observe(peer);
                     pending = PendingDirectUpdates();
                 }
                 catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException) { }

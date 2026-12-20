@@ -8,6 +8,26 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class FleetComputerStoreTests
 {
     [Fact]
+    public void DiscoveryAndRouteChangesPreserveTheSuccessfulConnectionTimeAcrossReload()
+    {
+        var peer = new Peer("PC", "192.0.2.12", 45832, new string('A', 64));
+        var legacy = JsonSerializer.Deserialize<FleetDevice>(Json.Text(new { peer }), Json.Options)!;
+        Assert.Null(legacy.LastSeenUtc);
+        var found = legacy.Observe(peer);
+        Assert.NotNull(found.LastSeenUtc);
+        Assert.Null(found.LastConnectionUtc);
+        Assert.Empty(found.LastRoute);
+
+        var start = DateTimeOffset.UtcNow;
+        var session = found.Connected(start, "Relay", first: true)
+            .Connected(start.AddSeconds(5), "Direct LAN", first: false);
+        var saved = JsonSerializer.Deserialize<FleetDevice>(Json.Text(session), Json.Options)!;
+        Assert.Equal(start.AddSeconds(5), saved.LastSeenUtc);
+        Assert.Equal(start, saved.LastConnectionUtc);
+        Assert.Equal("Direct LAN", saved.Observe(peer with { Host = "192.0.2.20" }).LastRoute);
+    }
+
+    [Fact]
     public void RemovalSurvivesReloadAndMatchesTheIdentityAtItsNewAddress()
     {
         string root = Path.Combine(Path.GetTempPath(), "RemoteDebugger-Fleet-" + Guid.NewGuid().ToString("N"));

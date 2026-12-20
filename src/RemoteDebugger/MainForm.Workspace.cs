@@ -1,4 +1,3 @@
-using System.Text.Json;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
 
@@ -37,11 +36,6 @@ public sealed partial class MainForm
         connectionState.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.ChoosePcAndCode);
         streamStatus.SetText(() => UiText.NoActiveConnection);
         operations.SelectedIndexChanged += (_, _) => LoadDiagnosticTemplate();
-        pid.ValueChanged += (_, _) =>
-        {
-            try { arguments.SetText(WorkspacePresentation.ArgumentsFor(arguments.Text, (int)pid.Value)); }
-            catch (JsonException) { /* Keep invalid JSON intact so the user can correct it. */ }
-        };
         LoadDiagnosticTemplate();
         DpiChanged += (_, _) => ClampMinimumSizeToDisplay();
         Shown += (_, _) => ClampMinimumSizeToDisplay();
@@ -76,7 +70,8 @@ public sealed partial class MainForm
     private void LoadDiagnosticTemplate()
     {
         if (operations.SelectedItem is not string operation) return;
-        arguments.SetText(WorkspacePresentation.ArgumentsFor(Templates[operation], (int)pid.Value));
+        if (operation == "windows") pid.Value = 0; // List all windows until explicitly filtered.
+        arguments.SetText(WorkspacePresentation.EditableArguments(Templates[operation]));
         diagnosticState.SetText(() => supportSession ? UiText.ReadyToRun : ConnectToContinue);
         output.SetText("");
         RefreshControllerControls();
@@ -94,7 +89,8 @@ public sealed partial class MainForm
         navScreen.Enabled = CanUseControllerWorkspace(supportSession, terminating);
         navProcesses.Enabled = navFiles.Enabled = navDiagnostics.Enabled = navScreen.Enabled && !phone;
         if (executeButton == null) return;
-        var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFilePath != null);
+        int selectedFiles = fileList.SelectedItems.Count;
+        var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
         pairButton.Enabled = host.Enabled = code.Enabled = state.CanPair;
         peers.Enabled = !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
         pairButton.SetText(() => pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : UiText.Connect);
@@ -113,6 +109,7 @@ public sealed partial class MainForm
         bool folderReady = filesAvailable && fileDirectoryLoaded && string.Equals(fileDirectory.Text.Trim(), currentDirectory, StringComparison.OrdinalIgnoreCase);
         uploadButton.Enabled = uploadFolderButton.Enabled = folderReady;
         downloadButton.Enabled = folderReady && state.CanDownload;
+        downloadButton.SetText(selectedFiles > 1 ? UiText.Format(UiText.Get("DownloadItems"), selectedFiles) : UiText.Download);
         fileList.Enabled = state.CanOperate && !filesLoading;
         transferCancelButton.Enabled = fileTransferLifetime != null && !fileTransferLifetime.IsCancellationRequested;
         executeButton.Enabled = state.CanOperate && action == null;

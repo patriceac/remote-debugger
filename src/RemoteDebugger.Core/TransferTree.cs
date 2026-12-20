@@ -55,4 +55,18 @@ public static class TransferTree
         ValidateRelativePath(relative);
         return Safety.UnderRoot(Path.GetFullPath(directory), relative);
     }
+
+    public static string[] Conflicts(string directory, IEnumerable<TransferEntry> entries, CancellationToken ct = default)
+    {
+        var conflicts = new List<string>();
+        foreach (var entry in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            string path = Destination(directory, entry.RelativePath);
+            if (entry.Directory ? File.Exists(path) : Directory.Exists(path))
+                throw new IOException("A file and a folder share the same destination name: " + entry.RelativePath);
+            if (!entry.Directory && File.Exists(path)) conflicts.Add(entry.RelativePath);
+        }
+        return conflicts.ToArray();
+    }
 }

@@ -18,7 +18,7 @@ public sealed partial class MainForm
 
     private void InitializeFileDrop()
     {
-        fileList.MultiSelect = true; fileList.AllowDrop = screen.AllowDrop = true;
+        fileList.AllowDrop = screen.AllowDrop = true;
         fileList.DragEnter += (_, e) => SetDropEffect(e, fileDirectoryLoaded);
         fileList.DragOver += (_, e) => SetDropEffect(e, fileDirectoryLoaded);
         screen.DragEnter += (_, e) => SetDropEffect(e, liveFrameFresh);
@@ -47,9 +47,8 @@ public sealed partial class MainForm
         fileList.ItemDrag += async (_, _) =>
         {
             if (!CanDropFiles || fileTransferLifetime != null || preparingDrag || draggingFiles || client is not { } target) return;
-            string[] paths = fileList.SelectedItems.Cast<Forms.ListViewItem>().Select(item => ((FileSortRow)item.Tag!).Path).ToArray();
             preparingDrag = true;
-            try { await DragRemoteFilesAsync(target, await RemoteManifestAsync(target, paths)); }
+            try { await DragRemoteFilesAsync(target, await RemoteManifestAsync(target, SelectedFilePaths())); }
             catch (Exception ex) { ShowTransferFailure(ex); }
             finally { preparingDrag = false; }
         };
@@ -109,17 +108,50 @@ public sealed partial class MainForm
         finally { preparingDrag = false; }
     }
 
-    private static async Task<TransferEntry[]> RemoteManifestAsync(RemoteClient target, string[] paths)
+    private static async Task<TransferEntry[]> RemoteManifestAsync(RemoteClient target, string[] paths, CancellationToken ct = default)
     {
-        var entries = RemoteClient.Require(await target.CallAsync("files.manifest", new { paths }, seconds: 30)).Deserialize<TransferEntry[]>(Json.Options) ?? [];
-        if (entries.Length is < 1 or > TransferTree.MaximumEntries) throw new IOException("Invalid remote file manifest.");
+        var entries = new List<TransferEntry>();
+        foreach (var batch in paths.Chunk(256))
+        {
+            var data = RemoteClient.Require(await target.CallAsync("files.manifest", new { paths = batch }, ct, seconds: 30));
+            var items = data.Deserialize<TransferEntry[]>(Json.Options) ?? [];
+            if (items.Length == 0 || entries.Count + items.Length > TransferTree.MaximumEntries) throw new IOException("Invalid remote file manifest.");
+            entries.AddRange(items);
+        }
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
             TransferTree.ValidateRelativePath(entry.RelativePath);
             if (entry.Size < 0 || !Path.IsPathFullyQualified(entry.SourcePath) || !names.Add(entry.RelativePath)) throw new IOException("Invalid remote file manifest.");
         }
-        return entries;
+        return entries.ToArray();
+    }
+
+    private HashSet<string> ConfirmReplacements(string directory, string[] conflicts, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (conflicts.Length > 0 && Forms.MessageBox.Show(this, UiText.Format(UiText.ConfirmReplaceFiles, conflicts.Length, directory) + "\n\n" +
+            string.Join("\n", conflicts.Take(8)), UiText.FileTransfers, Forms.MessageBoxButtons.OKCancel,
+            Forms.MessageBoxIcon.Warning, Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.OK)
+            throw new OperationCanceledException(ct);
+        return conflicts.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private async Task DownloadSelectionAsync(RemoteClient target, string[] paths, string directory, CancellationToken ct, IProgress<FileTransferProgress> progress)
+    {
+        var entries = await RemoteManifestAsync(target, paths, ct);
+        var conflicts = await Task.Run(() => TransferTree.Conflicts(directory, entries, ct), ct);
+        var approved = ConfirmReplacements(directory, conflicts, ct);
+        long done = 0, total = entries.Sum(entry => entry.Size);
+        var aggregate = new ForwardFileProgress(value => progress.Report(value with { TransferredBytes = done + value.TransferredBytes, TotalBytes = total }));
+        foreach (var entry in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            string local = TransferTree.Destination(directory, entry.RelativePath);
+            if (entry.Directory) { Directory.CreateDirectory(local); continue; }
+            var result = await target.DownloadAsync(entry.SourcePath, local, ct, aggregate, overwrite: approved.Contains(entry.RelativePath));
+            done += result.Size;
+        }
     }
 
     private async Task EnqueueCopyAsync(string[] sources, string directory, Point? desktopPoint = null)
@@ -150,11 +182,7 @@ public sealed partial class MainForm
                     var entries = await Task.Run(() => TransferTree.Read(batch.Sources, lifetime.Token), lifetime.Token);
                     var conflicts = RemoteClient.Require(await batch.Target.CallAsync("files.conflicts", new { directory = batch.Directory, entries }, lifetime.Token, seconds: 30))
                         .Deserialize<string[]>(Json.Options) ?? [];
-                    if (conflicts.Length > 0 && Forms.MessageBox.Show(this, UiText.Format(UiText.ConfirmReplaceFiles, conflicts.Length, batch.Directory) + "\n\n" +
-                        string.Join("\n", conflicts.Take(8)), UiText.FileTransfers, Forms.MessageBoxButtons.OKCancel,
-                        Forms.MessageBoxIcon.Warning, Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.OK)
-                        throw new OperationCanceledException(lifetime.Token);
-                    var approved = conflicts.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var approved = ConfirmReplacements(batch.Directory, conflicts, lifetime.Token);
                     _ = RemoteClient.Require(await batch.Target.CallAsync("files.createDirectories", new { directory = batch.Directory, entries }, lifetime.Token, seconds: 30));
                     transferWindow.SetItems(entries.Where(entry => !entry.Directory).Select(entry => entry.RelativePath).ToArray());
                     long total = entries.Sum(entry => entry.Size), done = 0;

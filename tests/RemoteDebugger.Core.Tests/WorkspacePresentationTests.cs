@@ -36,7 +36,7 @@ public sealed class WorkspacePresentationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0, "connection", "PC : host")]
+    [InlineData(0, "connection", "Appareil : host")]
     [InlineData(1, "Écran distant", "screen")]
     [InlineData(2, "resources", "measurements")]
     [InlineData(3, "files", "directory")]
@@ -58,12 +58,22 @@ public sealed class WorkspacePresentationTests : IDisposable
     [Fact]
     public void DiagnosticTemplateUsesSelectedPidAndPreservesOtherArguments()
     {
-        using var json = JsonDocument.Parse(WorkspacePresentation.ArgumentsFor("{\"pid\":1234,\"mode\":\"graceful\"}", 42));
-        Assert.Equal(42, json.RootElement.GetProperty("pid").GetInt32());
-        Assert.Equal("graceful", json.RootElement.GetProperty("mode").GetString());
-        Assert.Equal("{}", WorkspacePresentation.ArgumentsFor("{}", 42));
+        string editor = WorkspacePresentation.EditableArguments("{\"pid\":1234,\"mode\":\"graceful\"}");
+        Assert.DoesNotContain("pid", editor);
+        var args = WorkspacePresentation.DiagnosticArguments(editor, 42);
+        Assert.Equal(42, args.GetProperty("pid").GetInt32());
+        Assert.Equal("graceful", args.GetProperty("mode").GetString());
+        Assert.False(WorkspacePresentation.DiagnosticArguments("{}", null).TryGetProperty("pid", out _));
         Assert.True(WorkspacePresentation.UsesPid("{\"pid\":1234}"));
         Assert.False(WorkspacePresentation.UsesPid("{}"));
-        Assert.Throws<JsonException>(() => WorkspacePresentation.ArgumentsFor("[]", 42));
     }
+
+    [Theory]
+    [InlineData("{\"pid\":12}")]
+    [InlineData("{\"pid\":42,\"PID\":12}")]
+    [InlineData("{\"mode\":\"graceful\",\"mode\":\"force\"}")]
+    [InlineData("{")]
+    [InlineData("[]")]
+    public void DiagnosticEditorRejectsAmbiguousOrIncompleteArguments(string text) =>
+        Assert.ThrowsAny<JsonException>(() => WorkspacePresentation.DiagnosticArguments(text, 42));
 }

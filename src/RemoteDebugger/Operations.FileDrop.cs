@@ -18,16 +18,10 @@ public sealed partial class Operations
         string directory = ResolveAbsoluteUpload(args.Str("directory"));
         var entries = args.GetProperty("entries").Deserialize<TransferEntry[]>(Json.Options) ?? [];
         if (entries.Length is < 1 or > TransferTree.MaximumEntries) throw new ArgumentException("Invalid transfer manifest.");
-        var targets = entries.Select(entry => (Entry: entry, Path: TransferTree.Destination(directory, entry.RelativePath))).ToArray();
-        if (operation == "files.conflicts")
-        {
-            foreach (var item in targets)
-                if (item.Entry.Directory ? File.Exists(item.Path) : Directory.Exists(item.Path))
-                    throw new IOException("A file and a folder share the same destination name: " + item.Entry.RelativePath);
-            return targets.Where(item => !item.Entry.Directory && File.Exists(item.Path)).Select(item => item.Entry.RelativePath).ToArray();
-        }
+        if (operation == "files.conflicts") return TransferTree.Conflicts(directory, entries, ct);
         if (operation == "files.createDirectories")
         {
+            var targets = entries.Select(entry => (Entry: entry, Path: TransferTree.Destination(directory, entry.RelativePath))).ToArray();
             foreach (var item in targets.Where(item => item.Entry.Directory)) { ct.ThrowIfCancellationRequested(); Directory.CreateDirectory(item.Path); }
             return new { created = true };
         }

@@ -133,7 +133,8 @@ public sealed partial class MainForm
         {
             "access_denied" => "ConnectionAccessDenied",
             "session_ended" => "ConnectionSessionEnded",
-            _ when error.Name == "synchronization_failed" => error.ErrorCode == "timeout" ? "ConnectionTimeout" : "ConnectionFailed",
+            "session_busy" => "DeviceInUse",
+            _ when error.Name == "synchronization_failed" => error.ErrorCode == "timeout" ? "ConnectionNoReply" : "ConnectionRetryHelp",
             _ when error.Context.SigningIn => "ConnectionSignInInterrupted",
             _ when error.Name is "stream_interrupted" or "stream_failed" => "ConnectionScreenInterrupted",
             _ => "ConnectionSessionInterrupted"

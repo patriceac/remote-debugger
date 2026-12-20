@@ -138,12 +138,11 @@ public sealed partial class MainForm : Forms.Form
     private readonly List<ProcessSortRow> processRows = [];
     private readonly Forms.TextBox fileDirectory = TextBox("remoteDirectory");
     private readonly Forms.TextBox remotePath = TextBox("remotePath");
-    private readonly RememberedListView fileList = new() { Name = "remoteFiles", Dock = Forms.DockStyle.Fill, View = Forms.View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, BorderStyle = Forms.BorderStyle.None, BackColor = Surface };
+    private readonly RememberedListView fileList = new() { Name = "remoteFiles", Dock = Forms.DockStyle.Fill, View = Forms.View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = true, BorderStyle = Forms.BorderStyle.None, BackColor = Surface };
     private readonly Forms.Label fileState = new() { Name = "fileState", AutoSize = true, ForeColor = SecondaryText };
     private SortState<FileSortColumn> fileSort = new(FileSortColumn.Name, false);
     private readonly List<FileSortRow> fileRows = [];
     private string currentDirectory = "";
-    private string? selectedFilePath;
     private bool fileDirectoryLoaded;
     private Forms.Button openFolderButton = null!;
     private readonly Forms.ProgressBar fileTransferProgress = new() { Name = "fileTransferProgress", Dock = Forms.DockStyle.Top, Height = 12 };
@@ -695,7 +694,15 @@ public sealed partial class MainForm : Forms.Form
         screen.MouseWheel += (_, e) => QueueMouse("wheel", e); screen.GotFocus += (_, _) => RefreshInputStatus(); screen.LostFocus += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         typeText.Click += (_, _) => QueueFocusedText(); enterKey.Click += (_, _) => { if (!CanSendFocusedInput()) return; QueueInput(new { kind = "keyDown", virtualKey = 13 }); QueueInput(new { kind = "keyUp", virtualKey = 13 }); };
         processList.ColumnClick += (_, e) => { processSort = processSort.Toggle(ProcessColumn(e.Column)); RenderProcesses(); }; processList.SelectedIndexChanged += (_, _) => { if (processList.SelectedItems.Count > 0 && processList.SelectedItems[0].Tag is ProcessSortRow row) { pid.Value = row.Pid; } };
-        fileList.ColumnClick += (_, e) => { fileSort = fileSort.Toggle(FileColumn(e.Column)); RenderFiles(); }; fileList.SelectedIndexChanged += (_, _) => { selectedFilePath = fileList.SelectedItems.Count > 0 && fileList.SelectedItems[0].Tag is FileSortRow row && !row.IsDirectory ? row.Path : null; remotePath.SetText(selectedFilePath ?? ""); RefreshControllerControls(); }; fileList.DoubleClick += async (_, _) => { if (fileList.SelectedItems.Count > 0 && fileList.SelectedItems[0].Tag is FileSortRow { IsDirectory: true } row) await OpenRemoteFolderAsync(row.Path); };
+        fileList.ColumnClick += (_, e) => { fileSort = fileSort.Toggle(FileColumn(e.Column)); RenderFiles(); };
+        fileList.SelectedIndexChanged += (_, _) =>
+        {
+            int count = fileList.SelectedItems.Count;
+            if (count > 1) remotePath.SetText(() => UiText.Format(UiText.ItemCount, count));
+            else remotePath.SetText(count == 1 && fileList.SelectedItems[0].Tag is FileSortRow row ? row.Path : "");
+            RefreshControllerControls();
+        };
+        fileList.DoubleClick += async (_, _) => { if (fileList.SelectedItems.Count == 1 && fileList.SelectedItems[0].Tag is FileSortRow { IsDirectory: true } row) await OpenRemoteFolderAsync(row.Path); };
         refreshResourcesButton.Click += async (_, _) => await RefreshResourcesAsync(); executeButton.Click += async (_, _) => await ExecuteSelectedAsync(); cancelButton.Click += async (_, _) => await CancelActionAsync(); uploadButton.Click += async (_, _) => await UploadFileAsync(); uploadFolderButton.Click += async (_, _) => await UploadFolderAsync(); downloadButton.Click += async (_, _) => await DownloadFileAsync();
     }
 
@@ -1395,6 +1402,7 @@ public sealed partial class MainForm : Forms.Form
             if (selectedPeer != null)
             {
                 selectedFingerprint = selectedPeer.Fingerprint; host.SetText(selectedPeer.Host); selectedPeerName.SetText(selectedPeer.Name);
+                if (PrivateInternet) connectionState.SetText(SelectedConnectionHint);
             }
             else if (PrivateInternet || string.IsNullOrWhiteSpace(host.Text))
             {
@@ -1417,7 +1425,7 @@ public sealed partial class MainForm : Forms.Form
                 foreach (var key in fleet.Keys.ToArray()) fleet[key] = fleet[key] with { Online = false, State = "offline", Detail = "" };
                 RenderPeers();
             }
-            discoveryState.SetText(() => UiText.SearchUnavailablePrefix + ex.Message);
+            discoveryState.SetText(() => UiText.SearchUnavailablePrefix + ConnectionFailureText(ex));
         }
         finally { discoveryBusy = false; if (!IsDisposed) { RefreshControllerControls(); ScheduleDirectUpdates(); } }
     }
@@ -1432,7 +1440,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void RenderPeers()
     {
-        string? keep = selectedPeer?.Host ?? host.Text.Trim();
+        string keep = selectedPeer == null ? host.Text.Trim() : DeviceKey(selectedPeer);
         renderingPeers = true;
         peers.BeginUpdate();
         try
@@ -1448,7 +1456,9 @@ public sealed partial class MainForm : Forms.Form
                     item.SubItems.Add(FleetState(device)); item.SubItems.Add(device.Detail);
                 }
                 else item.SubItems.Add(fleet.TryGetValue(DeviceKey(peer), out var known) && !known.Online ? UiText.DeviceOffline : UiText.Available);
-                item.Tag = peer; peers.Items.Add(item); if (peer.Host == keep) item.Selected = true;
+                item.Tag = peer; peers.Items.Add(item);
+                if (StringComparer.OrdinalIgnoreCase.Equals(selectedPeer == null ? peer.Host : DeviceKey(peer), keep))
+                    item.Selected = true;
             }
         }
         finally
@@ -1468,13 +1478,25 @@ public sealed partial class MainForm : Forms.Form
         InvalidateInputSession();
         selectedPeer = peer; selectedFingerprint = peer.Fingerprint; host.SetText(peer.Host); selectedPeerName.SetText(peer.Name);
         RefreshWanAddress();
+        RefreshWakeControls();
         selectedPeerAddress.SetText(() => PrivateInternet
             ? InternetSettings.IsSupportId(peer.Host) ? UiText.InternetReady : UiText.LanFallbackReady
             : peer.Host);
-        connectionState.SetText(() => PrivateInternet ? fleet.TryGetValue(DeviceKey(peer), out var device) && !device.Online ? UiText.ConnectionWakeToContinue : UiText.ConnectionInstructions : UiText.EnterDisplayedCode); code.SetText("");
+        connectionState.SetText(SelectedConnectionHint);
+        code.SetText("");
         RefreshConnectionPresentation();
         if (PrivateInternet) pairButton.Focus(); else code.Focus();
     }
+
+    private string SelectedConnectionHint() =>
+        !PrivateInternet ? UiText.EnterDisplayedCode :
+        selectedPeer == null ? UiText.PrivateConnectInstructions :
+        fleet.TryGetValue(DeviceKey(selectedPeer), out var device) && !device.Online
+            ? OfflineHint(selectedPeer, wakeSettings != null) : UiText.ConnectionInstructions;
+
+    internal static string OfflineHint(Peer peer, bool canWake) =>
+        peer.IsAndroid ? UiText.Get("ConnectionSharePhone") :
+        canWake ? UiText.ConnectionWakeToContinue : UiText.Get("ConnectionCheckSupport");
 
     private async Task PairSelectedAsync()
     {
@@ -1495,7 +1517,7 @@ public sealed partial class MainForm : Forms.Form
                 var fresh = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(1500, token, root),
                     token => InternetSettings.Load(root)!.FindAsync(token, root), pairingCts.Token);
                 selectedPeer = PeerDiscovery.Rebind(previous, fresh.Peers)
-                    ?? throw new IOException("The selected device is no longer available. Select its current entry after discovery refreshes.");
+                    ?? throw new IOException(UiText.Get(previous.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport"));
                 selectedFingerprint = selectedPeer.Fingerprint;
                 host.SetText(selectedPeer.Host);
             }
@@ -1679,7 +1701,9 @@ public sealed partial class MainForm : Forms.Form
     internal static string ConnectionFailureText(Exception ex) => ex switch
     {
         RemoteOperationException { Code: "session_busy" } => UiText.DeviceInUse,
+        RemoteOperationException { Code: "access_denied" } => UiText.Get("ConnectionVerifyAccess"),
         EndOfStreamException => UiText.ConnectionInterruptedHeading,
+        _ when ex.GetBaseException() is OperationCanceledException or System.Net.Sockets.SocketException => UiText.Get("ConnectionNoReply"),
         _ => ex.Message
     };
 
@@ -1797,6 +1821,7 @@ public sealed partial class MainForm : Forms.Form
                 }
                 else
                 {
+                    RecordSupportContact(target, liveStream != null && liveFrameFresh ? target.ScreenRoute : target.HeartbeatRouteName);
                     phoneDeadline?.CancelAfter(phoneGrace);
                     bool switchPhone = target.Connection.IsAndroid && target.ScreenRoute == "Relay" &&
                         target.HeartbeatRouteName == "Direct WAN" && target.Connection.PhoneWan?.Active == true;
@@ -1874,7 +1899,7 @@ public sealed partial class MainForm : Forms.Form
                 if (!heartbeatHealthy) { await Task.Delay(250, lifetime.Token); continue; }
                 try
                 {
-                    bool presentedSignIn = false;
+                    bool presentedSignIn = false, firstFrame = true;
                     await target.StreamAdaptiveAsync(frame =>
                     {
                         if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && generation == sessionGeneration &&
@@ -1888,6 +1913,12 @@ public sealed partial class MainForm : Forms.Form
                                 ReleaseHeldInputForCurrentSession();
                             }
                             Present(frame);
+                            if (firstFrame)
+                            {
+                                firstFrame = false;
+                                string route = target.ScreenRoute;
+                                PostUi(() => { if (ReferenceEquals(target, client) && generation == sessionGeneration) RecordSupportContact(target, route); });
+                            }
                             if (target.RestoringLanAfterUpdate && target.ScreenRoute == "Direct LAN")
                             {
                                 target.RestoringLanAfterUpdate = false;
@@ -2338,7 +2369,7 @@ public sealed partial class MainForm : Forms.Form
     private async Task OpenRemoteFolderAsync(string path)
     {
         if (filesLoading || fileTransferLifetime != null) return;
-        currentDirectory = path; fileDirectoryLoaded = false; selectedFilePath = null;
+        currentDirectory = path; fileDirectoryLoaded = false; fileList.SelectedIndices.Clear();
         remotePath.SetText(""); fileDirectory.SetText(path);
         await BrowseFilesAsync();
     }
@@ -2350,7 +2381,7 @@ public sealed partial class MainForm : Forms.Form
         int generation = sessionGeneration; RemoteClient? target = client; string directory = currentDirectory;
         try
         {
-            RequireClient(); fileState.SetText(() => UiText.Loading); string keep = selectedFilePath ?? "";
+            RequireClient(); fileState.SetText(() => UiText.Loading);
             string resolvedDirectory = directory;
             if (!Path.IsPathFullyQualified(directory))
             {
@@ -2361,16 +2392,29 @@ public sealed partial class MainForm : Forms.Form
             if (generation != sessionGeneration || !ReferenceEquals(target, client) || directory != currentDirectory) return;
             currentDirectory = resolvedDirectory; fileDirectoryLoaded = true; fileRows.Clear();
             foreach (var entry in data.EnumerateArray()) fileRows.Add(new FileSortRow(entry.Str("name"), entry.TryGetProperty("directory", out var d) && d.GetBoolean(), NullableLong(entry, "size"), NullableDate(entry, "modifiedUtc"), entry.Str("path")));
-            RenderFiles(keep); fileState.SetText(() => fileRows.Count == 0 ? UiText.EmptyFolder : UiText.Format(UiText.ItemCount, fileRows.Count)); fileDirectory.SetText(currentDirectory); SetFooterDetail(() => UiText.Format(UiText.FilesItemCount, fileRows.Count)); RefreshFooter();
+            RenderFiles(); fileState.SetText(() => fileRows.Count == 0 ? UiText.EmptyFolder : UiText.Format(UiText.ItemCount, fileRows.Count)); fileDirectory.SetText(currentDirectory); SetFooterDetail(() => UiText.Format(UiText.FilesItemCount, fileRows.Count)); RefreshFooter();
         }
-        catch (Exception ex) { if (generation != sessionGeneration || directory != currentDirectory) return; fileDirectoryLoaded = false; fileRows.Clear(); fileList.Items.Clear(); selectedFilePath = null; remotePath.SetText(""); fileState.SetText(() => UiText.CannotReadCheckPath); SetFooterMessage(() => UiText.CannotReadFolder); footerDetail = ex.Message; RefreshFooter(); }
+        catch (Exception ex) { if (generation != sessionGeneration || directory != currentDirectory) return; fileDirectoryLoaded = false; fileRows.Clear(); fileList.Items.Clear(); remotePath.SetText(""); fileState.SetText(() => UiText.CannotReadCheckPath); SetFooterMessage(() => UiText.CannotReadFolder); footerDetail = ex.Message; RefreshFooter(); }
         finally { filesLoading = false; RefreshControllerControls(); }
     }
 
-    private void RenderFiles(string? selectedPath = null)
+    private string[] SelectedFilePaths() =>
+        fileList.SelectedItems.Cast<Forms.ListViewItem>().Select(item => ((FileSortRow)item.Tag!).Path).ToArray();
+
+    private void RenderFiles()
     {
         SetSortIndicator(fileList, (int)fileSort.Column, fileSort.Descending);
-        string keep = selectedPath ?? selectedFilePath ?? ""; var sorted = UiSorting.SortFiles(fileRows, fileSort); fileList.BeginUpdate(); fileList.Items.Clear(); foreach (var row in sorted) { var item = new Forms.ListViewItem(row.Name); item.SubItems.Add(row.IsDirectory ? UiText.Folder : UiText.File); item.SubItems.Add(row.SizeBytes is { } bytes ? FormatBytes(bytes) : "—"); item.SubItems.Add(row.ModifiedUtc is { } date ? date.ToLocalTime().ToString("g") : "—"); item.Tag = row; if (!row.IsDirectory && row.Path == keep) item.Selected = true; fileList.Items.Add(item); } fileList.EndUpdate(); remotePath.SetText(selectedFilePath ?? "");
+        var keep = SelectedFilePaths().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        fileList.BeginUpdate(); fileList.Items.Clear();
+        foreach (var row in UiSorting.SortFiles(fileRows, fileSort))
+        {
+            var item = new Forms.ListViewItem(row.Name) { Tag = row, Selected = keep.Contains(row.Path) };
+            item.SubItems.Add(row.IsDirectory ? UiText.Folder : UiText.File);
+            item.SubItems.Add(row.SizeBytes is { } bytes ? FormatBytes(bytes) : "—");
+            item.SubItems.Add(row.ModifiedUtc is { } date ? date.ToLocalTime().ToString("g") : "—");
+            fileList.Items.Add(item);
+        }
+        fileList.EndUpdate();
     }
 
     private static void SetSortIndicator(Forms.ListView table, int selectedColumn, bool descending)
@@ -2387,8 +2431,7 @@ public sealed partial class MainForm : Forms.Form
         if (operations.SelectedItem is not string op) return;
         try
         {
-            var args = JsonSerializer.Deserialize<JsonElement>(arguments.Text);
-            if (args.ValueKind != JsonValueKind.Object) throw new JsonException(UiText.ArgumentsMustBeObject);
+            var args = WorkspacePresentation.DiagnosticArguments(arguments.Text, WorkspacePresentation.UsesPid(Templates[op]) ? (int)pid.Value : null);
             await ExecuteAsync(op, args);
         }
         catch (JsonException ex) { diagnosticState.SetText(() => UiText.InvalidJsonArguments); output.SetText(ex.Message); RefreshFooter(); }
@@ -2437,11 +2480,20 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task DownloadFileAsync()
     {
-        if (fileTransferLifetime != null) return;
-        if (string.IsNullOrWhiteSpace(selectedFilePath)) { fileState.SetText(() => UiText.SelectFile); return; }
-        string path = selectedFilePath;
-        using var dialog = new Forms.SaveFileDialog { FileName = Path.GetFileName(path) }; if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
-        await TransferFileAsync(dialog.FileName, (target, ct, progress) => target.DownloadAsync(path, dialog.FileName, ct, progress), download: true);
+        if (fileTransferLifetime != null || !fileDirectoryLoaded || client is not { } target) return;
+        var paths = SelectedFilePaths();
+        if (paths.Length == 0) { fileState.SetText(() => UiText.SelectFile); return; }
+        if (paths.Length == 1 && fileList.SelectedItems[0].Tag is FileSortRow { IsDirectory: false })
+        {
+            using var save = new Forms.SaveFileDialog { FileName = Path.GetFileName(paths[0]) };
+            if (save.ShowDialog(this) != Forms.DialogResult.OK || !ReferenceEquals(target, client)) return;
+            bool overwrite = File.Exists(save.FileName);
+            await TransferFileAsync(save.FileName, (remote, ct, progress) => remote.DownloadAsync(paths[0], save.FileName, ct, progress, overwrite), download: true);
+            return;
+        }
+        using var folder = new Forms.FolderBrowserDialog();
+        if (folder.ShowDialog(this) != Forms.DialogResult.OK || !ReferenceEquals(target, client)) return;
+        await TransferFileAsync(folder.SelectedPath, (remote, ct, progress) => DownloadSelectionAsync(remote, paths, folder.SelectedPath, ct, progress), download: true);
     }
 
     private async Task TransferFileAsync(string name, Func<RemoteClient, CancellationToken, IProgress<FileTransferProgress>, Task> transfer, bool download = false)
@@ -2532,6 +2584,7 @@ public sealed partial class MainForm : Forms.Form
         sessionGeneration++; supportSession = false; heartbeatHealthy = false;
         if (!quitting) { SelectRole(1); SelectControllerPage(0); }
         else RefreshControllerControls();
+        bool confirmed = true;
         try
         {
             if (oldClient?.Connection.IsAndroid == true)
@@ -2544,12 +2597,18 @@ public sealed partial class MainForm : Forms.Form
                 await oldClient.EndSessionAsync(CancellationToken.None);
             }
         }
-        catch (Exception ex) { SetFooterDetail(() => UiText.TargetOfflineExpiration); output.SetText(Pretty(new { ok = false, message = ex.Message })); }
+        catch (Exception ex)
+        {
+            confirmed = remoteSessionEnded;
+            System.Diagnostics.Trace.WriteLine(ex.Message);
+        }
         ClearControllerSession();
         roleAgent.Enabled = true; roleController.Enabled = isUpdateAdmin;
         terminateSession.Enabled = true; terminating = false;
         RefreshControllerControls();
-        SetFooterMessage(() => UiText.SupportEnded); SetFooterDetail(() => UiText.SelectPcToRestart); RefreshFooter();
+        if (!confirmed) connectionState.SetText(() => UiText.Get("ConnectionEndUnconfirmed"));
+        SetFooterMessage(() => confirmed ? UiText.SupportEnded : UiText.Get("ConnectionEndUnconfirmed"));
+        SetFooterDetail(() => confirmed ? UiText.SelectPcToRestart : UiText.TargetOfflineExpiration); RefreshFooter();
     }
 
     private static async Task ClosePhoneControllerSessionAsync(RemoteClient target, bool remoteSessionEnded)
@@ -2571,6 +2630,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void ClearControllerSession()
     {
+        SaveSupportHistory();
         ClearFileCopyQueue();
         fileTransferLifetime?.Cancel(); fileTransferLifetime = null; fileDirectoryLoaded = false;
         fileTransferProgress.Style = Forms.ProgressBarStyle.Continuous; fileTransferProgress.Value = 0;
@@ -2579,7 +2639,7 @@ public sealed partial class MainForm : Forms.Form
         clientUpdateBusy = false; clientUpToDate = false;
         updateProgressArea.Visible = false;
         // Retain the selected PC identity so reconnect refreshes its invitation.
-        client = null; selectedFilePath = null;
+        client = null;
         selectedPeerName.SetText(() => selectedPeer?.Name ?? UiText.NewConnection); selectedPeerAddress.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.EnterRemoteCode);
         geometry = null; inputState.Released(); inputRecoveryTimer.Stop(); code.SetText("");
         processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
@@ -2686,6 +2746,7 @@ public sealed partial class MainForm : Forms.Form
         // active outbound session, and must never delay an agent replacement
         // while trying to contact an unrelated (possibly offline) old peer.
         RemoteClient? oldClient = supportSession || pairingBusy ? client : null;
+        SaveSupportHistory();
         client = null;
         AgentServer? localAgent = agent;
         sessionGeneration++;
@@ -2857,7 +2918,7 @@ public sealed partial class MainForm : Forms.Form
     public static readonly Dictionary<string, string> Templates = new()
     {
         ["status"] = "{}", ["processes"] = "{}", ["process.info"] = "{\"pid\":1234}", ["start"] = "{\"path\":\"deployments/essai-1/MonApp.exe\",\"arguments\":[]}", ["stop"] = "{\"pid\":1234,\"mode\":\"graceful\"}", ["restart"] = "{\"pid\":1234,\"mode\":\"graceful\",\"arguments\":[]}",
-        ["system"] = "{}", ["network"] = "{}", ["events"] = "{\"log\":\"Application\",\"count\":20}", ["services"] = "{}", ["windows"] = "{}", ["ui.inspect"] = "{\"pid\":1234}", ["ui.click"] = "{\"pid\":1234,\"automationId\":\"saveButton\"}", ["ui.key"] = "{\"pid\":1234,\"key\":\"CTRL+A\"}", ["debug.attach"] = "{\"pid\":1234,\"seconds\":3}", ["debug.dump"] = "{\"pid\":1234}",
+        ["system"] = "{}", ["network"] = "{}", ["events"] = "{\"log\":\"Application\",\"count\":20}", ["services"] = "{}", ["windows"] = "{\"pid\":0}", ["ui.inspect"] = "{\"pid\":1234}", ["ui.click"] = "{\"pid\":1234,\"automationId\":\"saveButton\"}", ["ui.key"] = "{\"pid\":1234,\"key\":\"CTRL+A\"}", ["debug.attach"] = "{\"pid\":1234,\"seconds\":3}", ["debug.dump"] = "{\"pid\":1234}",
         ["files"] = "{}", ["file.info"] = "{\"path\":\"deployments/essai-1/MonApp.exe\"}", ["command"] = "{\"file\":\"whoami.exe\",\"arguments\":[]}", ["maintenance.status"] = "{}", ["maintenance.session"] = "{\"file\":\"whoami.exe\",\"arguments\":[\"/groups\"]}", ["maintenance.elevated"] = "{\"file\":\"whoami.exe\",\"arguments\":[\"/groups\"]}", ["history"] = "{}"
     };
 }

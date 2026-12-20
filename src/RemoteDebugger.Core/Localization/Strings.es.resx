@@ -586,13 +586,13 @@
     <value>Seleccione un archivo.</value>
   </data>
   <data name="SelectFileInList" xml:space="preserve">
-    <value>Seleccione un archivo de la lista</value>
+    <value>Seleccione archivos o carpetas de la lista</value>
   </data>
   <data name="SelectPcToRestart" xml:space="preserve">
     <value>Seleccione un dispositivo para empezar de nuevo</value>
   </data>
   <data name="SelectedFile" xml:space="preserve">
-    <value>Archivo seleccionado</value>
+    <value>Selección</value>
   </data>
   <data name="SessionClosed" xml:space="preserve">
     <value>Sesión cerrada</value>
@@ -1016,7 +1016,7 @@ Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>¿Quitar {0} de la lista de dispositivos en este dispositivo?</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Los ajustes y el despertar no están disponibles durante esta operación.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Orden: LAN → WAN → relé.
-Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
+Deje el campo vacío para la selección automática de ruta. Puerto predeterminado 45832.</value></data>
   <data name="ConnectionElapsed" xml:space="preserve"><value>Transcurrido</value></data>
   <data name="ConnectionRemaining" xml:space="preserve"><value>Restante</value></data>
   <data name="ConnectionEstimatedRemaining" xml:space="preserve"><value>Tiempo restante estimado</value></data>
@@ -1049,7 +1049,7 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN debe estar activado en el firmware y el adaptador de red del dispositivo de destino.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Use Activar dispositivo después de guardar.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Actualizar todos</value></data>
-  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Active este dispositivo para que esté disponible.</value></data>
+  <data name="ConnectionWakeToContinue" xml:space="preserve"><value>Active este PC y conéctese cuando esté en línea.</value></data>
   <data name="ConnectionComputer" xml:space="preserve"><value>Dispositivo</value></data>
   <data name="ConnectionOnlineCount" xml:space="preserve"><value>{0} en línea</value></data>
   <data name="ConnectionOfflineCount" xml:space="preserve"><value>{0} sin conexión</value></data>
@@ -1123,4 +1123,20 @@ Puerto predeterminado: 45832. Deje vacío para omitir WAN.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>Esperando el inicio de sesión de Windows</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Inicia sesión en el dispositivo remoto con la cuenta de Windows original.</value></data>
   <data name="RestartReleaseUnconfirmed" xml:space="preserve"><value>La espera se ha detenido en este dispositivo. El dispositivo remoto no ha confirmado el fin de la sesión de reinicio. Para terminarla ahora, elija «Finalizar asistencia» en el dispositivo remoto.</value></data>
+  <data name="DiagnosticPidReserved" xml:space="preserve"><value>Indique el identificador del proceso en el campo PID y quite «pid» de los argumentos JSON.</value></data>
+  <data name="DownloadItems" xml:space="preserve"><value>Descargar {0} elementos…</value></data>
+  <data name="ConnectionNoReply" xml:space="preserve"><value>Sin respuesta. Compruebe la red y vuelva a intentarlo.</value></data>
+  <data name="ConnectionCheckSupport" xml:space="preserve"><value>Compruebe que el PC esté encendido y la asistencia activada. Actualice la lista.</value></data>
+  <data name="ConnectionSharePhone" xml:space="preserve"><value>En el teléfono, abra Recibir asistencia y pulse Iniciar uso compartido. Luego actualice la lista.</value></data>
+  <data name="ConnectionVerifyAccess" xml:space="preserve"><value>Acceso denegado. Compruebe que este dispositivo esté autorizado para prestar asistencia.</value></data>
+  <data name="ConnectionOnline" xml:space="preserve"><value>En línea</value></data>
+  <data name="ConnectionLastSeen" xml:space="preserve"><value>Última detección</value></data>
+  <data name="ConnectionLastSuccess" xml:space="preserve"><value>Última conexión</value></data>
+  <data name="ConnectionLastRoute" xml:space="preserve"><value>Última ruta</value></data>
+  <data name="ConnectionYesterday" xml:space="preserve"><value>Ayer, {0}</value></data>
+  <data name="ConnectionRetry" xml:space="preserve"><value>Reintentar</value></data>
+  <data name="ConnectionDeviceActions" xml:space="preserve"><value>Acciones del dispositivo</value></data>
+  <data name="ConnectionEndUnconfirmed" xml:space="preserve"><value>Se ha desconectado localmente. El PC remoto no confirmó el fin de la sesión.</value></data>
+  <data name="ConnectionRetryHelp" xml:space="preserve"><value>Compruebe que la asistencia esté activada y vuelva a intentarlo.</value></data>
+  <data name="ConnectionRetryStream" xml:space="preserve"><value>Reanudar transmisión</value></data>
 </root>

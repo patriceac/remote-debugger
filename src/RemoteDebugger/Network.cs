@@ -2131,10 +2131,12 @@ public sealed partial class RemoteClient
         if (!Safety.Equal(committed.Str("sha256"), hash) || committed.Long("size") != input.Length) throw new IOException("Upload verification failed.");
         File.Delete(resume); return committed;
     }
-    public async Task<VerifiedDownload> DownloadAsync(string remote, string local, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null)
+    public async Task<VerifiedDownload> DownloadAsync(string remote, string local, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null, bool overwrite = true)
     {
         string temp = local + ".rd-" + Safety.Hash(Connection.Fingerprint + "|" + remote)[..16] + ".partial";
         string metadata = temp + ".sha256";
+        if (new FileInfo(temp).LinkTarget != null || new FileInfo(metadata).LinkTarget != null)
+            throw new IOException("Download temporary files cannot be links.");
         string hash = File.Exists(metadata) ? await File.ReadAllTextAsync(metadata, ct) : "";
         long offset = File.Exists(temp) && hash.Length == 64 ? new FileInfo(temp).Length : 0;
         await using var channel = await OpenTransportAsync(ct);
@@ -2154,7 +2156,8 @@ public sealed partial class RemoteClient
         await using (var verify = File.OpenRead(temp))
             if (!Safety.Equal(Convert.ToHexString(await SHA256.HashDataAsync(verify, ct)), hash))
             { File.Delete(metadata); throw new IOException("Download hash mismatch; retry to restart the transfer."); }
-        File.Move(temp, local, true); File.Delete(metadata);
+        ct.ThrowIfCancellationRequested();
+        File.Move(temp, local, overwrite); File.Delete(metadata);
         return new VerifiedDownload(local, length, hash);
     }
 }

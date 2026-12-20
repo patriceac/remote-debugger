@@ -28,7 +28,7 @@ public sealed partial class MainForm
         {
             wakeFingerprint = fingerprint; wakeSettings = DeviceWakeSettings.Load(root, fingerprint);
         }
-        configureWake.Enabled = isUpdateAdmin && PairingExchange.ValidHash(fingerprint) && !wakeBusy && !pairingBusy && !FleetBusy && !terminating;
+        configureWake.Enabled = selectedPeer is { IsAndroid: false } && isUpdateAdmin && PairingExchange.ValidHash(fingerprint) && !wakeBusy && !pairingBusy && !FleetBusy && !terminating;
         wakePc.Enabled = configureWake.Enabled && wakeSettings != null && !supportSession && !clientUpdateBusy;
     }
 

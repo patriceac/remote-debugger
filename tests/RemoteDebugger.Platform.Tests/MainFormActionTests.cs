@@ -154,6 +154,23 @@ public sealed class MainFormActionTests
     }
 
     [Fact]
+    public void OfflineGuidanceReflectsWhatTheDeviceCanDo()
+    {
+        var pc = new Peer("PC", "host", 45832, "");
+        Assert.Equal(UiText.ConnectionWakeToContinue, MainForm.OfflineHint(pc, true));
+        Assert.Equal(UiText.Get("ConnectionCheckSupport"), MainForm.OfflineHint(pc, false));
+        Assert.Equal(UiText.Get("ConnectionSharePhone"), MainForm.OfflineHint(pc with { Platform = "android" }, true));
+    }
+
+    [Fact]
+    public void BackgroundTimeoutDoesNotReadLikeAUserCancellation()
+    {
+        var error = new TaskCanceledException();
+        Assert.Equal(UiText.Get("ConnectionNoReply"), MainForm.FleetFailureDetail(error));
+        Assert.Equal(UiText.Get("ConnectionNoReply"), MainForm.ConnectionFailureText(error));
+    }
+
+    [Fact]
     public void FleetFailureShowsTheActualRemoteReason() =>
         Assert.Equal("update_failed: Publisher mismatch", MainForm.FleetFailureDetail(
             new RemoteOperationException("update_failed", "Publisher mismatch")));

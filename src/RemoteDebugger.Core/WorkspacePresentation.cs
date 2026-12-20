@@ -28,11 +28,25 @@ public static class WorkspacePresentation
         ? UiText.NoAuthenticatedConnection
         : $"{(healthy ? UiText.VerifiedIdentity : UiText.LastVerifiedIdentity)} · {host} · {fingerprint[..Math.Min(16, fingerprint.Length)]}…";
 
-    public static string ArgumentsFor(string template, int pid)
+    public static string EditableArguments(string template)
     {
         var value = JsonNode.Parse(template) as JsonObject ?? throw new JsonException(UiText.ArgumentsMustBeObject);
-        if (value.ContainsKey("pid")) value["pid"] = pid;
+        value.Remove("pid");
         return value.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    public static JsonElement DiagnosticArguments(string text, int? pid)
+    {
+        var value = JsonSerializer.Deserialize<JsonElement>(text);
+        if (value.ValueKind != JsonValueKind.Object) throw new JsonException(UiText.ArgumentsMustBeObject);
+        var args = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in value.EnumerateObject())
+        {
+            if (field.Name.Equals("pid", StringComparison.OrdinalIgnoreCase)) throw new JsonException(UiText.Get("DiagnosticPidReserved"));
+            if (!args.TryAdd(field.Name, field.Value)) throw new JsonException($"{UiText.InvalidJsonArguments} ({field.Name})");
+        }
+        if (pid.HasValue) args.Add("pid", JsonSerializer.SerializeToElement(pid.Value));
+        return JsonSerializer.SerializeToElement(args);
     }
 
     public static bool UsesPid(string template) => JsonNode.Parse(template) is JsonObject value && value.ContainsKey("pid");

@@ -19,6 +19,28 @@ public sealed class TransferTreeTests
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
+    [Fact]
+    public void MixedSelectionChecksNestedConflictsBeforeWritingAnything()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-batch-");
+        try
+        {
+            string source = root.CreateSubdirectory("source").FullName, target = root.CreateSubdirectory("target").FullName;
+            string file = Path.Combine(source, "a.txt"), folder = Path.Combine(source, "folder");
+            File.WriteAllText(file, "new"); Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "b.txt"), "new");
+            var entries = TransferTree.Read([file, folder]);
+            Directory.CreateDirectory(Path.Combine(target, "folder"));
+            string nested = Path.Combine("folder", "b.txt");
+            File.WriteAllText(Path.Combine(target, nested), "old");
+            Assert.Equal(new[] { nested }, TransferTree.Conflicts(target, entries));
+            Assert.Equal("old", File.ReadAllText(Path.Combine(target, nested)));
+            Directory.CreateDirectory(Path.Combine(target, "a.txt"));
+            Assert.Throws<IOException>(() => TransferTree.Conflicts(target, entries));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData("../escape")]
     [InlineData("folder/../../escape")]

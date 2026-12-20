@@ -11,18 +11,28 @@ public sealed partial class MainForm
     {
         public DirectEndpoint? DirectAddress { get; init; }
         public string VerifiedUpdateSha256 { get; init; } = "";
+        public DateTimeOffset? LastSeenUtc { get; init; }
+        public DateTimeOffset? LastConnectionUtc { get; init; }
+        public string LastRoute { get; init; } = "";
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool Removed { get; init; }
         internal DirectEndpoint? KnownDirectAddress => DirectAddress ?? AddressOf(Peer);
         private static DirectEndpoint? AddressOf(Peer peer) => peer.Host.Length > 0 && !InternetSettings.IsSupportId(peer.Host)
             ? new(peer.Host, peer.Port) : null;
-        internal FleetDevice Observe(Peer peer) => this with { Peer = peer, DirectAddress = AddressOf(peer) ?? KnownDirectAddress };
+        internal FleetDevice Observe(Peer peer) => this with
+        { Peer = peer, DirectAddress = AddressOf(peer) ?? KnownDirectAddress, LastSeenUtc = DateTimeOffset.UtcNow };
+        internal FleetDevice Connected(DateTimeOffset now, string route, bool first) => this with
+        {
+            LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
+            LastRoute = route.Length > 0 ? route : LastRoute
+        };
         internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => PairingExchange.ValidHash(Peer.Fingerprint)
             && (KnownDirectAddress != null || wan != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
     }
     private readonly Dictionary<string, FleetDevice> fleet = new(StringComparer.OrdinalIgnoreCase);
     private readonly FleetComputerStore computerStore;
+    private DateTimeOffset? lastContactSave;
     private readonly Dictionary<string, UpdateProgressTracker> fleetProgress = new(StringComparer.OrdinalIgnoreCase);
     private readonly Forms.Button updateAllDevices = Button(() => UiText.UpdateAllDevices, "updateAllDevices", 178, primary: true);
     private CancellationTokenSource? fleetLifetime;
@@ -65,10 +75,29 @@ public sealed partial class MainForm
         {
             string key = DeviceKey(peer);
             string state = peer.IsAndroid ? "phone" : isUpdateAdmin ? "checking" : "unknown";
-            fleet[key] = fleet.TryGetValue(key, out var previous)
-                ? previous.Observe(peer) with { Online = true, State = state, Detail = "" }
-                : new(peer, Online: true, State: state);
+            fleet[key] = (fleet.GetValueOrDefault(key) ?? new FleetDevice(peer)).Observe(peer)
+                with { Online = true, State = state, Detail = "" };
         }
+    }
+
+    private void RecordSupportContact(RemoteClient target, string route)
+    {
+        string key = target.Connection.Fingerprint;
+        if (!supportSession || !fleet.TryGetValue(key, out var device)) return;
+        var now = DateTimeOffset.UtcNow;
+        fleet[key] = device.Connected(now, route, lastContactSave == null);
+        if (lastContactSave == null || now - lastContactSave >= TimeSpan.FromMinutes(5))
+            SaveSupportHistory(now);
+    }
+
+    private void SaveSupportHistory(DateTimeOffset? checkpoint = null)
+    {
+        if (checkpoint == null && lastContactSave == null) return;
+        lastContactSave = checkpoint;
+        // A local history write must never interrupt a healthy support session.
+        try { computerStore.Save(fleet.Values); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        { System.Diagnostics.Trace.WriteLine(ex.Message); }
     }
 
     private void RecordDevice(FleetDevice device, AgentUpdateProgress? update = null)
@@ -140,7 +169,7 @@ public sealed partial class MainForm
                 try
                 {
                     if (directTargets != null && IsActiveDevice(device.Peer))
-                    { RecordDevice(device with { State = "busy" }); return; }
+                    { RecordDevice(fleet[DeviceKey(device.Peer)] with { State = "busy" }); return; }
                     JsonElement snapshot;
                     bool busy = false, reclaimable = false;
                     if (IsActiveDevice(device.Peer)) snapshot = RemoteClient.Require(await client!.CallAsync("update.snapshot", new { versionOnly = true }, ct: ct, seconds: 15));
@@ -155,6 +184,7 @@ public sealed partial class MainForm
                     }
                     var remote = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options)!;
                     remote.Validate();
+                    device = device with { LastSeenUtc = DateTimeOffset.UtcNow };
                     if (snapshot.TryGetProperty("platform", out var platformValue) &&
                         platformValue.Deserialize<SupportPlatformStatus>(Json.Options) is { Available: false } platform)
                     {
@@ -231,7 +261,7 @@ public sealed partial class MainForm
                     acquired = true;
                     var snapshot = RemoteClient.Require(await target.CallAsync("update.snapshot", ct: timeout.Token, seconds: 30));
                     var installed = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options)!;
-                    device = device with { Version = installed.FileVersion ?? "", Sha256 = installed.Sha256 }; RecordDevice(device);
+                    device = device with { Version = installed.FileVersion ?? "", Sha256 = installed.Sha256, LastSeenUtc = DateTimeOffset.UtcNow }; RecordDevice(device);
                     if (UpdatePolicy.ReleaseVersion(installed.FileVersion) > UpdatePolicy.ReleaseVersion(controller.FileVersion))
                     { RecordDevice(device with { State = "newer" }); return; }
                     bool receiving = true;
@@ -264,7 +294,7 @@ public sealed partial class MainForm
                         catch { try { await target.DisconnectAsync(release.Token); } catch { } }
                     }
                     if (updated) RecordDevice(device with { Version = controller.FileVersion ?? "", Sha256 = controller.Sha256,
-                        VerifiedUpdateSha256 = controller.Sha256, State = "current", Percent = 100, Detail = "" });
+                        VerifiedUpdateSha256 = controller.Sha256, State = "current", Percent = 100, Detail = "", LastSeenUtc = DateTimeOffset.UtcNow });
                     SaveFleet();
                 }
             }, lifetime.Token);
@@ -292,6 +322,8 @@ public sealed partial class MainForm
 
     internal static string FleetFailureDetail(Exception ex)
     {
+        if (ex.GetBaseException() is OperationCanceledException or TimeoutException or System.Net.Sockets.SocketException)
+            return UiText.Get("ConnectionNoReply");
         string message = ex.GetBaseException().Message.Trim();
         return message.Length == 0 ? UiText.RetryUpdate : message;
     }
