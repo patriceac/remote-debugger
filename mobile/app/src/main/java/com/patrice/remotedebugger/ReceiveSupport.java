@@ -75,8 +75,7 @@ final class ReceiveSupport {
     void render(FrameLayout parent, boolean enrolled, boolean back) {
         var state = PhoneReceiveService.state();
         boolean touch = PhoneTouch.ready();
-        String phone = Build.MODEL == null || Build.MODEL.isBlank() ? activity.getString(R.string.android_phone) : Build.MODEL;
-        var panel = panel(state, phone, enrolled, touch);
+        var panel = panel(state, PhoneReceiveService.deviceName(activity), enrolled, touch);
         var page = ui.column();
         parent.addView(page, new FrameLayout.LayoutParams(FILL, FILL));
         page.addView(ui.pageHeader(activity.getString(R.string.receive_support), back ? activity::closeReceiveSupport : null,

@@ -387,7 +387,7 @@ final class SupportClient {
         try (var channel = openRoute(peer, null, failures, true); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
-                    "controllerName", PhoneReceiveService.deviceName(), "round", exchange.round1()), "", 30);
+                    "controllerName", PhoneReceiveService.deviceName(context), "round", exchange.round1()), "", 30);
             phase = R.string.pairing_challenge_validation;
             exchange.accept1(Wire.object(first.data()));
             Wire.write(channel.output, exchange.round2());

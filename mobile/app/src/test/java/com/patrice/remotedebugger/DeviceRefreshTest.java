@@ -1,5 +1,7 @@
 package com.patrice.remotedebugger;
 
+import android.os.Build;
+import android.provider.Settings;
 import android.view.animation.Animation;
 import android.widget.FrameLayout;
 
@@ -16,6 +18,17 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, manifest = Config.NONE)
 public class DeviceRefreshTest {
+    @Test public void phoneNameFollowsAndroidRenamesAndFallsBackToTheModel() {
+        var app = RuntimeEnvironment.getApplication();
+        var resolver = app.getContentResolver();
+        Settings.Global.putString(resolver, Settings.Global.DEVICE_NAME, "Work phone");
+        assertEquals("Work phone", PhoneReceiveService.deviceName(app));
+        Settings.Global.putString(resolver, Settings.Global.DEVICE_NAME, "My phone");
+        assertEquals("My phone", PhoneReceiveService.deviceName(app));
+        Settings.Global.putString(resolver, Settings.Global.DEVICE_NAME, "  ");
+        assertEquals(Build.MODEL, PhoneReceiveService.deviceName(app));
+    }
+
     @Test public void refreshIsDueFiveMinutesAfterTheLastScanWhileDevicesIsOpen() {
         long fiveMinutes = 300_000;
         assertFalse(MainActivity.devicesRefreshDue(true, false, 0, fiveMinutes - 1));

@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -48,7 +49,15 @@ public final class PhoneReceiveService extends Service {
     static State state() { return state; }
     static void listen(Runnable callback) { listener = callback; }
     static void unlisten(Runnable callback) { if (listener == callback) listener = null; }
-    static String deviceName() { return Build.MODEL == null || Build.MODEL.isBlank() ? "Android phone" : Build.MODEL; }
+    static String deviceName(Context context) {
+        String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
+        if (name == null || name.isBlank() || name.chars().anyMatch(Character::isISOControl))
+            return Build.MODEL == null || Build.MODEL.isBlank() ? context.getString(R.string.android_phone) : Build.MODEL;
+        name = name.strip();
+        // Pairing accepts 64 UTF-16 units. Keep the same label for discovery and display.
+        if (name.length() <= 64) return name;
+        return name.substring(0, Character.isHighSurrogate(name.charAt(63)) ? 63 : 64);
+    }
 
     static void setVisible(boolean value) {
         visible = value;
@@ -115,7 +124,7 @@ public final class PhoneReceiveService extends Service {
         try {
             var enrolled = new PhoneAccess(this).load();
             if (enrolled == null || enrolled.relay() == null) throw new IllegalStateException(getString(R.string.set_up_private_access_first));
-            var result = new PhoneReceiver(deviceName(), true, getSystemService(ConnectivityManager.class), enrolled.relay(),
+            var result = new PhoneReceiver(deviceName(this), true, getSystemService(ConnectivityManager.class), enrolled.relay(),
                     () -> capture,
                     this::authorizeCapture, () -> main.post(this::publish), () -> main.post(this::finish));
             main.post(() -> {
