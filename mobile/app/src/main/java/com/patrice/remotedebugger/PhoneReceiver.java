@@ -319,7 +319,8 @@ final class PhoneReceiver implements Closeable {
                         }
                         case "screen.stream" -> {
                             socket.setSoTimeout(0); // A static screen may be silent. PhoneStream limits outstanding ACK time.
-                            stream(id, args, active, certificate, input, output, relayChannel);
+                            stream(id, args, active, certificate, input, output,
+                                    relayChannel ? ConnectionRoute.RELAY : ConnectionRoute.direct(raw.getInetAddress()));
                             return;
                         }
                         case "ui.input.open" -> {
@@ -381,7 +382,7 @@ final class PhoneReceiver implements Closeable {
 
     private PhoneStream.Frame snapshot() throws Exception {
         var source = source();
-        var viewer = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), false));
+        var viewer = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), ConnectionRoute.LAN));
         source.add(viewer);
         try {
             var frame = viewer.next(3000);
@@ -397,9 +398,9 @@ final class PhoneReceiver implements Closeable {
     }
 
     private void stream(String id, JSONObject args, Grant active, X509Certificate certificate,
-                        DataInputStream input, DataOutputStream output, boolean relayChannel) throws Exception {
+                        DataInputStream input, DataOutputStream output, ConnectionRoute route) throws Exception {
         var source = source();
-        var viewer = new PhoneStream(PhoneStream.Profile.requested(args, relayChannel));
+        var viewer = new PhoneStream(PhoneStream.Profile.requested(args, route));
         boolean adaptive = "auto".equals(args.optString("codec"));
         source.add(viewer);
         try {

@@ -10,7 +10,8 @@ import java.util.concurrent.TimeUnit;
 /** One controller stream. The encoder never waits on the network. */
 final class PhoneStream implements AutoCloseable {
     record Profile(boolean avc, boolean relay, int fps, int edge, int quality, int bitrate) {
-        static Profile requested(JSONObject args, boolean relay) {
+        static Profile requested(JSONObject args, ConnectionRoute route) {
+            boolean relay = route == ConnectionRoute.RELAY;
             int requested = Math.max(1, args.optInt("fps", 30));
             // Older controllers express their relay preference through the 3 fps request.
             boolean low = relay && args.optBoolean("relayEconomy", requested <= 3);
@@ -18,7 +19,7 @@ final class PhoneStream implements AutoCloseable {
                     Math.min(requested, low ? 3 : 30),
                     Math.max(320, Math.min(args.optInt("maxWidth", 1440), low ? 1280 : 1440)),
                     Math.max(20, Math.min(args.optInt("quality", 76), low ? 55 : 90)),
-                    low ? 280_000 : relay ? 2_000_000 : 4_000_000);
+                    low ? 280_000 : relay ? 2_000_000 : route == ConnectionRoute.WAN ? 2_400_000 : 4_000_000);
         }
 
         Profile limit(Profile other) {

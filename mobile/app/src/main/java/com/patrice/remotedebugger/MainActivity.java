@@ -668,6 +668,10 @@ public final class MainActivity extends Activity {
                     if (page == 1) { hideKeyboard(); render(); }
                 }
                 setStatus(R.string.connected);
+                if (current.heartbeatSwitchPending()) {
+                    main.removeCallbacks(pulse);
+                    main.post(pulse);
+                }
                 if (page == 1) {
                     if (viewerTask == null) startViewer();
                     else viewerTask.retryDirect();
@@ -719,7 +723,8 @@ public final class MainActivity extends Activity {
     private void setScreenRoute(ConnectionRoute route) {
         if (screenRoute == route) return;
         main.removeCallbacks(finishRouteChange);
-        if (screenRoute == ConnectionRoute.RELAY && route == ConnectionRoute.WAN) {
+        if (route == ConnectionRoute.WAN && (screenRoute == ConnectionRoute.RELAY ||
+                screenRoute == null && controlRoute == ConnectionRoute.RELAY)) {
             main.postDelayed(finishRouteChange, 3000);
             if (!heartbeatPending) {
                 main.removeCallbacks(pulse);

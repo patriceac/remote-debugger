@@ -95,6 +95,7 @@ final class SupportClient {
         Session(Peer peer, String token) { this.peer = peer; this.token = token; }
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
+        boolean heartbeatSwitchPending() { return heartbeat.replaceRelay; }
 
         Object call(String operation, JSONObject args) throws Exception {
             try (var connection = open()) { return exchange(connection, operation, args, token, 20).data(); }
@@ -174,8 +175,10 @@ final class SupportClient {
             }
 
             void run(boolean economy) throws Exception {
-                var screen = new Screen(initial, monitor, economy);
                 try {
+                    // Set up WAN while the first relay frame is still being transferred.
+                    if (!PhoneReceiver.PLATFORM.equals(peer.platform())) retryDirect();
+                    var screen = new Screen(initial, monitor, economy);
                     while (handoff.direct == null && !probe.cancelled) {
                         byte[] jpeg = screen.next();
                         handoff.present(null, jpeg, screen.layout, initial.route);
@@ -523,11 +526,12 @@ final class SupportClient {
     }
 
     private List<Peer> lanPeers() throws Exception {
-        String identityHash = Wire.hash(DISCOVERY);
         Network network = localNetwork();
+        if (network == null) return List.of();
+        String identityHash = Wire.hash(DISCOVERY);
         try (var socket = new DatagramSocket(null)) {
             socket.bind(new InetSocketAddress(0));
-            if (network != null) network.bindSocket(socket);
+            network.bindSocket(socket);
             socket.setBroadcast(true);
             byte[] query = Wire.utf8(DISCOVERY);
             for (InetAddress destination : broadcasts(network))

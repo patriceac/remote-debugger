@@ -15,14 +15,17 @@ public class PhoneStreamTest {
 
     @Test public void onlyActualRelayUsesEconomyAndBackpressureCannotRaiseItsLimits() throws Exception {
         var args = Wire.json("codec", "auto", "h264", true, "relayEconomy", true, "fps", 30, "maxWidth", 1920);
-        var low = PhoneStream.Profile.requested(args, true);
+        var low = PhoneStream.Profile.requested(args, ConnectionRoute.RELAY);
         assertEquals(3, low.fps());
         assertEquals(1280, low.edge());
         assertEquals(55, low.quality());
         assertTrue(low.avc());
-        assertEquals(30, PhoneStream.Profile.requested(args, false).fps());
-        assertEquals(30, PhoneStream.Profile.requested(args.put("relayEconomy", false), true).fps());
-        assertEquals(low, PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 3), true));
+        var wan = PhoneStream.Profile.requested(args, ConnectionRoute.WAN);
+        assertEquals(30, wan.fps());
+        assertEquals(2_400_000, wan.bitrate());
+        assertEquals(4_000_000, PhoneStream.Profile.requested(args, ConnectionRoute.LAN).bitrate());
+        assertEquals(30, PhoneStream.Profile.requested(args.put("relayEconomy", false), ConnectionRoute.RELAY).fps());
+        assertEquals(low, PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true, "fps", 3), ConnectionRoute.RELAY));
         var stream = new PhoneStream(low);
         stream.sending(0);
         stream.acknowledge(0, System.nanoTime() + TimeUnit.SECONDS.toNanos(1));
@@ -34,7 +37,7 @@ public class PhoneStreamTest {
     }
 
     @Test public void boundedWindowSendsAheadAndKeepsOnlyTheNewestJpeg() throws Exception {
-        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), false));
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json(), ConnectionRoute.LAN));
         for (int i = 0; i < 3; i++) {
             var next = frame(false, true);
             stream.offer(next);
@@ -53,7 +56,7 @@ public class PhoneStreamTest {
     @Test public void directVideoCanCatchUpOneFrameButEconomyStillPacesEveryFrame() throws Exception {
         var args = Wire.json("codec", "auto", "h264", true, "relayEconomy", true, "fps", 30);
         for (boolean relay : new boolean[]{true, false}) {
-            var stream = new PhoneStream(PhoneStream.Profile.requested(args, relay));
+            var stream = new PhoneStream(PhoneStream.Profile.requested(args, relay ? ConnectionRoute.RELAY : ConnectionRoute.WAN));
             var key = frame(true, true);
             var change = frame(true, false);
             stream.offer(key);
@@ -64,7 +67,7 @@ public class PhoneStreamTest {
     }
 
     @Test public void droppingVideoReferencesRequiresAnIndependentFrame() throws Exception {
-        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true), false));
+        var stream = new PhoneStream(PhoneStream.Profile.requested(Wire.json("codec", "auto", "h264", true), ConnectionRoute.LAN));
         var delta = frame(true, false);
         stream.offer(delta);
         assertNull(stream.next(1));

@@ -113,6 +113,9 @@ internal sealed class AutomaticWan
             // A responsive IGD can grant the lease before two silent UDP protocols time out.
             lease = await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false)
                 ?? await UdpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false);
+            // Give a transient discovery failure one more chance inside the original request.
+            if (lease == null && failures == 0 && !closed.IsCompleted)
+                lease = await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
             while (lease != null && !ct.IsCancellationRequested && !closed.IsCompleted)
             {
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||

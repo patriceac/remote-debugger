@@ -34,7 +34,7 @@ final class PhoneAvc extends MediaCodec.Callback implements AutoCloseable {
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-        format.setInteger(MediaFormat.KEY_LATENCY, 1);
+        format.setInteger(MediaFormat.KEY_LATENCY, 0);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 2_000_000L);
         for (var info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {

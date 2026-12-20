@@ -68,9 +68,11 @@ final class PhoneComputers {
 
     static SupportClient.Discovery discoverAfterEnd(SupportClient.Peer ended, Callable<SupportClient.Discovery> scan) throws Exception {
         var result = scan.call();
-        // Windows acknowledges End before advertising its next invitation. Each scan waits 2.4s for LAN replies.
-        for (int retry = 0; ended != null && retry < 2 && !readyAfterEnd(ended, result.peers()); retry++)
+        // On cellular a scan can return before Windows publishes its replacement invitation.
+        for (int retry = 0; ended != null && retry < 2 && !readyAfterEnd(ended, result.peers()); retry++) {
+            Thread.sleep(250L << retry);
             result = scan.call();
+        }
         return result;
     }
 
