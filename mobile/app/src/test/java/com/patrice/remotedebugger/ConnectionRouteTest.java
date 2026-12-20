@@ -12,6 +12,18 @@ import static com.patrice.remotedebugger.ConnectionRoute.*;
 import static org.junit.Assert.*;
 
 public class ConnectionRouteTest {
+    @Test public void onlyDirectWanWarmsAnOpenedBatchChannelWithOneKeepAlive() throws Exception {
+        var opened = Wire.json("inputBatches", true);
+        assertNull(SupportClient.wanInputWarmup(LAN, opened));
+        assertNull(SupportClient.wanInputWarmup(RELAY, opened));
+        assertNull(SupportClient.wanInputWarmup(WAN, Wire.json()));
+        var warmup = SupportClient.wanInputWarmup(WAN, opened);
+        assertEquals("batch", warmup.getString("kind"));
+        var events = warmup.getJSONArray("events");
+        assertEquals(1, events.length());
+        assertEquals("keepAlive", events.getJSONObject(0).getString("kind"));
+    }
+
     @Test public void windowsMappingRetriesQuicklyTwiceThenReturnsToNormalProbes() {
         var pc = new SupportClient.Peer("PC", "", 45832, "A1".repeat(32), "1111111111111111", "", 45832);
         assertEquals(TimeUnit.SECONDS.toNanos(2), SupportClient.directRetryNanos(pc, 1));

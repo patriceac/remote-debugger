@@ -26,7 +26,7 @@ public sealed partial class RemoteClient
     {
         AdminRoot = root,
         DirectOnly = directOnly,
-        // The fleet just ran LAN/relay discovery; do not repeat it for every PC.
+        // The caller just ran LAN/relay discovery. Network changes still invalidate it immediately.
         nextRouteProbe = DateTimeOffset.UtcNow.AddMinutes(1),
         observedNetworkVersion = Volatile.Read(ref networkVersion)
     };

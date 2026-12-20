@@ -268,8 +268,17 @@ final class SupportClient {
 
             synchronized void prepareInput() {
                 if (channel != null && !replaceRelay) return;
-                try { call(opener, Wire.json(), true); }
-                catch (Exception ignored) { /* A real input can retry or use the relay. */ }
+                try {
+                    var opened = call(opener, Wire.json(), true);
+                    var active = channel;
+                    if (active == null) return;
+                    var warmup = wanInputWarmup(active.route, opened);
+                    if (warmup != null) {
+                        active.timeout(500);
+                        request(active, "ui.input", warmup, 1);
+                        active.timeout(DesktopTransport.TIMEOUT_MS);
+                    }
+                } catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
             }
 
             synchronized void pulseDirect() {
@@ -316,6 +325,12 @@ final class SupportClient {
                 DesktopTransport.close(previous);
             }
         }
+    }
+
+    // Prime the Windows batch handler and input helper without moving the pointer or pressing anything.
+    static JSONObject wanInputWarmup(ConnectionRoute route, Object opened) {
+        if (route != ConnectionRoute.WAN || !(opened instanceof JSONObject ready) || !ready.optBoolean("inputBatches")) return null;
+        return Wire.json("kind", "batch", "events", new JSONArray().put(Wire.json("kind", "keepAlive")));
     }
 
     static Geometry screenControl(JSONObject control, Geometry layout) throws IOException {

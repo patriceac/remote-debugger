@@ -1503,9 +1503,12 @@ public sealed partial class MainForm : Forms.Form
             string privateSupportId = selectedPeer?.SupportId ?? "";
             if (PrivateInternet && privateSupportId.Length == 0 && InternetSettings.IsSupportId(targetAddress)) privateSupportId = targetAddress;
             if (PrivateInternet && privateSupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
-            pairedClient = new RemoteClient(InternetSettings.Target(new Peer(selectedPeer?.Name ?? targetAddress,
-                targetAddress, targetPort, selectedFingerprint, privateSupportId, selectedPeer?.Platform ?? ""), root))
-                { AdminRoot = root, RouteFailed = RecordRouteFailure };
+            var peer = new Peer(selectedPeer?.Name ?? targetAddress, targetAddress, targetPort,
+                selectedFingerprint, privateSupportId, selectedPeer?.Platform ?? "");
+            // Rebinding just ran discovery. Don't start a second route probe inside connection.candidates.
+            pairedClient = PrivateInternet && peer.IsAndroid ? RemoteClient.ForDiscoveredPeer(peer, root)
+                : new RemoteClient(InternetSettings.Target(peer, root)) { AdminRoot = root };
+            pairedClient.RouteFailed = RecordRouteFailure;
             client = pairedClient; connectionState.SetText(() => UiText.Pairing); SetFooterMessage(() => UiText.Pairing); UpdateHeader(); RefreshFooter();
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {
@@ -2022,7 +2025,7 @@ public sealed partial class MainForm : Forms.Form
         if (client is { Connection.IsAndroid: true, ScreenRoute: "Direct WAN" })
         {
             phoneInteractionUntil = Environment.TickCount64 + 2_000;
-            nextPhoneInputKeepAlive = Environment.TickCount64 + 75;
+            nextPhoneInputKeepAlive = Environment.TickCount64 + 40;
         }
         QueueInput(new { kind, x = point.Value.X, y = point.Value.Y, layoutId = geometry.LayoutId, button = e.Button == Forms.MouseButtons.Right ? "right" : e.Button == Forms.MouseButtons.Middle ? "middle" : "left", delta = e.Delta, sharedPointer = true, pointerName = CursorUserName.Current }, applied);
     }
@@ -2043,7 +2046,7 @@ public sealed partial class MainForm : Forms.Form
             {
                 bool active = Environment.TickCount64 < phoneInteractionUntil &&
                     target.ScreenRoute == "Direct WAN" && target.ActiveRoute == "Direct WAN";
-                nextPhoneInputKeepAlive = Environment.TickCount64 + (active ? 75 : 15_000);
+                nextPhoneInputKeepAlive = Environment.TickCount64 + (active ? 40 : 15_000);
                 if (!active) screen.UpdateCursor(null, null);
                 await target.SendInputAsync(new { kind = "keepAlive" }, seconds: 3);
                 return;
