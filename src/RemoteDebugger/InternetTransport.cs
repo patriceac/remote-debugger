@@ -197,6 +197,7 @@ public static class ConnectionTransport
 // existing endpoint TLS/J-PAKE independently authenticates and encrypts the PC.
 public sealed class WebSocketStream(WebSocket socket) : Stream
 {
+    internal string ControllerIp { get; init; } = "";
     private int disposed;
     private long writeWindow = System.Diagnostics.Stopwatch.GetTimestamp();
     private int writeBytes;
@@ -326,6 +327,7 @@ public sealed class InternetAgent : IDisposable
     private readonly SemaphoreSlim channels = new(12);
     private ClientWebSocket? control;
     private volatile bool enabled = true;
+    private volatile bool automaticWan;
     public string SupportId => InternetSettings.DisplayId(invitation.Id);
     public string AuthenticationSecret => settings.AuthenticationSecret(invitation.Id);
     public bool Connected { get; private set; }
@@ -334,6 +336,7 @@ public sealed class InternetAgent : IDisposable
     public InternetAgent(string root, InternetSettings settings, bool resume, Func<Stream, Task> accept, string fingerprint = "")
     {
         this.settings = settings; this.accept = accept; this.fingerprint = fingerprint;
+        automaticWan = AutomaticWan.Enabled(root) && !UnattendedSupport.IsWorker;
         string path = Path.Combine(root, "internet-invitation.dpapi");
         invitation = resume && File.Exists(path)
             ? JsonSerializer.Deserialize<Invitation>(Vault.Read(path), Json.Options) ?? throw new IOException("Invalid saved internet invitation.")
@@ -341,6 +344,12 @@ public sealed class InternetAgent : IDisposable
         Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(invitation, Json.Options));
     }
     public void Start() => _ = RunAsync();
+    internal void SetAutomaticWan(bool value)
+    {
+        if (value == automaticWan) return;
+        automaticWan = value;
+        control?.Abort(); // Refresh the idle registration before a new pairing.
+    }
     public void SetEnabled(bool value)
     {
         enabled = value;
@@ -362,6 +371,7 @@ public sealed class InternetAgent : IDisposable
             {
                 using var socket = settings.Socket(invitation.Key); control = socket;
                 socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
+                if (automaticWan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
                 if (fingerprint.Length > 0) socket.Options.SetRequestHeader("X-Computer-Fingerprint", fingerprint);
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
                 await socket.ConnectAsync(settings.Address(invitation.Id, "agent"), connect.Token).ConfigureAwait(false);
@@ -376,7 +386,7 @@ public sealed class InternetAgent : IDisposable
                         if (text == "pong") continue;
                         using var message = JsonDocument.Parse(text); var data = message.RootElement;
                         if (data.Str("type") == "registered") { PublicIp = data.Str("publicIp"); Connected = true; Error = ""; connectedAt = Environment.TickCount64; }
-                        else if (data.Str("type") == "open" && channels.Wait(0)) _ = OpenChannelAsync(data.Str("channel"));
+                        else if (data.Str("type") == "open" && channels.Wait(0)) _ = OpenChannelAsync(data.Str("channel"), data.Str("controllerIp"));
                     }
                 }
                 finally { heartbeat.Cancel(); try { await pulse.ConfigureAwait(false); } catch (OperationCanceledException) { } }
@@ -395,13 +405,13 @@ public sealed class InternetAgent : IDisposable
     {
         while (true) { await Task.Delay(20000, ct).ConfigureAwait(false); await socket.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false); }
     }
-    private async Task OpenChannelAsync(string channel)
+    private async Task OpenChannelAsync(string channel, string controllerIp)
     {
         try
         {
             if (channel.Length != 32 || !channel.All(Uri.IsHexDigit)) return;
             var socket = settings.Socket(invitation.Key);
-            await using var stream = new WebSocketStream(socket);
+            await using var stream = new WebSocketStream(socket) { ControllerIp = controllerIp };
             using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
             await socket.ConnectAsync(settings.Address(invitation.Id, "channels/" + channel), connect.Token).ConfigureAwait(false);
             using var abort = stop.Token.Register(socket.Abort);

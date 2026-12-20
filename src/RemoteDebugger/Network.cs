@@ -43,6 +43,7 @@ public sealed record Connection(
     string Platform = "")
 {
     internal bool IsAndroid => Platform == "android";
+    internal DirectEndpoint? TemporaryWan { get; init; }
 }
 
 public static class Discovery
@@ -206,6 +207,7 @@ public sealed partial class AgentServer : IDisposable
     private string? controllerMobileKey;
     private bool updateOnly;
     private readonly SupportSession session = new();
+    private readonly AutomaticWan automaticWan = new();
     private readonly SessionResumeStore resumeStore;
     private readonly AgentUpdateService updates;
     private readonly bool ownsMaintenance;
@@ -499,6 +501,12 @@ public sealed partial class AgentServer : IDisposable
             while (!stop.IsCancellationRequested)
             {
                 await Task.Delay(500, stop.Token); _ = Pairing.CurrentCode;
+                if (Internet != null && !UnattendedSupport.IsWorker)
+                {
+                    bool enabled = AutomaticWan.Enabled(securityRoot);
+                    if (!Session.HasPaired) Internet.SetAutomaticWan(enabled);
+                    if (automaticWan.Active && (!Session.Connected || !enabled)) _ = automaticWan.Stop();
+                }
                 bool allowed = !new UpdateAdminStore(securityRoot).IsAdmin || AdminMaintenancePreference.Load(securityRoot);
                 if (allowed != observedSupportPermission)
                 {
@@ -642,14 +650,14 @@ public sealed partial class AgentServer : IDisposable
     }
     private async Task ServeAsync(TcpClient tcp)
     {
-        using (tcp) await ServeAsync(tcp.GetStream());
+        using (tcp) await ServeAsync(tcp.GetStream(), directSource: (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address);
     }
     private async Task AcceptInternetAsync(Stream transport)
     {
         if (Volatile.Read(ref disposed) != 0 || !slots.Wait(0)) return;
         await ServeAsync(transport);
     }
-    private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null, bool localDesktop = false)
+    private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null, bool localDesktop = false, IPAddress? directSource = null)
     {
         CancellationToken permission;
         bool allowedAtAccept;
@@ -801,7 +809,11 @@ public sealed partial class AgentServer : IDisposable
                         bool lockRequested = RequestsScreenLock(r);
                         bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready && !UnattendedSupport.IsWorker && Environment.UserInteractive;
                         if (resumePending && (resumed?.ExpiresUtc ?? restartAuthorization!.ExpiresUtc) <= DateTimeOffset.UtcNow) { session.End(); authorized = false; }
-                        if (authorized && !resumePending && r.Operation != "session.disconnect") session.Observe();
+                        if (authorized && !resumePending && r.Operation != "session.disconnect")
+                        {
+                            session.Observe();
+                            if (directSource != null) automaticWan.ObserveDirect(directSource);
+                        }
                         if (!authorized || session.ShouldExit) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
                         else if (updateOnly && !IsUpdateSessionOperation(r.Operation))
                             reply = Reply.Failure(r.Id, "update_only", "This grant permits software updates only.");
@@ -844,6 +856,7 @@ public sealed partial class AgentServer : IDisposable
                         else if (r.Operation == "session.disconnect")
                         {
                             Native.ReleaseAllInput(); Operations.Maintenance.EndInput(); Operations.Clipboard?.Pause(); session.Disconnect();
+                            _ = automaticWan.Stop();
                             reply = Reply.Success(r.Id, new { session = Session, lockRequested });
                         }
                         else if (r.Operation == "update.resume")
@@ -956,7 +969,15 @@ public sealed partial class AgentServer : IDisposable
                             return;
                         }
                         else if (r.Operation == "connection.candidates")
-                            reply = Reply.Success(r.Id, new { candidates = DirectEndpoints() });
+                        {
+                            DirectEndpoint? wan = null;
+                            if (privateNetworkEnabled && IsListening && Port == 45832 && !updateOnly && SupportEnabled &&
+                                transport is WebSocketStream channel && Internet is { } internet && Session.Connected &&
+                                r.Args.TryGetProperty("automaticWan", out var requested) && requested.ValueKind == JsonValueKind.True &&
+                                AutomaticWan.Enabled(securityRoot))
+                                wan = await automaticWan.RequestAsync(channel.ControllerIp, internet.PublicIp, grant, stop.Token);
+                            reply = Reply.Success(r.Id, new { candidates = DirectEndpoints(), wan });
+                        }
                         else if (!Session.Ready && r.Operation is not ("status" or "maintenance.status" or "cancel"))
                             reply = Reply.Failure(r.Id, "binary_mismatch", "Synchronize the agent with the controller executable before starting support.");
                         else if (r.Operation.StartsWith("power.", StringComparison.Ordinal))
@@ -1318,6 +1339,7 @@ public sealed partial class AgentServer : IDisposable
             activeDiscovery = discovery;
         }
         Pairing.Close(); stop.Cancel(); Internet?.Dispose(); securityCandidate?.Agent.Dispose();
+        if (automaticWan.Active) automaticWan.Stop().Wait(TimeSpan.FromSeconds(2));
         if (ownsMaintenance) Operations.Maintenance.Dispose(); else Operations.Maintenance.End();
         Native.ReleaseAllInput();
         try { activeListener.Stop(); } catch { }
@@ -1372,7 +1394,13 @@ public sealed partial class RemoteClient
     {
         if (discoverRoutes) new UpdateAdminStore(AdminRoot).RequireController();
     }
-    public void Save(string? path = null) => Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(Connection, Json.Options));
+    public void Save(string? path = null)
+    {
+        var saved = Connection;
+        if (saved.TemporaryWan == new DirectEndpoint(saved.DirectHost, saved.DirectPort))
+            saved = saved with { DirectHost = "", DirectPort = 0 };
+        Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options));
+    }
     internal static bool CompatibleTarget(Connection target, JsonElement heartbeat) => target.IsAndroid
         ? heartbeat.Str("platform") == "android" && heartbeat.TryGetProperty("session", out var session) &&
           session.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True
@@ -1395,16 +1423,21 @@ public sealed partial class RemoteClient
     }
     public bool UsesDirectTransport => Connection.DirectHost.Length > 0;
     public string ScreenRoute { get; private set; } = "";
-    internal async Task<IReadOnlyList<DirectEndpoint>> GetDirectEndpointsAsync(CancellationToken ct = default)
+    internal async Task<IReadOnlyList<DirectEndpoint>> GetDirectEndpointsAsync(CancellationToken ct = default, bool includeWan = true)
     {
         if (Connection.RelayUrl.Length == 0) return [];
-        var data = Require(await CallAsync("connection.candidates", ct: ct, seconds: 10).ConfigureAwait(false));
+        var data = Require(await CallAsync("connection.candidates", new { automaticWan = includeWan }, ct, seconds: 10).ConfigureAwait(false));
         var target = Connection;
-        if (target.IsAndroid && target.WanEndpoint == null && data.TryGetProperty("wan", out var discovered) &&
+        if (includeWan && data.TryGetProperty("wan", out var discovered) && discovered.ValueKind == JsonValueKind.Object &&
             discovered.Deserialize<DirectEndpoint>(Json.Options) is { } wan && wan.Port is > 0 and < 65536 &&
-            IPAddress.TryParse(wan.Host, out var address) && address.AddressFamily == AddressFamily.InterNetwork &&
-            !IPAddress.IsLoopback(address) && !IsLanAddress(wan.Host) && ReferenceEquals(target, Connection))
-            Connection = target with { WanEndpoint = wan };
+            IPAddress.TryParse(wan.Host, out var address) && AutomaticWan.IsPublic(address) &&
+            !IsLanAddress(wan.Host) && ReferenceEquals(target, Connection))
+        {
+            if (wan != target.TemporaryWan) failedRoutes.TryRemove($"{wan.Host}:{wan.Port}", out _);
+            Connection = target with { TemporaryWan = wan };
+        }
+        else if (includeWan && target.DirectHost.Length == 0 && target.TemporaryWan != null && ReferenceEquals(target, Connection))
+            Connection = target with { TemporaryWan = null };
         if (!data.TryGetProperty("candidates", out var candidates)) return [];
         return candidates.Deserialize<List<DirectEndpoint>>(Json.Options)?
             .Where(candidate => IsLanAddress(candidate.Host) && candidate.Port is > 0 and < 65536)
@@ -1419,7 +1452,7 @@ public sealed partial class RemoteClient
         Connection relay = Connection;
         async Task<DirectEndpoint?> Probe(DirectEndpoint candidate)
         {
-            if (!(IsLanAddress(candidate.Host) || candidate == relay.WanEndpoint) ||
+            if (!(IsLanAddress(candidate.Host) || candidate == relay.WanEndpoint || candidate == relay.TemporaryWan) ||
                 candidate.Port is not (> 0 and < 65536) || (CoolingDown(candidate) && !retryFailedRoutes)) return null;
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt.CancelAfter(TimeSpan.FromSeconds(retryFailedRoutes ? 5 : 2));
@@ -1449,8 +1482,8 @@ public sealed partial class RemoteClient
             return null;
         }
         var endpoints = candidates.Where(c => IsLanAddress(c.Host)).Take(16)
-            .Concat(includeWan && relay.WanEndpoint is { } wan ? [wan] : []).Distinct();
-        foreach (var group in endpoints.OrderByDescending(c => IsLanAddress(c.Host)).GroupBy(c => IsLanAddress(c.Host)))
+            .Concat(includeWan ? new[] { relay.WanEndpoint, relay.TemporaryWan }.OfType<DirectEndpoint>() : []).Distinct();
+        foreach (var group in endpoints.GroupBy(c => IsLanAddress(c.Host) ? 0 : c == relay.WanEndpoint ? 1 : 2))
         {
             var results = await Task.WhenAll(group.Select(Probe)).ConfigureAwait(false);
             if (results.FirstOrDefault(candidate => candidate != null) is not { } preferred) continue;

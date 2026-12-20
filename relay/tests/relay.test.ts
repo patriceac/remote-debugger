@@ -32,9 +32,11 @@ const receive = (ws: WebSocket) => new Promise<string | ArrayBuffer>((resolve, r
   ws.addEventListener("close", () => reject(new Error("closed")), { once: true });
 });
 const alarmAt = (room: string) => runInDurableObject(env.SESSIONS.getByName(room), (_, state) => state.storage.getAlarm());
-async function connect(room: string, action: string, ownerKey?: string, name?: string) {
+async function connect(room: string, action: string, ownerKey?: string, name?: string, automaticWan = false) {
   const headers: Record<string, string> = { Authorization: `Bearer ${key}`, Upgrade: "websocket" };
   if (ownerKey) headers["X-Session-Key"] = ownerKey;
+  if (action === "connect") headers["CF-Connecting-IP"] = "203.0.113.47";
+  if (automaticWan) headers["X-Automatic-WAN"] = "1";
   if (name) headers["X-Computer-Name"] = encodeURIComponent(name);
   const response = await authorizedFetch(`https://relay/v1/sessions/${room}/${action}`, { headers });
   expect(response.status).toBe(101);
@@ -201,11 +203,12 @@ describe("private encrypted transport relay", () => {
     expect((await authorizedFetch(`https://relay/v1/sessions/${id()}/connect`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${key}` } })).status).toBe(404);
   });
 
-  it("relays binary records bidirectionally without interpreting payloads", async () => {
-    const room = id(), agent = await connect(room, "agent", owner);
+  it.each([false, true])("relays binary records and respects automatic WAN opt-in (%s)", async automaticWan => {
+    const room = id(), agent = await connect(room, "agent", owner, undefined, automaticWan);
     expect(JSON.parse(await receive(agent) as string).type).toBe("registered");
     const open = receive(agent), controller = await connect(room, "connect");
-    const channel = JSON.parse(await open as string).channel;
+    const { channel, controllerIp } = JSON.parse(await open as string);
+    expect(controllerIp).toBe(automaticWan ? "203.0.113.47" : undefined);
     const ready = receive(controller), stream = await connect(room, `channels/${channel}`, owner);
     expect(await ready).toBe("ready");
     const toAgent = receive(stream); controller.send(new Uint8Array([22, 3, 3, 0, 255]));

@@ -1,0 +1,90 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+internal static class WanFirewall
+{
+    private const string RuleName = "Remote Debugger - Temporary WAN TCP";
+    private const int PrivateProfile = 2; // NET_FW_PROFILE2_PRIVATE
+    private static readonly object Gate = new();
+    private static Stream? owner;
+
+    internal static async Task<Stream> OpenAsync(IPAddress local, IPAddress controller, CancellationToken ct)
+    {
+        var pipe = await SupportPlatform.OpenBrokerPipeAsync(ct);
+        try
+        {
+            var args = Json.Element(new { local = local.ToString(), controller = controller.ToString() });
+            var request = new Request(Guid.NewGuid().ToString(), "", "firewall.wan.open", args);
+            await Wire.WriteAsync(pipe, request, ct);
+            var reply = await Wire.ReadAsync<Reply>(pipe, ct);
+            if (reply.Id != request.Id || !reply.Ok) throw new IOException(reply.Message ?? "WAN firewall lease unavailable.");
+            return pipe;
+        }
+        catch { pipe.Dispose(); throw; }
+    }
+
+    internal static async Task ServeAsync(Stream pipe, Request request, string applicationPath, CancellationToken lifetime)
+    {
+        if (!IPAddress.TryParse(request.Args.Str("local"), out var local) || !AutomaticWan.IsPrivate(local) ||
+            !IPAddress.TryParse(request.Args.Str("controller"), out var controller) || !AutomaticWan.IsPublic(controller))
+            throw new ArgumentException("Expected a private local IPv4 address and one public controller IPv4 address.");
+        try
+        {
+            lock (Gate)
+            {
+                lifetime.ThrowIfCancellationRequested();
+                if (owner != null) throw new InvalidOperationException("Another WAN firewall lease is active.");
+                owner = pipe;
+                try { Add(applicationPath, local, controller); }
+                catch (Exception ex) { throw new InvalidOperationException("Cannot authorize the WAN firewall lease.", ex); }
+            }
+            await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { ready = true }), lifetime);
+            // EOF, service shutdown or any further input ends the lease.
+            await pipe.ReadAsync(new byte[1], lifetime);
+        }
+        finally { Remove(pipe); }
+    }
+
+    private static dynamic Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, throwOnError: true)!)!;
+
+    private static void Add(string applicationPath, IPAddress local, IPAddress controller)
+    {
+        var adapter = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .Select(n => n.GetIPProperties()).Single(n => n.UnicastAddresses.Any(a => a.Address.Equals(local)));
+        int index = adapter.GetIPv4Properties().Index;
+        // Windows may have Private and Public adapters active simultaneously.
+        dynamic cim = Create("WbemScripting.SWbemLocator").ConnectServer(".", @"root\StandardCimv2");
+        string query = $"SELECT InterfaceIndex FROM MSFT_NetConnectionProfile WHERE InterfaceIndex = {index} AND NetworkCategory = 1 AND IPv4Connectivity > 0";
+        dynamic policy = Create("HNetCfg.FwPolicy2");
+        if (cim.ExecQuery(query).Count != 1 || !policy.FirewallEnabled[PrivateProfile] || policy.DefaultInboundAction[PrivateProfile] != 0)
+            throw new UnauthorizedAccessException("Automatic WAN requires an active Private network with inbound filtering.");
+
+        dynamic rule = Create("HNetCfg.FWRule");
+        rule.Name = RuleName;
+        rule.ApplicationName = applicationPath;
+        rule.Profiles = PrivateProfile;
+        rule.Direction = 1; // NET_FW_RULE_DIR_IN
+        rule.Protocol = 6;
+        rule.LocalPorts = "45832";
+        rule.LocalAddresses = local.ToString();
+        rule.RemoteAddresses = controller.ToString();
+        rule.Action = 1; // NET_FW_ACTION_ALLOW
+        rule.Enabled = true;
+        policy.Rules.Remove(RuleName);
+        policy.Rules.Add(rule);
+    }
+
+    internal static void Remove(Stream? pipe = null)
+    {
+        lock (Gate)
+        {
+            if (pipe != null && !ReferenceEquals(owner, pipe)) return;
+            owner = null;
+            try { Create("HNetCfg.FwPolicy2").Rules.Remove(RuleName); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
+        }
+    }
+}

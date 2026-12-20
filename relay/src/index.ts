@@ -14,6 +14,7 @@ type SocketState = {
   generation: string;
   name?: string;
   fingerprint?: string;
+  automaticWan?: boolean;
   scope?: string;
   id?: string;
 };
@@ -188,7 +189,7 @@ export class SupportSession extends DurableObject<RelayEnv> {
       for (const socket of this.ctx.getWebSockets()) this.close(socket, "Agent reconnected");
       const [client, server] = Object.values(new WebSocketPair());
       const id = new URL(request.url).pathname.split("/")[3], generation = crypto.randomUUID();
-      this.accept(server, "agent", "", generation, scope, name, fingerprint || undefined, id);
+      this.accept(server, "agent", "", generation, scope, name, fingerprint || undefined, id, request.headers.get("X-Automatic-WAN") === "1");
       if (name) await this.env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).register(id, generation);
       server.send(JSON.stringify({ type: "registered", publicIp: request.headers.get("CF-Connecting-IP") ?? "" }));
       return new Response(null, { status: 101, webSocket: client });
@@ -202,8 +203,11 @@ export class SupportSession extends DurableObject<RelayEnv> {
         return new Response("Session busy", { status: 429 });
       const channel = crypto.randomUUID().replaceAll("-", "");
       const [client, server] = Object.values(new WebSocketPair());
-      this.accept(server, "controller", channel, agents[0].deserializeAttachment().generation, scope);
-      agents[0].send(JSON.stringify({ type: "open", channel }));
+      const agent = agents[0].deserializeAttachment() as SocketState;
+      this.accept(server, "controller", channel, agent.generation, scope);
+      // Only an opted-in host needs the verified channel's source. Never save it to the directory.
+      const controllerIp = agent.automaticWan ? request.headers.get("CF-Connecting-IP") ?? "" : undefined;
+      agents[0].send(JSON.stringify({ type: "open", channel, controllerIp }));
       await this.scheduleCleanup();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -231,9 +235,9 @@ export class SupportSession extends DurableObject<RelayEnv> {
       ? { name: state.name, ...(state.fingerprint ? { fingerprint: state.fingerprint } : {}) } : undefined;
   }
 
-  private accept(socket: WebSocket, role: SocketState["role"], channel: string, generation: string, scope: string, name?: string, fingerprint?: string, id?: string): void {
+  private accept(socket: WebSocket, role: SocketState["role"], channel: string, generation: string, scope: string, name?: string, fingerprint?: string, id?: string, automaticWan?: boolean): void {
     this.ctx.acceptWebSocket(socket, [role, `channel:${channel}`]);
-    socket.serializeAttachment({ role, channel, created: Date.now(), window: Date.now(), bytes: 0, generation, scope, name, fingerprint, id } satisfies SocketState);
+    socket.serializeAttachment({ role, channel, created: Date.now(), window: Date.now(), bytes: 0, generation, scope, name, fingerprint, id, automaticWan } satisfies SocketState);
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {

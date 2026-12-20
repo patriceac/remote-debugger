@@ -62,6 +62,7 @@ public sealed partial class RemoteClient
             yield return new(route.DirectHost, route.DirectPort);
         if (route.WanEndpoint is { } wan && (wan.Host != route.DirectHost || wan.Port != route.DirectPort || !IsLanAddress(route.DirectHost)))
             yield return wan;
+        if (route.TemporaryWan is { } mapped && mapped != route.WanEndpoint) yield return mapped;
     }
 
     internal Task<Stream> OpenTransportAsync(CancellationToken ct) => OpenTransportAsync(ct, null);

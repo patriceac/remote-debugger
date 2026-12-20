@@ -11,6 +11,7 @@ internal static class FirewallManager
 
     internal static async Task RemoveAsync(CancellationToken ct)
     {
+        WanFirewall.Remove();
         var result = Json.Element(await RunPowerShellAsync("$ErrorActionPreference='Stop'; Get-NetFirewallRule -Name 'RemoteDebugger-Private-TCP','RemoteDebugger-Private-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule", ct));
         if (result.Int("exitCode") != 0) throw new IOException("Could not remove the support firewall rules.");
     }

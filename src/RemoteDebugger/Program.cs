@@ -200,6 +200,18 @@ public static class Program
                 Console.WriteLine(Json.Text(new { ok = verb == "security-status" || complete, configured = state != null, complete, devices }));
                 return verb == "security-status" || complete ? 0 : 1;
             }
+            if (verb == "auto-wan")
+            {
+                string root = Option("--data-root", Vault.DefaultRoot);
+                switch (args.ElementAtOrDefault(1))
+                {
+                    case "on": AutomaticWan.SetEnabled(root, true); break;
+                    case "off": AutomaticWan.SetEnabled(root, false); break;
+                    case "status": break;
+                    default: throw new ArgumentException("Use auto-wan on, off or status on the receiving PC.");
+                }
+                Console.WriteLine(Json.Text(new { ok = true, enabled = AutomaticWan.Enabled(root) })); return 0;
+            }
             if (verb == "internet-import")
             {
                 InternetSettings.Import(Option("--file"), Option("--data-root", Vault.DefaultRoot));
@@ -258,6 +270,7 @@ public static class Program
             }
             if (verb == "help")
             {
+                Console.WriteLine("RemoteDebugger cli auto-wan on|off|status [--data-root DIRECTORY] (receiving PC)");
                 Console.WriteLine("RemoteDebugger cli connected --request FILE_OR_- [--connection FILE] [--cancel-on-stdin-close]\nGuarded current-session operations for MCP; see docs/MCP.md.");
                 Console.WriteLine("RemoteDebugger cli wake --mac MAC [--address HOST] [--port PORT] | discover | internet-import --file SETUP.rdrelay | pair --host IP_OR_SUPPORT_ID [--fingerprint SHA256] (code on stdin) | sync | platform-status | platform-provision | call --request FILE | upload --file FILE --path RELATIVE | download --path REMOTE --file LOCAL | screenshot --file IMAGE | stream --seconds 10 --fps 5\nOptional: --connection FILE; --data-root DIRECTORY for internet-import and pair. Request JSON: {\"operation\":\"status\",\"args\":{},\"timeoutSeconds\":60,\"id\":\"UUID\"}. Exit 0=success, 1=operation failure, 2=transport/input failure. See docs/CLI.md."); return 0;
             }

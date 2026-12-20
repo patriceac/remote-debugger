@@ -80,6 +80,7 @@ internal sealed class SupportBrokerHost : IDisposable
 
     public void Start()
     {
+        WanFirewall.Remove(); // Prune a lease left by a previous service crash.
         power.Start();
         server = Task.Run(AcceptAsync);
         unattended.Start();
@@ -128,6 +129,12 @@ internal sealed class SupportBrokerHost : IDisposable
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
+                    if (request.Operation == "firewall.wan.open")
+                    {
+                        if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
+                        await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
+                        return;
+                    }
                     if (request.Operation == "input.open")
                     {
                         if (unattended.Owns(caller)) throw new ArgumentException("The signed-out agent handles input in its own desktop session.");
@@ -261,6 +268,7 @@ internal sealed class SupportBrokerHost : IDisposable
     internal void Dispose(bool windowsShutdown)
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        WanFirewall.Remove();
         power.Stop(windowsShutdown);
         unattended.Dispose();
         updates.Dispose();

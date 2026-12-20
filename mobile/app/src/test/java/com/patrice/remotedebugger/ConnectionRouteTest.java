@@ -18,13 +18,25 @@ public class ConnectionRouteTest {
                 .put(Wire.json("host", "100.64.1.2", "port", 45832))
                 .put(Wire.json("host", "203.0.113.17", "port", 443));
         var reply = Wire.json("candidates", candidates);
-        assertSame(pc, SupportClient.reportedWan(pc, reply));
+        assertNull(SupportClient.reportedWan(pc, reply));
         candidates.put(Wire.json("host", "203.0.113.17", "port", 45832));
-        assertEquals(pc.withWan("203.0.113.17", 45832), SupportClient.reportedWan(pc, reply));
+        assertEquals(new SupportClient.Address("203.0.113.17", 45832), SupportClient.reportedWan(pc, reply));
         var manual = pc.withWan("pc.example", 55001);
-        assertSame(manual, SupportClient.reportedWan(manual, reply));
+        assertNull(SupportClient.reportedWan(manual, reply));
         var unverified = pc.paired("", "");
-        assertSame(unverified, SupportClient.reportedWan(unverified, reply));
+        assertNull(SupportClient.reportedWan(unverified, reply));
+    }
+
+    @Test public void mappedPortFollowsLanAndSavedWanAndStaysOutOfTheSavedPeer() {
+        var pc = new SupportClient.Peer("PC", "192.168.1.18", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
+        var reply = Wire.json("wan", Wire.json("host", "203.0.113.17", "port", 51234));
+        var mapped = SupportClient.reportedWan(pc, reply);
+        assertEquals(List.of(new SupportClient.Address("192.168.1.18", 45832), new SupportClient.Address("pc.example", 55001),
+                new SupportClient.Address("203.0.113.17", 51234)), SupportClient.directAddresses(pc, mapped));
+        assertEquals("pc.example", pc.json().optString("wanHost"));
+        assertNull(SupportClient.reportedWan(pc.paired("", ""), reply));
+        assertNull(SupportClient.reportedWan(pc, Wire.json("wan", Wire.json("host", "192.168.1.24", "port", 51234))));
+        assertNull(SupportClient.reportedWan(pc, Wire.json("wan", Wire.json("host", "203.0.113.17", "port", 65536))));
     }
 
     @Test public void manualAddressesUseTheConnectedEndpoint() throws Exception {

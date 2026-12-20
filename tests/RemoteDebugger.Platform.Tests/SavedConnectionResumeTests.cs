@@ -6,6 +6,46 @@ using Xunit;
 
 public sealed class SavedConnectionResumeTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TemporaryWanRequiresAnAuthenticatedProbeAndNeverReplacesSavedSettings(bool reachable)
+    {
+        string root = NewRoot();
+        try
+        {
+            Assert.False(AutomaticWan.Enabled(root));
+            AutomaticWan.SetEnabled(root, true);
+            Assert.True(AutomaticWan.Enabled(root));
+            var target = Target(new('a', 64), new('b', 64));
+            var mapped = new DirectEndpoint("8.8.4.4", 55003);
+            var client = CreateClient(root, target, (route, _) =>
+            {
+                if (route.RelayUrl.Length == 0 || route.DirectHost.Length > 0)
+                {
+                    if (!reachable) throw new IOException("Mapping unreachable");
+                    return Task.FromResult<Stream>(new ReplyStream(request =>
+                        request.Operation == "status" && request.Token == target.Token
+                            ? Reply.Success(request.Id, new { }) : Reply.Failure(request.Id, "access_denied", "")));
+                }
+                return Task.FromResult<Stream>(new ReplyStream(request =>
+                    Reply.Success(request.Id, new { candidates = Array.Empty<DirectEndpoint>(),
+                        wan = request.Args.GetProperty("automaticWan").GetBoolean() ? mapped : null })));
+            });
+            await client.PreferDirectAtSessionStartAsync(default);
+            Assert.Equal(mapped, client.Connection.TemporaryWan);
+            Assert.Equal(reachable ? mapped.Host : "", client.Connection.DirectHost);
+            using var stream = await client.OpenTransportAsync(default);
+            Assert.Equal(reachable ? "Direct WAN" : "Relay", client.ActiveRoute);
+            string path = Path.Combine(root, "controller.connection");
+            client.Save(path);
+            Assert.Equal(target, RemoteClient.Load(path).Connection);
+            AutomaticWan.SetEnabled(root, false);
+            Assert.False(AutomaticWan.Enabled(root));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void OccupiedComputerAndInterruptedTransportReportDifferentFailures()
     {

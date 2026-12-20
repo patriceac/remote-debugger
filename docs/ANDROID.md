@@ -88,10 +88,10 @@ mobile signing keys are removed from Android Keystore during this migration.
 - The status under the device name shows **LAN**, **WAN** or **Relay**. In the
   viewer it follows the actual screen stream. **Relay → WAN** appears for three
   seconds when the stream switches, then the status reads **Connected · WAN**.
-  When no WAN address is saved, Android tries the paired PC’s reported public
-  IPv4 address on TCP 45832. A saved **WAN address** takes priority, including
-  a different external port. The router must already forward incoming traffic
-  to the PC. The phone keeps the relay until it decodes a direct screen frame
+  Android tries LAN and the saved **WAN address** first. If both fail, the
+  phone can request a temporary port from a paired PC with [automatic WAN](INTERNET.md#automatic-wan-on-a-windows-pc)
+  enabled. Without a saved or mapped address, it still tries the PC’s reported
+  public IPv4 address on TCP 45832. The phone keeps the relay until it decodes a direct screen frame
   from the same verified device. It never saves an automatically reported address.
 - **Files** browses the Windows workspace or a folder you enter. Uploads and
   downloads verify SHA-256. Select the same source and destination again

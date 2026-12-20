@@ -1,6 +1,6 @@
 # Internet support
 
-Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. A private LAN pair uses the current invitation and protected pairing secret directly, without a relay handshake. Connectivity prefers LAN, then an optional configured WAN address, then HTTPS/WebSockets relay on port 443. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown; relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
+Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. A private LAN pair uses the current invitation and protected pairing secret directly, without a relay handshake. Connectivity prefers LAN, a saved WAN address, then a temporary mapping if enabled. HTTPS/WebSockets relay on port 443 remains the fallback. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown. Relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
 
 ## Set up your devices
 
@@ -14,15 +14,27 @@ The installer contains passphrase-encrypted relay and pairing credentials. After
 
 Use the private installer for the normal setup and for relay configuration updates. The developer CLI can still import a `.rdrelay` profile for a portable build; this is not part of the app's setup flow.
 
-Routing IDs remain internal and change between support sessions. **End support** revokes the current session; an agent becomes available with a new invitation. Switching a controller's **Support enabled** OFF removes its availability and blocks incoming access, including updates. Transient relay failures reconnect with backoff while the existing session grace period applies. If local support is provisioned, the agent also prepares its LAN listener and firewall rule. Direct WAN requires a configured address reachable through the router and firewalls; otherwise the relay route is used.
+Routing IDs remain internal and change between support sessions. **End support** revokes the current session. An agent becomes available with a new invitation. Switching a controller's **Support enabled** OFF removes its availability and blocks incoming access, including updates. Transient relay failures reconnect with backoff while the existing session grace period applies. If local support is provisioned, the agent also prepares its LAN listener and firewall rule.
 
 `--loopback-only` disables internet registration. Importing a network setup file grants neither controller authority nor Windows administrator rights; the installed support helper still requires Windows provisioning.
 
-### Optional direct WAN access
+### Automatic WAN on a Windows PC
 
-Select a device under **Take control**, enter its **WAN address (optional)** and click **Save**. `bedros.hd.free.fr` uses TCP 45832; `bedros.hd.free.fr:55001` uses TCP 55001. Clear and save to use LAN → relay only. This controller remembers the setting by device certificate, including after restart or connection failure, and shares it with CLI/fleet connections. Automatically reported public IPs do not enable WAN access. Relay discovery still supplies current private session invitations outside the LAN.
+Automatic WAN is off by default. On the receiving PC, run the following command before pairing. Use `off` to revoke the opt-in or `status` to read it.
 
-Reserve the receiving device's LAN IP and forward its fixed **external TCP port** to that device's **TCP 45832**. Several devices sharing a public IP need distinct external ports (55001 → device A:45832, 55002 → device B:45832). Enter the external port in the app. UDP 45833 is LAN discovery only. The app's automatic Windows firewall rules allow only `LocalSubnet`; direct WAN additionally needs an explicit inbound TCP 45832 rule for the app permitting the intended remote source. Saving a WAN address does not change router or firewall rules. TLS pinning and private pairing apply on every route.
+```powershell
+& "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe" cli auto-wan on
+```
+
+After pairing through the relay, a Windows or Android controller can request a temporary route. The installed Windows support service checks that the active adapter uses the Private profile and limits the TCP 45832 exception to the registered app, local address and controller IPv4 observed by the relay. The PC requests a short lease using PCP, NAT-PMP or UPnP IGD. The controller checks the device identity on the assigned port and keeps the address out of saved settings.
+
+Pausing, losing the session, disabling automatic WAN or ending support closes the exception and releases the router lease. If the gateway is unreachable, the lease expires. Public networks, missing IPv4 information, unsupported routers, upstream NAT or failed authentication can prevent direct access. The relay continues to work without the opt-in. The installed app, support service and relay must all support automatic WAN.
+
+### Manual direct WAN access
+
+Select a device under **Take control**, enter its **WAN address (optional)** and click **Save**. `bedros.hd.free.fr` uses TCP 45832 and `bedros.hd.free.fr:55001` uses TCP 55001. Clear and save to remove this override. This controller remembers the setting by device certificate, including after restart or connection failure, and shares it with CLI/fleet connections. Relay discovery still supplies current private session invitations outside the LAN.
+
+Reserve the receiving device's LAN IP and forward its fixed **external TCP port** to that device's **TCP 45832**. Several devices sharing a public IP need distinct external ports (55001 → device A:45832, 55002 → device B:45832). Enter the external port in the app. UDP 45833 is LAN discovery only. The app's permanent Windows firewall rules allow only `LocalSubnet`. A manual route needs an inbound TCP 45832 rule for the app permitting the intended remote source. Saving a WAN address does not change router or firewall rules. TLS pinning and private pairing apply on every route.
 
 ## CLI
 

@@ -50,7 +50,7 @@ public sealed partial class RemoteClient
         try
         {
             // A restart may have cooled down a LAN endpoint that is ready now.
-            await TryPreferDirectAsync(await GetDirectEndpointsAsync(deadline.Token).ConfigureAwait(false),
+            await TryPreferDirectAsync(await GetDirectEndpointsAsync(deadline.Token, includeWan).ConfigureAwait(false),
                 deadline.Token, retryFailedRoutes: true, includeWan: includeWan).ConfigureAwait(false);
         }
         catch (Exception) when (!ct.IsCancellationRequested) { }
