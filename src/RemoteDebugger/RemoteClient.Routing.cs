@@ -19,6 +19,7 @@ public sealed partial class RemoteClient
     public string ActiveRoute { get; private set; } = "";
     internal Action<RemoteClient, string, Exception>? RouteFailed { get; set; }
     internal bool DirectOnly { get; init; }
+    internal bool SavedRoutesOnly { get; set; }
 
     internal static RemoteClient ForDiscoveredPeer(Peer peer, string root, bool directOnly = false) => new(
         directOnly ? InternetSettings.Target(peer, root) with { WanEndpoint = DeviceWanAddress.Load(root, peer.Fingerprint) }
@@ -212,7 +213,7 @@ public sealed partial class RemoteClient
 
     private async Task RefreshRoutesIfNeededAsync(CancellationToken ct)
     {
-        if (DirectOnly) return;
+        if (DirectOnly || SavedRoutesOnly) return;
         if (DateTimeOffset.UtcNow < nextRouteProbe && observedNetworkVersion == Volatile.Read(ref networkVersion)) return;
         if (!await routeProbe.WaitAsync(0, ct).ConfigureAwait(false)) return;
         try

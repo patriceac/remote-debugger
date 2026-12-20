@@ -6,17 +6,34 @@ namespace RemoteDebugger;
 internal interface IConnectedRemote
 {
     string ConnectionId { get; }
+    bool IsAndroid { get; }
     Task<Reply> CallAsync(string operation, object args, CancellationToken ct, string id, int seconds);
     Task<JsonElement> UploadAsync(string local, string remote, CancellationToken ct);
     Task<JsonElement> DownloadAsync(string remote, string local, CancellationToken ct);
 }
 
 // Reuse the CLI's authenticated client and verified transfer implementation.
-internal sealed class ConnectedRemote(RemoteClient client) : IConnectedRemote
+internal sealed class ConnectedRemote : IConnectedRemote
 {
-    public string ConnectionId { get; } = Safety.Hash(client.Connection.Fingerprint + "|" + client.Connection.Token);
-    public Task<Reply> CallAsync(string operation, object args, CancellationToken ct, string id, int seconds) =>
-        client.CallAsync(operation, args, ct, id, seconds);
+    private readonly RemoteClient client;
+    public string ConnectionId { get; }
+    public bool IsAndroid => client.Connection.IsAndroid;
+
+    public ConnectedRemote(RemoteClient client)
+    {
+        this.client = client;
+        ConnectionId = Safety.Hash(client.Connection.Fingerprint + "|" + client.Connection.Token);
+        // The GUI owns the phone's reverse WAN listener. Use saved routes and relay here.
+        if (IsAndroid) client.SavedRoutesOnly = true;
+    }
+
+    public async Task<Reply> CallAsync(string operation, object args, CancellationToken ct, string id, int seconds)
+    {
+        if (operation != "ui.input") return await client.CallAsync(operation, args, ct, id, seconds);
+        // Android requires ui.input.open on the same socket. It closes idle channels after 35s.
+        try { return await client.SendInputAsync(args, ct, seconds); }
+        finally { await client.CloseInputChannelAsync(); }
+    }
     public Task<JsonElement> UploadAsync(string local, string remote, CancellationToken ct) => client.UploadAsync(local, remote, ct);
     public async Task<JsonElement> DownloadAsync(string remote, string local, CancellationToken ct)
     {
@@ -44,7 +61,7 @@ internal static class ConnectedCli
             int seconds = request.Int("timeoutSeconds", 60);
             if (seconds is < 1 or > 300) throw new ArgumentException("timeoutSeconds must be between 1 and 300.");
             var args = request.TryGetProperty("args", out var a) ? a : Json.Element(new { });
-            Validate(operation, args);
+            var input = ValidateAndMapInput(operation, args);
             if (operation == "reports")
             {
                 ct.ThrowIfCancellationRequested();
@@ -68,20 +85,45 @@ internal static class ConnectedCli
             var state = RemoteClient.Require(heartbeat);
             if (!state.TryGetProperty("session", out var session) || !session.TryGetProperty("connected", out var connected) || connected.ValueKind != JsonValueKind.True)
                 throw new RemoteOperationException("not_connected", "No authenticated support session is connected.");
-            if (state.Int("processId") <= 0 || !DateTimeOffset.TryParse(session.Str("startedUtc"), out _))
+            bool android = remote.IsAndroid;
+            if (android != (state.Str("platform") == "android"))
+                throw new RemoteOperationException("invalid_reply", "The device platform does not match the saved connection.");
+            if (android && (!session.TryGetProperty("ready", out var ready) || ready.ValueKind != JsonValueKind.True))
+                throw new RemoteOperationException("not_connected", "The Android support session is not ready.");
+            if (!android && (state.Int("processId") <= 0 || !DateTimeOffset.TryParse(session.Str("startedUtc"), out _)))
                 throw new RemoteOperationException("invalid_reply", "The agent did not identify its support session.");
-            target = remote.ConnectionId + "." + Safety.Hash(state.Int("processId") + "|" + session.Str("startedUtc"));
+            // Android grants a fresh token after each screen-sharing approval, already bound in ConnectionId.
+            target = remote.ConnectionId + "." + Safety.Hash(android ? "android|" + state.Str("machine")
+                : state.Int("processId") + "|" + session.Str("startedUtc"));
             if (expected.Length > 0 && !Safety.Equal(target, expected))
                 throw new RemoteOperationException("target_changed", "The support session changed. Call remote_status again.");
 
-            var status = operation == "status" || state.Str("machine").Length == 0
+            var status = !android && (operation == "status" || state.Str("machine").Length == 0)
                 ? RemoteClient.Require(await remote.CallAsync("status", new { }, budget.Token, Guid.NewGuid().ToString(), Math.Min(seconds, 15))) : state;
             machine = status.Str("machine");
             if (string.IsNullOrWhiteSpace(machine)) throw new IOException("The agent did not identify its device.");
+            bool inputAllowed = android && state.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
             bool matched = state.TryGetProperty("binaryMatched", out var match) && match.ValueKind == JsonValueKind.True;
             if (operation == "status")
-                return new(id, true, target, machine, Json.Element(new { status, session, binaryMatched = matched }), RpcOk: true);
-            if (!matched)
+            {
+                var details = android
+                    ? Json.Element(new { platform = "android", status = new { machine, platform = "android" }, session, inputAllowed })
+                    : Json.Element(new { platform = "windows", status, session, binaryMatched = matched });
+                return new(id, true, target, machine, details, RpcOk: true);
+            }
+            if (input != null)
+            {
+                if (!android) throw new RemoteOperationException("unsupported", "Android input requires a connected phone.");
+                if (!inputAllowed)
+                    throw new RemoteOperationException("input_disabled", "View only. Enable Remote Debugger touch control in Android Accessibility settings.");
+                var result = await remote.CallAsync("ui.input", input, budget.Token, id, seconds);
+                if (result.Ok && (result.Data.ValueKind != JsonValueKind.Object || !result.Data.TryGetProperty("applied", out var applied) || applied.ValueKind != JsonValueKind.True))
+                    return new(id, false, target, machine, result.Data, "input_rejected", "Check the latest screenshot, layout and focus before acting again.", RpcOk: true);
+                return new(id, result.Ok, target, machine, result.Data, result.Error, result.Message, result.Ok);
+            }
+            if (android && operation != "screenshot")
+                throw new RemoteOperationException("unsupported", "This operation is available only on Windows.");
+            if (!android && !matched)
                 throw new RemoteOperationException("binary_mismatch", "The controller and agent binaries differ. Synchronize them in Remote Debugger before using MCP tools.");
 
             dispatched = true;
@@ -112,7 +154,7 @@ internal static class ConnectedCli
                 UnauthorizedAccessException => "access_denied",
                 FileNotFoundException when remote == null => "not_connected",
                 OperationCanceledException => "cancelled_or_timeout",
-                ArgumentException or InvalidOperationException or JsonException => "invalid_request",
+                ArgumentException or InvalidOperationException or JsonException or FormatException => "invalid_request",
                 _ => "transport_or_input"
             };
             return new(id, false, target ?? (expected.Length > 0 ? expected : null), machine, Json.Element(null), error,
@@ -120,7 +162,7 @@ internal static class ConnectedCli
         }
     }
 
-    private static void Validate(string operation, JsonElement args)
+    private static object? ValidateAndMapInput(string operation, JsonElement args)
     {
         if (args.ValueKind != JsonValueKind.Object) throw new ArgumentException("args must be an object.");
         string[] allowed = operation switch
@@ -130,6 +172,9 @@ internal static class ConnectedCli
             "process.info" => ["pid"],
             "file.info" => ["path"],
             "screenshot" => ["monitor", "maxWidth", "quality"],
+            "android.touch" => ["layoutId", "strokes"],
+            "android.text" => ["text"],
+            "android.key" => ["key"],
             "maintenance.session" => ["file", "arguments"],
             "upload" or "download" => ["localPath", "remotePath"],
             _ => throw new ArgumentException("This operation is not exposed by the connected-session interface.")
@@ -152,5 +197,40 @@ internal static class ConnectedCli
         }
         if (operation == "screenshot" && (args.Int("monitor") < -1 || args.Int("maxWidth", 1920) is < 320 or > 3840 || args.Int("quality", 80) is < 1 or > 100))
             throw new ArgumentException("Invalid screenshot monitor, width or quality.");
+        if (operation == "android.text")
+        {
+            string text = args.Str("text");
+            if (text.Length is < 1 or > 8192 || text.Contains('\0')) throw new ArgumentException("Invalid Android text.");
+            return new { kind = "text", text };
+        }
+        if (operation == "android.key")
+        {
+            string key = args.Str("key");
+            if (key is "back" or "home" or "overview" or "notifications" or "quick_settings")
+                return new { kind = "system", action = key };
+            int virtualKey = key switch
+            {
+                "backspace" => 8, "tab" => 9, "enter" => 13, "delete" => 46,
+                "left" => 37, "up" => 38, "right" => 39, "down" => 40,
+                _ => throw new ArgumentException("Unsupported Android key.")
+            };
+            return new { kind = "batch", events = new[] { new { kind = "keyDown", virtualKey }, new { kind = "keyUp", virtualKey } } };
+        }
+        if (operation == "android.touch")
+        {
+            string layoutId = args.Str("layoutId");
+            if (!Guid.TryParseExact(layoutId, "D", out _) || !args.TryGetProperty("strokes", out var strokes) ||
+                strokes.GetArrayLength() is < 1 or > 10) throw new ArgumentException("Invalid Android layout or stroke count.");
+            foreach (var stroke in strokes.EnumerateArray())
+            {
+                if (stroke.EnumerateObject().Any(p => p.Name is not ("start" or "duration" or "points")) ||
+                    stroke.Int("start", -1) is < 0 or > 1000 || stroke.Int("duration") is < 1 or > 1000 ||
+                    !stroke.TryGetProperty("points", out var points) || points.GetArrayLength() is < 1 or > 128 ||
+                    points.EnumerateArray().Any(p => p.GetArrayLength() != 2 || !p[0].TryGetInt32(out int x) || x < 0 || !p[1].TryGetInt32(out int y) || y < 0))
+                    throw new ArgumentException("Invalid Android gesture.");
+            }
+            return new { kind = "touch", layoutId, strokes };
+        }
+        return null;
     }
 }

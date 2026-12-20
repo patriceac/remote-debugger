@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createServer, definitions, invokeTool } from '../tools.mjs';
 
 const targetId = 'A'.repeat(64) + '.' + 'B'.repeat(64);
+const layoutId = '39d70e7c-8789-4e56-9171-e51aba956920';
 const definition = name => definitions.find(tool => tool.name === name);
 const success = request => ({ id: request.id, ok: true, targetId, machine: 'TEST-PC', rpcOk: true, data: {} });
 
@@ -15,7 +16,12 @@ test('real SDK handshake discovers typed tools and propagates no-session failure
   try {
     await server.connect(serverTransport); await client.connect(clientTransport);
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 10);
+    assert.equal(tools.length, 15);
+    for (const tool of tools.filter(t => t.name.startsWith('remote_android_'))) {
+      assert.equal(tool.annotations.idempotentHint, false);
+      assert.equal(tool.annotations.readOnlyHint, false);
+      assert.ok(tool.inputSchema.required.includes('targetId'));
+    }
     assert.equal(tools.find(t => t.name === 'remote_run').annotations.readOnlyHint, false);
     assert.equal(tools.find(t => t.name === 'remote_status').annotations.readOnlyHint, true);
     assert.ok(tools.find(t => t.name === 'remote_run').inputSchema.required.includes('targetId'));
@@ -57,13 +63,44 @@ test('unexpected targets and RPC failures cannot look successful', async () => {
   }
 });
 
-test('screenshot is an MCP image and metadata contains no duplicated base64', async () => {
-  const result = await invokeTool(definition('remote_screenshot'), { targetId }, async request => ({ ...success(request), data: { data: '/9j/2Q==', capturedUtc: 'now', geometry: { width: 1920 } } }));
+test('screenshot preserves phone geometry without duplicating base64', async () => {
+  const metadata = { capturedUtc: 'now', encodedWidth: 540, encodedHeight: 1200, geometry: { width: 1080, height: 2400, layoutId } };
+  const result = await invokeTool(definition('remote_screenshot'), { targetId }, async request => ({ ...success(request), data: { data: '/9j/2Q==', ...metadata } }));
   assert.equal(result.isError, false);
   assert.equal(result.content[1].mimeType, 'image/jpeg');
   assert.equal(result.content[1].data, '/9j/2Q==');
-  assert.equal(result.structuredContent.data.data, undefined);
+  assert.deepEqual(result.structuredContent.data, metadata);
   assert.ok(!result.content[0].text.includes('/9j/2Q=='));
+});
+
+test('Android tools send one native action and require explicit input confirmation', async () => {
+  const touch = { layoutId, x: 30, y: 120 };
+  const gesture = { layoutId, strokes: [{ start: 0, duration: 200, points: [[30, 120], [100, 120]] }, { start: 0, duration: 200, points: [[300, 120], [200, 120]] }] };
+  for (const [tool, input, operation, args] of [
+    ['tap', touch, 'android.touch', { layoutId, strokes: [{ start: 0, duration: 80, points: [[30, 120]] }] }],
+    ['swipe', { ...touch, endX: 0, endY: 300 }, 'android.touch', { layoutId, strokes: [{ start: 0, duration: 300, points: [[30, 120], [0, 300]] }] }],
+    ['gesture', gesture, 'android.touch', gesture],
+    ['text', { text: ' é ' }, 'android.text', { text: ' é ' }],
+    ['key', { key: 'quick_settings' }, 'android.key', { key: 'quick_settings' }]
+  ]) {
+    const calls = [];
+    const result = await invokeTool(definition('remote_android_' + tool), { targetId, ...input }, async request => {
+      calls.push(request);
+      return { ...success(request), data: { applied: true } };
+    });
+    assert.equal(result.isError, false);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].targetId, targetId);
+    assert.equal(calls[0].operation, operation);
+    assert.deepEqual(calls[0].args, args);
+  }
+  for (const applied of [false, undefined]) {
+    const result = await invokeTool(definition('remote_android_tap'), { targetId, ...touch }, async request => ({ ...success(request), data: { applied } }));
+    assert.equal(result.isError, true);
+  }
+  assert.equal(definition('remote_android_tap').schema.safeParse({ targetId, x: 1, y: 2 }).success, false);
+  assert.equal(definition('remote_android_gesture').schema.safeParse({ targetId, layoutId, strokes: [{ duration: 100, points: [[0, -1]] }] }).success, false);
+  assert.equal(definition('remote_android_key').schema.safeParse({ targetId, key: 'unknown' }).success, false);
 });
 
 test('transfers map exact local and remote paths and retain verified hashes', async () => {

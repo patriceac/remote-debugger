@@ -26,6 +26,9 @@ public sealed class ConnectedCliTests
     private sealed class Remote : IConnectedRemote
     {
         public string ConnectionId { get; set; } = new('A', 64);
+        public bool IsAndroid { get; init; }
+        public bool InputAllowed { get; set; }
+        public bool Applied { get; set; } = true;
         public int Pid { get; set; } = 123;
         public bool Connected { get; set; } = true;
         public bool Matched { get; set; } = true;
@@ -43,6 +46,10 @@ public sealed class ConnectedCliTests
                 return Task.FromResult(Reply.Failure(id, "maintenance_unavailable", "Administrator maintenance is unavailable."));
             object data = op switch
             {
+                "session.heartbeat" when IsAndroid => new { machine = "PHONE", platform = "android", inputAllowed = InputAllowed,
+                    session = new { connected = Connected, ready = true } },
+                "ui.input" => new { applied = Applied },
+                "screenshot" => new { data = "jpeg" },
                 "session.heartbeat" => new { session = new { connected = Connected, startedUtc = "2026-09-20T12:00:00Z" }, binaryMatched = Matched, processId = Pid },
                 "status" => new { machine = "TEST-PC", processId = Pid },
                 "maintenance.session" => new { exitCode = ExitCode, stdout = "result", stderr = "" },
@@ -56,6 +63,48 @@ public sealed class ConnectedCliTests
 
     private static Task<ConnectedReply> Call(Remote remote, string operation = "status", string? targetId = null, object? args = null, string? id = null) =>
         ConnectedCli.ExecuteAsync(Json.Element(new { id = id ?? Guid.NewGuid().ToString(), operation, targetId, args = args ?? new { }, timeoutSeconds = 30 }), () => remote, default);
+
+    [Fact]
+    public async Task AndroidGrantAllowsViewingButChecksTouchPermissionAndPlatformOnEachAction()
+    {
+        var phone = new Remote { IsAndroid = true };
+        var status = await Call(phone);
+        Assert.True(status.Ok);
+        Assert.Equal("android", status.Data.Str("platform"));
+        Assert.False(status.Data.GetProperty("inputAllowed").GetBoolean());
+        Assert.Equal("jpeg", (await Call(phone, "screenshot", status.TargetId)).Data.Str("data"));
+        Assert.Equal("unsupported", (await Call(phone, "system", status.TargetId)).Error);
+        var home = new { key = "home" };
+        Assert.Equal("input_disabled", (await Call(phone, "android.key", status.TargetId, home)).Error);
+        Assert.DoesNotContain(phone.Calls, c => c.Operation is "ui.input" or "system");
+        phone.InputAllowed = true;
+        Assert.True((await Call(phone, "android.key", status.TargetId, home)).Ok);
+        Assert.Equal("home", phone.Calls.Last().Args.Str("action"));
+        phone.ConnectionId = new('B', 64);
+        Assert.Equal("target_changed", (await Call(phone, "android.key", status.TargetId, home)).Error);
+        var pc = new Remote();
+        Assert.Equal("unsupported", (await Call(pc, "android.key", (await Call(pc)).TargetId, home)).Error);
+        Assert.DoesNotContain(pc.Calls, c => c.Operation == "ui.input");
+    }
+
+    [Fact]
+    public async Task AndroidInputForwardsNativeGesturesAndRequiresAcceptance()
+    {
+        var phone = new Remote { IsAndroid = true, InputAllowed = true };
+        var target = (await Call(phone)).TargetId;
+        var layoutId = Guid.NewGuid().ToString();
+        var tap = new { layoutId, strokes = new[] { new { start = 0, duration = 80, points = new[] { new[] { 10, 20 } } } } };
+        Assert.True((await Call(phone, "android.touch", target, tap)).Ok);
+        Assert.Equal("touch", phone.Calls.Last().Args.Str("kind"));
+        Assert.Equal(layoutId, phone.Calls.Last().Args.Str("layoutId"));
+        Assert.True((await Call(phone, "android.text", target, new { text = " été " })).Ok);
+        Assert.Equal(" été ", phone.Calls.Last().Args.Str("text"));
+        Assert.True((await Call(phone, "android.key", target, new { key = "enter" })).Ok);
+        Assert.Equal(["keyDown", "keyUp"], phone.Calls.Last().Args.GetProperty("events").EnumerateArray().Select(e => e.Str("kind")));
+        phone.Applied = false;
+        Assert.Equal("input_rejected", (await Call(phone, "android.touch", target, tap)).Error);
+        Assert.Equal(4, phone.Calls.Count(c => c.Operation == "ui.input"));
+    }
 
     [Fact]
     public async Task StatusIdentifiesTheSessionAndNeverSynchronizes()
@@ -91,6 +140,9 @@ public sealed class ConnectedCliTests
     [InlineData("session.end", "{}")]
     [InlineData("pair", "{}")]
     [InlineData("status", "{\"unexpected\":true}")]
+    [InlineData("ui.input", "{\"kind\":\"system\",\"action\":\"home\"}")]
+    [InlineData("android.key", "{\"key\":\"unsupported\"}")]
+    [InlineData("android.touch", "{\"layoutId\":\"865a2462-b02f-4dc7-b200-06e18221958d\",\"strokes\":[]}")]
     public async Task InvalidRequestsAreRejectedBeforeLoadingAnyConnection(string operation, string args)
     {
         bool loaded = false;

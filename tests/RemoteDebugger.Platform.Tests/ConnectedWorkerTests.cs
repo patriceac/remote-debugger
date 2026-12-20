@@ -93,6 +93,7 @@ public sealed class ConnectedWorkerTests
     {
         private const string StartedUtc = "2026-09-20T12:00:00Z";
         public string ConnectionId { get; } = new('A', 64);
+        public bool IsAndroid => false;
         public bool HeartbeatIncludesMachine { get; init; }
         public VerifiedDownload DownloadResult { get; } = new("C:\\verified-download.bin", 321, new string('C', 64));
         public int DownloadCalls { get; private set; }
