@@ -105,6 +105,26 @@ Signed application updates preserve this authorization. Back up the encrypted
 setup and keep its passphrase in a password manager. The app has no passphrase
 recovery service. The publisher signing key stays separate from access credentials.
 
+## Developer recovery
+
+On the enrolled build PC, run `./scripts/Dev-Recovery.ps1 -Action Initialize`
+once in PowerShell 7.4 or newer. Keep the new password in a password manager.
+The private Drive folder must already exist at `%USERPROFILE%\My Drive\Dev`.
+The archive covers both signing identities and their generated passwords, the
+approved phone fingerprint, and the encrypted phone, admin and relay setup files.
+It excludes Windows logins, sessions and cloud account tokens.
+
+The script uses PBKDF2-HMAC-SHA256 with one million iterations and a random salt,
+then AES-256-GCM with a fresh nonce per write. Windows DPAPI protects the derived
+key for unattended refreshes. The signed Windows, Android and MCP builds call
+`-Action Refresh`. Run the same command after changing enrollment between builds.
+Use `-Action Verify` to compare the authenticated records with the local files.
+
+After reinstalling Windows, give Codex `RemoteDebugger-Dev-Restore.md` and leave
+`RemoteDebugger-Dev-Recovery.rdbackup` alongside it. The embedded helper restores
+the signing passwords under the new account's DPAPI protection and refuses to
+overwrite conflicting files. Keep the original setup and admin passwords too.
+
 ## Verification
 
 Run the core/platform unit tests and relay tests. `scripts/Test-Security.ps1`

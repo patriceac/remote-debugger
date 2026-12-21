@@ -27,3 +27,4 @@ try {
     $password = $null
     if ($null -ne $certificate) { $certificate.Dispose() }
 }
+& "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh

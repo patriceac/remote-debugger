@@ -24,6 +24,10 @@ relay/.wrangler/
 relay/dist/
 relay/.dev.vars*
 *.rdrelay
+*.rdadmin
+*.dpapi
+*.rdbackup
+controller.connection
 *.rdphone
 *.rdphone-request
 *.jks

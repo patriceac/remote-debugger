@@ -24,4 +24,5 @@ foreach ($name in $files) {
 Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $app -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $source 'test\probe.mjs') -Destination (Join-Path $app 'test\probe.mjs') -Force
 & "$PSScriptRoot\Export-McpRecovery.ps1" -NodePath $nodeTarget -Files $files -RecoveryDirectory $RecoveryDirectory
+& "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
 [pscustomobject]@{ Package = $package; Server = (Join-Path $app 'server.mjs'); NodeSha256 = (Get-FileHash -LiteralPath (Join-Path $package 'node.exe')).Hash }

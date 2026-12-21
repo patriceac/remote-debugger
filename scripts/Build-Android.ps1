@@ -70,6 +70,7 @@ try {
     Get-FileHash -LiteralPath $apk -Algorithm SHA256
 } finally { Remove-Item Env:RD_MOBILE_SIGNING_PASSWORD -ErrorAction SilentlyContinue }
 
+& "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
 if ($Publish) {
     $relay = Join-Path $root 'relay'
     $release = Join-Path $relay 'android-release'
