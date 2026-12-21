@@ -23,7 +23,7 @@ public sealed partial class AgentServer
             await Wire.WriteAsync(stream, Reply.Success(request.Id, new { nonce }), ct);
             var proof = await Wire.ReadAsync<JsonElement>(stream, ct);
             UpdateAdminProof.Verify(proof.Str("authorization"), nonce, Fingerprint, request.Operation, request.BinarySha256!);
-            var controller = privateProfile == null ? null : await AcceptControllerAsync(proof.Str("ticket"), false, ct);
+            var controller = privateProfile == null ? null : await AcceptControllerAsync(proof.Str("ticket"), null, ct);
             if (!SupportEnabled)
                 throw new UnauthorizedAccessException("Receiving support is disabled on this device.");
             if (request.Operation == "admin.wake")

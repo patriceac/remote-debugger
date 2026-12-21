@@ -1,5 +1,4 @@
 using System.Formats.Asn1;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -12,16 +11,13 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
 {
     public const string Format = "RemoteDebugger.MobileController.v2";
     public const string CertificateExtension = "1.3.6.1.4.1.57264.45832.1";
-    internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(90);
-    private static readonly string ApprovedKeySha256 = typeof(MobileController).Assembly
-        .GetCustomAttributes<AssemblyMetadataAttribute>()
-        .SingleOrDefault(attribute => attribute.Key == "MobileControllerKeySha256")?.Value ?? "";
+    public static readonly TimeSpan Lifetime = TimeSpan.FromDays(90);
 
     public static MobileController Issue(ECDsa authority, string publicKey, string relayBinding, DateTimeOffset now)
     {
         using var key = ECDsa.Create();
         ReadKey(key, publicKey);
-        if (relayBinding.Length != 0 && !PairingExchange.ValidHash(relayBinding))
+        if (!PairingExchange.ValidHash(relayBinding))
             throw new ArgumentException("Invalid relay identity.");
         var credential = new MobileController(publicKey, now.Add(Lifetime).ToUnixTimeSeconds(), relayBinding, "");
         return credential with { Signature = Convert.ToBase64String(authority.SignData(credential.Message(), HashAlgorithmName.SHA256)) };
@@ -30,18 +26,12 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
     public bool IsCurrent(DateTimeOffset now) =>
         ExpiresUnix > now.ToUnixTimeSeconds() && ExpiresUnix <= now.Add(Lifetime).AddMinutes(5).ToUnixTimeSeconds();
 
-    public static bool IsApprovedKey(string publicKey, string? approvedKeySha256 = null)
-    {
-        string expected = approvedKeySha256 ?? ApprovedKeySha256;
-        if (!PairingExchange.ValidHash(expected) || publicKey?.Length != 124) return false;
-        Span<byte> encoded = stackalloc byte[93];
-        return Convert.TryFromBase64String(publicKey, encoded, out int length) &&
-            Safety.Equal(Convert.ToHexString(SHA256.HashData(encoded[..length])), expected.ToUpperInvariant());
-    }
+    public static string KeyHash(string publicKey) =>
+        Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(publicKey)));
 
     public ECDsa Verify(DateTimeOffset now, string authorityKey = UpdateAdminProof.TrustedPublicKey)
     {
-        if (!IsCurrent(now) || RelayBinding == null || (RelayBinding.Length != 0 && !PairingExchange.ValidHash(RelayBinding)))
+        if (!IsCurrent(now) || !PairingExchange.ValidHash(RelayBinding))
             throw new CryptographicException("Phone authorization is invalid or expired.");
         using var authority = ECDsa.Create();
         ReadKey(authority, authorityKey);
@@ -60,7 +50,7 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
     }
 
     public static MobileController? FromCertificate(X509Certificate? certificate, DateTimeOffset now,
-        string authorityKey = UpdateAdminProof.TrustedPublicKey, string? approvedKeySha256 = null)
+        string relayBinding, string authorityKey = UpdateAdminProof.TrustedPublicKey)
     {
         if (certificate == null) return null;
         try
@@ -75,7 +65,7 @@ public sealed record MobileController(string PublicKey, long ExpiresUnix, string
             reader.ThrowIfNotEmpty();
             using var leaf = parsed.GetECDsaPublicKey();
             if (credential == null || leaf == null || credential.PublicKey != Convert.ToBase64String(leaf.ExportSubjectPublicKeyInfo()) ||
-                !IsApprovedKey(credential.PublicKey, approvedKeySha256))
+                credential.RelayBinding != relayBinding)
                 return null;
             using var verified = credential.Verify(now, authorityKey);
             return credential;

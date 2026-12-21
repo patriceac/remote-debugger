@@ -14,74 +14,32 @@ needs the app. Its owner can open the link or scan the installer QR with the
 regular camera. The download is valid once for 15 minutes. It contains no
 controller activation file and grants no network access.
 
-Open Remote Debugger on the receiving phone. Either enter its six digits on the
-controller within five minutes, or choose **Scan QR code** inside Remote Debugger
-and scan the controller's pairing QR within one minute. Use the digits if the
-Google scanner is unavailable. Check that the four verification digits agree and
-select **Confirm pairing** on the controller that started the request.
+Open Remote Debugger on the phone. For an already paired phone, choose
+**Settings → Pair this phone again**. Enter the six digits on the controller
+within five minutes or tap **Scan QR code** in the phone app and scan the
+controller’s QR within one minute. Check the four verification digits on
+both screens before confirming.
 
-The phone can now receive support from both approved controllers on the same
-private network. Allow notifications and enable touch control if needed.
-Enrollment never starts screen capture. The owner approves each new share.
-Windows grants last 90 days. A phone-issued grant ends when the issuing
-controller's current authorization expires. Pair again to renew.
-
-## Manual setup and controller activation
-
-All devices install the same signed APK. The application preserves the phone’s receiver key and any active mobile controller grant across an in-place update.
-
-1. Install the signed Android APK. In Remote Debugger, open **Settings** and
-   choose **Create enrollment request**. Copy that request directly from your
-   phone to your enrolled Windows controller.
-2. On that same Windows account, run the signed Windows release:
-
-   ```powershell
-   RemoteDebugger.exe cli mobile-enroll --role receiver --request RemoteDebugger.rdphone-request --file RemoteDebugger.rdphone
-   ```
-
-3. Copy the resulting access file back to the phone and choose **Settings**
-   then **Import phone access**. A receiver enrollment enables incoming support
-   with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
-   support enabled. The blue spinner shows while the search runs. The access file can supply saved
-   connection addresses. The private relay determines which devices appear, including offline
-   devices. Removing a device on either controller unpairs it across the group and ends support.
-   Update all devices to 0.9.5 or later. Even direct private sessions require an online access check.
-   A removed phone needs a new approved pairing to receive support and a new administrator
-   grant to act as a controller.
-   Tap **⋮ → Wake** on an offline device to open its saved
-   Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
-   the private support ID when entering a private device's address manually.
-
-The access file is signed by the Windows controller and encrypted to the
-phone's enrollment key. Android Keystore protects the phone's support key
-and saved credentials.
+Pairing defaults to **Receive support only**. Tap **Confirm pairing** to accept
+that role. Allow notifications and enable touch control if needed. The phone
+owner approves each new screen share.
 
 ## Approve a controller phone
 
-Export the enrollment request on the intended phone. Save the SHA-256 digest of
-the request's base64-decoded `publicKey` in
-`%LOCALAPPDATA%\RemoteDebugger-build\mobile-controller.sha256`. The two release
-scripts use that single fingerprint. Set the same fingerprint in the relay
-binding `MOBILE_CONTROLLER_KEY_SHA256`. A release or relay without an approved
-fingerprint rejects mobile controller connections. Windows controller credentials
-retain their usual verification.
+Update the Windows administrator PC, the phone and receivers to 0.9.6 or later.
+On the Windows confirmation screen, check **Allow this phone to control other devices**
+and select **Confirm pairing**. Only the enrolled Windows administrator can grant
+this role. Pairing from another phone can grant receive access only.
 
-Build the Windows controller with the approved fingerprint. Use that release to
-issue the activation file, then pass the existing activation passphrase through
-standard input using a masked prompt.
+One phone can control devices at a time. Approving a different phone replaces
+the previous controller and leaves the previous phone able to receive support.
+To renew control, pair again with the same option checked. If the phone is reset
+or replaced, pair it as a new phone. No files need to be exchanged.
 
-```powershell
-Read-Host 'Activation passphrase' -MaskInput | ./RemoteDebugger.exe cli mobile-enroll --role controller --request RemoteDebugger.rdphone-request --file controller-activation.rdphone
-```
-
-Import the encrypted activation file on the approved phone. Renew it after 90 days. A phone reset that deletes the key requires new approval. Keep activation files out of both APKs.
-
-Update the Windows and Android receivers to enforce the policy on LAN, WAN and
-relay connections. Updating restarts each receiver and drops in-memory mobile
-sessions. The new receivers and relay reject legacy mobile controller
-credentials. An updating Android phone retains valid relay access for receiving
-and clears saved controller sessions from its legacy enrollment. Unapproved
-mobile signing keys are removed from Android Keystore during this migration.
+Windows grants last 90 days. Access issued by a phone ends when the issuing
+phone’s grant expires. An in-place update preserves the existing phone identity
+and valid access. The relay checks the selected phone and its signing key even
+for direct private connections. Removing a device from the group ends its access.
 
 ## Use the controller
 
@@ -215,7 +173,6 @@ in this order.
 ./scripts/Build-Android.ps1 -Publish
 ```
 Publication verifies matching signed Windows and Android versions. Keep the signed 0.9.5 migration assets in `relay/android-release` until the last original Android device has migrated or been removed. Each later update requires an approved device signature.
-can fetch the clean receiver build. The private update feed stays authenticated.
 
 Before installing an update, check the receiving device for a reserved session,
 even if the phone is on its home screen. Use **End** on the

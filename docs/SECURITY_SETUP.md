@@ -10,7 +10,7 @@ An old Android app can retrieve only the signed 0.9.5 transition installer and i
 
 ## New devices and re-enrollment
 
-Use **Add a phone** on the PC or the approved controller phone. Approve the matching code or QR request. A [mobile controller grant](ANDROID.md#manual-setup-and-controller-activation) is separate.
+Use **Add a phone** on the PC or the approved controller phone. Verify the four digits before confirming. Only the Windows administrator can [grant or renew phone control](ANDROID.md#approve-a-controller-phone) during pairing.
 
 On a new Windows receiver, install the private package. Read the device identity on that PC.
 

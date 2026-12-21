@@ -2,15 +2,10 @@
 param(
     [string]$SdkRoot = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }),
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/android-signing'),
-    [string]$MobileControllerKeyPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/mobile-controller.sha256'),
     [string]$RelayNamespace,
     [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'MobileControllerBuild.ps1')
-$mobileControllerKey = Read-MobileControllerKeySha256 -Path $MobileControllerKeyPath
-if ($Publish -and !$mobileControllerKey) { throw 'Publishing requires the approved controller fingerprint.' }
-$gradleArguments = @(':app:assembleRelease', '--console=plain', "-PmobileControllerKeySha256=$mobileControllerKey")
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
@@ -25,7 +20,7 @@ $env:ANDROID_HOME = $SdkRoot
 $unsigned = Join-Path $mobile 'app/build/outputs/apk/release/app-release-unsigned.apk'
 Push-Location $mobile
 try {
-    & './gradlew.bat' @gradleArguments
+    & './gradlew.bat' ':app:assembleRelease' '--console=plain'
     if ($LASTEXITCODE -ne 0) { throw 'Android Release build failed.' }
 } finally {
     Pop-Location
@@ -89,8 +84,7 @@ if ($Publish) {
             Copy-Item -LiteralPath "$release/latest.$extension" -Destination "$release/migration-9005.$extension" -Force
         }
     }
-    # Use the same approved controller public key fingerprint as both clients.
-    $deployArgs = @('deploy', '--var', "MOBILE_CONTROLLER_KEY_SHA256:$mobileControllerKey")
+    $deployArgs = @('deploy')
     if ($RelayNamespace) {
         $ids = Get-Content -LiteralPath $RelayNamespace -Raw | ConvertFrom-Json
         foreach ($key in 'RD_DIRECTORY_ID','RD_GROUP_ID','RD_ROSTER_SHA256') {

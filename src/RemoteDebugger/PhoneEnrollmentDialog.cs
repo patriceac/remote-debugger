@@ -16,6 +16,8 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
     private string? secret;
     private PhoneEnrollmentClient.Invitation? invitation;
     private PhoneEnrollmentClient.Match? match;
+    private Forms.CheckBox? controller;
+    private int FooterY => match?.ControllerPairing == true ? 798 : 687;
     private bool installer, polling, claiming, approving;
     private long nextPoll;
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -33,10 +35,10 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         BackColor = AppTheme.Dark ? Color.FromArgb(34, 34, 34) : Color.White;
         ForeColor = AppTheme.Dark ? Color.FromArgb(250, 250, 250) : Color.FromArgb(23, 40, 51);
         var area = Forms.Screen.FromControl(owner).WorkingArea;
-        scale = Math.Min(owner.DeviceDpi / 144f, Math.Min((area.Width - 24) / 848f, (area.Height - 24) / 834f));
-        ClientSize = new(P(848), P(834));
+        scale = Math.Min(owner.DeviceDpi / 144f, Math.Min((area.Width - 24) / 848f, (area.Height - 24) / 961f));
         Size rounded = Size.Empty;
-        ControlRegions.ApplyRounded(this, ref rounded, P(17));
+        SizeChanged += (_, _) => ControlRegions.ApplyRounded(this, ref rounded, P(17));
+        ClientSize = new(P(848), P(834));
         timer.Tick += async (_, _) => await TickAsync();
         Shown += async (_, _) => await StartAsync(false);
     }
@@ -175,6 +177,7 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         timer.Stop();
         error.Text = UiText.Get("PhoneExpired");
         submit.Enabled = false;
+        if (controller != null) { controller.Checked = false; controller.Enabled = false; }
     }
 
     private async Task ApproveAsync()
@@ -184,9 +187,10 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         var ct = operation!.Token;
         approving = true;
         submit.Enabled = false;
+        if (controller != null) controller.Enabled = false;
         try
         {
-            await client.ApproveAsync(secret, match, ct);
+            await client.ApproveAsync(secret, match, controller?.Checked == true, ct);
             if (ct.IsCancellationRequested) return;
             ApprovedName = match.Name;
             approving = false;
@@ -194,7 +198,12 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (HttpRequestException ex) when (Expired(ex)) { ExpireMatch(); }
-        catch (Exception) { error.Text = UiText.Get("PhoneRequestFailed"); submit.Enabled = true; }
+        catch (Exception)
+        {
+            error.Text = UiText.Get("PhoneRequestFailed");
+            if (controller != null) { controller.Checked = false; controller.Enabled = true; }
+            submit.Enabled = true;
+        }
         finally { approving = false; }
     }
 
@@ -274,6 +283,14 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         SuspendLayout();
         AcceptButton = CancelButton = null;
         while (Controls.Count > 0) Controls[0].Dispose();
+        controller = null;
+        int height = P(match?.ControllerPairing == true ? 961 : 834);
+        if (Height != height)
+        {
+            var area = Forms.Screen.FromControl(this).WorkingArea;
+            int top = Math.Clamp(Top + (Height - height) / 2, area.Top, Math.Max(area.Top, area.Bottom - height));
+            SetBounds(Left, top, Width, height);
+        }
         Text = UiText.Get(match != null ? "PhoneConfirm" : installer ? "PhoneShareInstaller" : "PhoneAdd");
         Symbol(match != null ? UiGlyph.Verified : installer ? UiGlyph.Download : UiGlyph.AddPhone, 40, 32, 70);
         Label(Text, 140, 27, 619, 80, 48, bold: true);
@@ -342,20 +359,61 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
     {
         Symbol(UiGlyph.Phone, 181, 176, 111);
         Label(candidate.Name, 313, 169, 501, 74, 48, bold: true);
-        Label(UiText.Get("PhoneReceiveOnly"), 316, 237, 498, 54, 32, muted: true);
+        var role = Label(UiText.Get("PhoneReceiveOnly"), 316, 237, 498, 54, 32, muted: true);
         Label(UiText.Get("PhoneCheckDigits"), 28, 320, 792, 74, 32, center: true);
         Label(candidate.Digits, 17, 368, 814, 192, 139, true, center: true);
         string notice = UiText.Get("PhoneNoSharing");
         var note = Label(notice, 220, 550, 595, 77, 30, muted: true);
         note.Left = (ClientSize.Width - note.GetPreferredSize(Size.Empty).Width + P(54)) / 2;
         Symbol(UiGlyph.Lock, (int)Math.Round(note.Left / scale) - 66, 565, 44, true);
-        error = Label("", 23, 619, 802, 58, 25, center: true);
-        var cancel = Button("Cancel", 297, 721, 184);
+        if (candidate.ControllerPairing)
+        {
+            string title = UiText.Get("PhoneAllowControl");
+            var option = Place(new ControllerOption(this)
+            {
+                Name = "phoneController", Text = title, AccessibleDescription = UiText.Get("PhoneReplacesController"),
+                Font = Fit(title, 31, 590), FlatStyle = Forms.FlatStyle.Flat, Cursor = Forms.Cursors.Hand
+            }, 118, 647, 655, 86);
+            option.CheckedChanged += (_, _) => role.Text = UiText.Get(option.Checked ? "PhoneController" : "PhoneReceiveOnly");
+            controller = option;
+        }
+        int extra = candidate.ControllerPairing ? 115 : 0;
+        error = Label("", 23, 619 + extra, 802, 58, 25, center: true);
+        var cancel = Button("Cancel", 297, 721 + extra, 184);
         cancel.DialogResult = Forms.DialogResult.Cancel;
-        submit = Button("PhoneConfirm", 505, 721, 318, true);
+        submit = Button("PhoneConfirm", 505, 721 + extra, 318, true);
         submit.Click += async (_, _) => await ApproveAsync();
         // Pressing Enter to submit a six-digit code must never also grant access.
         ActiveControl = cancel;
+    }
+
+    private sealed class ControllerOption(PhoneEnrollmentDialog dialog) : Forms.CheckBox
+    {
+        protected override void OnPaint(Forms.PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float s = dialog.scale;
+            using var box = ControlRegions.RoundedPath(new(s, 25 * s, 36 * s, 36 * s), 5 * s);
+            using var pen = new Pen(Checked ? AppTheme.Accent : dialog.Muted, Math.Max(1f, 2.3f * s));
+            if (Checked)
+            {
+                using var fill = new SolidBrush(AppTheme.Accent);
+                g.FillPath(fill, box);
+                using var tick = new Pen(Color.White, 3 * s);
+                g.DrawLines(tick, new PointF[] { new(9 * s, 43 * s), new(16 * s, 50 * s), new(29 * s, 36 * s) });
+            }
+            g.DrawPath(pen, box);
+            const Forms.TextFormatFlags flags = Forms.TextFormatFlags.NoPadding | Forms.TextFormatFlags.NoPrefix |
+                Forms.TextFormatFlags.SingleLine | Forms.TextFormatFlags.VerticalCenter;
+            var line = new Rectangle(dialog.P(62), dialog.P(2), dialog.P(590), dialog.P(44));
+            Forms.TextRenderer.DrawText(g, Text, Font, line, Enabled ? ForeColor : dialog.Muted, flags);
+            using var detail = dialog.Fit(AccessibleDescription!, 25, 590);
+            line.Y = dialog.P(38);
+            Forms.TextRenderer.DrawText(g, AccessibleDescription, detail, line, dialog.Muted, flags);
+            if (Focused && ShowFocusCues) Forms.ControlPaint.DrawFocusRectangle(g, ClientRectangle, ForeColor, BackColor);
+        }
     }
 
     protected override void OnPaint(Forms.PaintEventArgs e)
@@ -367,7 +425,7 @@ internal sealed class PhoneEnrollmentDialog : Forms.Form
         using var outline = ControlRegions.RoundedPath(new(.8f, .8f, Width - 1.6f, Height - 1.6f), P(17));
         g.DrawPath(pen, outline);
         g.DrawLine(pen, P(28), P(135), P(818), P(135));
-        g.DrawLine(pen, P(26), P(687), P(821), P(687));
+        g.DrawLine(pen, P(26), P(FooterY), P(821), P(FooterY));
         if (match == null && !installer) g.DrawLine(pen, P(392), P(167), P(392), P(657));
     }
 }

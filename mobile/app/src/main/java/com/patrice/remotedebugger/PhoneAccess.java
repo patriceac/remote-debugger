@@ -103,29 +103,26 @@ final class PhoneAccess {
         return verifiedNetworkDelegation(key, credential, relayBinding);
     }
 
-    static boolean delegated(String controllerKey) { return !AUTHORITY.equals(controllerKey); }
+    // The relay checks this key against the selected controller phone, including on direct connections.
+    static String mobileKeyHash(String key) throws Exception {
+        return AUTHORITY.equals(key) ? null : Wire.hex(Wire.sha256(Wire.unbase64(key)));
+    }
 
-    static boolean verifyControllerProof(JSONObject claim, String nonce, String target, String relayBinding) throws Exception {
+    static String discoveryKey(JSONObject claim, String nonce, String target, String relayBinding) throws Exception {
         String binary = claim.optString("binary");
-        if (!Wire.hashValue(binary) || !nonce.equals(claim.optString("nonce"))) return false;
+        if (!Wire.hashValue(binary) || !nonce.equals(claim.optString("nonce"))) return null;
         var delegation = claim.optJSONObject("mobile");
         String key = delegation == null ? AUTHORITY : verifiedNetworkDelegation(delegation.optString("publicKey"), delegation, relayBinding);
         return verify(key, "RemoteDebugger.UpdateAdmin.v1|" + nonce + "|" + target + "|support.discover|" + binary.toUpperCase(Locale.ROOT),
-                claim.optString("proof"));
+                claim.optString("proof")) ? key : null;
     }
 
     private static String verifiedNetworkDelegation(String key, JSONObject credential, String relayBinding) throws Exception {
         if (!relayBinding.equals(credential.optString("relayBinding")))
             throw new IOException("This phone is enrolled in a different private network.");
-        if (!isApprovedKey(key, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256) || !validDelegation(key, credential, DELEGATION))
+        if (!validDelegation(key, credential, DELEGATION))
             throw new UiError.Io(R.string.controller_not_approved);
         return key;
-    }
-
-    static boolean isApprovedKey(String key, String fingerprint) throws Exception {
-        if (key == null || key.length() != 124 || !Wire.hashValue(fingerprint)) return false;
-        try { return Wire.hex(Wire.sha256(Wire.unbase64(key))).equalsIgnoreCase(fingerprint); }
-        catch (IllegalArgumentException invalid) { return false; }
     }
 
     private static boolean current(long expires) {
@@ -136,63 +133,50 @@ final class PhoneAccess {
     private static boolean validDelegation(String key, JSONObject credential, String format) throws Exception {
         long expires = credential.optLong("expiresUnix");
         String binding = credential.optString("relayBinding");
-        return !key.isEmpty() && key.equals(credential.optString("publicKey")) && current(expires) &&
-                (binding.isEmpty() || Wire.hashValue(binding)) &&
+        return key.length() == 124 && key.equals(credential.optString("publicKey")) && current(expires) &&
+                Wire.hashValue(binding) &&
                 verify(format + "|" + key + "|" + expires + "|" + binding, credential.optString("signature"));
     }
 
     PhoneAccess(Context context) { encrypted = context.getSharedPreferences("private-access", Context.MODE_PRIVATE); }
 
-    byte[] request(String name) throws Exception {
+    JSONObject request(String name) throws Exception {
         synchronized (ACCESS_LOCK) {
             KeyStore store = keys();
             ensureKey(store, SIGNING, KeyProperties.PURPOSE_SIGN);
             ensureKey(store, EXCHANGE, KeyProperties.PURPOSE_AGREE_KEY);
-            return Wire.utf8(Wire.json("publicKey", publicKey(store, SIGNING), "encryptionKey", publicKey(store, EXCHANGE),
-                    "fingerprint", receiverIdentity().fingerprint(), "name", name).toString());
+            return Wire.json("publicKey", publicKey(store, SIGNING), "encryptionKey", publicKey(store, EXCHANGE),
+                    "fingerprint", receiverIdentity().fingerprint(), "name", name);
         }
     }
 
-    boolean canActivate() throws Exception {
-        synchronized (ACCESS_LOCK) {
-            var store = keys();
-            return store.containsAlias(SIGNING) && store.containsAlias(EXCHANGE) &&
-                    isApprovedKey(publicKey(store, SIGNING), BuildConfig.MOBILE_CONTROLLER_KEY_SHA256);
-        }
+    Identity enroll(JSONObject approval, URI expectedOrigin) throws Exception {
+        synchronized (ACCESS_LOCK) { return acceptPairing(approval, expectedOrigin); }
     }
 
-    Identity enroll(byte[] envelope) throws Exception {
-        synchronized (ACCESS_LOCK) { return importAccess(envelope, false, null); }
+    static boolean controllerApproval(JSONObject approval, String role) throws Exception {
+        boolean controller = Boolean.TRUE.equals(approval.opt("controller"));
+        if (!(controller ? "controller" : "receiver").equals(role) ||
+                controller && approval.getJSONObject("envelope").has("mobile"))
+            throw new UiError.Io(R.string.controller_not_approved);
+        return controller;
     }
 
-    Identity enrollReceiver(JSONObject envelope, URI expectedOrigin) throws Exception {
-        synchronized (ACCESS_LOCK) { return importAccess(Wire.utf8(envelope.toString()), false, expectedOrigin); }
-    }
-
-    Identity activate(byte[] protectedSetup, char[] passphrase) throws Exception {
-        byte[] envelope = ProtectedPhoneSetup.open(protectedSetup, passphrase);
-        try {
-            synchronized (ACCESS_LOCK) { return importAccess(envelope, true, null); }
-        } finally { Arrays.fill(envelope, (byte) 0); }
-    }
-
-    private Identity importAccess(byte[] envelope, boolean activate, URI expectedOrigin) throws Exception {
-        if (envelope.length > MAX_ENROLLMENT) throw new UiError.Io(R.string.access_file_too_large);
-        var document = new JSONObject(new String(envelope, java.nio.charset.StandardCharsets.UTF_8));
-        if (!ENROLLMENT.equals(document.optString("format"))) throw new UiError.Io(R.string.choose_access_file);
+    private Identity acceptPairing(JSONObject approval, URI expectedOrigin) throws Exception {
+        var document = approval.getJSONObject("envelope");
+        if (Wire.utf8(document.toString()).length > MAX_ENROLLMENT || !ENROLLMENT.equals(document.optString("format")))
+            throw new UiError.Io(R.string.pair_invalid);
         String ephemeral = document.getString("ephemeralKey"), iv = document.getString("nonce"), ciphertext = document.getString("ciphertext");
         String signed = ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext;
         var mobile = document.optJSONObject("mobile");
         if (mobile != null) {
-            if (activate || expectedOrigin == null) throw new UiError.Io(R.string.controller_not_approved);
             String binding = mobile.getString("relayBinding");
             String signer = verifiedNetworkDelegation(mobile.getString("publicKey"), mobile, binding);
             if (!verify(signer, RECEIVER_APPROVAL + binding + "|" + signed, document.getString("signature")))
-                throw new UiError.Io(R.string.access_file_not_signed);
+                throw new UiError.Io(R.string.pairing_verification_failed);
         } else if (!verify(signed, document.getString("signature")))
-            throw new UiError.Io(R.string.access_file_not_signed);
+            throw new UiError.Io(R.string.pairing_verification_failed);
         KeyStore store = keys();
-        if (!store.containsAlias(SIGNING) || !store.containsAlias(EXCHANGE)) throw new UiError.Io(R.string.enrollment_request_required);
         byte[] context = enrollmentContext(publicKey(store, SIGNING), publicKey(store, EXCHANGE));
         byte[] key = enrollmentKey(KeyAgreement.getInstance("ECDH", PROVIDER),
                 (PrivateKey) store.getKey(EXCHANGE, null), decodeKey(ephemeral), context);
@@ -200,22 +184,20 @@ final class PhoneAccess {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             byte[] nonce = Wire.unbase64(iv);
-            if (nonce.length != 12) throw new UiError.Io(R.string.invalid_phone_access_file);
+            if (nonce.length != 12) throw new UiError.Io(R.string.pair_invalid);
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
             cipher.updateAAD(context);
             plaintext = cipher.doFinal(Wire.unbase64(ciphertext));
             var data = new JSONObject(new String(plaintext, java.nio.charset.StandardCharsets.UTF_8));
-            if (expectedOrigin != null && !"receiver".equals(data.optString("role")))
-                throw new UiError.Io(R.string.controller_not_approved);
-            if (activate) migrateRelay(data);
+            boolean controller = controllerApproval(approval, data.optString("role"));
             Identity verified = parseIdentity(data, store);
-            if (expectedOrigin != null && (verified.relay() == null || !expectedOrigin.equals(verified.relay().origin().resolve("/"))))
+            if (verified.relay() == null || !expectedOrigin.equals(verified.relay().origin().resolve("/")))
                 throw new UiError.Io(R.string.invalid_private_relay_settings);
             if (mobile != null && (!verified.relayBinding().equals(mobile.getString("relayBinding"))
                     || verified.expires() > mobile.getLong("expiresUnix")))
                 throw new UiError.Io(R.string.controller_not_approved);
-            if (verified.canControl() != activate) throw new UiError.Io(R.string.controller_not_approved);
-            if (activate) saveAccess(Wire.utf8(data.toString()));
+            if (verified.canControl() != controller) throw new UiError.Io(R.string.controller_not_approved);
+            if (controller) saveAccess(plaintext);
             else saveReceiver(data, verified, store);
             return verified;
         } finally {
@@ -239,7 +221,7 @@ final class PhoneAccess {
         } finally { Arrays.fill(shared, (byte) 0); }
     }
 
-    // A pinned mobile controller may issue only a receiver grant for its own network.
+    // A mobile controller may issue only a receiver grant for its own network.
     // No Windows authority key, controller certificate or saved computers are transferred.
     static JSONObject approveReceiver(Identity controller, String signing, String exchange) throws Exception {
         if (!controller.canControl() || controller.relay() == null || signing.equals(exchange))
@@ -315,13 +297,13 @@ final class PhoneAccess {
             throw new UiError.Io(R.string.phone_authorization_invalid);
         long expires = credential.getLong("expiresUnix");
         Relay relay = relay(data, binding);
-        if (!modern || !isApprovedKey(publicKey, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256))
+        if (!modern)
             return new Identity(null, null, null, relay, List.of(), expires, binding);
         return new Identity((PrivateKey) store.getKey(SIGNING, null), cert, credential, relay,
                 PhoneComputers.read(data.optJSONArray("computers")), expires, binding);
     }
 
-    // Only installed profiles and authority-signed controller setup can migrate. Old session tokens are retired on save.
+    // Only installed profiles can migrate. Old session tokens are retired on save.
     static boolean migrateRelay(JSONObject data) throws Exception {
         var settings = data.optJSONObject("internet");
         if (settings == null || !settings.has("accessKey") && !settings.has("pairingKey")) return false;
@@ -349,8 +331,7 @@ final class PhoneAccess {
     }
 
     private void saveReceiver(JSONObject data, Identity identity, KeyStore store) throws Exception {
-        String oldKey = store.containsAlias(SIGNING) ? publicKey(store, SIGNING) : "";
-        String retiredKey = isApprovedKey(oldKey, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256) ? "" : oldKey;
+        String retiredKey = store.containsAlias(SIGNING) ? publicKey(store, SIGNING) : "";
         byte[] record = Wire.utf8(Wire.json("role", "receiver", "expiresUnix", identity.expires(),
                 "relayBinding", identity.relayBinding(), "internet", data.optJSONObject("internet"),
                 "retiredKey", retiredKey).toString());
@@ -359,8 +340,8 @@ final class PhoneAccess {
     }
 
     private static void retireSigningKey(KeyStore store, String retiredKey) throws Exception {
-        if (!retiredKey.isEmpty() && store.containsAlias(SIGNING) && retiredKey.equals(publicKey(store, SIGNING)) &&
-                !isApprovedKey(retiredKey, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256)) store.deleteEntry(SIGNING);
+        if (!retiredKey.isEmpty() && store.containsAlias(SIGNING) && retiredKey.equals(publicKey(store, SIGNING)))
+            store.deleteEntry(SIGNING);
     }
 
     private synchronized void saveAccess(byte[] data) throws Exception {
@@ -379,16 +360,16 @@ final class PhoneAccess {
     boolean enrolled() { return encrypted.contains("access"); }
 
     void requireAccess(Identity identity, boolean mobile, String peer) throws Exception {
-        requireAccess(identity, mobile, peer, null, null);
+        requireAccess(identity, mobile ? mobileKeyHash(identity.credential().getString("publicKey")) : null, peer, null, null);
     }
 
-    void requireAccess(Identity identity, boolean mobile, String peer, String controller, String discovery) throws Exception {
+    void requireAccess(Identity identity, String mobileKey, String peer, String controller, String discovery) throws Exception {
         if (identity.relay() == null) return;
         String enrollment = encrypted.getString("access", null);
         if (enrollment == null) throw new DeviceAccess.Denied(true, false);
         try {
-            DeviceAccess.require(identity, null, mobile, controller, discovery);
-            if (peer != null) DeviceAccess.require(identity, peer, mobile, null, null);
+            DeviceAccess.require(identity, null, mobileKey, controller, discovery);
+            if (peer != null) DeviceAccess.require(identity, peer, mobileKey, null, null);
         } catch (DeviceAccess.Denied denied) {
             if (denied.own) synchronized (ACCESS_LOCK) {
                 // A late response for the old grant must never invalidate a fresh enrollment.

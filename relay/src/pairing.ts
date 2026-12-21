@@ -44,8 +44,8 @@ async function validEnvelope(envelope: unknown, auth: Auth, delegation: string |
       typeof envelope.signature !== "string" || !/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature) ||
       typeof envelope.ciphertext !== "string" || envelope.ciphertext.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]{22,}={0,2}$/.test(envelope.ciphertext)) return false;
-  // The issuer must match the controller proof. Only the receiver can decrypt
-  // the envelope and verify that the contents grant receive-only access.
+  // The issuer must match the controller proof. The phone checks the encrypted
+  // role against the approval and accepts only receiver grants from a phone.
   if (!delegation) return envelope.mobile === undefined;
   const mobile = envelope.mobile;
   const approved = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(delegation), c => c.charCodeAt(0))));
@@ -54,9 +54,9 @@ async function validEnvelope(envelope: unknown, auth: Auth, delegation: string |
 }
 
 export type PairingInput = { issuer: string; secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
-  code: string; challenge: string; token: string; envelope: string };
+  code: string; challenge: string; token: string; envelope: string; controllerPairing: boolean; controllerExpiresUnix: number; existing?: string[] };
 export type PairingResult = number | { state?: string; name?: string | null; code?: string; expiresUnix?: number; ok?: boolean;
-  approvedFingerprint?: string | null;
+  approvedFingerprint?: string | null; controllerPairing?: boolean; controller?: boolean;
   publicKey?: string; encryptionKey?: string; challenge?: string | null; envelope?: Record<string, string | Record<string, string | number>> };
 const signed = new Set(["invite", "claim", "poll", "approve", "installer"]);
 const open = new Set(["start", "scan", "status", "cancel"]);
@@ -87,8 +87,13 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
   }
   if (action === "claim" && (typeof data.code !== "string" || !/^\d{6}$/.test(data.code))) return error(400);
   if ((action === "scan" || download) && !isSecret(data.token)) return error(400);
-  if (action === "approve" && (!isSecret(data.challenge) ||
-      !await validEnvelope(data.envelope, auth, request.headers.get("X-Controller-Delegation")))) return error(400);
+  const delegated = request.headers.has("X-Controller-Delegation");
+  if (action === "approve") {
+    if (delegated && data.controller === true) return error(403);
+    if ((data.controller !== undefined && typeof data.controller !== "boolean") ||
+        (data.controller ? !Number.isSafeInteger(data.controllerExpiresUnix) || Number(data.controllerExpiresUnix) <= 0 : !!data.controllerExpiresUnix) ||
+        !isSecret(data.challenge) || !await validEnvelope(data.envelope, auth, request.headers.get("X-Controller-Delegation"))) return error(400);
+  }
 
   const ticket = action === "invite" || action === "installer" ? randomSecret() : "";
   const token = ticket || (action === "scan" || download ? String(data.token) : "");
@@ -100,11 +105,13 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
     fingerprint: action === "start" && isSecret(data.fingerprint) ? data.fingerprint : null,
     publicKey: action === "start" ? String(data.publicKey) : "", encryptionKey: action === "start" ? String(data.encryptionKey) : "",
     code: action === "claim" ? String(data.code) : "", challenge: action === "approve" ? String(data.challenge) : "",
-    envelope: action === "approve" ? JSON.stringify(data.envelope) : ""
+    envelope: action === "approve" ? JSON.stringify(data.envelope) : "",
+    controllerPairing: action === "start" && data.controllerPairing === true,
+    controllerExpiresUnix: action === "approve" && data.controller === true ? Number(data.controllerExpiresUnix) : 0
   };
   const ip = await auth.hash(request.headers.get("CF-Connecting-IP") ?? "local");
   const result = input.issuer && action !== "poll"
-    ? await env.DIRECTORY.getByName("private-clients-" + scope).signedPair(scope, action, input, ip, request.headers.has("X-Controller-Delegation"))
+    ? await env.DIRECTORY.getByName("private-clients-" + scope).signedPair(scope, action, input, ip, delegated)
     : await env.PAIRING.getByName(scope).run(action, input, ip);
   if (typeof result === "number") return download ? installPage(request, result) : error(result);
   if (download) return receiverApk(request, env.ANDROID_RELEASE);
@@ -117,7 +124,7 @@ function parse(raw: string, download: boolean): Record<string, unknown> | null {
   catch { return null; }
 }
 
-type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string; device: string; issuer: string;
+type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string; device: string; issuer: string; supportsController: number; grantsControl: number;
   controller: string | null; host: string | null; challenge: string | null; envelope: string | null; expires: number };
 type Ticket = { owner: string | null; name: string; used: number; expires: number; issuer: string };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -137,6 +144,8 @@ export class PairingRoom extends DurableObject<Env> {
       this.sql.exec("DELETE FROM pairs; DELETE FROM tickets; ALTER TABLE pairs ADD COLUMN device TEXT; " +
         "ALTER TABLE pairs ADD COLUMN issuer TEXT; ALTER TABLE tickets ADD COLUMN issuer TEXT");
     }
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(pairs)").toArray().some(column => column.name === "supportsController"))
+      this.sql.exec("ALTER TABLE pairs ADD COLUMN supportsController INTEGER DEFAULT 0; ALTER TABLE pairs ADD COLUMN grantsControl INTEGER DEFAULT 0");
   }
 
   private purge(now: number) {
@@ -189,8 +198,8 @@ export class PairingRoom extends DurableObject<Env> {
         const n = crypto.getRandomValues(new Uint32Array(1))[0];
         if (n >= 4294000000) continue; // Uniform six-digit codes.
         const candidate = (n % 1000000).toString().padStart(6, "0");
-        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires,device)
-          VALUES (?,?,?,?,?,?,?) RETURNING code`, secret, candidate, name, publicKey, encryptionKey, now + 300, input.fingerprint).toArray().length)
+        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires,device,supportsController)
+          VALUES (?,?,?,?,?,?,?,?) RETURNING code`, secret, candidate, name, publicKey, encryptionKey, now + 300, input.fingerprint, Number(input.controllerPairing)).toArray().length)
           return { code: candidate, expiresUnix: now + 300 };
       }
     }
@@ -220,17 +229,21 @@ export class PairingRoom extends DurableObject<Env> {
     }
     if (action === "approve") {
       if (!current || current.controller !== secret || current.issuer !== input.issuer) return 404;
-      if (current.envelope || current.challenge !== challenge) return 409;
-      this.sql.exec("UPDATE pairs SET envelope=?, expires=? WHERE controller=?", envelope, now + 120, secret);
-      return { approvedFingerprint: current.device, name: current.phone };
+      if (current.envelope || current.challenge !== challenge || (input.controllerExpiresUnix && !current.supportsController) ||
+          (input.existing && !input.existing.includes(current.device))) return 409;
+      this.sql.exec("UPDATE pairs SET envelope=?, grantsControl=?, expires=? WHERE controller=?", envelope, Number(!!input.controllerExpiresUnix), now + 120, secret);
+      return { approvedFingerprint: current.device, name: current.phone, publicKey: current.publicKey };
     }
     const poll = action === "poll";
     if (poll && invitation(secret)?.issuer === input.issuer) return { state: "waiting" };
     if (poll && current?.issuer !== input.issuer) return 404;
     if (!current || (poll ? current.controller : current.receiver) !== secret) return 404;
-    if (current.envelope) return poll ? { state: "approved" } : { state: "approved", envelope: JSON.parse(current.envelope) };
+    if (current.envelope) return poll ? { state: "approved" } : {
+      state: "approved", controller: current.grantsControl ? true : undefined, envelope: JSON.parse(current.envelope)
+    };
     if (!current.controller) return { state: "waiting" };
     return { state: "matched", name: poll ? current.phone : current.host, publicKey: current.publicKey,
-      encryptionKey: current.encryptionKey, challenge: current.challenge, expiresUnix: current.expires };
+      encryptionKey: current.encryptionKey, challenge: current.challenge, expiresUnix: current.expires,
+      controllerPairing: poll && current.supportsController ? true : undefined };
   }
 }

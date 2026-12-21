@@ -1140,6 +1140,9 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="PhoneShareInstaller" xml:space="preserve"><value>Compartir instalador</value></data>
   <data name="PhoneConfirm" xml:space="preserve"><value>Confirmar vinculación</value></data>
   <data name="PhoneReceiveOnly" xml:space="preserve"><value>Solo recibir asistencia</value></data>
+  <data name="PhoneController" xml:space="preserve"><value>Teléfono de control</value></data>
+  <data name="PhoneAllowControl" xml:space="preserve"><value>Permitir que este teléfono controle otros dispositivos</value></data>
+  <data name="PhoneReplacesController" xml:space="preserve"><value>Sustituye al teléfono de control actual.</value></data>
   <data name="PhoneCheckDigits" xml:space="preserve"><value>Comprueba que estos dígitos coinciden con los del teléfono.</value></data>
   <data name="PhoneNoSharing" xml:space="preserve"><value>Vincular no inicia la pantalla compartida.</value></data>
   <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger para Android</value></data>

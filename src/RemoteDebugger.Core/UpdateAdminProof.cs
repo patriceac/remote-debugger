@@ -32,11 +32,11 @@ public static class UpdateAdminProof
     }
 
     public static void VerifyMobile(string proof, string nonce, string target, string operation, string binary,
-        MobileController delegation, DateTimeOffset now)
+        MobileController delegation, DateTimeOffset now, string relayBinding)
     {
         if (operation is not ("support.discover" or "support.relay"))
             throw new UnauthorizedAccessException("Phone authorization permits discovery and support only.");
-        if (!MobileController.IsApprovedKey(delegation.PublicKey))
+        if (delegation.RelayBinding != relayBinding)
             throw new UnauthorizedAccessException("This phone is not approved to control devices.");
         using var key = delegation.Verify(now);
         Verify(proof, nonce, target, operation, binary, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));

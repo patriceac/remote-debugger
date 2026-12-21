@@ -1,4 +1,3 @@
 <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup>
   <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-  <AssemblyMetadata Include="MobileControllerKeySha256" Value="$(MobileControllerKeySha256)" Condition="'$(MobileControllerKeySha256)' != ''" />
 </ItemGroup></Project>

@@ -20,18 +20,10 @@
     <string name="lock_end_prompt">The remote screen will lock before the session ends.</string>
     <string name="display_menu">Display</string>
     <string name="input_menu">Input</string>
-    <string name="activate">Activate</string>
-    <string name="activate_control">Enable control</string>
-    <string name="activation_failed">Incorrect passphrase or invalid activation file.</string>
-    <string name="activation_message">Enter the passphrase to enable control on this phone.</string>
-    <string name="activation_passphrase">Passphrase</string>
-    <string name="continue_receive_only">Continue in receive-only mode</string>
     <string name="controller_not_approved">This phone is not approved to control devices.</string>
     <string name="receive_only_until">Receive only · Access expires %1$s</string>
-    <string name="access_file_invalid_device">The access file contains an invalid device.</string>
-    <string name="access_file_not_signed">This phone access file was not signed by your Windows controller.</string>
-    <string name="access_file_too_large">The phone access file is too large.</string>
-    <string name="access_for_other_phone">This access file belongs to another phone.</string>
+    <string name="invalid_paired_device">The paired device is invalid.</string>
+    <string name="access_for_other_phone">This authorization belongs to another phone.</string>
     <string name="accessibility_settings_hint">Open Accessibility in Android Settings to enable touch control.</string>
     <string name="actions_for_device">Actions for %1$s</string>
     <string name="all_displays">All displays</string>
@@ -43,12 +35,9 @@
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="cancelled">Canceled.</string>
-    <string name="cannot_create_request">Could not create the request.</string>
     <string name="cannot_open_file">The selected file could not be opened.</string>
     <string name="cannot_open_location">Could not open the selected location.</string>
-    <string name="cannot_read_access_file">Could not read the access file.</string>
     <string name="cannot_start_clipboard">Could not start clipboard sharing.</string>
-    <string name="choose_access_file">Choose a Remote Debugger phone access file.</string>
     <string name="choose_monitor">Choose monitor</string>
     <string name="clear_phone_access_failed">Could not clear phone access.</string>
     <string name="clipboard_too_large">Clipboard text is too large.</string>
@@ -73,7 +62,6 @@
     <string name="copy_remote_clipboard">Copy from remote device</string>
     <string name="could_not_open_folder">Could not open folder</string>
     <string name="could_not_share_phone">Could not share the phone</string>
-    <string name="create_enrollment_request">Create enrollment request</string>
     <string name="credentials_hint">Pairing code or private support ID</string>
     <string name="destination_address_hint">Destination address (optional)</string>
     <string name="device_address_hint">Device address or support ID</string>
@@ -101,8 +89,6 @@
     <string name="end_support_prompt">The remote device will be available for a new support session.</string>
     <string name="end_support_title">End support on %1$s?</string>
     <string name="enrollment_keys_missing">The phone enrollment keys are missing.</string>
-    <string name="enrollment_request_required">Create an enrollment request on this phone first.</string>
-    <string name="enrollment_request_saved">Enrollment request saved</string>
     <string name="event_logs">Event logs</string>
     <string name="exit_full_screen">Exit full screen</string>
     <string name="file_details">File details</string>
@@ -112,12 +98,11 @@
     <string name="fit">Fit</string>
     <string name="forget">Forget</string>
     <string name="forget_phone_access">Forget phone access</string>
-    <string name="forget_phone_access_prompt">You\'ll need a new enrollment to connect again.</string>
+    <string name="forget_phone_access_prompt">You’ll need to pair this phone again to reconnect.</string>
     <string name="forget_phone_access_title">Forget phone access?</string>
     <string name="full_screen">Full screen</string>
     <string name="go_to_folder">Go to folder</string>
     <string name="home">Home</string>
-    <string name="import_phone_access">Import phone access</string>
     <string name="incompatible_screen_stream">The remote device could not start a compatible screen stream.</string>
     <string name="initial_pairing_request">the initial pairing request</string>
     <string name="invalid_download_metadata">Invalid download metadata.</string>
@@ -125,7 +110,6 @@
     <string name="invalid_file_listing">The remote device returned an invalid file listing.</string>
     <string name="invalid_host">Enter a Windows hostname or IPv4 address.</string>
     <string name="invalid_pairing_code">Enter the six-digit code shown on the Windows device.</string>
-    <string name="invalid_phone_access_file">Invalid phone access file.</string>
     <string name="invalid_private_relay_settings">Invalid private relay settings.</string>
     <string name="invalid_relay_device_list">The private relay returned an invalid device list.</string>
     <string name="invalid_saved_phone_access">Invalid saved phone access.</string>
@@ -153,7 +137,7 @@
     <string name="looking_for_devices">Looking for devices…</string>
     <string name="mac_address">MAC address</string>
     <string name="missing_display_layout">The remote device did not provide its display layout.</string>
-    <string name="missing_private_relay_settings">The phone access file is missing its private relay settings.</string>
+    <string name="missing_private_relay_settings">The private relay settings are missing.</string>
     <string name="monitor">Monitor</string>
     <string name="more">More</string>
     <string name="network">Network</string>
@@ -174,7 +158,6 @@
     <string name="pairing_connection_closed">The remote device closed the connection during %1$s. Verify that support is enabled and the remote device is running a compatible release.</string>
     <string name="pairing_verification_failed">The remote device could not verify the pairing code or private access.</string>
     <string name="parent_folder">Parent folder</string>
-    <string name="phone_access_approved">Phone access approved</string>
     <string name="phone_authorization_invalid">Phone controller authorization is invalid or expired.</string>
     <string name="phone_authorized_until">Phone authorized until %1$s</string>
     <string name="phone_clipboard_empty">The phone clipboard has no text.</string>
@@ -221,7 +204,7 @@
     <string name="remove_device_local_prompt">Remove this device from the Devices list on this phone?</string>
     <string name="remove_device_failed">Couldn’t remove the device</string>
     <string name="remove_device_title">Remove %1$s?</string>
-    <string name="renew_phone_access">Phone access needs renewal. Open Settings to import a new access file.</string>
+    <string name="renew_phone_access">Pair this phone again to renew access.</string>
     <string name="replace">Replace</string>
     <string name="replace_file_prompt">The file on %1$s will be replaced after verification.</string>
     <string name="replace_file_title">Replace %1$s?</string>
@@ -288,7 +271,6 @@
     <string name="wake_packet_sent">Wake packet sent</string>
     <string name="wan_address">WAN address</string>
     <string name="wan_address_hint">Hostname or IPv4, optional port</string>
-    <string name="windows_approval_required">This phone needs Windows controller approval.</string>
     <string name="windows_folder_path">Windows folder path</string>
     <string name="windows_network_adapters">Windows device network adapters</string>
     <string name="windows_screen_unavailable">The Windows screen is unavailable.</string>

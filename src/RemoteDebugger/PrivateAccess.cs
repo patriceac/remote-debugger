@@ -26,21 +26,22 @@ internal static class PrivateAccess
         return request;
     }
 
-    internal static HttpRequestMessage Request(string root, InternetSettings settings, string fingerprint, bool mobile,
+    internal static HttpRequestMessage Request(string root, InternetSettings settings, string fingerprint, string? mobileKey,
         string? controllerFingerprint = null)
     {
         if (!PairingExchange.ValidHash(fingerprint) || (controllerFingerprint != null && !PairingExchange.ValidHash(controllerFingerprint)))
             throw new ArgumentException("Protected access requires a receiver identity.");
         fingerprint = fingerprint.ToUpperInvariant();
-        return Post(root, settings, "/v1/access", controllerFingerprint == null
-            ? new { fingerprint, mobile } : new { fingerprint, mobile, controllerFingerprint },
-            fingerprint != AgentServer.StoredFingerprint(root));
+        object payload = mobileKey != null
+            ? new { fingerprint, mobile = true, controllerFingerprint, controllerKeySha256 = MobileController.KeyHash(mobileKey) }
+            : controllerFingerprint == null ? new { fingerprint, mobile = false } : new { fingerprint, mobile = false, controllerFingerprint };
+        return Post(root, settings, "/v1/access", payload, fingerprint != AgentServer.StoredFingerprint(root));
     }
 
-    internal static async Task<HttpStatusCode> CheckAsync(string root, InternetSettings settings, string fingerprint, bool mobile,
+    internal static async Task<HttpStatusCode> CheckAsync(string root, InternetSettings settings, string fingerprint, string? mobileKey,
         CancellationToken ct, string? controllerFingerprint = null)
     {
-        using var request = Request(root, settings, fingerprint, mobile, controllerFingerprint);
+        using var request = Request(root, settings, fingerprint, mobileKey, controllerFingerprint);
         using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
         return response.StatusCode;
     }
@@ -63,12 +64,14 @@ internal static class PrivateAccess
     }
 
     internal static async Task<bool> DiscoveryAllowedAsync(string root, InternetSettings settings, string fingerprint,
-        bool mobile, string discovery, CancellationToken ct)
+        string? mobileKey, string discovery, CancellationToken ct)
     {
         if (!PairingExchange.ValidHash(discovery)) return false;
         try
         {
-            using var request = Post(root, settings, "/v1/access", new { fingerprint, mobile, discovery }, false);
+            using var request = Post(root, settings, "/v1/access", mobileKey == null
+                ? new { fingerprint, mobile = false, discovery }
+                : new { fingerprint, mobile = true, discovery, controllerKeySha256 = MobileController.KeyHash(mobileKey) }, false);
             using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
             return response.StatusCode == HttpStatusCode.NoContent;
         }
@@ -79,10 +82,12 @@ internal static class PrivateAccess
         }
     }
 
-    internal static async Task<string> AcceptAsync(string root, InternetSettings settings, string ticket, bool mobile, CancellationToken ct)
+    internal static async Task<string> AcceptAsync(string root, InternetSettings settings, string ticket, string? mobileKey, CancellationToken ct)
     {
         if (!PairingExchange.ValidHash(ticket) || IsRemoved(root, settings)) throw new UnauthorizedAccessException();
-        using var request = Post(root, settings, "/v1/accept", new { ticket, mobile }, false);
+        using var request = Post(root, settings, "/v1/accept", mobileKey == null
+            ? new { ticket, mobile = false }
+            : new { ticket, mobile = true, controllerKeySha256 = MobileController.KeyHash(mobileKey) }, false);
         return await ExchangeAsync(request, "controllerFingerprint", ct).ConfigureAwait(false);
     }
 

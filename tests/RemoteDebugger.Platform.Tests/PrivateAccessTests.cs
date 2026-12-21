@@ -20,7 +20,7 @@ public sealed class PrivateAccessTests
         {
             AgentServer.CreateIdentity(root);
             string fingerprint = AgentServer.StoredFingerprint(root)!;
-            using var request = PrivateAccess.Request(root, Profile(), fingerprint, false);
+            using var request = PrivateAccess.Request(root, Profile(), fingerprint, null);
             Assert.Null(request.Headers.Authorization);
             Assert.True(request.Headers.CacheControl!.NoStore);
             string Header(string name) => request.Headers.GetValues("X-Device-" + name).Single();
@@ -34,7 +34,12 @@ public sealed class PrivateAccessTests
             bool Verify(string text) => key.VerifyData(Encoding.UTF8.GetBytes(text), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             Assert.True(Verify(message));
             Assert.False(Verify(message.Replace("/v1/access", "/v1/grant")));
-            Assert.Throws<ArgumentException>(() => PrivateAccess.Request(root, Profile(), "", false));
+            Assert.Throws<ArgumentException>(() => PrivateAccess.Request(root, Profile(), "", null));
+            using var phone = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var spki = phone.ExportSubjectPublicKeyInfo();
+            using var mobile = PrivateAccess.Request(root, Profile(), fingerprint, Convert.ToBase64String(spki), Safety.Hash("phone"));
+            using var access = JsonDocument.Parse(await mobile.Content!.ReadAsByteArrayAsync());
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(spki)), access.RootElement.Str("controllerKeySha256"));
         }
         finally { Directory.Delete(root, true); }
     }

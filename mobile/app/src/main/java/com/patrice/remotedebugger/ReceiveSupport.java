@@ -38,22 +38,6 @@ final class ReceiveSupport {
 
     ReceiveSupport(MainActivity activity, MobileUi ui) { this.activity = activity; this.ui = ui; }
 
-    void renderActivationBackdrop(FrameLayout parent) {
-        var content = ui.content(parent);
-        ui.space(content, 32);
-        content.addView(ui.text(activity.getString(R.string.receive_support), 27, TEXT, true));
-        ui.space(content, 20);
-        var status = ui.row();
-        var check = ui.text("✓", 16, BLUE, true);
-        check.setGravity(Gravity.CENTER);
-        check.setBackground(ui.shape(BACK, BLUE, 14));
-        status.addView(check, new LinearLayout.LayoutParams(ui.dp(27), ui.dp(27)));
-        var label = new LinearLayout.LayoutParams(WRAP, WRAP);
-        label.leftMargin = ui.dp(15);
-        status.addView(ui.text(activity.getString(R.string.ready_to_share), 20, TEXT, false), label);
-        content.addView(status);
-    }
-
     record Panel(int status, String name, int message, int action) {}
 
     static Panel panel(PhoneReceiveService.State state, String phone, boolean enrolled, boolean touch, boolean notifications) {

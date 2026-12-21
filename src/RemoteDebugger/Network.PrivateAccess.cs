@@ -15,11 +15,11 @@ public sealed partial class AgentServer
     internal static bool CanRestoreController(bool isProtected, string? fingerprint) =>
         isProtected ? ValidPrivateIdentity(fingerprint) : fingerprint == null;
 
-    private async Task<string> AcceptControllerAsync(string ticket, bool mobile, CancellationToken ct)
+    private async Task<string> AcceptControllerAsync(string ticket, string? mobileKey, CancellationToken ct)
     {
         if (!ValidPrivateIdentity(ticket) || PrivateAccess.IsRemoved(securityRoot, privateProfile!))
             throw new UnauthorizedAccessException("A fresh pairing ticket is required.");
-        var fingerprint = await PrivateAccess.AcceptAsync(securityRoot, privateProfile!, ticket, mobile, ct);
+        var fingerprint = await PrivateAccess.AcceptAsync(securityRoot, privateProfile!, ticket, mobileKey, ct);
         if (!ValidPrivateIdentity(fingerprint)) throw new UnauthorizedAccessException("Controller approval is required.");
         return fingerprint;
     }
@@ -48,19 +48,20 @@ public sealed partial class AgentServer
 
     private async Task<bool> CheckPrivateAccessAsync(bool mobile, CancellationToken ct)
     {
-        string? controller;
+        string? controller, mobileKey;
         CancellationToken grant;
         lock (authLock)
         {
             controller = controllerFingerprint;
-            if (controller == null || mobile != (controllerMobileKey != null)) return false;
+            mobileKey = controllerMobileKey;
+            if (controller == null || mobile != (mobileKey != null)) return false;
             grant = grantLifetime.Token;
         }
         try
         {
             if (Volatile.Read(ref privateRemoved) != 0) return false;
             var status = PrivateAccess.IsRemoved(securityRoot, privateProfile!) ? HttpStatusCode.Gone :
-                await PrivateAccess.CheckAsync(securityRoot, privateProfile!, Fingerprint, mobile, ct, controller);
+                await PrivateAccess.CheckAsync(securityRoot, privateProfile!, Fingerprint, mobileKey, ct, controller);
             if (status == HttpStatusCode.Gone) { OnPrivateRemoval(); return false; }
             if (status == HttpStatusCode.NoContent)
             {

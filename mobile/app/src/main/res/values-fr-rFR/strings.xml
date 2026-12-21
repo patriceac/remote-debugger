@@ -20,18 +20,10 @@
     <string name="lock_end_prompt">L’écran distant sera verrouillé avant la fin de la session.</string>
     <string name="display_menu">Affichage</string>
     <string name="input_menu">Contrôle</string>
-    <string name="activate">Activer</string>
-    <string name="activate_control">Activer le contrôle</string>
-    <string name="activation_failed">Phrase secrète incorrecte ou fichier d’activation non valide.</string>
-    <string name="activation_message">Saisir la phrase secrète pour activer le contrôle sur ce téléphone.</string>
-    <string name="activation_passphrase">Phrase secrète</string>
-    <string name="continue_receive_only">Continuer en réception seule</string>
     <string name="controller_not_approved">Ce téléphone n’est pas autorisé à prendre le contrôle.</string>
     <string name="receive_only_until">Réception seule · Accès valable jusqu’au %1$s</string>
-    <string name="access_file_invalid_device">Le fichier d’accès contient un appareil non valide.</string>
-    <string name="access_file_not_signed">Ce fichier d’accès n’a pas été signé par votre contrôleur Windows.</string>
-    <string name="access_file_too_large">Le fichier d’accès du téléphone est trop volumineux.</string>
-    <string name="access_for_other_phone">Ce fichier d’accès appartient à un autre téléphone.</string>
+    <string name="invalid_paired_device">L’appareil associé n’est pas valide.</string>
+    <string name="access_for_other_phone">Cette autorisation appartient à un autre téléphone.</string>
     <string name="accessibility_settings_hint">Ouvrez Accessibilité dans les paramètres Android pour activer le contrôle tactile.</string>
     <string name="actions_for_device">Actions pour %1$s</string>
     <string name="all_displays">Tous les écrans</string>
@@ -42,12 +34,9 @@
     <string name="back">Retour</string>
     <string name="cancel">Annuler</string>
     <string name="cancelled">Annulé.</string>
-    <string name="cannot_create_request">Impossible de créer la demande.</string>
     <string name="cannot_open_file">Impossible d’ouvrir le fichier sélectionné.</string>
     <string name="cannot_open_location">Impossible d’ouvrir l’emplacement sélectionné.</string>
-    <string name="cannot_read_access_file">Impossible de lire le fichier d’accès.</string>
     <string name="cannot_start_clipboard">Impossible d’activer le partage du presse-papiers.</string>
-    <string name="choose_access_file">Choisissez un fichier d’accès Remote Debugger pour téléphone.</string>
     <string name="choose_monitor">Choisir un écran</string>
     <string name="clear_phone_access_failed">Impossible de supprimer l’accès du téléphone.</string>
     <string name="clipboard_too_large">Le texte du presse-papiers est trop long.</string>
@@ -72,7 +61,6 @@
     <string name="copy_remote_clipboard">Copier depuis l’appareil distant</string>
     <string name="could_not_open_folder">Impossible d’ouvrir le dossier</string>
     <string name="could_not_share_phone">Impossible de partager l’écran du téléphone</string>
-    <string name="create_enrollment_request">Créer une demande d’inscription</string>
     <string name="credentials_hint">Code de connexion ou identifiant d’assistance privée</string>
     <string name="destination_address_hint">Adresse de destination (facultative)</string>
     <string name="device_address_hint">Adresse de l’appareil ou identifiant d’assistance</string>
@@ -100,8 +88,6 @@
     <string name="end_support_prompt">L’appareil distant sera disponible pour une nouvelle session d’assistance.</string>
     <string name="end_support_title">Terminer l’assistance sur %1$s ?</string>
     <string name="enrollment_keys_missing">Les clés d’inscription du téléphone sont manquantes.</string>
-    <string name="enrollment_request_required">Créez d’abord une demande d’inscription sur ce téléphone.</string>
-    <string name="enrollment_request_saved">Demande d’inscription enregistrée</string>
     <string name="event_logs">Journaux d’événements</string>
     <string name="exit_full_screen">Quitter le plein écran</string>
     <string name="file_details">Détails du fichier</string>
@@ -111,12 +97,11 @@
     <string name="fit">Ajuster</string>
     <string name="forget">Oublier</string>
     <string name="forget_phone_access">Oublier l’accès du téléphone</string>
-    <string name="forget_phone_access_prompt">Vous devrez réinscrire ce téléphone pour vous reconnecter.</string>
+    <string name="forget_phone_access_prompt">Vous devrez associer de nouveau ce téléphone pour vous reconnecter.</string>
     <string name="forget_phone_access_title">Oublier l’accès du téléphone ?</string>
     <string name="full_screen">Plein écran</string>
     <string name="go_to_folder">Aller au dossier</string>
     <string name="home">Accueil</string>
-    <string name="import_phone_access">Importer l’accès du téléphone</string>
     <string name="incompatible_screen_stream">L’appareil distant n’a pas pu démarrer un flux vidéo compatible.</string>
     <string name="initial_pairing_request">la demande d’appairage initiale</string>
     <string name="invalid_download_metadata">Métadonnées de téléchargement non valides.</string>
@@ -124,7 +109,6 @@
     <string name="invalid_file_listing">L’appareil distant a renvoyé une liste de fichiers non valide.</string>
     <string name="invalid_host">Saisissez un nom d’hôte Windows ou une adresse IPv4.</string>
     <string name="invalid_pairing_code">Saisissez le code à six chiffres affiché sur l’appareil Windows.</string>
-    <string name="invalid_phone_access_file">Fichier d’accès du téléphone non valide.</string>
     <string name="invalid_private_relay_settings">Paramètres du relais privé non valides.</string>
     <string name="invalid_relay_device_list">Le relais privé a renvoyé une liste d’appareils non valide.</string>
     <string name="invalid_saved_phone_access">L’accès enregistré sur le téléphone n’est pas valide.</string>
@@ -152,7 +136,7 @@
     <string name="looking_for_devices">Recherche d’appareils…</string>
     <string name="mac_address">Adresse MAC</string>
     <string name="missing_display_layout">L’appareil distant n’a pas fourni la disposition de son écran.</string>
-    <string name="missing_private_relay_settings">Il manque les paramètres du relais privé dans le fichier d’accès du téléphone.</string>
+    <string name="missing_private_relay_settings">Les paramètres du relais privé sont manquants.</string>
     <string name="monitor">Écran</string>
     <string name="more">Plus</string>
     <string name="network">Réseau</string>
@@ -173,7 +157,6 @@
     <string name="pairing_connection_closed">L’appareil distant a fermé la connexion pendant %1$s. Vérifiez que l’assistance est activée et que l’appareil distant utilise une version compatible.</string>
     <string name="pairing_verification_failed">L’appareil distant n’a pas pu vérifier le code de connexion ou l’accès privé.</string>
     <string name="parent_folder">Dossier parent</string>
-    <string name="phone_access_approved">Accès du téléphone autorisé</string>
     <string name="phone_authorization_invalid">L’autorisation de contrôle depuis le téléphone n’est pas valide ou a expiré.</string>
     <string name="phone_authorized_until">Téléphone autorisé jusqu’au %1$s</string>
     <string name="phone_clipboard_empty">Le presse-papiers du téléphone ne contient aucun texte.</string>
@@ -220,7 +203,7 @@
     <string name="remove_device_local_prompt">Retirer cet appareil de la liste de ce téléphone ?</string>
     <string name="remove_device_failed">Impossible de retirer l’appareil</string>
     <string name="remove_device_title">Retirer %1$s ?</string>
-    <string name="renew_phone_access">Renouvelez l’accès du téléphone en important un nouveau fichier d’accès dans les paramètres.</string>
+    <string name="renew_phone_access">Associez de nouveau ce téléphone pour renouveler l’accès.</string>
     <string name="replace">Remplacer</string>
     <string name="replace_file_prompt">Le fichier sur %1$s sera remplacé après vérification.</string>
     <string name="replace_file_title">Remplacer %1$s ?</string>
@@ -287,7 +270,6 @@
     <string name="wake_packet_sent">Paquet de réveil envoyé</string>
     <string name="wan_address">Adresse WAN</string>
     <string name="wan_address_hint">Nom d’hôte ou IPv4, port facultatif</string>
-    <string name="windows_approval_required">Ce téléphone doit être autorisé par le contrôleur Windows.</string>
     <string name="windows_folder_path">Chemin du dossier Windows</string>
     <string name="windows_network_adapters">Cartes réseau de l’appareil Windows</string>
     <string name="windows_screen_unavailable">L’écran Windows est indisponible.</string>

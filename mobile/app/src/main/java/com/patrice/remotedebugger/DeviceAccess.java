@@ -57,25 +57,27 @@ final class DeviceAccess {
         return request(relay.origin(), relay.device(), path, body, "");
     }
 
-    static void require(PhoneAccess.Identity identity, String peer, boolean mobile, String controller,
+    static void require(PhoneAccess.Identity identity, String peer, String mobileKey, String controller,
                         String discovery) throws Exception {
-        var request = accessRequest(identity, peer, mobile, controller, discovery);
+        var request = accessRequest(identity, peer, mobileKey, controller, discovery);
         try (var result = HTTP.newCall(request).execute()) {
             decision(result.code(), peer == null);
         }
     }
 
-    static Request accessRequest(PhoneAccess.Identity identity, String peer, boolean mobile, String controller,
+    static Request accessRequest(PhoneAccess.Identity identity, String peer, String mobileKey, String controller,
                                  String discovery) throws Exception {
         boolean own = peer == null;
         String fingerprint = own ? identity.relay().device().fingerprint() : peer;
         if (!Wire.hashValue(fingerprint)) throw new UiError.Io(R.string.remote_identity_unverified);
-        var body = Wire.json("fingerprint", fingerprint.toUpperCase(Locale.ROOT), "mobile", mobile);
+        var body = Wire.json("fingerprint", fingerprint.toUpperCase(Locale.ROOT), "mobile", mobileKey != null);
+        if (own && mobileKey != null) body.put("controllerKeySha256", mobileKey);
         if (controller != null) body.put("controllerFingerprint", controller);
         if (discovery != null) body.put("discovery", discovery);
         byte[] bytes = Wire.utf8(body.toString());
-        var builder = own ? request(identity.relay(), "/v1/access", bytes)
-                : DesktopTransport.controllerRequest(identity, "/v1/access", bytes);
+        boolean checkingControl = mobileKey != null && controller == null && discovery == null;
+        var builder = checkingControl ? DesktopTransport.controllerRequest(identity, "/v1/access", bytes)
+                : request(identity.relay(), "/v1/access", bytes);
         return builder.header("Cache-Control", "no-store").build();
     }
 
@@ -90,9 +92,11 @@ final class DeviceAccess {
         return exchange(DesktopTransport.controllerRequest(identity, "/v1/grant", body), "ticket");
     }
 
-    static String accept(PhoneAccess.Relay relay, String ticket, boolean mobile) throws Exception {
+    static String accept(PhoneAccess.Relay relay, String ticket, String mobileKey) throws Exception {
         if (!ticket.matches("[A-F0-9]{64}")) throw new UiError.Io(R.string.invalid_pairing_code);
-        byte[] body = Wire.utf8(Wire.json("ticket", ticket, "mobile", mobile).toString());
+        var payload = Wire.json("ticket", ticket, "mobile", mobileKey != null);
+        if (mobileKey != null) payload.put("controllerKeySha256", mobileKey);
+        byte[] body = Wire.utf8(payload.toString());
         return exchange(request(relay, "/v1/accept", body), "controllerFingerprint");
     }
 

@@ -25,7 +25,7 @@ final class PhonePairing {
 
     record Offer(String value, long expiresUnix) {}
     record Status(String state, String name, String digits, long expiresUnix, String publicKey,
-                  String encryptionKey, String challenge, JSONObject envelope) {}
+                  String encryptionKey, String challenge, JSONObject approval) {}
     static final class Failure extends IOException {
         private final int code;
         Failure(int code) { super("Pairing request failed (" + code + ")"); this.code = code; }
@@ -47,8 +47,8 @@ final class PhonePairing {
 
     Offer start() throws Exception {
         if (controller != null) throw new Failure(403);
-        request = new JSONObject(new String(access.request(deviceName), StandardCharsets.UTF_8));
-        var result = post("start", request.put("secret", secret));
+        request = access.request(deviceName);
+        var result = post("start", request.put("secret", secret).put("controllerPairing", true));
         String code = result.getString("code");
         if (!code.matches("[0-9]{6}")) throw new Failure(400);
         return new Offer(code, result.getLong("expiresUnix"));
@@ -99,7 +99,7 @@ final class PhonePairing {
         String state = result.getString("state");
         if (state.equals("waiting")) return new Status(state, "", "", 0, "", "", "", null);
         if (state.equals("approved") && controller == null && request != null)
-            return new Status(state, "", "", 0, "", "", "", result.getJSONObject("envelope"));
+            return new Status(state, "", "", 0, "", "", "", result);
         if (!state.equals("matched")) throw new Failure(409);
         String signing = result.getString("publicKey"), exchange = result.getString("encryptionKey");
         String challenge = result.getString("challenge"), name = result.getString("name");
@@ -123,7 +123,7 @@ final class PhonePairing {
     PhoneAccess.Identity accept(Status approved) throws Exception {
         if (cancelled || controller != null || request == null || !approved.state().equals("approved"))
             throw new Failure(409);
-        return access.enrollReceiver(approved.envelope(), BOOTSTRAP);
+        return access.enroll(approved.approval(), BOOTSTRAP);
     }
 
     void cancel() throws Exception {

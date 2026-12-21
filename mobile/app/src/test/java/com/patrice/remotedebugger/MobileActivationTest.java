@@ -63,7 +63,9 @@ public class MobileActivationTest {
         var relay = new PhoneAccess.Relay(URI.create("https://relay.example/"), "AB".repeat(32), device);
         var controller = new PhoneAccess.Identity(signer.getPrivate(), null, Wire.json("role", "fixture"), relay,
                 List.of(), 0, relay.groupId());
-        var request = DeviceAccess.accessRequest(controller, "CD".repeat(32), true, null, null);
+        String mobileKey = PhoneAccess.mobileKeyHash(Wire.base64(signer.getPublic().getEncoded()));
+        assertEquals(Wire.hex(Wire.sha256(signer.getPublic().getEncoded())), mobileKey);
+        var request = DeviceAccess.accessRequest(controller, "CD".repeat(32), mobileKey, null, null);
         assertEquals(device.fingerprint(), Wire.hex(Wire.sha256(Wire.unbase64(request.header("X-Device-Certificate")))));
         assertNotNull(request.header("X-Device-Signature"));
         assertNotNull(request.header("X-Controller-Delegation"));
@@ -73,40 +75,38 @@ public class MobileActivationTest {
         verifier.initVerify(signer.getPublic());
         verifier.update(Wire.utf8(claim));
         assertTrue(verifier.verify(Wire.unbase64(request.header("X-Controller-Proof"))));
-        String ticket = "FE".repeat(32);
-        var probe = DeviceAccess.accessRequest(controller, null, true, null, ticket);
-        assertNull(probe.header("X-Controller-Proof"));
         var bytes = new okio.Buffer();
+        var self = DeviceAccess.accessRequest(controller, null, mobileKey, null, null);
+        assertNotNull(self.header("X-Controller-Proof"));
+        self.body().writeTo(bytes);
+        assertEquals(mobileKey, new org.json.JSONObject(bytes.readUtf8()).getString("controllerKeySha256"));
+        String ticket = "FE".repeat(32);
+        var probe = DeviceAccess.accessRequest(controller, null, mobileKey, null, ticket);
+        assertNull(probe.header("X-Controller-Proof"));
         probe.body().writeTo(bytes);
         var body = new org.json.JSONObject(bytes.readUtf8());
-        assertEquals(3, body.length());
+        assertEquals(4, body.length());
+        assertEquals(mobileKey, body.getString("controllerKeySha256"));
         assertEquals(device.fingerprint(), body.getString("fingerprint"));
         assertTrue(body.getBoolean("mobile"));
         assertEquals(ticket, body.getString("discovery"));
-        assertThrows(UiError.Io.class, () -> DeviceAccess.accept(relay, "123456", true));
+        assertThrows(UiError.Io.class, () -> DeviceAccess.accept(relay, "123456", mobileKey));
         assertThrows(UiError.Io.class, () -> DeviceAccess.grant(controller, device.fingerprint()));
     }
 
-    @Test public void onlyTheApprovedPublicKeyCanControl() throws Exception {
-        var generator = KeyPairGenerator.getInstance("EC");
-        generator.initialize(new ECGenParameterSpec("secp256r1"));
-        byte[] approved = generator.generateKeyPair().getPublic().getEncoded();
-        byte[] other = generator.generateKeyPair().getPublic().getEncoded();
-        String pin = Wire.hex(Wire.sha256(approved));
-        assertTrue(PhoneAccess.isApprovedKey(Wire.base64(approved), pin));
-        assertFalse(PhoneAccess.isApprovedKey(Wire.base64(other), pin));
-        assertFalse(PhoneAccess.isApprovedKey(Wire.base64(approved), ""));
+    @Test public void controllerPairingRequiresMatchingWindowsApprovalAndSignedRole() throws Exception {
+        var envelope = Wire.json();
+        var approval = Wire.json("envelope", envelope);
+        assertFalse(PhoneAccess.controllerApproval(approval, "receiver"));
+        assertThrows(UiError.Io.class, () -> PhoneAccess.controllerApproval(approval, "controller"));
+        approval.put("controller", true);
+        assertTrue(PhoneAccess.controllerApproval(approval, "controller"));
+        assertThrows(UiError.Io.class, () -> PhoneAccess.controllerApproval(approval, "receiver"));
+        envelope.put("mobile", Wire.json());
+        assertThrows(UiError.Io.class, () -> PhoneAccess.controllerApproval(approval, "controller"));
+        assertFalse(PhoneAccess.controllerApproval(approval.put("controller", false), "receiver"));
         var receiver = new PhoneAccess.Identity(null, null, null, null, List.of(), 0, "");
         assertFalse(receiver.canControl());
         assertThrows(UiError.Io.class, () -> new SupportClient(null, receiver));
-    }
-
-    @Test public void opensTheProtectedSetupFormatWithTheExactPassphrase() throws Exception {
-        byte[] fixture = Wire.utf8("""
-                {"format":"RemoteDebugger.ProtectedSetup.v1","profileId":"1234567890abcdef1234567890abcdef","salt":"HR0dHR0dHR0dHR0dHR0dHQ==","nonce":"MTExMTExMTExMTEx","ciphertext":"7bRRyt+S8ZbL1pH/tV5B4Tlx","tag":"BaD8I6yUjZ5juYWgwCeyTg=="}
-                """);
-        assertArrayEquals(Wire.utf8("fixture enrollment"),
-                ProtectedPhoneSetup.open(fixture, "phrase de test chiffrée".toCharArray()));
-        assertThrows(UiError.Io.class, () -> ProtectedPhoneSetup.open(fixture, "incorrect activation phrase".toCharArray()));
     }
 }

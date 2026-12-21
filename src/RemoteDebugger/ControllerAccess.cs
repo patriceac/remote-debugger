@@ -30,7 +30,7 @@ internal sealed class ControllerAccess(Func<InternetSettings, string, bool, Canc
                 async Task CheckAsync(string id, bool local)
                 {
                     var status = check == null
-                        ? await PrivateAccess.CheckAsync(root, settings, id, false, ct).ConfigureAwait(false)
+                        ? await PrivateAccess.CheckAsync(root, settings, id, null, ct).ConfigureAwait(false)
                         : await check(settings, id, false, ct).ConfigureAwait(false);
                     if (status == HttpStatusCode.NoContent) return;
                     if (status == HttpStatusCode.Forbidden) throw Denied();

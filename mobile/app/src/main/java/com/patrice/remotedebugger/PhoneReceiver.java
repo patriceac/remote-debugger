@@ -77,7 +77,7 @@ final class PhoneReceiver implements Closeable {
     }
 
     private record Challenge(String nonce, long expires) {}
-    interface AccessCheck { void require(boolean mobile, String controller, String discovery) throws Exception; }
+    interface AccessCheck { void require(String mobileKey, String controller, String discovery) throws Exception; }
     static final class Refused extends IOException {
         final String code;
         Refused(String code, String message) { super(message); this.code = code; }
@@ -174,7 +174,7 @@ final class PhoneReceiver implements Closeable {
             if (!Wire.hashValue(binary) || !binary.equalsIgnoreCase(request.optString("binarySha256")))
                 throw new Refused("pairing_failed", "The controller identity could not be verified.");
             String ticket = args.optString("ticket"), controller;
-            try { controller = DeviceAccess.accept(profile, ticket, PhoneAccess.delegated(key)); }
+            try { controller = DeviceAccess.accept(profile, ticket, PhoneAccess.mobileKeyHash(key)); }
             catch (Exception denied) { throw new Refused("access_denied", "Phone access could not be verified."); }
             try (var exchange = new PairExchange("agent", ticket, fingerprint, binary)) {
                 var first = exchange.round1();
@@ -498,9 +498,10 @@ final class PhoneReceiver implements Closeable {
                     try {
                         var claim = new JSONObject(text);
                         String ticket = claim.optString("discovery");
-                        if (!ticket.matches("[A-F0-9]{64}") ||
-                                !PhoneAccess.verifyControllerProof(claim, challenge.nonce(), target, relayBinding)) continue;
-                        access.require(claim.optJSONObject("mobile") != null, null, ticket);
+                        if (!ticket.matches("[A-F0-9]{64}")) continue;
+                        String key = PhoneAccess.discoveryKey(claim, challenge.nonce(), target, relayBinding);
+                        if (key == null) continue;
+                        access.require(PhoneAccess.mobileKeyHash(key), null, ticket);
                         if (closed || !visible || grant != null || pairing || SystemClock.elapsedRealtime() >= challenge.expires()) continue;
                         sendDiscovery(sender, Wire.json("nonce", challenge.nonce(), "peer", Wire.json("name", name,
                                 "host", address.getHostAddress(), "port", listener.getLocalPort(), "fingerprint", fingerprint,
@@ -553,7 +554,7 @@ final class PhoneReceiver implements Closeable {
 
     private void requireAccess(String key, String controller, boolean capturing) throws Refused {
         try {
-            access.require(PhoneAccess.delegated(key), controller, null);
+            access.require(PhoneAccess.mobileKeyHash(key), controller, null);
             permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
         } catch (Exception problem) {
             if (capturing || problem instanceof DeviceAccess.Denied denied && denied.own) ended.run();
@@ -565,7 +566,7 @@ final class PhoneReceiver implements Closeable {
         var active = grant;
         if (closed || active == null) return;
         try {
-            access.require(PhoneAccess.delegated(active.publicKey()), active.controllerFingerprint(), null);
+            access.require(PhoneAccess.mobileKeyHash(active.publicKey()), active.controllerFingerprint(), null);
             permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
         } catch (DeviceAccess.Denied denied) {
             permittedUntil = 0;

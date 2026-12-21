@@ -60,12 +60,11 @@ import static com.patrice.remotedebugger.MobileUi.*;
 
 public final class MainActivity extends Activity {
     private static final String LAN_REMOVALS = "removed-computers";
-    private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final long ROSTER_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(20);
     private static final long RECONNECT_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(15);
     private static final int INTERACTIVE_PULSE_MS = 40;
-    private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
+    private static final int SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(4);
     private final ExecutorService screenIo = Executors.newSingleThreadExecutor();
@@ -165,11 +164,9 @@ public final class MainActivity extends Activity {
     private MobileUi ui;
     private ReceiveSupport receiverUi;
     private PairingUi pairing;
-    private boolean checkedActivation;
+    private boolean loadingAccess = true;
     private TouchSetup touchSetup;
     private boolean receivingPage;
-    private Dialog activationDialog;
-    private byte[] activationBundle;
     private boolean capturePrompt;
     private LinearLayout root;
     private FrameLayout body, pauseAction;
@@ -184,7 +181,6 @@ public final class MainActivity extends Activity {
     private long clipboardVersion;
 
     record Preview(SupportClient.Task task, Bitmap bitmap, SupportClient.Geometry layout, ConnectionRoute route) {}
-    record ImportedAccess(PhoneAccess.Identity identity, byte[] activation) {}
     interface Work<T> { T run() throws Exception; }
     interface InputAction { void send(SupportClient.Session target, int epoch) throws Exception; }
     interface Output { void write(Uri target) throws Exception; }
@@ -271,10 +267,6 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         pairing.close();
-        if (activationDialog != null) {
-            activationDialog.setOnDismissListener(null);
-            activationDialog.dismiss();
-        }
         PhoneReceiveService.unlisten(receiverListener);
         workspace.shutdown();
         io.shutdown();
@@ -334,9 +326,8 @@ public final class MainActivity extends Activity {
         pauseAction = null;
         screenName = screenStatus = statusDot = screenHint = null;
         if (page == 0) {
-            if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
-            else if (pairing.active() || identity == null) {
-                if (!pairing.active() && checkedActivation && foreground) pairing.receive();
+            if (pairing.active() || identity == null) {
+                if (!pairing.active() && !loadingAccess && foreground) pairing.receive(false);
                 if (pairing.active()) body.addView(pairing.page, new FrameLayout.LayoutParams(FILL, FILL));
                 else body.addView(ui.pageHeader(getString(R.string.receive_support), null));
             }
@@ -373,7 +364,7 @@ public final class MainActivity extends Activity {
     }
 
     private void offerTouchSetup() {
-        if (!foreground || identity == null || client != null && !receivingPage || activationDialog != null) return;
+        if (!foreground || identity == null || client != null && !receivingPage || pairing.active()) return;
         var sharing = PhoneReceiveService.state();
         touchSetup.resume(sharing.sharing() || sharing.pendingCapture() || !PhoneReceiveService.canReceive(this));
     }
@@ -428,8 +419,8 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ReceiveSupport.NOTICE_PERMISSION);
     }
 
-    private void armReceiver() {
-        if (foreground && identity != null && identity.relay() != null
+    void armReceiver() {
+        if (foreground && !pairing.renewing() && identity != null && identity.relay() != null
                 && preferences.getBoolean("receiveSupportEnabled", false)
                 && PhoneReceiveService.canReceive(this))
             PhoneReceiveService.arm(this);
@@ -467,16 +458,13 @@ public final class MainActivity extends Activity {
     private boolean phoneTarget() { return session != null && PhoneReceiver.PLATFORM.equals(session.peer().platform()); }
 
     private void loadAccess() {
-        async(() -> {
-            var stored = access.load();
-            if (stored == null) return null;
-            return stored;
-        }, loaded -> {
+        async(access::load, loaded -> {
             if (loaded != null) activate(loaded, true);
-            if (loaded == null || !loaded.canControl()) loadActivationBundle();
+            else { loadingAccess = false; render(); }
         }, error -> {
             toast(getString(R.string.renew_phone_access));
-            loadActivationBundle();
+            loadingAccess = false;
+            render();
         });
     }
 
@@ -484,12 +472,13 @@ public final class MainActivity extends Activity {
         pairing.close();
         recheckingPc = null;
         nextAccessCheck = 0;
+        receivingPage = false;
         if (!loaded.canControl()) {
+            loadingAccess = false;
             identity = loaded;
             client = null;
             peers = List.of();
             refreshing = false;
-            receivingPage = false;
             page = 0;
             armReceiver();
             checkForUpdate();
@@ -497,7 +486,7 @@ public final class MainActivity extends Activity {
             offerTouchSetup();
             return;
         }
-        checkedActivation = false;
+        loadingAccess = true;
         async(() -> {
             var controller = new SupportClient(this, loaded);
             access.loadComputers(loaded, controller.ownReceiver);
@@ -506,6 +495,7 @@ public final class MainActivity extends Activity {
             catch (Exception offline) { /* Discovery and foreground pulls retry independently of updates. */ }
             return controller;
         }, ready -> {
+            loadingAccess = false;
             identity = loaded;
             client = ready;
             peers = List.of();
@@ -516,7 +506,7 @@ public final class MainActivity extends Activity {
             render();
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
-                if (ready != client || session != null || busy) return;
+                if (ready != client || session != null || busy || pairing.active()) return;
                 if (saved == null || localRemovals().contains(saved.peer().fingerprint()) ||
                         !access.mayRestore(loaded, saved.peer().fingerprint())) {
                     access.clearSession();
@@ -530,38 +520,6 @@ public final class MainActivity extends Activity {
                 } else if (loaded.relay() == null) access.clearSession();
             });
         });
-    }
-
-    private void loadActivationBundle() {
-        async(() -> {
-            if (!access.canActivate()) return null;
-            try (var stream = getAssets().open("controller-activation.rdphone")) {
-                return stream.readNBytes(ProtectedPhoneSetup.MAX_BYTES + 1);
-            } catch (java.io.FileNotFoundException absent) { return null; }
-        }, setup -> {
-            checkedActivation = true;
-            activationBundle = setup;
-            if (setup != null && !BuildConfig.MOBILE_CONTROLLER_KEY_SHA256.equals(
-                    preferences.getString(SKIPPED_ACTIVATION_KEY, "")))
-                promptControllerActivation(setup);
-            if (identity == null && activationDialog == null) render();
-        }, error -> {
-            checkedActivation = true;
-            render();
-            showError(getString(R.string.activate_control), error);
-        });
-    }
-
-    private void promptControllerActivation(byte[] setup) {
-        if (activationDialog != null || session != null || busy || capturePrompt || PhoneReceiveService.state().sharing()) return;
-        pairing.close();
-        touchSetup.dismiss();
-        activationDialog = ControllerActivation.create(this, ui, access, setup,
-                () -> preferences.edit().putString(SKIPPED_ACTIVATION_KEY, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256).apply(),
-                loaded -> activate(loaded, false));
-        activationDialog.setOnDismissListener(ignored -> { activationDialog = null; render(); });
-        render();
-        activationDialog.show();
     }
 
     private void computers() {
@@ -848,12 +806,12 @@ public final class MainActivity extends Activity {
     }
 
     private void unpaired() {
-        if (identity == null || access.enrolled()) return;
+        if (identity == null || access.enrolled() && identity.expires() > Instant.now().getEpochSecond()) return;
         identity = null;
         client = null;
         access.clearHistory();
         pairing.close();
-        checkedActivation = true;
+        loadingAccess = false;
         peers = List.of();
         refreshing = receivingPage = false;
         page = 0;
@@ -864,16 +822,32 @@ public final class MainActivity extends Activity {
 
     private void checkAccess(SupportClient.Session current, long now) {
         var profile = identity;
-        if (profile == null || profile.relay() == null || accessPending || now < nextAccessCheck) return;
+        if (loadingAccess || profile == null || profile.relay() == null || pairing.renewing() || accessPending || now < nextAccessCheck) return;
+        if (profile.expires() <= Instant.now().getEpochSecond()) { unpaired(); return; }
         accessPending = true;
         nextAccessCheck = now + DeviceAccess.INTERVAL_MS;
         boolean resuming = current != null && !current.permitted();
         async(() -> {
-            if (current == null) access.requireAccess(profile, profile.canControl(), null);
+            if (current == null) {
+                try { access.requireAccess(profile, profile.canControl(), null); }
+                catch (DeviceAccess.Denied denied) {
+                    if (denied.own || !profile.canControl()) throw denied;
+                    // Replacement revokes control without removing the phone as a receiver.
+                    access.requireAccess(profile, false, null);
+                    return false;
+                }
+            }
             else current.confirmAccess();
-            return null;
-        }, done -> {
+            return true;
+        }, allowed -> {
             accessPending = false;
+            if (!allowed && profile == identity && session == null && !pairing.renewing() && !loadingAccess) {
+                access.clearSession();
+                access.clearHistory();
+                activate(new PhoneAccess.Identity(null, null, null, profile.relay(), List.of(),
+                        profile.expires(), profile.relayBinding()), false);
+                toast(getString(R.string.controller_not_approved));
+            }
             if (resuming && session == current && foreground) {
                 lastSessionContact = SystemClock.elapsedRealtime();
                 main.removeCallbacks(pulse);
@@ -1644,15 +1618,16 @@ public final class MainActivity extends Activity {
         }
         layout.addView(ui.text(status, 15, MUTED, false));
         ui.space(layout, 16);
-        if (activationBundle != null && client == null) ui.item(layout, "Settings", getString(R.string.activate_control), null, () -> {
+        if (identity != null) ui.item(layout, "Refresh", getString(R.string.pair_again), null, () -> {
+            var state = PhoneReceiveService.state();
+            if (session != null || busy || capturePrompt || state.sharing() || state.pendingCapture()) {
+                toast(getString(R.string.end_before_changing_access));
+                return;
+            }
             dialog.dismiss();
-            promptControllerActivation(activationBundle);
-        });
-        ui.item(layout, "Files", getString(R.string.create_enrollment_request), null, () -> { dialog.dismiss(); chooseExport(); });
-        ui.item(layout, "Files", getString(R.string.import_phone_access), null, () -> {
-            if (session != null || busy) { toast(getString(R.string.end_before_changing_access)); return; }
-            dialog.dismiss();
-            openDocument(IMPORT_ACCESS);
+            pairing.receive(true);
+            PhoneReceiveService.stop(this);
+            render();
         });
         if (client != null) layout.addView(ui.toggle("Network", R.string.relay_economy, getString(R.string.relay_economy_hint), economy, on -> {
             economy = on;
@@ -1682,8 +1657,7 @@ public final class MainActivity extends Activity {
                             dialog.dismiss();
                             async(() -> { access.forget(); return null; }, result -> {
                                 PhoneReceiveService.stop(this);
-                                checkedActivation = true;
-                                identity = null; client = null; activationBundle = null; peers = List.of();
+                                identity = null; client = null; peers = List.of();
                                 notice = ""; refreshing = false; receivingPage = false; page = 0; render();
                             });
                         }).show();
@@ -1693,25 +1667,9 @@ public final class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void chooseExport() {
-        async(() -> access.request(PhoneReceiveService.deviceName(this)), bytes -> {
-            saveOutput = uri -> {
-                try (var stream = getContentResolver().openOutputStream(uri)) {
-                    if (stream == null) throw new IOException(getString(R.string.cannot_create_request));
-                    stream.write(bytes);
-                }
-            };
-            createDocument(EXPORT_ACCESS, "RemoteDebugger.rdphone-request", "application/octet-stream");
-        });
-    }
-
-    private void openDocument(int request) {
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), request);
-    }
-
     void chooseUpload(Consumer<Uri> action) {
         uploadPicked = action;
-        openDocument(PICK_UPLOAD);
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_UPLOAD);
     }
 
     void chooseTree(Consumer<Uri> action) {
@@ -1721,12 +1679,8 @@ public final class MainActivity extends Activity {
 
     void saveAs(String name, String type, Output output) {
         saveOutput = output;
-        createDocument(SAVE_OUTPUT, name, type);
-    }
-
-    private void createDocument(int request, String name, String type) {
         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(type).putExtra(Intent.EXTRA_TITLE, name), request);
+                .setType(type).putExtra(Intent.EXTRA_TITLE, name), SAVE_OUTPUT);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
@@ -1743,27 +1697,11 @@ public final class MainActivity extends Activity {
         }
         Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
         switch (requestCode) {
-            case EXPORT_ACCESS, SAVE_OUTPUT -> {
+            case SAVE_OUTPUT -> {
                 var action = saveOutput;
                 saveOutput = null;
                 if (uri != null && action != null) async(() -> { action.write(uri); return null; },
-                        ignored -> toast(getString(requestCode == EXPORT_ACCESS ? R.string.enrollment_request_saved : R.string.saved)));
-            }
-            case IMPORT_ACCESS -> {
-                if (uri == null) return;
-                async(() -> {
-                    try (var stream = getContentResolver().openInputStream(uri)) {
-                        if (stream == null) throw new IOException(getString(R.string.cannot_read_access_file));
-                        byte[] file = stream.readNBytes(ProtectedPhoneSetup.MAX_BYTES + 1);
-                        if (file.length > ProtectedPhoneSetup.MAX_BYTES) throw new UiError.Io(R.string.access_file_too_large);
-                        if (!ProtectedPhoneSetup.isProtected(file)) return new ImportedAccess(access.enroll(file), null);
-                        if (!access.canActivate()) throw new UiError.Io(R.string.controller_not_approved);
-                        return new ImportedAccess(null, file);
-                    }
-                }, imported -> {
-                    if (imported.activation() != null) promptControllerActivation(imported.activation());
-                    else { activate(imported.identity(), false); toast(getString(R.string.phone_access_approved)); }
-                });
+                        ignored -> toast(getString(R.string.saved)));
             }
             case PICK_UPLOAD -> {
                 var action = uploadPicked;

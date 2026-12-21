@@ -20,7 +20,7 @@ public sealed class MobileControllerTests
         var request = new MobileEnrollmentRequest(publicKey, Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()));
         var pc = new MobileComputer("Fixture-PC", Safety.Hash("computer"), "192.0.2.12", 45832, "1234567890ABCDEF",
             "fixture.example", 45833, new MobileWakeSettings("001122334455", "", 9));
-        var issued = MobileEnrollment.Create(request, authority, new { privateSetup = "fixture" }, Safety.Hash("scope"), now, [pc]);
+        var issued = MobileEnrollment.Create(request, authority, new { privateSetup = "fixture" }, Safety.Hash("scope"), now, [pc], receiveOnly: false);
         Assert.DoesNotContain("fixture", Json.Text(issued));
         Assert.DoesNotContain(pc.Name, Json.Text(issued));
         Assert.True(authority.VerifyData(issued.SignedMessage(), Convert.FromBase64String(issued.Signature), HashAlgorithmName.SHA256));
@@ -29,19 +29,19 @@ public sealed class MobileControllerTests
         var data = OpenEnrollment(issued, request, receiver);
         using var cert = new X509Certificate2(Convert.FromBase64String(data.Str("certificate")));
         string trusted = Convert.ToBase64String(authority.ExportSubjectPublicKeyInfo());
-        string pin = Convert.ToHexString(SHA256.HashData(phone.ExportSubjectPublicKeyInfo()));
-        Assert.Equal(publicKey, MobileController.FromCertificate(cert, now, trusted, pin)?.PublicKey);
-        Assert.Null(MobileController.FromCertificate(cert, now, trusted, ""));
-        Assert.Null(MobileController.FromCertificate(cert, now, trusted, Safety.Hash("another phone")));
-        Assert.Null(MobileController.FromCertificate(cert, now.AddDays(91), trusted, pin));
-        Assert.Null(MobileController.FromCertificate(cert, now, approvedKeySha256: pin));
+        string group = Safety.Hash("scope");
+        Assert.Equal("controller", data.Str("role"));
+        Assert.Equal(publicKey, MobileController.FromCertificate(cert, now, group, trusted)?.PublicKey);
+        Assert.Null(MobileController.FromCertificate(cert, now, Safety.Hash("another relay"), trusted));
+        Assert.Null(MobileController.FromCertificate(cert, now.AddDays(91), group, trusted));
+        Assert.Null(MobileController.FromCertificate(cert, now, group));
         Assert.Equal("fixture", data.GetProperty("internet").Str("privateSetup"));
         Assert.Equal(pc, data.GetProperty("computers")[0].Deserialize<MobileComputer>(Json.Options));
 
         var changed = new CertificateRequest("CN=Another phone", authority, HashAlgorithmName.SHA256);
         changed.CertificateExtensions.Add(cert.Extensions[MobileController.CertificateExtension]!);
         using var substituted = changed.CreateSelfSigned(now.AddMinutes(-1), now.AddDays(1));
-        Assert.Null(MobileController.FromCertificate(substituted, now, trusted, pin));
+        Assert.Null(MobileController.FromCertificate(substituted, now, group, trusted));
 
         var legacy = data.GetProperty("credential").Deserialize<MobileController>(Json.Options)!;
         var oldMessage = Encoding.UTF8.GetBytes($"RemoteDebugger.MobileController.v1|{legacy.PublicKey}|{legacy.ExpiresUnix}|{legacy.RelayBinding}");
@@ -50,7 +50,7 @@ public sealed class MobileControllerTests
         oldRequest.CertificateExtensions.Add(legacy.ToExtension());
         using var oldCertificate = oldRequest.Create(new X500DistinguishedName("CN=Fixture controller"),
             X509SignatureGenerator.CreateForECDsa(authority), now.AddMinutes(-1), now.AddDays(1), [1]);
-        Assert.Null(MobileController.FromCertificate(oldCertificate, now, trusted, pin));
+        Assert.Null(MobileController.FromCertificate(oldCertificate, now, group, trusted));
     }
 
     [Fact]
@@ -63,7 +63,7 @@ public sealed class MobileControllerTests
             Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()));
         string binding = Safety.Hash("private relay");
         var issued = MobileEnrollment.Create(request, authority, new { privateSetup = "fixture" }, binding,
-            DateTimeOffset.UtcNow, receiveOnly: true);
+            DateTimeOffset.UtcNow);
         var data = OpenEnrollment(issued, request, receiver);
         Assert.Equal("receiver", data.Str("role"));
         Assert.Equal(binding, data.Str("relayBinding"));

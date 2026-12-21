@@ -1140,6 +1140,9 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="PhoneShareInstaller" xml:space="preserve"><value>Share installer</value></data>
   <data name="PhoneConfirm" xml:space="preserve"><value>Confirm pairing</value></data>
   <data name="PhoneReceiveOnly" xml:space="preserve"><value>Receive support only</value></data>
+  <data name="PhoneController" xml:space="preserve"><value>Controller phone</value></data>
+  <data name="PhoneAllowControl" xml:space="preserve"><value>Allow this phone to control other devices</value></data>
+  <data name="PhoneReplacesController" xml:space="preserve"><value>Replaces the current controller phone.</value></data>
   <data name="PhoneCheckDigits" xml:space="preserve"><value>Check that these digits match the phone.</value></data>
   <data name="PhoneNoSharing" xml:space="preserve"><value>Pairing won’t start screen sharing.</value></data>
   <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger for Android</value></data>

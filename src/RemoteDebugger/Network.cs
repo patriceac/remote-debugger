@@ -652,11 +652,11 @@ public sealed partial class AgentServer : IDisposable
                     if (proof.Mobile == null)
                         UpdateAdminProof.Verify(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "");
                     else
-                        UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow);
+                        UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow, privateProfile!.GroupId);
                     challenges.Remove(endpoint);
                     if (privateProfile != null && (!ValidPrivateIdentity(proof.Discovery) ||
                         !await PrivateAccess.DiscoveryAllowedAsync(securityRoot, privateProfile, Fingerprint,
-                            proof.Mobile != null, proof.Discovery!, stop.Token))) continue;
+                            proof.Mobile?.PublicKey, proof.Discovery!, stop.Token))) continue;
                     if (!SupportEnabled) continue;
                     await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(
                         new { nonce = pending.Nonce, peer = new Peer(Environment.MachineName, "", Port, Fingerprint, Internet?.SupportId ?? "") }, Json.Options),
@@ -749,7 +749,7 @@ public sealed partial class AgentServer : IDisposable
         using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) =>
         {
             if (UpdateAdminStore.IsControllerCertificate(peer)) return true;
-            mobile = MobileController.FromCertificate(peer, DateTimeOffset.UtcNow);
+            mobile = privateProfile == null ? null : MobileController.FromCertificate(peer, DateTimeOffset.UtcNow, privateProfile.GroupId);
             return mobile != null;
         }))
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, permission))
@@ -826,7 +826,7 @@ public sealed partial class AgentServer : IDisposable
                             CancellationToken pairedGrant = default;
                             string? ticket = privateProfile == null ? null : r.Args.Str("ticket");
                             string? controller = ticket == null ? null :
-                                await AcceptControllerAsync(ticket, mobile != null, handshake.Token);
+                                await AcceptControllerAsync(ticket, mobile?.PublicKey, handshake.Token);
                             await PairingTransport.AcceptAsync(tls, r, Pairing, Fingerprint, (token, controllerHash) =>
                             {
                                 lock (authLock)

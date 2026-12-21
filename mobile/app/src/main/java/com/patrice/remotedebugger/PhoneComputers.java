@@ -87,7 +87,7 @@ final class PhoneComputers {
             String name = label(peer.name());
             String fingerprint = peer.fingerprint().toUpperCase(Locale.ROOT);
             if (name.isEmpty() || !Wire.hashValue(fingerprint))
-                throw new UiError.Io(R.string.access_file_invalid_device);
+                throw new UiError.Io(R.string.invalid_paired_device);
             address(peer.host(), peer.port());
             address(peer.wanHost(), peer.wanPort());
             var endpoint = new SupportClient.Peer(name, peer.host(), peer.port(), fingerprint,

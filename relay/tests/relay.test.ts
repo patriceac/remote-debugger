@@ -3,6 +3,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "c
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import relay from "../src/index";
+import { digest as sha256 } from "../src/device";
 import { pc, phone, receiver, outsider, seed } from "./device-fixtures";
 
 const key = "d".repeat(64), owner = "b".repeat(64);
@@ -36,7 +37,7 @@ beforeEach(async () => {
   await runInDurableObject(directory, (_, state) => {
     const sql = state.storage.sql;
     sql.exec("DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
-      "DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
+      "DROP TABLE IF EXISTS mobile_selection; DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
     sql.exec("CREATE TABLE roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
     for (const row of seed) sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
   });
@@ -129,6 +130,7 @@ describe("phone setup", () => {
     const envelope = { format: "RemoteDebugger.MobileEnrollment.v1", ephemeralKey: phone.publicKey,
       nonce: btoa("n".repeat(12)), ciphertext: btoa("c".repeat(32)), signature: btoa("s".repeat(64)) };
     const approve = { secret: host.secret, challenge: state.challenge, envelope };
+    expect((await pair("approve", { ...approve, controller: true, controllerExpiresUnix: Math.floor(Date.now() / 1000) + 600 }, true)).status).toBe(409);
     expect((await pair("approve", { ...approve, envelope: { ...envelope, ciphertext: "A".repeat(7900) } }, true)).status).toBe(400);
     expect((await pair("approve", { ...approve, challenge: secret() }, true)).status).toBe(409);
     expect(await devices({ observed: [row] })).not.toContainEqual(row);
@@ -140,6 +142,59 @@ describe("phone setup", () => {
     expect(await (await pair("status", phone)).json()).toEqual({ state: "approved", envelope });
     await pair("cancel", phone);
     expect((await pair("status", phone)).status).toBe(404);
+  });
+
+  it("lets Windows replace and renew only the matched controller while preserving receiver access", async () => {
+    const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const spki = await crypto.subtle.exportKey("spki", signing.publicKey);
+    const publicKey = toBase64(spki), controllerKeySha256 = sha256(new Uint8Array(spki));
+    const relayBinding = await digest(key.toUpperCase()), expires = Math.floor(Date.now() / 1000) + 3600;
+    const self = { fingerprint: outsider.fingerprint, mobile: true, controllerKeySha256 };
+    const fromMobile = async (path: string, data: object, expiresUnix = expires, actor = outsider) => {
+      const body = JSON.stringify(data), url = "https://relay/v1/" + path + (path.includes("pair/") ? "?sha256=" + await digest(body) : "");
+      const signature = toBase64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await authority(),
+        new TextEncoder().encode(`RemoteDebugger.MobileController.v2|${publicKey}|${expiresUnix}|${relayBinding}`)));
+      return SELF.fetch(url, { method: "POST", body, headers: {
+        ...await deviceHeaders(actor, url, body), ...await signedHeaders(url, key, undefined, signing.privateKey),
+        "X-Controller-Delegation": btoa(JSON.stringify({ publicKey, expiresUnix, relayBinding, signature }))
+      } });
+    };
+    const select = async (controllerExpiresUnix: number) => {
+      const target = { ...await newPhone(), controllerPairing: true, publicKey }, host = { name: "PC", secret: secret() };
+      const { code } = await (await pair("start", target)).json<{ code: string }>();
+      expect(await (await pair("claim", { ...host, code }, true)).json()).toEqual({ ok: true });
+      const match = await (await pair("poll", host, true)).json<{ challenge: string }>();
+      expect(match).toMatchObject({ controllerPairing: true, publicKey });
+      const envelope = { format: "RemoteDebugger.MobileEnrollment.v1", ephemeralKey: target.encryptionKey,
+        nonce: btoa("n".repeat(12)), ciphertext: btoa("c".repeat(32)), signature: btoa("s".repeat(64)) };
+      const approval = { secret: host.secret, challenge: match.challenge, controller: true, controllerExpiresUnix, envelope };
+      if (controllerExpiresUnix !== expires) expect((await fromMobile("pair/approve", approval)).status).toBe(403);
+      expect(await (await pair("approve", approval, true)).json()).toEqual({ ok: true, controller: true });
+      expect(await (await pair("status", target)).json()).toEqual({ state: "approved", controller: true, envelope });
+    };
+    const old = { key: (env as Env & { MOBILE_CONTROLLER_KEY_SHA256: string }).MOBILE_CONTROLLER_KEY_SHA256, expires };
+    const bootstrap = () => directory.consumeControllerNonce(secret(), Date.now() + 60000, phone.fingerprint, old);
+    await access(phone);
+    expect(await bootstrap()).toBe(204);
+    await select(expires);
+    expect(await bootstrap()).toBe(403);
+    expect((await access(phone)).status).toBe(204);
+    expect((await fromMobile("access", self, expires, phone)).status).toBe(403);
+    expect((await fromMobile("access", self)).status).toBe(204);
+    const issue = async () => (await fromMobile("grant", { fingerprint: receiver.fingerprint })).json<{ ticket: string }>();
+    const redeem = (ticket: string, key: string) => post("accept", { ticket, mobile: true, controllerKeySha256: key }, receiver);
+    expect((await redeem((await issue()).ticket, old.key)).status).toBe(403);
+    expect(await (await redeem((await issue()).ticket, controllerKeySha256)).json()).toEqual({ controllerFingerprint: outsider.fingerprint });
+    const { ticket } = await issue();
+    await select(expires + 60);
+    await evictDurableObject(directory);
+    expect((await fromMobile("access", self)).status).toBe(403);
+    expect((await fromMobile("access", self, expires + 60)).status).toBe(204);
+    expect((await redeem(ticket, controllerKeySha256)).status).toBe(403);
+    await devices({ remove: outsider.fingerprint });
+    await devices({ controllerFingerprint: pc.fingerprint, approve: { name: "Phone", platform: "android", fingerprint: outsider.fingerprint } });
+    expect((await fromMobile("access", self, expires + 60)).status).toBe(403);
+    expect(await bootstrap()).toBe(403);
   });
 
   it("allows only one receiver to scan an invitation and invalidates both sides on cancellation", async () => {
@@ -412,8 +467,9 @@ describe("certificate-bound private relay", () => {
     expect((await access(phone)).status).toBe(204);
     expect((await fromPhone(binding)).status).toBe(403);
     expect((await access(receiver, monitor)).status).toBe(403);
-    expect((await fromPhone(binding, phone, now + 90 * 86400 + 60)).status).toBe(200);
-    expect((await access(receiver, monitor)).status).toBe(204);
+    // A longer credential alone cannot restore the removed controller. Windows must select it again.
+    expect((await fromPhone(binding, phone, now + 90 * 86400 + 60)).status).toBe(403);
+    expect((await access(receiver, monitor)).status).toBe(403);
     expect((await fromPhone(binding)).status).toBe(403);
   });
 

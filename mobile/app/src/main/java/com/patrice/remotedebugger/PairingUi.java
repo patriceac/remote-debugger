@@ -42,7 +42,7 @@ final class PairingUi {
     private PhonePairing.Status match;
     private TextView countdown;
     private long nextPoll;
-    private boolean visible, polling, scanning, finishing;
+    private boolean visible, polling, scanning, finishing, renewing;
     private String scanned;
 
     PairingUi(MainActivity activity, MobileUi ui, PhoneAccess access, Consumer<PhoneAccess.Identity> accepted, Runnable refresh) {
@@ -62,7 +62,8 @@ final class PairingUi {
         tick();
     }
 
-    void receive() { controller = null; open(Screen.RECEIVE); }
+    boolean renewing() { return screen == Screen.RECEIVE && renewing; }
+    void receive(boolean again) { controller = null; renewing = again; open(Screen.RECEIVE); }
     void add(PhoneAccess.Identity controller) { this.controller = controller; open(Screen.QR); }
 
     void close() {
@@ -82,9 +83,13 @@ final class PairingUi {
 
     boolean back() {
         if (finishing) return true;
-        if (screen == Screen.RECEIVE) {
+        if (renewing()) {
+            close();
+            activity.armReceiver();
+            activity.render();
+        } else if (screen == Screen.RECEIVE) {
             if (match == null) return false;
-            receive();
+            receive(false);
         } else if (screen == Screen.INSTALLER || match != null) open(Screen.QR);
         else { close(); activity.render(); }
         return true;
@@ -113,7 +118,8 @@ final class PairingUi {
     }
 
     private void header() {
-        if (screen == Screen.RECEIVE) {
+        if (renewing()) view.header(R.string.pair_again, this::back);
+        else if (screen == Screen.RECEIVE) {
             view.header(R.string.receive_support, null, ui.iconButton("Settings", activity.getString(R.string.settings), activity::settings));
         } else {
             view.header(screen == Screen.INSTALLER ? R.string.share_installer :

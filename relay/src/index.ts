@@ -65,17 +65,16 @@ const controllerKey = (publicKey: string) =>
 const verifyController = (key: CryptoKey, signature: string, message: string) =>
   crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, bytes(signature), text(message));
 
-async function delegatedKey(header: string, authority: CryptoKey, relayBinding: string, approvedKeySha256: string) {
-  if (header.length > 1024 || !validKey(approvedKeySha256)) return null;
+async function delegatedKey(header: string, authority: CryptoKey, relayBinding: string) {
+  if (header.length > 1024) return null;
   const { publicKey, expiresUnix, relayBinding: binding, signature } = JSON.parse(new TextDecoder().decode(bytes(header)));
   const now = Math.floor(Date.now() / 1000);
   if (typeof publicKey !== "string" || publicKey.length !== 124 ||
     !Number.isSafeInteger(expiresUnix) || expiresUnix <= now || expiresUnix > now + grantLifetime + 300 ||
     binding !== relayBinding || typeof signature !== "string" || signature.length !== 88) return null;
-  if (hex(await crypto.subtle.digest("SHA-256", bytes(publicKey))) !== approvedKeySha256.toLowerCase()) return null;
   const message = `RemoteDebugger.MobileController.v2|${publicKey}|${expiresUnix}|${binding}`;
   if (!await verifyController(authority, signature, message)) return null;
-  return { key: await controllerKey(publicKey), grant: { key: approvedKeySha256.toUpperCase(), expires: Number(expiresUnix) } };
+  return { key: await controllerKey(publicKey), grant: { key: digest(bytes(publicKey)), expires: Number(expiresUnix) } };
 }
 
 async function authorizeController(request: Request, env: RelayEnv, scope: string, fingerprint: string): Promise<number> {
@@ -89,7 +88,7 @@ async function authorizeController(request: Request, env: RelayEnv, scope: strin
     const binary = (await hash(time + "\n" + url.pathname + url.search)).toUpperCase();
     const authority = await controllerKey(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey);
     const delegation = request.headers.get("X-Controller-Delegation");
-    const mobile = delegation == null ? null : await delegatedKey(delegation, authority, target, env.MOBILE_CONTROLLER_KEY_SHA256 ?? "");
+    const mobile = delegation == null ? null : await delegatedKey(delegation, authority, target);
     if (delegation !== null && !mobile) return 403;
     const message = `RemoteDebugger.UpdateAdmin.v1|${nonce.toUpperCase()}|${target}|support.relay|${binary}`;
     if (!await verifyController(mobile?.key ?? authority, proof, message)) return 403;
@@ -129,7 +128,7 @@ export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
     if (request.method === "GET" && path === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1 });
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1, controllerPairing: 1 });
     const scope = env.RD_DIRECTORY_ID;
     if (!scope || !/^[0-9a-f]{64}$/.test(scope) || !validFingerprint(env.RD_GROUP_ID)) return reply(503);
     const directory = env.DIRECTORY.getByName("private-clients-" + scope);
@@ -185,9 +184,11 @@ export default {
         return typeof result === "number" ? reply(result) : Response.json({ devices: result }, { headers });
       }
       if (url.search) return reply(400);
+      const mobileKey = body.controllerKeySha256;
+      if (mobileKey !== undefined && (body.mobile !== true || !validFingerprint(mobileKey))) return reply(400);
       if (path === "/v1/accept") {
-        if (!validFingerprint(body.ticket) || typeof body.mobile !== "boolean" || Object.keys(body).length !== 2) return reply(400);
-        const controllerFingerprint = await directory.acceptGrant(actor, digest(body.ticket), body.mobile);
+        if (!validFingerprint(body.ticket) || typeof body.mobile !== "boolean" || Object.keys(body).length !== (mobileKey ? 3 : 2)) return reply(400);
+        const controllerFingerprint = await directory.acceptGrant(actor, digest(body.ticket), body.mobile, mobileKey);
         return controllerFingerprint ? Response.json({ controllerFingerprint }, { headers }) : reply(403);
       }
       if (path === "/v1/grant" || path === "/v1/discover") {
@@ -202,18 +203,19 @@ export default {
       if (!validFingerprint(body.fingerprint)) return reply(400);
       if (body.discovery !== undefined) {
         if (body.fingerprint !== actor || !validFingerprint(body.discovery) || typeof body.mobile !== "boolean" ||
-            Object.keys(body).length !== 3) return reply(400);
-        return reply(await directory.checkDiscovery(actor, digest(body.discovery), body.mobile));
+            Object.keys(body).length !== (mobileKey ? 4 : 3)) return reply(400);
+        return reply(await directory.checkDiscovery(actor, digest(body.discovery), body.mobile, mobileKey));
       }
       if ((body.mobile !== undefined && typeof body.mobile !== "boolean") ||
           (body.controllerFingerprint !== undefined && !validFingerprint(body.controllerFingerprint)) ||
-          Object.keys(body).some(k => !["fingerprint", "mobile", "controllerFingerprint"].includes(k))) return reply(400);
+          Object.keys(body).some(k => !["fingerprint", "mobile", "controllerFingerprint", "controllerKeySha256"].includes(k))) return reply(400);
       if (body.fingerprint !== actor) {
         if (body.controllerFingerprint || delegated !== (body.mobile === true) || await controller() !== 204) return reply(403);
-        return reply(await directory.access(body.fingerprint, delegated, actor));
+        return reply(await directory.access(body.fingerprint, delegated, actor, undefined, mobileKey));
       }
       if (!body.mobile && !body.controllerFingerprint) return reply(204);
-      return reply(await directory.access(actor, body.mobile === true, body.controllerFingerprint));
+      if (delegated && body.mobile && !body.controllerFingerprint && await controller() !== 204) return reply(403);
+      return reply(await directory.access(actor, body.mobile === true, body.controllerFingerprint, undefined, mobileKey));
     }
 
     const controllerRequest = path === "/v1/clients" || /^\/v1\/sessions\/[A-F0-9]{16}\/connect$/.test(path);
@@ -268,6 +270,13 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     }
     this.sql.exec("CREATE TABLE IF NOT EXISTS roster_removed (fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
     this.sql.exec("CREATE TABLE IF NOT EXISTS mobile_controllers (keyid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL)");
+    if (!table("mobile_selection")) {
+      // Migrate the original pinned controller once. Future changes require Windows pairing.
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("CREATE TABLE mobile_selection (id INTEGER PRIMARY KEY CHECK(id=1), keyid TEXT NOT NULL, expires INTEGER NOT NULL)");
+        this.sql.exec("INSERT INTO mobile_selection VALUES (1,?,0)", this.env.MOBILE_CONTROLLER_KEY_SHA256?.toUpperCase() ?? "");
+      });
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS mobile_cutoffs (fingerprint TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
     this.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed", Math.floor(Date.now() / 1000) + grantLifetime);
     this.sql.exec("CREATE TABLE IF NOT EXISTS device_grants (ticket TEXT PRIMARY KEY, controller TEXT, receiver TEXT, mobile INTEGER, expires INTEGER)");
@@ -304,6 +313,8 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     if (!this.consume(nonce, expires)) return 403;
     const status = this.membership(actor);
     if (status !== 204 || !mobile) return status;
+    const selected = this.selectedMobile();
+    if (mobile.key !== selected.keyid || (selected.expires && selected.expires !== mobile.expires)) return 403;
     // Both the device and this delegated signing key proved possession. Keep
     // the binding sticky, including after receiver-only re-enrollment.
     this.sql.exec("INSERT OR IGNORE INTO mobile_controllers VALUES (?, ?, 0)", mobile.key, actor);
@@ -323,18 +334,24 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
       "SELECT c.fingerprint,c.expires,coalesce(r.expires,0) cutoff FROM mobile_controllers c LEFT JOIN mobile_cutoffs r USING (fingerprint) WHERE keyid=?", key).toArray()[0];
   }
 
-  private mobileActive(controller: string) {
-    const grant = this.mobileController(this.env.MOBILE_CONTROLLER_KEY_SHA256?.toUpperCase() ?? "");
+  private selectedMobile() {
+    return this.sql.exec<{ keyid: string; expires: number }>("SELECT keyid,expires FROM mobile_selection WHERE id=1").one();
+  }
+
+  private mobileActive(controller: string, mobileKey?: string) {
+    const selected = this.selectedMobile();
+    if (mobileKey && mobileKey !== selected.keyid) return false;
+    const grant = this.mobileController(selected.keyid);
     return !!grant && grant.fingerprint === controller && grant.expires > Math.max(grant.cutoff, Math.floor(Date.now() / 1000));
   }
 
-  access(receiver: string, mobile = false, controller?: string, session?: { id: string; generation: string }): number {
+  access(receiver: string, mobile = false, controller?: string, session?: { id: string; generation: string }, mobileKey?: string): number {
     if (!this.initialize()) return 503;
     const status = this.membership(receiver);
     if (status !== 204) return status;
     if (session && !this.sql.exec("SELECT 1 FROM clients WHERE id=? AND generation=?", session.id, session.generation).toArray().length) return 403;
     if (controller && this.membership(controller) !== 204) return 403;
-    return mobile && !this.mobileActive(controller ?? receiver) ? 403 : 204;
+    return mobile && !this.mobileActive(controller ?? receiver, mobileKey) ? 403 : 204;
   }
 
   grant(controller: string, receiver: string, mobile: boolean, ticket: string) {
@@ -347,18 +364,18 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     return 204;
   }
 
-  checkDiscovery(receiver: string, ticket: string, mobile: boolean) {
+  checkDiscovery(receiver: string, ticket: string, mobile: boolean, mobileKey?: string) {
     const row = this.sql.exec<{ controller: string }>(
       "SELECT controller FROM device_grants WHERE ticket=? AND receiver='discovery' AND mobile=? AND expires>?",
       ticket, Number(mobile), Date.now()).toArray()[0];
-    return row ? this.access(receiver, mobile, row.controller) : 403;
+    return row ? this.access(receiver, mobile, row.controller, undefined, mobileKey) : 403;
   }
 
-  acceptGrant(receiver: string, ticket: string, mobile: boolean) {
+  acceptGrant(receiver: string, ticket: string, mobile: boolean, mobileKey?: string) {
     const grant = this.sql.exec<{ controller: string }>(
       "DELETE FROM device_grants WHERE ticket=? AND receiver=? AND mobile=? AND expires>? RETURNING controller",
       ticket, receiver, Number(mobile), Date.now()).toArray()[0];
-    return grant && this.access(receiver, mobile, grant.controller) === 204 ? grant.controller : null;
+    return grant && this.access(receiver, mobile, grant.controller, undefined, mobileKey) === 204 ? grant.controller : null;
   }
 
   private full() {
@@ -371,24 +388,54 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     this.cache = undefined; this.revision++;
   }
 
+  private windowsAdmin(actor: string, delegated: boolean) {
+    return !delegated && this.sql.exec("SELECT 1 FROM members WHERE fingerprint=? AND platform='windows'", actor).toArray().length > 0;
+  }
+
   // Serialize invitation issuance and approval with issuer or receiver removal.
-  signedPair(scope: string, action: string, input: PairingInput, ip: string, delegated: boolean): Promise<PairingResult> {
-    return this.ctx.blockConcurrencyWhile(async () => {
+  async signedPair(scope: string, action: string, input: PairingInput, ip: string, delegated: boolean): Promise<PairingResult> {
+    let replaced: string | undefined;
+    const status = await this.ctx.blockConcurrencyWhile(async () => {
       if (this.access(input.issuer, delegated) !== 204) return 403;
-      if (action === "approve" && this.full()) return 409;
+      const expires = input.controllerExpiresUnix, now = Math.floor(Date.now() / 1000);
+      if (expires && (!this.windowsAdmin(input.issuer, delegated) || expires <= now || expires > now + grantLifetime + 300)) return 403;
+      if (action === "approve" && this.full())
+        input.existing = this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM members").toArray().map(r => r.fingerprint);
       const result = await this.env.PAIRING.getByName(scope).run(action, input, ip);
       if (action !== "approve" || typeof result === "number") return result;
       const item = device(result.approvedFingerprint, result.name, "android");
-      if (!item) return 400;
-      this.approve(item);
-      return { ok: true };
+      if (!item || !result.publicKey) return 400;
+      // Use the device identity and signing key from the verified match.
+      const key = expires ? digest(bytes(result.publicKey)) : "";
+      this.ctx.storage.transactionSync(() => {
+        this.approve(item);
+        const previous = this.selectedMobile();
+        const prior = this.mobileController(previous.keyid);
+        // A receive-only approval affects control only when re-pairing the selected phone.
+        if (!expires && (delegated || prior?.fingerprint !== item.fingerprint)) return;
+        if (prior && (previous.keyid !== key || prior.fingerprint !== item.fingerprint)) replaced = prior.fingerprint;
+        this.sql.exec("UPDATE mobile_selection SET keyid=?,expires=? WHERE id=1", key, expires);
+        this.sql.exec("DELETE FROM device_grants WHERE mobile=1");
+        if (!expires) return;
+        this.sql.exec("DELETE FROM mobile_cutoffs WHERE fingerprint=?", item.fingerprint);
+        // Remain inactive until this device proves possession of the new grant.
+        this.sql.exec("INSERT OR REPLACE INTO mobile_controllers VALUES (?,?,0)", key, item.fingerprint);
+      });
+      return { ok: true, controller: expires ? true : undefined };
     });
+    if (replaced) await this.disconnect(scope, replaced, true);
+    return status;
+  }
+
+  private async disconnect(scope: string, fingerprint: string, mobileOnly = false) {
+    const sessions = this.sql.exec<{ id: string }>("SELECT id FROM clients").toArray();
+    await Promise.all(sessions.map(({ id }) => this.env.SESSIONS.getByName(id).revoke(scope, fingerprint, mobileOnly)));
   }
 
   async roster(scope: string, change: RosterChange, actor: string, delegated: boolean): Promise<Device[] | number> {
     if (this.access(actor, delegated) !== 204) return 403;
     if (change.approve) {
-      if (delegated || !this.sql.exec("SELECT 1 FROM members WHERE fingerprint=? AND platform='windows'", actor).toArray().length) return 403;
+      if (!this.windowsAdmin(actor, delegated)) return 403;
       if (this.full() && this.membership(change.approve.fingerprint) !== 204) return 409;
       this.approve(change.approve);
     }
@@ -401,14 +448,14 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
           this.migrated(removed);
           this.sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", removed);
           this.sql.exec("DELETE FROM device_grants WHERE controller=? OR receiver=?", removed, removed);
+          this.sql.exec("UPDATE mobile_selection SET keyid='',expires=0 WHERE keyid IN (SELECT keyid FROM mobile_controllers WHERE fingerprint=?)", removed);
           const grants = this.sql.exec<{ expires: number }>("SELECT expires FROM mobile_controllers WHERE fingerprint=?", removed).toArray();
           this.sql.exec("INSERT INTO mobile_cutoffs VALUES (?,?) ON CONFLICT(fingerprint) DO UPDATE SET expires=max(expires,excluded.expires)",
             removed, Math.max(Math.floor(Date.now() / 1000) + grantLifetime, ...grants.map(g => g.expires)));
           this.cache = undefined; this.revision++;
         });
       });
-      const sessions = this.sql.exec<{ id: string }>("SELECT id FROM clients").toArray();
-      await Promise.all(sessions.map(({ id }) => this.env.SESSIONS.getByName(id).revoke(scope, removed)));
+      await this.disconnect(scope, removed);
     }
     return this.sql.exec<Device>("SELECT fingerprint, name, platform FROM members ORDER BY seen DESC, rowid").toArray();
   }
@@ -477,10 +524,11 @@ export class SupportSession extends DurableObject<RelayEnv> {
       if (agent.deserializeAttachment()?.generation === generation) this.closePair(agent, "Registration expired");
   }
 
-  revoke(scope: string, fingerprint: string) {
+  revoke(scope: string, fingerprint: string, mobileOnly = false) {
     for (const socket of this.ctx.getWebSockets()) {
       const state = socket.deserializeAttachment() as SocketState;
-      if (state.scope === scope && state.principal === fingerprint) this.closePair(socket, "Access revoked");
+      if (state.scope === scope && state.principal === fingerprint && (!mobileOnly || state.role === "controller" && state.mobile))
+        this.closePair(socket, "Access revoked");
     }
   }
 

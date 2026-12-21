@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace RemoteDebugger.Core;
 
-public sealed record MobileEnrollmentRequest(string PublicKey, string EncryptionKey, string? Fingerprint = null, string? Name = null);
+public sealed record MobileEnrollmentRequest(string PublicKey, string EncryptionKey);
 public sealed record MobileComputer(string Name, string Fingerprint, string Host, int Port, string Invitation,
     string WanHost, int WanPort, MobileWakeSettings? Wake);
 public sealed record MobileWakeSettings(string MacAddress, string Destination, int Port);
@@ -21,7 +21,7 @@ public static class MobileEnrollment
 
     public static MobileEnrollmentEnvelope Create(MobileEnrollmentRequest phone, ECDsa authority,
         object? internetSettings, string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers = null,
-        bool receiveOnly = false)
+        bool receiveOnly = true)
     {
         if (phone.PublicKey == phone.EncryptionKey) throw new CryptographicException("Phone keys must have separate purposes.");
         using var receiver = ECDiffieHellman.Create();
@@ -72,7 +72,7 @@ public static class MobileEnrollment
         using var certificate = request.Create(new X500DistinguishedName("CN=RemoteDebugger Controller"),
             X509SignatureGenerator.CreateForECDsa(authority), now.AddMinutes(-5),
             DateTimeOffset.FromUnixTimeSeconds(credential.ExpiresUnix), RandomNumberGenerator.GetBytes(16));
-        return new { credential, certificate = Convert.ToBase64String(certificate.RawData), internet, computers };
+        return new { role = "controller", credential, certificate = Convert.ToBase64String(certificate.RawData), internet, computers };
     }
 
     public static byte[] Context(MobileEnrollmentRequest phone) =>

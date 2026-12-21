@@ -12,7 +12,7 @@ namespace RemoteDebugger;
 internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
 {
     internal sealed record Invitation(string Payload, long ExpiresUnix);
-    internal sealed record Match(string Name, MobileEnrollmentRequest Phone, string Challenge, long ExpiresUnix)
+    internal sealed record Match(string Name, MobileEnrollmentRequest Phone, string Challenge, long ExpiresUnix, bool ControllerPairing = false)
     {
         public string Digits
         {
@@ -67,16 +67,25 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
             name.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029' or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069') ||
             phone.PublicKey.Length != 124 || phone.EncryptionKey.Length != 124 || phone.PublicKey == phone.EncryptionKey)
             throw new InvalidDataException();
-        return new(name, phone, challenge, result.Long("expiresUnix"));
+        return new(name, phone, challenge, result.Long("expiresUnix"),
+            result.TryGetProperty("controllerPairing", out var capable) && capable.ValueKind == JsonValueKind.True);
     }
 
-    // Called only by the explicit confirmation button. Never issue controller credentials here.
-    internal async Task ApproveAsync(string secret, Match match, CancellationToken ct)
+    internal async Task ApproveAsync(string secret, Match match, bool controller, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (match.ExpiresUnix <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw new InvalidOperationException();
-        var envelope = new UpdateAdminStore(root).EnrollMobile(match.Phone, receiveOnly: true);
-        CheckOk(await PostAsync("approve", new { secret, match.Challenge, envelope }, ct));
+        var now = DateTimeOffset.UtcNow;
+        if (match.ExpiresUnix <= now.ToUnixTimeSeconds() || controller && !match.ControllerPairing)
+            throw new InvalidOperationException();
+        var envelope = new UpdateAdminStore(root).EnrollMobile(match.Phone, relay, now, receiveOnly: !controller);
+        var result = await PostAsync("approve", new
+        {
+            secret, match.Challenge, envelope, controller,
+            controllerExpiresUnix = controller ? now.Add(MobileController.Lifetime).ToUnixTimeSeconds() : 0
+        }, ct);
+        CheckOk(result);
+        if (controller && (!result.TryGetProperty("controller", out var approved) || approved.ValueKind != JsonValueKind.True))
+            throw new InvalidDataException();
     }
 
     internal async Task CancelAsync(string secret)

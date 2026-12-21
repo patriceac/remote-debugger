@@ -1140,6 +1140,9 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="PhoneShareInstaller" xml:space="preserve"><value>Partager l’appli</value></data>
   <data name="PhoneConfirm" xml:space="preserve"><value>Confirmer le jumelage</value></data>
   <data name="PhoneReceiveOnly" xml:space="preserve"><value>Réception d’aide uniquement</value></data>
+  <data name="PhoneController" xml:space="preserve"><value>Téléphone de contrôle</value></data>
+  <data name="PhoneAllowControl" xml:space="preserve"><value>Autoriser ce téléphone à contrôler d’autres appareils</value></data>
+  <data name="PhoneReplacesController" xml:space="preserve"><value>Remplace le téléphone de contrôle actuel.</value></data>
   <data name="PhoneCheckDigits" xml:space="preserve"><value>Vérifiez que ces chiffres correspondent à ceux du téléphone.</value></data>
   <data name="PhoneNoSharing" xml:space="preserve"><value>Le jumelage ne lance pas le partage d’écran.</value></data>
   <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger pour Android</value></data>

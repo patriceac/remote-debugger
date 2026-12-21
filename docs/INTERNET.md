@@ -52,7 +52,7 @@ The protected Cloudflare relay maintains the authoritative list of devices for e
 
 Removal closes relay channels and revokes discovery, open invitations and session tickets. Controllers refresh the visible list about every 20 seconds. Active direct sessions recheck authorization about every 10 seconds. Loss of connectivity expires their short lease without erasing enrollment.
 
-The relay records revoked fingerprints and mobile grant cutoffs. Returning a removed Android device to the group requires new approval. Controller privileges require a fresh mobile delegation. An existing certificate cannot use discovery to add itself.
+The relay records revoked fingerprints and mobile grant cutoffs. Returning a removed Android device to the group requires new approval. On upgrade, the directory imports the original approved phone key once. An explicit Windows pairing approval selects the new phone, binding its signing key, receiver fingerprint and grant expiry. Replacing the controller invalidates its outstanding mobile tickets. Only a fresh Windows approval can restore its controller role.
 
 See [the migration procedure](SECURITY_SETUP.md) for the one-time directory check and the Android transition release. Deploy the Worker and signed APKs together using [the Android release procedure](ANDROID.md#build-a-signed-apk).
 

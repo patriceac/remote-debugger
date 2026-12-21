@@ -78,16 +78,20 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
-    public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone, bool receiveOnly)
+    public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone, InternetSettings relay,
+        DateTimeOffset now, bool receiveOnly)
     {
         RequireController();
+        if (!relay.IsProtected || relay != InternetSettings.Load(root))
+            throw new UnauthorizedAccessException("Phone pairing requires the current private network.");
         using var authority = Open();
-        if (!receiveOnly && !MobileController.IsApprovedKey(phone.PublicKey))
-            throw new UnauthorizedAccessException("This phone is not approved to control devices.");
-        var internet = InternetSettings.Load(root);
-        var profile = internet == null ? null : new { internet.RelayUrl, internet.GroupId };
-        return MobileEnrollment.Create(phone, authority, profile, internet?.GroupId ?? "", DateTimeOffset.UtcNow,
+        var profile = new { relay.RelayUrl, relay.GroupId };
+        var envelope = MobileEnrollment.Create(phone, authority, profile, relay.GroupId, now,
             receiveOnly ? null : PhoneComputers(), receiveOnly);
+        // Saved addresses are optional. A large fleet can still sync from the private roster.
+        if (!receiveOnly && JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > MobileEnrollment.MaximumBytes)
+            return MobileEnrollment.Create(phone, authority, profile, relay.GroupId, now, receiveOnly: false);
+        return envelope;
     }
 
     private MobileComputer[] PhoneComputers()

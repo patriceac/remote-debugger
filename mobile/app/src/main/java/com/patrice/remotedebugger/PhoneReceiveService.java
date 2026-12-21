@@ -131,7 +131,7 @@ public final class PhoneReceiveService extends Service {
             var enrolled = access.load();
             if (enrolled == null || enrolled.relay() == null) throw new IllegalStateException(getString(R.string.set_up_private_access_first));
             var result = new PhoneReceiver(deviceName(this), true, getSystemService(ConnectivityManager.class), enrolled.relay(),
-                    (mobile, controller, discovery) -> access.requireAccess(enrolled, mobile, null, controller, discovery), () -> capture,
+                    (mobileKey, controller, discovery) -> access.requireAccess(enrolled, mobileKey, null, controller, discovery), () -> capture,
                     this::authorizeCapture, () -> main.post(this::publish), () -> main.post(this::finish));
             main.post(() -> {
                 if (closed || !visible) { result.close(); return; }
