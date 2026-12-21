@@ -41,6 +41,19 @@ otherwise the adapter uses the GUI's current profile. Restart the MCP server in
 Codex settings after configuration changes. See the
 [official MCP configuration reference](https://developers.openai.com/codex/mcp/).
 
+## Recover after reinstalling Windows
+
+Give Codex the current **RemoteDebugger-MCP-Install.md** from My Drive → Dev.
+It locates the matching ZIP, verifies its checksum and uses the bundled Node runtime
+to check the local client before registering it. Windows approval and RD passwords
+stay with the user. The recovery ZIP contains no personal Codex configuration.
+
+After MCP changes, run `./scripts/Build-Mcp.ps1` in PowerShell 7. It creates
+`RemoteDebugger-MCP-Recovery.zip` and the matching prompt in `artifacts`.
+Use `-RecoveryDirectory` for the first copy to an existing private sync folder.
+Subsequent builds refresh both files in `%USERPROFILE%\My Drive\Dev` when the
+prompt is present there. Verify the two Drive checksums after publishing.
+
 ## Workflow
 
 ### Local Windows client
