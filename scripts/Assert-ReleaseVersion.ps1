@@ -14,7 +14,9 @@ if ($desktop.VersionInfo.ProductVersion.Split('+')[0] -cne $version -or
 if ($ForPublication) {
     $setup = Get-Item -LiteralPath "$root/artifacts/installer/RemoteDebugger-$version-Private-Setup.exe"
     $publisher = Get-AuthenticodeSignature -LiteralPath $setup.FullName
-    if ($setup.VersionInfo.ProductVersion -cne $version -or $publisher.Status -eq 'HashMismatch' -or
+    # Inno Setup pads the version resource with spaces.
+    if ($setup.VersionInfo.ProductVersion.Trim() -cne $version -or $setup.VersionInfo.FileVersionRaw -ne [version]"$version.0" -or
+        $publisher.Status -eq 'HashMismatch' -or
         $publisher.SignerCertificate.Thumbprint -ne $signature.SignerCertificate.Thumbprint) {
         throw "The signed Windows installer must match the release at $version."
     }
