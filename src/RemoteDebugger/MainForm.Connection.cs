@@ -300,7 +300,7 @@ public sealed partial class MainForm
                 Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes || quitting || !isUpdateAdmin || !fleet.ContainsKey(key)) return;
             if (managedRoster)
             {
-                var members = await ExchangeRosterAsync([], CancellationToken.None, key);
+                var members = await ExchangeRosterAsync(CancellationToken.None, key);
                 if (quitting || IsDisposed) return;
                 if (members == null)
                 {

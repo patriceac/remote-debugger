@@ -137,6 +137,23 @@ public static class Program
         try
         {
             string verb = args.FirstOrDefault() ?? "help", config = Option("--connection", RemoteClient.DefaultPath);
+            if (verb == "device-id")
+            {
+                var root = Option("--data-root", Vault.DefaultRoot);
+                if (args.Contains("--new") && InternetSettings.Load(root) is { } profile && PrivateAccess.IsRemoved(root, profile))
+                    PrivateAccess.Reactivate(root, profile);
+                var fingerprint = AgentServer.StoredFingerprint(root)
+                    ?? throw new InvalidOperationException("Start the receiver to create this device's identity.");
+                Console.WriteLine(Json.Text(new { name = Environment.MachineName, fingerprint }));
+                return 0;
+            }
+            if (verb == "approve-device")
+            {
+                var device = new ControllerRoster.Row(Option("--fingerprint"), Option("--name"), "windows");
+                await ControllerRoster.ApproveAsync(Option("--data-root", Vault.DefaultRoot), device, ct.Token);
+                Console.WriteLine(Json.Text(new { ok = true, device }));
+                return 0;
+            }
             if (verb == "mobile-enroll")
             {
                 string path = Option("--request"), destination = Option("--file");
@@ -150,7 +167,8 @@ public static class Program
                     throw new InvalidDataException("Phone enrollment request is too large.");
                 var phone = JsonSerializer.Deserialize<MobileEnrollmentRequest>(await File.ReadAllBytesAsync(path, ct.Token), Json.Options)
                     ?? throw new InvalidDataException("Invalid phone enrollment request.");
-                var enrollment = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).EnrollMobile(phone, receiveOnly);
+                string root = Option("--data-root", Vault.DefaultRoot);
+                var enrollment = new UpdateAdminStore(root).EnrollMobile(phone, receiveOnly);
                 byte[] file = JsonSerializer.SerializeToUtf8Bytes(enrollment, Json.Options);
                 if (file.Length > MobileEnrollment.MaximumBytes)
                     throw new InvalidDataException("The phone access file exceeds the Android import limit.");
@@ -163,6 +181,8 @@ public static class Program
                 }
                 await using var output = new FileStream(destination, FileMode.CreateNew);
                 await output.WriteAsync(file, ct.Token);
+                if (InternetSettings.Load(root) != null)
+                    await ControllerRoster.ApproveAsync(root, new(phone.Fingerprint ?? "", phone.Name ?? "Android", "android"), ct.Token);
                 Console.WriteLine(Json.Text(new { ok = true }));
                 return 0;
             }
@@ -188,18 +208,6 @@ public static class Program
                 bool changed = new UpdateAdminStore(Option("--data-root", Vault.DefaultRoot)).Disable();
                 Console.WriteLine(Json.Text(new { ok = true, isAdmin = false, changed })); return 0;
             }
-            if (verb is "security-migrate" or "security-status")
-            {
-                string root = Option("--data-root", Vault.DefaultRoot);
-                string onlyHost = Option("--host");
-                var state = verb == "security-migrate" ? await new SecurityMigrationClient(root).RunAsync(null, ct.Token, onlyHost) : new SecurityMigrationStore(root).Load();
-                // Output a deliberately restricted view; the saved state includes secrets.
-                var devices = state?.Devices.Select(d => new { d.Name, d.State, d.Error }).ToArray();
-                var selected = state?.Devices.Where(d => onlyHost.Length == 0 || d.LegacyHost == onlyHost).ToArray();
-                bool complete = selected is { Length: > 0 } && selected.All(d => d.State == "protected");
-                Console.WriteLine(Json.Text(new { ok = verb == "security-status" || complete, configured = state != null, complete, devices }));
-                return verb == "security-status" || complete ? 0 : 1;
-            }
             if (verb == "auto-wan")
             {
                 string root = Option("--data-root", Vault.DefaultRoot);
@@ -211,6 +219,13 @@ public static class Program
                     default: throw new ArgumentException("Use auto-wan on, off or status on the receiving PC.");
                 }
                 Console.WriteLine(Json.Text(new { ok = true, enabled = AutomaticWan.Enabled(root) })); return 0;
+            }
+            if (verb == "network-profile")
+            {
+                var profile = NetworkProfile.Create(Option("--data-root", Vault.DefaultRoot));
+                await File.WriteAllBytesAsync(Option("--file"), JsonSerializer.SerializeToUtf8Bytes(profile, Json.Options), ct.Token);
+                Console.WriteLine(Json.Text(new { ok = true }));
+                return 0;
             }
             if (verb == "internet-import")
             {
@@ -251,9 +266,7 @@ public static class Program
                 peer ??= new Peer(address, address, int.Parse(Option("--port", "45832")), fingerprint, Option("--support-id", InternetSettings.IsSupportId(address) ? address : ""));
                 if (settings != null && peer.SupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
                 var client = new RemoteClient(InternetSettings.Target(peer, root)) { AdminRoot = root };
-                string secret = settings != null
-                    ? settings.AuthenticationSecret(peer.SupportId)
-                    : (await Console.In.ReadLineAsync(ct.Token) ?? "").Trim();
+                string secret = settings == null ? (await Console.In.ReadLineAsync(ct.Token) ?? "").Trim() : "";
                 await client.PairAsync(secret, ct.Token);
                 if (client.Connection.RelayUrl.Length > 0)
                 {

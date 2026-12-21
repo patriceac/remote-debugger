@@ -60,13 +60,7 @@ final class PhoneAccess {
     private Identity historyOwner;
     private String ownReceiver;
 
-    record Relay(URI origin, String accessKey, String pairingKey) {
-        String secret(String invitation) throws Exception {
-            byte[] key = Wire.unhex(pairingKey);
-            try { return Wire.hex(Wire.hmac(key, Wire.utf8("RemoteDebugger.Private.v1|" + invitation))); }
-            finally { Arrays.fill(key, (byte) 0); }
-        }
-    }
+    record Relay(URI origin, String groupId, ReceiverIdentity device) {}
 
     record Identity(PrivateKey signingKey, X509Certificate certificate, JSONObject credential, Relay relay,
                     List<PhoneComputers.Saved> computers, long expires, String relayBinding) {
@@ -74,16 +68,21 @@ final class PhoneAccess {
 
         String sign(String nonce, String target, String operation, String binary) throws Exception {
             if (!canControl()) throw new UiError.Io(R.string.controller_not_approved);
-            Signature signature = Signature.getInstance("SHA256withECDSA");
-            signature.initSign(signingKey);
-            signature.update(Wire.utf8("RemoteDebugger.UpdateAdmin.v1|" + nonce.toUpperCase(Locale.ROOT) + "|" +
-                    target + "|" + operation + "|" + binary));
-            return Wire.base64(rawSignature(signature.sign()));
+            return signMessage(signingKey, "RemoteDebugger.UpdateAdmin.v1|" + nonce.toUpperCase(Locale.ROOT) + "|" +
+                    target + "|" + operation + "|" + binary);
         }
     }
 
     record ReceiverIdentity(PrivateKey key, X509Certificate certificate) {
         String fingerprint() throws Exception { return Wire.hex(Wire.sha256(certificate.getEncoded())); }
+        String sign(String message) throws Exception { return signMessage(key, message); }
+    }
+
+    private static String signMessage(PrivateKey key, String message) throws Exception {
+        var signature = Signature.getInstance("SHA256withECDSA");
+        signature.initSign(key);
+        signature.update(Wire.utf8(message));
+        return Wire.base64(rawSignature(signature.sign()));
     }
 
     static synchronized ReceiverIdentity receiverIdentity() throws Exception {
@@ -144,12 +143,13 @@ final class PhoneAccess {
 
     PhoneAccess(Context context) { encrypted = context.getSharedPreferences("private-access", Context.MODE_PRIVATE); }
 
-    byte[] request() throws Exception {
+    byte[] request(String name) throws Exception {
         synchronized (ACCESS_LOCK) {
             KeyStore store = keys();
             ensureKey(store, SIGNING, KeyProperties.PURPOSE_SIGN);
             ensureKey(store, EXCHANGE, KeyProperties.PURPOSE_AGREE_KEY);
-            return Wire.utf8(Wire.json("publicKey", publicKey(store, SIGNING), "encryptionKey", publicKey(store, EXCHANGE)).toString());
+            return Wire.utf8(Wire.json("publicKey", publicKey(store, SIGNING), "encryptionKey", publicKey(store, EXCHANGE),
+                    "fingerprint", receiverIdentity().fingerprint(), "name", name).toString());
         }
     }
 
@@ -207,6 +207,7 @@ final class PhoneAccess {
             var data = new JSONObject(new String(plaintext, java.nio.charset.StandardCharsets.UTF_8));
             if (expectedOrigin != null && !"receiver".equals(data.optString("role")))
                 throw new UiError.Io(R.string.controller_not_approved);
+            if (activate) migrateRelay(data);
             Identity verified = parseIdentity(data, store);
             if (expectedOrigin != null && (verified.relay() == null || !expectedOrigin.equals(verified.relay().origin().resolve("/"))))
                 throw new UiError.Io(R.string.invalid_private_relay_settings);
@@ -214,7 +215,7 @@ final class PhoneAccess {
                     || verified.expires() > mobile.getLong("expiresUnix")))
                 throw new UiError.Io(R.string.controller_not_approved);
             if (verified.canControl() != activate) throw new UiError.Io(R.string.controller_not_approved);
-            if (activate) saveAccess(plaintext);
+            if (activate) saveAccess(Wire.utf8(data.toString()));
             else saveReceiver(data, verified, store);
             return verified;
         } finally {
@@ -244,7 +245,7 @@ final class PhoneAccess {
         if (!controller.canControl() || controller.relay() == null || signing.equals(exchange))
             throw new UiError.Io(R.string.controller_not_approved);
         var relay = controller.relay();
-        var binding = Wire.hash(relay.accessKey().toUpperCase(Locale.ROOT));
+        var binding = relay.groupId();
         var delegation = controller.credential();
         verifiedNetworkDelegation(Wire.base64(controller.certificate().getPublicKey().getEncoded()), delegation, binding);
         decodeKey(signing);
@@ -256,18 +257,17 @@ final class PhoneAccess {
         byte[] key = enrollmentKey(KeyAgreement.getInstance("ECDH"), pair.getPrivate(), recipient, context);
         byte[] plain = Wire.utf8(Wire.json("role", "receiver", "expiresUnix", controller.expires(),
                 "relayBinding", binding, "internet", Wire.json("relayUrl", relay.origin().toString(),
-                        "accessKey", relay.accessKey(), "pairingKey", relay.pairingKey())).toString());
+                        "groupId", binding)).toString());
         try {
             var cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
             cipher.updateAAD(context);
             String ephemeral = Wire.base64(pair.getPublic().getEncoded());
             String iv = Wire.base64(cipher.getIV()), ciphertext = Wire.base64(cipher.doFinal(plain));
-            var signature = Signature.getInstance("SHA256withECDSA");
-            signature.initSign(controller.signingKey());
-            signature.update(Wire.utf8(RECEIVER_APPROVAL + binding + "|" + ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext));
+            String signature = signMessage(controller.signingKey(),
+                    RECEIVER_APPROVAL + binding + "|" + ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext);
             return Wire.json("format", ENROLLMENT, "ephemeralKey", ephemeral, "nonce", iv, "ciphertext", ciphertext,
-                    "signature", Wire.base64(rawSignature(signature.sign())), "mobile", delegation);
+                    "signature", signature, "mobile", delegation);
         } finally {
             Arrays.fill(key, (byte) 0);
             Arrays.fill(plain, (byte) 0);
@@ -282,9 +282,11 @@ final class PhoneAccess {
                 var store = keys();
                 var data = new JSONObject(new String(encoded, java.nio.charset.StandardCharsets.UTF_8));
                 boolean receiver = "receiver".equals(data.optString("role"));
+                boolean migrated = migrateRelay(data);
                 if (receiver) retireSigningKey(store, data.optString("retiredKey"));
                 Identity identity = parseIdentity(data, store);
                 if (!receiver && !identity.canControl()) saveReceiver(data, identity, store);
+                else if (migrated) saveAccess(Wire.utf8(data.toString()));
                 return identity;
             } finally { Arrays.fill(encoded, (byte) 0); }
         }
@@ -319,18 +321,29 @@ final class PhoneAccess {
                 PhoneComputers.read(data.optJSONArray("computers")), expires, binding);
     }
 
+    // Only installed profiles and authority-signed controller setup can migrate. Old session tokens are retired on save.
+    static boolean migrateRelay(JSONObject data) throws Exception {
+        var settings = data.optJSONObject("internet");
+        if (settings == null || !settings.has("accessKey") && !settings.has("pairingKey")) return false;
+        String old = settings.optString("accessKey");
+        if (!Wire.hashValue(old) || !Wire.hashValue(settings.optString("pairingKey")))
+            throw new UiError.Io(R.string.invalid_private_relay_settings);
+        data.put("internet", Wire.json("relayUrl", settings.getString("relayUrl"),
+                "groupId", Wire.hash(old.toUpperCase(Locale.ROOT))));
+        return true;
+    }
+
     private static Relay relay(JSONObject data, String binding) throws Exception {
         Relay relay = null;
         JSONObject settings = data.optJSONObject("internet");
         if (settings != null) {
             URI origin = URI.create(settings.getString("relayUrl"));
-            String access = settings.getString("accessKey"), pairing = settings.getString("pairingKey");
             if (!"https".equals(origin.getScheme()) || origin.getHost() == null || origin.getRawUserInfo() != null ||
                     origin.getRawQuery() != null || origin.getRawFragment() != null ||
                     (!origin.getRawPath().isEmpty() && !"/".equals(origin.getRawPath())) ||
-                    !Wire.hashValue(access) || !Wire.hashValue(pairing) || !binding.equals(Wire.hash(access.toUpperCase(Locale.ROOT))))
+                    settings.length() != 2 || !binding.matches("[A-F0-9]{64}") || !binding.equals(settings.optString("groupId")))
                 throw new UiError.Io(R.string.invalid_private_relay_settings);
-            relay = new Relay(origin, access, pairing);
+            relay = new Relay(origin, binding, receiverIdentity());
         } else if (!binding.isEmpty()) throw new UiError.Io(R.string.missing_private_relay_settings);
         return relay;
     }
@@ -366,17 +379,16 @@ final class PhoneAccess {
     boolean enrolled() { return encrypted.contains("access"); }
 
     void requireAccess(Identity identity, boolean mobile, String peer) throws Exception {
+        requireAccess(identity, mobile, peer, null, null);
+    }
+
+    void requireAccess(Identity identity, boolean mobile, String peer, String controller, String discovery) throws Exception {
         if (identity.relay() == null) return;
         String enrollment = encrypted.getString("access", null);
         if (enrollment == null) throw new DeviceAccess.Denied(true, false);
-        String self;
-        synchronized (this) {
-            if (ownReceiver == null) ownReceiver = receiverIdentity().fingerprint();
-            self = ownReceiver;
-        }
         try {
-            DeviceAccess.require(identity.relay(), self, mobile, true);
-            if (peer != null) DeviceAccess.require(identity.relay(), peer, mobile, false);
+            DeviceAccess.require(identity, null, mobile, controller, discovery);
+            if (peer != null) DeviceAccess.require(identity, peer, mobile, null, null);
         } catch (DeviceAccess.Denied denied) {
             if (denied.own) synchronized (ACCESS_LOCK) {
                 // A late response for the old grant must never invalidate a fresh enrollment.

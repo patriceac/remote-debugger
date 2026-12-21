@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Windows.Automation;
 using Microsoft.Win32;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
@@ -9,6 +10,10 @@ namespace RemoteDebugger.Lab;
 
 internal sealed partial class LabForm
 {
+    private AutomationElement SecurityControl(string id) => AutomationElement.RootElement.FindFirst(TreeScope.Descendants,
+        new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty, product!.Id),
+            new PropertyCondition(AutomationElement.AutomationIdProperty, id))) ?? throw new IOException("Missing security control: " + id);
+
     private async Task InternetInstallerReviewAsync()
     {
         string installer = application;
@@ -80,8 +85,9 @@ internal sealed partial class LabForm
 
             var settings = InternetSettings.Load(Vault.DefaultRoot) ?? throw new IOException("The installer did not import internet settings.");
             byte[] encrypted = await File.ReadAllBytesAsync(Path.Combine(Vault.DefaultRoot, "internet.dpapi"), stop.Token);
-            if (Encoding.UTF8.GetString(encrypted).Contains(settings.AccessKey, StringComparison.Ordinal))
-                throw new IOException("Installed internet settings contain a plaintext access key.");
+            if (!settings.IsProtected || settings.AccessKey != null || settings.PairingKey != null ||
+                Encoding.UTF8.GetString(encrypted).Contains(settings.GroupId, StringComparison.Ordinal))
+                throw new IOException("Installed internet settings must contain only protected, key-free profile metadata.");
             Pass("installer.protected_settings", "The current user can load the automatically imported DPAPI-protected settings", new { settings.RelayUrl });
 
             application = Path.Combine(installedDirectory, "RemoteDebugger.exe");

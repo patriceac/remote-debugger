@@ -40,21 +40,15 @@ public class PhoneComputersTest {
         assertEquals(phone, PhoneComputers.remember(restored, phone).get(1).peer());
     }
 
-    @Test public void rosterOnlyReportsLiveMetadataAndNeverUsesAManualSupportId() throws Exception {
-        var phone = new SupportClient.Peer("Yolande (Android)", "192.0.2.12", 45832, "ab".repeat(32),
-                "1111111111111111", "secret.example", 55001, "android");
-        var manual = new SupportClient.Peer("RD-1111-1111-1111-1111", "", 45832, "C3".repeat(32), phone.invitation(), "", 45832);
-        var request = PhoneComputers.rosterRequest(List.of(phone, manual));
-        assertEquals(1, request.length());
-        var observed = request.getJSONArray("observed");
-        assertEquals(1, observed.length());
-        var row = observed.getJSONObject(0);
-        assertEquals(3, row.length());
-        assertEquals("AB".repeat(32), row.getString("fingerprint"));
-        assertEquals("Yolande", row.getString("name"));
-        assertEquals("android", row.getString("platform"));
-        assertEquals("{}", PhoneComputers.rosterRequest(List.of()).toString());
-        assertEquals("PC-LAB", PhoneComputers.rosterRow(manual, "PC-LAB").getString("name"));
+    @Test public void privateDiscoveryCannotCreateMembers() throws Exception {
+        String self = "A1".repeat(32), target = "C3".repeat(32);
+        var pull = PhoneComputers.rosterRequest(self, "");
+        assertEquals(1, pull.length());
+        assertEquals(self, pull.getString("controllerFingerprint"));
+        var remove = PhoneComputers.rosterRequest(self, target);
+        assertEquals(2, remove.length());
+        assertEquals(self, remove.getString("controllerFingerprint"));
+        assertEquals(target, remove.getString("remove"));
     }
 
     @Test public void pairedPcMissingFromEnrollmentSurvivesRelayRotationAndRestart() throws Exception {

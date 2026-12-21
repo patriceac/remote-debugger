@@ -13,7 +13,7 @@ internal sealed partial class LabForm
     {
         string root = Path.Combine(output, "wan-settings");
         string fingerprint = new string('c', 64);
-        new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64)).Save(root);
+        new InternetSettings("https://relay.example", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)).Save(root);
         var devices = new[]
         {
             new { Peer = new Peer("WAN fixture A", "RD-0123-4567-89AB-CDEF", 443, fingerprint, "RD-0123-4567-89AB-CDEF") },

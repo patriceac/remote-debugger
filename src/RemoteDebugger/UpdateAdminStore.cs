@@ -85,8 +85,8 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         if (!receiveOnly && !MobileController.IsApprovedKey(phone.PublicKey))
             throw new UnauthorizedAccessException("This phone is not approved to control devices.");
         var internet = InternetSettings.Load(root);
-        var relayBinding = internet == null ? "" : Safety.Hash(internet.AccessKey.ToUpperInvariant());
-        return MobileEnrollment.Create(phone, authority, internet, relayBinding, DateTimeOffset.UtcNow,
+        var profile = internet == null ? null : new { internet.RelayUrl, internet.GroupId };
+        return MobileEnrollment.Create(phone, authority, profile, internet?.GroupId ?? "", DateTimeOffset.UtcNow,
             receiveOnly ? null : PhoneComputers(), receiveOnly);
     }
 
@@ -162,7 +162,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
             if (recovery?.Kind != RecoveryKind) throw new InvalidDataException("This file does not contain admin recovery access.");
             privateKey = Convert.FromBase64String(recovery.PrivateKey);
             using var key = ReadKey(privateKey);
-            recovery.Settings?.Validate(true);
+            _ = recovery.Settings?.WithoutSecrets();
             string pendingSetup = new SecurityMigrationStore(root).PendingSetupPath;
             bool completedSetup = recovery.Settings?.SecurityId.Length > 0 && File.Exists(pendingSetup) &&
                 ProtectedSetup.Read(File.ReadAllBytes(pendingSetup)).ProfileId == recovery.Settings.SecurityId;

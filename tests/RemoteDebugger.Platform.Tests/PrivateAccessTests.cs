@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using RemoteDebugger.Core;
 using Xunit;
@@ -7,23 +9,59 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class PrivateAccessTests
 {
-    private static InternetSettings Profile() => new("https://relay.example", new string('A', 64),
-        new string('B', 64), Guid.NewGuid().ToString("N"));
+    private static InternetSettings Profile() => new("https://relay.example",
+        GroupId: new string('B', 64), SecurityId: Guid.NewGuid().ToString("N"));
 
     [Fact]
-    public async Task CheckSendsOnlyTheProtectedReceiverIdentityAndControllerRole()
+    public async Task AccessProvesPossessionOfTheExistingTlsKeyAndBindsTheExactRequest()
     {
-        var settings = Profile();
-        string fingerprint = new('c', 64);
-        using var request = PrivateAccess.Request(settings, fingerprint, true);
-        Assert.Equal("https://relay.example/v1/access", request.RequestUri!.AbsoluteUri);
-        Assert.Equal("POST", request.Method.Method);
-        Assert.Equal("Bearer " + settings.AccessKey, request.Headers.Authorization!.ToString());
-        Assert.True(request.Headers.CacheControl!.NoStore);
-        Assert.Equal(Json.Text(new { fingerprint = fingerprint.ToUpperInvariant(), mobile = true }),
-            await request.Content!.ReadAsStringAsync());
-        Assert.Throws<ArgumentException>(() => PrivateAccess.Request(settings with { SecurityId = "" }, fingerprint, false));
-        Assert.Throws<ArgumentException>(() => PrivateAccess.Request(settings, "", false));
+        var root = Directory.CreateTempSubdirectory("rd-proof-").FullName;
+        try
+        {
+            AgentServer.CreateIdentity(root);
+            string fingerprint = AgentServer.StoredFingerprint(root)!;
+            using var request = PrivateAccess.Request(root, Profile(), fingerprint, false);
+            Assert.Null(request.Headers.Authorization);
+            Assert.True(request.Headers.CacheControl!.NoStore);
+            string Header(string name) => request.Headers.GetValues("X-Device-" + name).Single();
+            using var cert = new X509Certificate2(Convert.FromBase64String(Header("Certificate")));
+            Assert.Equal(fingerprint, cert.GetCertHashString(HashAlgorithmName.SHA256));
+            using var key = cert.GetRSAPublicKey()!;
+            var body = await request.Content!.ReadAsByteArrayAsync();
+            var message = string.Join("\n", "RD.Device.1", "POST", "/v1/access", Convert.ToHexString(SHA256.HashData(body)),
+                Header("Time"), Header("Nonce"), "");
+            var signature = Convert.FromBase64String(Header("Signature"));
+            bool Verify(string text) => key.VerifyData(Encoding.UTF8.GetBytes(text), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            Assert.True(Verify(message));
+            Assert.False(Verify(message.Replace("/v1/access", "/v1/grant")));
+            Assert.Throws<ArgumentException>(() => PrivateAccess.Request(root, Profile(), "", false));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void SignedInstallerProfilePreservesIdentityWithoutGrantingAuthority()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-network-").FullName;
+        try
+        {
+            using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var admin = Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
+            var settings = Profile();
+            var profile = new NetworkProfile(NetworkProfile.Kind, settings.RelayUrl, settings.SecurityId,
+                settings.GroupId, UpdateAdminProof.Sign(signer, Safety.Hash(settings.SecurityId), settings.GroupId,
+                "setup.network", Safety.Hash(settings.RelayUrl)));
+            Assert.Throws<UnauthorizedAccessException>(() => (profile with { RelayUrl = "https://other.example" }).Import(root, admin));
+            Assert.Null(InternetSettings.Load(root));
+            profile.Import(root, admin);
+            var original = AgentServer.StoredFingerprint(root);
+            Assert.NotNull(original);
+            profile.Import(root, admin);
+            Assert.Equal(original, AgentServer.StoredFingerprint(root));
+            Assert.Equal(settings, InternetSettings.Load(root));
+            Assert.False(new UpdateAdminStore(root).CanControl);
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [Fact]

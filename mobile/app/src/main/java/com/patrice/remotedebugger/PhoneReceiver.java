@@ -58,7 +58,7 @@ final class PhoneReceiver implements Closeable {
     static final Set<String> VIEW_OPERATIONS = Set.of("session.heartbeat", "session.disconnect", "session.end",
             "connection.candidates", "connection.reverse", "status", "monitors", "screen.stream", "screen.refresh", "screen.lock", "screenshot", "ui.input.open", "ui.input");
 
-    record Grant(String token, String publicKey, String binary, String name) {
+    record Grant(String token, String publicKey, String binary, String name, String controllerFingerprint) {
         boolean authorizes(String key, JSONObject received) {
             return publicKey.equals(key) && binary.equalsIgnoreCase(received.optString("binarySha256")) &&
                     MessageDigest.isEqual(Wire.utf8(token), Wire.utf8(received.optString("token")));
@@ -77,13 +77,14 @@ final class PhoneReceiver implements Closeable {
     }
 
     private record Challenge(String nonce, long expires) {}
-    interface AccessCheck { void require(boolean mobile) throws Exception; }
+    interface AccessCheck { void require(boolean mobile, String controller, String discovery) throws Exception; }
     static final class Refused extends IOException {
         final String code;
         Refused(String code, String message) { super(message); this.code = code; }
     }
 
-    private final String name, fingerprint, invitation, pairingSecret, relayBinding;
+    private final String name, fingerprint, invitation, relayBinding;
+    private final PhoneAccess.Relay profile;
     private final boolean allowTouch;
     private final AccessCheck access;
     private final Supplier<PhoneCapture> capture;
@@ -114,9 +115,9 @@ final class PhoneReceiver implements Closeable {
         this.changed = changed;
         this.ended = ended;
         invitation = DesktopTransport.nonce().substring(0, 16);
-        pairingSecret = profile.secret(invitation);
-        relayBinding = Wire.hash(profile.accessKey().toUpperCase(Locale.ROOT));
-        var identity = PhoneAccess.receiverIdentity();
+        this.profile = profile;
+        relayBinding = profile.groupId();
+        var identity = profile.device();
         fingerprint = identity.fingerprint();
         tls = SSLContext.getInstance("TLS");
         tls.init(new KeyManager[]{new ReceiverKey(identity)}, new TrustManager[]{new ControllerTrust()}, new SecureRandom());
@@ -172,7 +173,10 @@ final class PhoneReceiver implements Closeable {
             String binary = args.optString("binarySha256").toUpperCase(Locale.ROOT);
             if (!Wire.hashValue(binary) || !binary.equalsIgnoreCase(request.optString("binarySha256")))
                 throw new Refused("pairing_failed", "The controller identity could not be verified.");
-            try (var exchange = new PairExchange("agent", pairingSecret, fingerprint, binary)) {
+            String ticket = args.optString("ticket"), controller;
+            try { controller = DeviceAccess.accept(profile, ticket, PhoneAccess.delegated(key)); }
+            catch (Exception denied) { throw new Refused("access_denied", "Phone access could not be verified."); }
+            try (var exchange = new PairExchange("agent", ticket, fingerprint, binary)) {
                 var first = exchange.round1();
                 exchange.accept1(Wire.object(args.opt("round")));
                 reply(output, id, first);
@@ -185,12 +189,12 @@ final class PhoneReceiver implements Closeable {
                 var proof = Wire.object(Wire.read(input));
                 if (!exchange.verifies(proof.optString("proof"), "controller", ""))
                     throw new Refused("pairing_failed", "The controller is enrolled in a different private network.");
-                requireAccess(key, false);
+                requireAccess(key, controller, false);
                 LatencyTrace.mark("requestCapture", -1, 0);
                 if (!authorizeCapture.getAsBoolean())
                     throw new Refused(CAPTURE_DENIED, "Android screen sharing was not approved. Open Remote Debugger on the phone and try again.");
                 // The user can spend up to 45 seconds in Android's sharing dialog.
-                requireAccess(key, true);
+                requireAccess(key, controller, true);
                 LatencyTrace.mark("captureApproved", -1, 0);
 
                 String label = controllerName(args.optString("controllerName"));
@@ -198,7 +202,7 @@ final class PhoneReceiver implements Closeable {
                 synchronized (this) {
                     if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
                     lastContact = SystemClock.elapsedRealtime();
-                    grant = new Grant(token, key, binary, label);
+                    grant = new Grant(token, key, binary, label, controller);
                 }
                 try { reply(output, id, Wire.json("token", token, "proof", exchange.proof("agent", token), "platform", PLATFORM,
                         "touch", allowTouch && PhoneTouch.ready())); }
@@ -492,10 +496,17 @@ final class PhoneReceiver implements Closeable {
                     var challenge = pending.remove(sender);
                     if (challenge == null) continue;
                     try {
-                        if (PhoneAccess.verifyControllerProof(new JSONObject(text), challenge.nonce(), target, relayBinding))
-                            sendDiscovery(sender, Wire.json("nonce", challenge.nonce(), "peer", Wire.json("name", name,
-                                    "host", address.getHostAddress(), "port", listener.getLocalPort(), "fingerprint", fingerprint,
-                                    "supportId", invitation, "platform", PLATFORM)));
+                        var claim = new JSONObject(text);
+                        String ticket = claim.optString("discovery");
+                        if (!ticket.matches("[A-F0-9]{64}") ||
+                                !PhoneAccess.verifyControllerProof(claim, challenge.nonce(), target, relayBinding)) continue;
+                        access.require(claim.optJSONObject("mobile") != null, null, ticket);
+                        if (closed || !visible || grant != null || pairing || SystemClock.elapsedRealtime() >= challenge.expires()) continue;
+                        sendDiscovery(sender, Wire.json("nonce", challenge.nonce(), "peer", Wire.json("name", name,
+                                "host", address.getHostAddress(), "port", listener.getLocalPort(), "fingerprint", fingerprint,
+                                "supportId", invitation, "platform", PLATFORM)));
+                    } catch (DeviceAccess.Denied denied) {
+                        if (denied.own) { ended.run(); return; }
                     } catch (Exception ignored) { /* Unverified discovery requests receive no identity. */ }
                 }
             }
@@ -540,9 +551,9 @@ final class PhoneReceiver implements Closeable {
         return false;
     }
 
-    private void requireAccess(String key, boolean capturing) throws Refused {
+    private void requireAccess(String key, String controller, boolean capturing) throws Refused {
         try {
-            access.require(PhoneAccess.delegated(key));
+            access.require(PhoneAccess.delegated(key), controller, null);
             permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
         } catch (Exception problem) {
             if (capturing || problem instanceof DeviceAccess.Denied denied && denied.own) ended.run();
@@ -554,7 +565,7 @@ final class PhoneReceiver implements Closeable {
         var active = grant;
         if (closed || active == null) return;
         try {
-            access.require(PhoneAccess.delegated(active.publicKey()));
+            access.require(PhoneAccess.delegated(active.publicKey()), active.controllerFingerprint(), null);
             permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
         } catch (DeviceAccess.Denied denied) {
             permittedUntil = 0;

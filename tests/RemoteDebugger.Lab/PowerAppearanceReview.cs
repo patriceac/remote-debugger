@@ -45,7 +45,7 @@ internal sealed partial class LabForm
             const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
             string root = Path.Combine(output, "restart-menu");
             Vault.Save(Path.Combine(root, "internet.dpapi"), System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
-                new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
+                new InternetSettings("https://ui.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)), Json.Options));
             using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
             FieldInfo Field(string name) => typeof(MainForm).GetField(name, fields)!;
             Field("quitting").SetValue(form, true);

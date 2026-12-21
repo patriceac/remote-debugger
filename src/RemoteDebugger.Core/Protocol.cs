@@ -121,6 +121,8 @@ public sealed class PairingGate(TimeProvider? clock = null)
     {
         lock (sync) { privateSecret = null; open = true; Rotate(); return code!; }
     }
+    // Keep the pairing gate and its rate limit. The relay supplies each private attempt's single-use ticket.
+    public void OpenPrivate() => OpenPrivate(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
     public void OpenPrivate(string secret)
     {
         if (!PairingExchange.ValidHash(secret)) throw new ArgumentException("Invalid private authentication secret.");

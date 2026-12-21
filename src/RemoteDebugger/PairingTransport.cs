@@ -44,7 +44,8 @@ internal static class PairingTransport
 
     private static async Task<Connection> PairOnceAsync(Connection target, string code, string controllerRoot, CancellationToken ct)
     {
-        if (!PairingExchange.ValidSecret(code)) throw new ArgumentException("Invalid pairing secret.");
+        if (!PairingExchange.ValidSecret(code) && InternetSettings.Load(controllerRoot) == null)
+            throw new ArgumentException("Invalid pairing code.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(target.IsAndroid ? 60 : 30));
         using var connect = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
@@ -71,11 +72,12 @@ internal static class PairingTransport
         var access = new ControllerAccess();
         await access.RequireAsync(controllerRoot, fingerprint, deadline.Token).ConfigureAwait(false);
         new UpdateAdminStore(controllerRoot).WatchAuthority(tls, access, fingerprint);
-        using var exchange = new PairingExchange("controller", code, fingerprint, ExecutableIdentity.Sha256);
+        string? ticket = await PrivateAccess.GrantAsync(controllerRoot, fingerprint, deadline.Token).ConfigureAwait(false);
+        using var exchange = new PairingExchange("controller", ticket ?? code, fingerprint, ExecutableIdentity.Sha256);
         string id = Guid.NewGuid().ToString();
         string binary = ExecutableIdentity.Sha256;
         await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", Json.Element(new { protocol = PairingExchange.Protocol,
-            binarySha256 = binary, controllerName = Environment.MachineName, round = exchange.Round1() }), BinarySha256: binary), deadline.Token).ConfigureAwait(false);
+            binarySha256 = binary, controllerName = Environment.MachineName, ticket, round = exchange.Round1() }), BinarySha256: binary), deadline.Token).ConfigureAwait(false);
         var one = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
         exchange.ReceiveRound1(one.Deserialize<PakeMessage>(Json.Options)!);
         await Wire.WriteAsync(tls, exchange.Round2(), deadline.Token).ConfigureAwait(false);
@@ -90,13 +92,14 @@ internal static class PairingTransport
         return target with { Fingerprint = fingerprint, Token = token, Platform = grant.Str("platform") == "android" ? "android" : "" };
     }
     public static async Task<(string Token, string ControllerHash)> AcceptAsync(Stream tls, Request request,
-        PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct)
+        PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct, string? ticket = null)
     {
         if (request.Args.Str("protocol") != PairingExchange.Protocol || !PairingExchange.ValidHash(request.Args.Str("binarySha256")))
             throw new AuthenticationException("Unsupported pairing protocol. Update this installation.");
         string code = gate.BeginAttempt() ?? throw new AuthenticationException("Pairing is unavailable. Check the agent code and retry after its countdown.");
         string controllerHash = request.Args.Str("binarySha256").ToUpperInvariant();
-        using var exchange = new PairingExchange("agent", code, fingerprint, controllerHash);
+        if (ticket != null && !PairingExchange.ValidHash(ticket)) throw new AuthenticationException("Invalid private grant.");
+        using var exchange = new PairingExchange("agent", ticket ?? code, fingerprint, controllerHash);
         var first = exchange.Round1(); exchange.ReceiveRound1(request.Args.GetProperty("round").Deserialize<PakeMessage>(Json.Options)!);
         await Wire.WriteAsync(tls, Reply.Success(request.Id, first), ct).ConfigureAwait(false);
         var second = exchange.Round2(); exchange.ReceiveRound2(await Wire.ReadAsync<PakeMessage>(tls, ct).ConfigureAwait(false));

@@ -15,7 +15,6 @@ import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
 
 final class AndroidUpdate {
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
@@ -59,9 +58,8 @@ final class AndroidUpdate {
         return trusted != null && trusted.length > 0 && Arrays.equals(trusted, candidate.signingInfo.getApkContentsSigners());
     }
 
-    private static byte[] get(PhoneAccess.Relay relay, String file, int limit) throws IOException {
-        var request = new Request.Builder().url(relay.origin().resolve("/v1/android/" + file).toString())
-                .header("Authorization", "Bearer " + relay.accessKey()).build();
+    private static byte[] get(PhoneAccess.Relay relay, String file, int limit) throws Exception {
+        var request = DeviceAccess.request(relay, "/v1/android/" + file, null).build();
         try (var response = HTTP.newCall(request).execute()) {
             var body = response.body();
             if (response.code() != 200 || body == null || body.contentLength() > limit) throw new IOException("Update unavailable");

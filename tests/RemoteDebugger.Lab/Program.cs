@@ -150,7 +150,6 @@ internal sealed partial class LabForm : Forms.Form
                 if (role == "loopbackmcp") { await McpReviewAsync(auxiliaryPath ?? throw new ArgumentException("MCP package path is required.")); return; }
                 if (role == "internetinstaller") { await InternetInstallerReviewAsync(); return; }
                 if (role == "internet") { await InternetReviewAsync(); return; }
-                if (role == "security") { await SecurityReviewAsync(); return; }
                 if (role == "localreports") { product = LaunchProduct(false); await WaitUiAsync(); await ProbeWorkflowReportsAsync(); await FinishAsync(); return; }
                 if (!IsLoopback)
                     await PrepareBrokerProvisioningAsync();

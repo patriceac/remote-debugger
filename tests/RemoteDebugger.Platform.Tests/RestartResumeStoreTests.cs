@@ -47,6 +47,28 @@ public sealed class RestartResumeStoreTests
         Assert.False(cancelled.Revokes(login with { GrantHash = new('e', 64) }));
     }
     [Fact]
+    public void AProtectedUpdateCanResumeOnlyWithItsApprovedControllerIdentity()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "RemoteDebuggerUpdate-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SessionResumeStore(root);
+            string binary = ExecutableIdentity.Sha256, controller = new('F', 64);
+            var legacy = store.Create(new('a', 64), binary, binary, binary, DateTimeOffset.UtcNow.AddMinutes(2));
+            var old = Assert.IsType<ResumableSession>(store.Restore(legacy.Ticket));
+            Assert.False(AgentServer.CanRestoreController(true, old.ControllerFingerprint));
+            Assert.True(AgentServer.CanRestoreController(false, old.ControllerFingerprint));
+            var issued = store.Create(new('a', 64), binary, binary, binary, DateTimeOffset.UtcNow.AddMinutes(2), controllerFingerprint: controller);
+            var saved = Assert.IsType<ResumableSession>(store.Restore(issued.Ticket));
+            Assert.Equal(controller, saved.ControllerFingerprint);
+            Assert.True(AgentServer.CanRestoreController(true, saved.ControllerFingerprint));
+            Assert.False(AgentServer.CanRestoreController(false, saved.ControllerFingerprint));
+            Assert.False(AgentServer.CanRestoreController(true, "invalid"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void RestartGrantRequiresNewBootSameBinaryAndUnexpiredTicket()
     {
         string root = Path.Combine(Path.GetTempPath(), "RemoteDebuggerRestartTests-" + Guid.NewGuid().ToString("N"));
@@ -56,10 +78,12 @@ public sealed class RestartResumeStoreTests
             bool bootReadable = true;
             var store = new RestartResumeStore(root, () => bootReadable ? boot : throw new IOException("Boot provider unavailable."), time);
             string operationId = Guid.NewGuid().ToString("N");
-            var issued = store.Create(new('a', 64), new('b', 64), binary, operationId);
+            string controller = new('D', 64);
+            var issued = store.Create(new('a', 64), new('b', 64), binary, operationId, controller);
             Assert.Null(store.Restore(binary));
             boot = "second";
             var restored = Assert.IsType<RestartAuthorization>(store.Restore(binary));
+            Assert.Equal(controller, restored.ControllerFingerprint);
             Assert.Equal(restored, store.Restore(binary, Guid.NewGuid().ToString("N")));
             Assert.Equal(Safety.Hash(issued.Ticket), restored.TicketHash);
             Assert.Equal(time.Now.AddHours(1), restored.ExpiresUtc);

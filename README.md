@@ -4,7 +4,7 @@ Remote Debugger provides remote support on Windows and Android over a local netw
 
 The [Android app](docs/ANDROID.md) can control Windows and Android devices and receive support while sharing its screen. Files, diagnostics, and administrator tools are available when controlling Windows.
 
-New Windows installations are agents. Becoming a controller requires the setup controller checkbox and the controller password. Agents have **Support enabled** permanently ON and **Take control** disabled. Controllers can initiate support, but receive it only when their **Support enabled** setting is ON; it defaults OFF. This permission includes administrator support. Update controllers to 0.5.23 before updating agents.
+New Windows installations are receivers. An existing controller must approve the device identity. Controllers also require a separate administrator or mobile authorization. The private network uses a different signing key on every device.
 
 The command path is **Codex → local controller CLI → encrypted connection → remote agent → Windows application**. GUI buttons and the CLI use the same controller implementation and remote operations. Optional internet support uses outbound WebSockets on port 443 through a private Cloudflare relay, with the existing endpoint authentication and encryption inside that connection. See [internet setup](docs/INTERNET.md).
 
@@ -12,7 +12,7 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 ## Get started
 
-For your personal internet-enabled installation, use `RemoteDebugger-<version>-Private-Setup.exe` on each Windows device. Enter your setup passphrase once at first launch; this Windows account then remembers access. Remote Debugger starts in the system tray after sign-in or an automatic update; shortcuts and the installer's launch button open its window. On your Windows controller, **Take control** resumes your saved active session when available; otherwise select a device and click **Connect**. To create a protected setup or remotely migrate existing devices, quit any running Remote Debugger instance (including the tray instance), then launch `RemoteDebugger.exe --security` on the controlling device. See [security setup and migration](docs/SECURITY_SETUP.md).
+For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place on Windows and update the enrolled Android app without uninstalling it. Version 0.9.5 reuses the existing device certificates. See [device enrollment and migration](docs/SECURITY_SETUP.md). On your Windows controller, choose **Take control**, select the device and click **Connect**.
 
 The controller automatically updates known Windows devices over direct LAN/WAN to its own installed signed release. It checks at startup and retries pending devices every five minutes, waiting for active support sessions or updates to finish. Verified devices stop being polled, including across controller restarts; a newer controller release or newly known direct device starts checks again. Automatic updates never fall back to relay. Relay-only devices retain the existing connection/manual update workflow.
 
@@ -35,7 +35,7 @@ The focused viewer captures Windows shortcuts remotely. **Ctrl+Alt+F12** or **Ct
 
 Connections prefer LAN, then a saved WAN address, then a temporary router mapping if the receiving PC has [automatic WAN](docs/INTERNET.md#automatic-wan-on-a-windows-pc) enabled. The private relay remains available when direct access fails. A saved hostname or IPv4 address can include a port (default TCP 45832). Failed routes have a cooldown and are reconsidered when the network changes. An unchanged desktop reduces capture polling and still responds to a fresh-frame request after a connection interruption.
 
-The interactive agent uses the logged-in user's session. Initial setup automatically requests Windows elevation and installs an automatic Windows service for Private-network rules, administrator operations, elevated-window input, and silent signed updates. Once the private setup is unlocked, enabled receiving access also works before Windows sign-in, including the sign-in screen, keyboard and mouse. The service hands the connection back to the original unelevated tray application at sign-in. No Windows password or automatic Windows sign-in is required. See [installation and publisher enrollment](docs/INSTALLATION.md).
+The interactive agent uses the logged-in user's session. Initial setup automatically requests Windows elevation and installs an automatic Windows service for Private-network rules, administrator operations, elevated-window input, and silent signed updates. Once the device has been approved, enabled receiving access also works before Windows sign-in, including the sign-in screen, keyboard and mouse. The service hands the connection back to the original unelevated tray application at sign-in. No Windows password or automatic Windows sign-in is required. See [installation and publisher enrollment](docs/INSTALLATION.md).
 
 Only one desktop instance runs per Windows user session. Launching the app again restores the existing window, including from the system tray, and preserves its workspace and language. The guard applies across portable and installed copies. CLI commands and service helpers can still run alongside the desktop app.
 

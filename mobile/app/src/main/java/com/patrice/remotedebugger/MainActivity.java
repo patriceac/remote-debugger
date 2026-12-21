@@ -502,7 +502,7 @@ public final class MainActivity extends Activity {
             var controller = new SupportClient(this, loaded);
             access.loadComputers(loaded, controller.ownReceiver);
             // Bind the delegated signer to this receiver before any mobile status check or session restore.
-            if (loaded.relay() != null) try { controller.syncDevices(access, List.of()); }
+            if (loaded.relay() != null) try { controller.syncDevices(access); }
             catch (Exception offline) { /* Discovery and foreground pulls retry independently of updates. */ }
             return controller;
         }, ready -> {
@@ -667,7 +667,7 @@ public final class MainActivity extends Activity {
         var target = client;
         rosterPending = true;
         lastRosterRefresh = SystemClock.elapsedRealtime();
-        async(() -> target.syncDevices(access, List.of()), changed -> {
+        async(() -> target.syncDevices(access), changed -> {
             rosterPending = false;
             if (changed && target == client && showingDevices()) render();
         }, error -> rosterPending = false);
@@ -684,7 +684,7 @@ public final class MainActivity extends Activity {
         if (sync) lastRosterRefresh = lastDevicesRefresh;
         async(() -> {
             var result = PhoneComputers.discoverAfterEnd(ended, target::discover);
-            if (sync) try { target.syncDevices(access, result.peers()); }
+            if (sync) try { target.syncDevices(access); }
             catch (Exception error) {
                 return new SupportClient.Discovery(result.peers(), UiError.message(this, error, R.string.relay_is_offline));
             }
@@ -725,7 +725,7 @@ public final class MainActivity extends Activity {
 
     private void connectOptions(SupportClient.Peer peer, boolean online) {
         if (session != null || busy) return;
-        if (identity.relay() != null && !peer.invitation().isEmpty()) {
+        if (identity.relay() != null) {
             if (online) pair(peer, "");
             else {
                 var menu = ui.sheet(peer.name());
@@ -1694,7 +1694,7 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseExport() {
-        async(access::request, bytes -> {
+        async(() -> access.request(PhoneReceiveService.deviceName(this)), bytes -> {
             saveOutput = uri -> {
                 try (var stream = getContentResolver().openOutputStream(uri)) {
                     if (stream == null) throw new IOException(getString(R.string.cannot_create_request));

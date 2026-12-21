@@ -23,7 +23,8 @@ public sealed partial class AgentServer
             await Wire.WriteAsync(stream, Reply.Success(request.Id, new { nonce }), ct);
             var proof = await Wire.ReadAsync<JsonElement>(stream, ct);
             UpdateAdminProof.Verify(proof.Str("authorization"), nonce, Fingerprint, request.Operation, request.BinarySha256!);
-            if (!SupportEnabled || privateProfile != null && !AccessCurrent(false))
+            var controller = privateProfile == null ? null : await AcceptControllerAsync(proof.Str("ticket"), false, ct);
+            if (!SupportEnabled)
                 throw new UnauthorizedAccessException("Receiving support is disabled on this device.");
             if (request.Operation == "admin.wake")
             {
@@ -50,10 +51,11 @@ public sealed partial class AgentServer
                 ReclaimDisconnectedUpdateSession();
                 lock (authLock)
                 {
-                    if (!SupportEnabled || privateProfile != null && !AccessCurrent(false) || Session.HasPaired || updates.PendingExitPlan != null)
+                    if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
                         throw new InvalidOperationException("This device is in use. Retry its update after the current session ends.");
                     string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                     tokenHash = Safety.Hash(token); controllerBinaryHash = request.BinarySha256!; controllerMobileKey = null;
+                    BindController(controller);
                     updateOnly = true; grantLifetime.Cancel(); grantLifetime = new();
                     updates.ResetControllerSynchronization();
                     session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
@@ -90,13 +92,13 @@ public sealed partial class AgentServer
 
     private void ReleaseUpdateSessionUnsafe()
     {
-        tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; updateOnly = false;
+        tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; BindController(null); updateOnly = false;
         grantLifetime.Cancel(); grantLifetime = new(); resumeStore.Clear(); resumed = null;
         Operations.Maintenance.End(); updates.ResetControllerSynchronization();
         session.ResetForPairing();
         if (SupportEnabled)
         {
-            if (Internet != null) Pairing.OpenPrivate(Internet.AuthenticationSecret); else Pairing.Open();
+            if (privateProfile != null) Pairing.OpenPrivate(); else Pairing.Open();
         }
     }
 }
@@ -112,7 +114,8 @@ public sealed partial class RemoteClient
         await Wire.WriteAsync(stream, new Request(id, "", operation, Json.Element(args ?? new { }), 30, controllerBinarySha256), deadline.Token);
         var challenge = Require(await Wire.ReadAsync<Reply>(stream, deadline.Token));
         string authorization = new UpdateAdminStore(AdminRoot).Sign(challenge.Str("nonce"), Connection.Fingerprint, operation, controllerBinarySha256);
-        await Wire.WriteAsync(stream, new { authorization }, deadline.Token);
+        string? ticket = await PrivateAccess.GrantAsync(AdminRoot, Connection.Fingerprint, deadline.Token);
+        await Wire.WriteAsync(stream, new { authorization, ticket }, deadline.Token);
         var result = Require(await Wire.ReadAsync<Reply>(stream, deadline.Token));
         if (operation == "admin.connect") Connection = Connection with { Token = result.Str("token") };
         return result;

@@ -15,7 +15,7 @@ internal sealed partial class LabForm
     {
         string root = Path.Combine(output, "ui-fixture");
         UiCulture.Apply(System.Globalization.CultureInfo.GetCultureInfo("en"));
-        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
+        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)), Json.Options));
         TableLayoutStore.Save(root, "peers", [new("name", 210, 0), new("version", 94, 2), new("state", 354, 1), new("progress", 380, 3)]);
         if (scope is "startup" or "toolbar" or "fullscreen-autohide") ThemePreference.Save(root, "dark");
         if (scope == "fullscreen-tray") WindowPlacementStore.Save(root, new(30, 30, 1060, 720), true);

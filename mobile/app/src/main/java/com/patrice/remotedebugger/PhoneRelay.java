@@ -80,16 +80,18 @@ final class PhoneRelay implements Closeable {
         return ip;
     }
 
-    private Request.Builder request(String route) {
-        return new Request.Builder().url(profile.origin().resolve("/v1/sessions/" + invitation + "/" + route).toString())
-                .header("Authorization", "Bearer " + profile.accessKey()).header("X-Session-Key", key);
+    private Request.Builder request(String route) throws Exception {
+        return DeviceAccess.request(profile.origin(), profile.device(), "/v1/sessions/" + invitation + "/" + route, null, key);
     }
 
     private synchronized void pulse() {
         if (closed || stopping) return;
         if (registration != null && registration.send("ping")) return;
         if (registration != null) registration.cancel();
-        registration = agent.newWebSocket(request("agent").header("X-Automatic-WAN", "1")
+        Request.Builder request;
+        try { request = request("agent"); }
+        catch (Exception unavailable) { registration = null; ready = false; changed.run(); return; }
+        registration = agent.newWebSocket(request.header("X-Automatic-WAN", "1")
                 .header("X-Computer-Name", URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20"))
                 .header("X-Computer-Fingerprint", fingerprint).build(), new WebSocketListener() {
             @Override public void onMessage(WebSocket socket, String text) { message(socket, text); }

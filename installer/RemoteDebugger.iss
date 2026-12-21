@@ -47,12 +47,8 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Files]
-#ifdef AdminCredentialPath
-Source: "{#AdminCredentialPath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Admin.rdadmin"; Flags: ignoreversion deleteafterinstall
-#endif
 #ifdef RelayProfilePath
-; Only passphrase-encrypted credentials may be embedded. Import stages ciphertext
-; for the first-launch unlock; no passphrase is passed to the installer or CLI.
+; A signed relay address and public identifiers only. No enrollment credentials.
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -66,24 +62,10 @@ Source: "..\docs\*.md"; DestDir: "{app}\docs"; Excludes: "VALIDATION*.md"; Flags
 Name: "{commonprograms}\Remote Debugger"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Parameters: "{code:LaunchArguments}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#AppExeName}"; Parameters: "--startup"; Flags: nowait postinstall skipifnotsilent runasoriginaluser
 
-[Tasks]
-#ifdef AdminCredentialPath
-Name: "adminpc"; Description: "{cm:AdminPcOption}"; Flags: unchecked
-#endif
-
 [CustomMessages]
-english.AdminPcOption=Authorize device updates (admin password required)
-french.AdminPcOption=Autoriser les mises à jour (mot de passe requis)
-spanish.AdminPcOption=Autorizar actualizaciones (requiere contraseña)
-english.AdminSetupFailed=The protected admin credential could not be staged.
-french.AdminSetupFailed=Les identifiants administrateur protégés n’ont pas pu être préparés.
-spanish.AdminSetupFailed=No se pudo preparar la credencial de administrador protegida.
-english.AdminStatusFailed=The device's update administrator status could not be read or updated.
-french.AdminStatusFailed=Impossible de lire ou de modifier l’autorisation de cet appareil à effectuer des mises à jour.
-spanish.AdminStatusFailed=No se pudo leer o cambiar la autorización de este dispositivo para realizar actualizaciones.
 english.InstallerShutdownFailed=The running Remote Debugger application could not be closed before installation.
 french.InstallerShutdownFailed=Remote Debugger n’a pas pu être fermé avant l’installation.
 spanish.InstallerShutdownFailed=No se pudo cerrar Remote Debugger antes de la instalación.
@@ -101,8 +83,6 @@ spanish.InternetSetupFailed=No se pudo guardar la configuración de Internet. Ej
 
 [Code]
 var
-  AdminPcInitiallySelected: Boolean;
-  AdminPcTaskInitialized: Boolean;
   PostInstallIncomplete: Boolean;
 
 function InstallerHelperPath(): String;
@@ -128,8 +108,7 @@ end;
 
 function InitializeSetup(): Boolean;
 var
-  HelperPath, VersionError: String;
-  ResultCode: Integer;
+  VersionError: String;
 begin
   Result := True;
   VersionError := CheckInstalledVersion();
@@ -139,43 +118,6 @@ begin
     Result := False;
     Exit;
   end;
-#ifdef AdminCredentialPath
-  HelperPath := ExpandConstant('{autopf}\RemoteDebugger\{#AppExeName}');
-  if not FileExists(HelperPath) then Exit;
-  if not ExecAsOriginalUser(HelperPath, 'cli admin-status', ExtractFileDir(HelperPath),
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) or ((ResultCode <> 0) and (ResultCode <> 1)) then
-  begin
-    SuppressibleMsgBox(CustomMessage('AdminStatusFailed'), mbError, MB_OK, IDOK);
-    Result := False;
-    Exit;
-  end;
-  AdminPcInitiallySelected := ResultCode = 0;
-#endif
-end;
-
-procedure InitializeAdminPcTask();
-begin
-#ifdef AdminCredentialPath
-  if not AdminPcTaskInitialized then
-  begin
-    if AdminPcInitiallySelected then WizardSelectTasks('adminpc')
-    else WizardSelectTasks('!adminpc');
-    AdminPcTaskInitialized := True;
-  end;
-#endif
-end;
-
-procedure CurPageChanged(CurPageID: Integer);
-begin
-  if CurPageID = wpSelectTasks then InitializeAdminPcTask();
-end;
-
-function LaunchArguments(Param: String): String;
-begin
-  Result := '';
-#ifdef AdminCredentialPath
-  if WizardIsTaskSelected('adminpc') then Result := '--admin-setup';
-#endif
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -185,7 +127,6 @@ var
 begin
   Result := CheckInstalledVersion();
   if Result <> '' then Exit;
-  InitializeAdminPcTask();
   if CompareText(RemoveBackslashUnlessRoot(WizardDirValue), ExpandConstant('{autopf}\RemoteDebugger')) <> 0 then
   begin
     Result := 'Remote Debugger requires its protected Program Files directory. Remove the /DIR override.';
@@ -222,27 +163,6 @@ begin
       '--installer-user-cleanup', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       RaiseException(CustomMessage('LegacyUninstallFailed'));
     if ResultCode <> 0 then RaiseException(CustomMessage('LegacyUninstallFailed'));
-#ifdef AdminCredentialPath
-    ProfilePath := ExpandConstant('{app}\RemoteDebugger-Admin.rdadmin');
-    try
-      if WizardIsTaskSelected('adminpc') then
-      begin
-        if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
-          'cli admin-import --file "' + ProfilePath + '"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-          RaiseException(CustomMessage('AdminSetupFailed'));
-        if ResultCode <> 0 then RaiseException(CustomMessage('AdminSetupFailed'));
-      end;
-      if AdminPcInitiallySelected and not WizardIsTaskSelected('adminpc') then
-      begin
-        if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
-          'cli admin-disable', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-          RaiseException(CustomMessage('AdminStatusFailed'));
-        if ResultCode <> 0 then RaiseException(CustomMessage('AdminStatusFailed'));
-      end;
-    finally
-      DeleteFile(ProfilePath);
-    end;
-#endif
 #ifdef RelayProfilePath
     ProfilePath := ExpandConstant('{app}\RemoteDebugger-Internet.rdrelay');
     try
@@ -252,7 +172,7 @@ begin
         RaiseException(CustomMessage('InternetSetupFailed'));
       if ResultCode <> 0 then
         RaiseException(CustomMessage('InternetSetupFailed'));
-      Log('Protected internet setup staged for the current Windows user.');
+      Log('The signed network profile was verified for the current Windows user.');
     finally
       DeleteFile(ProfilePath);
     end;

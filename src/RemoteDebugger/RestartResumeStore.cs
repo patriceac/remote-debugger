@@ -8,7 +8,8 @@ using RemoteDebugger.Core;
 namespace RemoteDebugger;
 
 internal sealed record RestartAuthorization(string TicketHash, string GrantHash, string ControllerHash,
-    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null, bool RestoreUnlocked = false);
+    string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null, bool RestoreUnlocked = false,
+    string? ControllerFingerprint = null);
 
 /// <summary>A separate, one-boot authorization; update tickets retain their ten-minute limit.</summary>
 internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity = null, TimeProvider? clock = null)
@@ -19,13 +20,15 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
     internal const string RunOnceName = "RemoteDebuggerResumeSupport";
     private const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 
-    public (string Ticket, RestartAuthorization Authorization) Create(string grant, string controller, string binary, string? operationId = null)
+    public (string Ticket, RestartAuthorization Authorization) Create(string grant, string controller, string binary, string? operationId = null,
+        string? controllerFingerprint = null)
     {
         if (!PairingExchange.ValidHash(grant) || !PairingExchange.ValidHash(controller) || !PairingExchange.ValidHash(binary))
             throw new ArgumentException("Invalid restart session identity.");
         string ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var expires = time.GetUtcNow().AddHours(1);
-        var authorization = new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires, operationId);
+        var authorization = new RestartAuthorization(Safety.Hash(ticket), grant, controller, binary, boot(), expires, operationId,
+            ControllerFingerprint: controllerFingerprint);
         Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(authorization, Json.Options));
         return (ticket, authorization);
     }

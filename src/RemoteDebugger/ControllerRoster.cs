@@ -16,7 +16,7 @@ internal static class ControllerRoster
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 128 * 1024 };
 
-    private static Row? Normalize(Row? row, string? self, string? host = null)
+    private static Row? Normalize(Row? row, string? self)
     {
         if (row == null || !PairingExchange.ValidHash(row.Fingerprint) ||
             string.Equals(row.Fingerprint, self, StringComparison.OrdinalIgnoreCase) ||
@@ -25,48 +25,42 @@ internal static class ControllerRoster
         var name = row.Name.Trim();
         const string suffix = " (Android)";
         while (name.EndsWith(suffix, StringComparison.Ordinal)) name = name[..^suffix.Length].TrimEnd();
-        if (string.Equals(name, host, StringComparison.OrdinalIgnoreCase)) return null;
-        if (host != null && InternetSettings.IsSupportId(name))
-        {
-            try { _ = InternetSettings.SessionId(name); return null; }
-            catch (ArgumentException) { /* Ordinary device names can also begin with RD-. */ }
-        }
         return name.Length is > 0 and <= 128 ? new(row.Fingerprint.ToUpperInvariant(), name, row.Platform) : null;
     }
 
-    internal static byte[] RequestBody(IEnumerable<Peer> live, string? self, string? remove = null)
+    internal static byte[] RequestBody(string self, string? remove = null, Row? approve = null)
     {
-        var body = new Dictionary<string, object>();
-        if (self != null) body["controllerFingerprint"] = self.ToUpperInvariant();
+        if (!PairingExchange.ValidHash(self) || remove != null && approve != null) throw new ArgumentException();
+        var body = new Dictionary<string, object> { ["controllerFingerprint"] = self.ToUpperInvariant() };
         if (remove != null)
         {
             if (!PairingExchange.ValidHash(remove)) throw new ArgumentException(nameof(remove));
             body["remove"] = remove.ToUpperInvariant();
         }
-        else
-        {
-            var observed = live.Where(p => p.HasEndpoint)
-                .Select(p => Normalize(new(p.Fingerprint, p.Name, p.IsAndroid ? "android" : "windows"), self, p.Host))
-                .OfType<Row>().DistinctBy(row => row.Fingerprint).Take(Limit).ToArray();
-            if (observed.Length > 0) body["observed"] = observed;
-        }
+        if (approve != null) body["approve"] = Normalize(approve, self) ?? throw new ArgumentException(nameof(approve));
         return JsonSerializer.SerializeToUtf8Bytes(body, Json.Options);
     }
 
-    internal static async Task<Dictionary<string, Row>?> ExchangeAsync(string root, IEnumerable<Peer> live,
-        string? self, CancellationToken ct, string? remove = null)
+    internal static async Task ApproveAsync(string root, Row device, CancellationToken ct)
+    {
+        var roster = await ExchangeAsync(root, ct, approve: device);
+        if (roster == null || !roster.ContainsKey(device.Fingerprint)) throw new UnauthorizedAccessException("Device approval failed.");
+    }
+
+    internal static async Task<Dictionary<string, Row>?> ExchangeAsync(string root, CancellationToken ct,
+        string? remove = null, Row? approve = null)
     {
         var relay = InternetSettings.Load(root);
-        if (relay == null || string.IsNullOrEmpty(relay.SecurityId)) return null;
-        byte[] body = RequestBody(live, self, remove);
+        var self = AgentServer.StoredFingerprint(root);
+        if (relay == null || self == null || PrivateAccess.IsRemoved(root, relay)) return null;
+        byte[] body = RequestBody(self, remove, approve);
         string path = "/v1/roster?sha256=" + Convert.ToHexString(SHA256.HashData(body));
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(relay.RelayUrl), path))
             { Content = new ByteArrayContent(body) };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", relay.AccessKey);
-        foreach (var header in relay.ControllerHeaders(path, root)) request.Headers.Add(header.Key, header.Value);
+        DeviceProof.Authorize(request, body, root, relay);
         using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
-        if (response.StatusCode == System.Net.HttpStatusCode.Gone && self != null)
+        if (response.StatusCode == System.Net.HttpStatusCode.Gone)
             PrivateAccess.MarkRemoved(root, relay, self);
         if (!response.IsSuccessStatusCode) return null;
         return Parse(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), self, remove);

@@ -13,7 +13,7 @@ internal sealed partial class LabForm
     private async Task CursorNicknameReviewAsync()
     {
         string root = Path.Combine(output, "cursor-nickname-settings");
-        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
+        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)), Json.Options));
         using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         T Get<T>(string name) => (T)typeof(MainForm).GetField(name, flags)!.GetValue(form)!;

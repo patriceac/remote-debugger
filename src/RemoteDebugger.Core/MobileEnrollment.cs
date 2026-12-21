@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace RemoteDebugger.Core;
 
-public sealed record MobileEnrollmentRequest(string PublicKey, string EncryptionKey);
+public sealed record MobileEnrollmentRequest(string PublicKey, string EncryptionKey, string? Fingerprint = null, string? Name = null);
 public sealed record MobileComputer(string Name, string Fingerprint, string Host, int Port, string Invitation,
     string WanHost, int WanPort, MobileWakeSettings? Wake);
 public sealed record MobileWakeSettings(string MacAddress, string Destination, int Port);

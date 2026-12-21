@@ -50,7 +50,7 @@ public sealed class DirectUpdateTests
     {
         var routes = new List<Connection>();
         var connection = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token",
-            "https://relay.example", "relay-key", "127.0.0.1", 45832, new("wan.example", 55001));
+            "https://relay.example", "127.0.0.1", 45832, new("wan.example", 55001));
         var client = new RemoteClient(connection, (route, _) =>
         {
             routes.Add(route);
@@ -59,7 +59,7 @@ public sealed class DirectUpdateTests
         using var initial = await client.OpenTransportAsync(default);
         using var reconnect = await client.OpenTransportAsync(default);
         Assert.Equal(new[] { "127.0.0.1", "wan.example", "127.0.0.1", "wan.example" }, routes.Select(route => route.Host));
-        Assert.All(routes, route => { Assert.Empty(route.RelayUrl); Assert.Empty(route.RelayAccessKey); Assert.Equal(connection.Fingerprint, route.Fingerprint); });
+        Assert.All(routes, route => { Assert.Empty(route.RelayUrl); Assert.Equal(connection.Fingerprint, route.Fingerprint); });
         Assert.Equal("Direct WAN", client.ActiveRoute);
     }
 
@@ -74,7 +74,7 @@ public sealed class DirectUpdateTests
     {
         var routes = new List<Connection>();
         var client = new RemoteClient(new("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token",
-            "https://relay.example", "relay-key", "127.0.0.1", 45832, new("wan.example", 55001)), (route, _) =>
+            "https://relay.example", "127.0.0.1", 45832, new("wan.example", 55001)), (route, _) =>
         {
             routes.Add(route);
             throw new IOException("Direct endpoint offline");
@@ -97,7 +97,6 @@ public sealed class DirectUpdateTests
         {
             Assert.Contains(route.Host, new[] { "127.0.0.1", "wan.example" });
             Assert.Empty(route.RelayUrl);
-            Assert.Empty(route.RelayAccessKey);
         });
     }
 }

@@ -153,7 +153,7 @@ public sealed partial class RemoteClient
                 try
                 {
                     var stream = await transportFactory(directRoute with { Host = endpoint.Host, Port = endpoint.Port,
-                        RelayUrl = "", RelayAccessKey = "", DirectHost = "", DirectPort = 0 }, attempt.Token).ConfigureAwait(false);
+                        RelayUrl = "", DirectHost = "", DirectPort = 0 }, attempt.Token).ConfigureAwait(false);
                     ActiveRoute = DirectRouteName(endpoint.Host);
                     selectedRoute?.Invoke(ActiveRoute);
                     return stream;

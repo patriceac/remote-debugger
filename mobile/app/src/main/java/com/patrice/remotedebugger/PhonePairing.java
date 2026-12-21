@@ -47,10 +47,8 @@ final class PhonePairing {
 
     Offer start() throws Exception {
         if (controller != null) throw new Failure(403);
-        request = new JSONObject(new String(access.request(), StandardCharsets.UTF_8));
-        var result = post("start", Wire.json("secret", secret, "name", deviceName,
-                "fingerprint", PhoneAccess.receiverIdentity().fingerprint(),
-                "publicKey", request.getString("publicKey"), "encryptionKey", request.getString("encryptionKey")));
+        request = new JSONObject(new String(access.request(deviceName), StandardCharsets.UTF_8));
+        var result = post("start", request.put("secret", secret));
         String code = result.getString("code");
         if (!code.matches("[0-9]{6}")) throw new Failure(400);
         return new Offer(code, result.getLong("expiresUnix"));
@@ -146,12 +144,15 @@ final class PhonePairing {
         Request.Builder builder;
         if (controller != null && !cancel) {
             requireController();
-            builder = DesktopTransport.controllerRequest(controller, path + "?sha256=" + Wire.hex(Wire.sha256(data)));
+            builder = DesktopTransport.controllerRequest(controller, path + "?sha256=" + Wire.hex(Wire.sha256(data)), data);
+        } else if (action.equals("start")) {
+            builder = DeviceAccess.request(BOOTSTRAP, PhoneAccess.receiverIdentity(), path, data, "");
         } else {
             var origin = controller == null ? BOOTSTRAP : controller.relay().origin();
-            builder = new Request.Builder().url(origin.resolve(path).toString());
+            builder = new Request.Builder().url(origin.resolve(path).toString())
+                    .post(RequestBody.create(data, MediaType.get("application/json")));
         }
-        var http = builder.post(RequestBody.create(data, MediaType.get("application/json"))).build();
+        var http = builder.build();
         try (var response = HTTP.newCall(http).execute()) {
             if (!response.isSuccessful()) throw new Failure(response.code());
             var body = response.body();

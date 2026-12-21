@@ -1407,7 +1407,7 @@ public sealed partial class MainForm : Forms.Form
         {
             if (rosterOnly)
             {
-                var members = await ExchangeRosterAsync([], discoveryLifetime.Token);
+                var members = await ExchangeRosterAsync(discoveryLifetime.Token);
                 if (members != null && !pairingBusy && !supportSession && !FleetBusy && !fleetRefreshing &&
                     !quitting && !IsDisposed && isUpdateAdmin) ApplyRoster(members);
                 return;
@@ -1570,7 +1570,7 @@ public sealed partial class MainForm : Forms.Form
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PairingHandshakeSeconds));
-                try { await pairedClient.PairAsync(PrivateInternet ? InternetSettings.Load(root)!.AuthenticationSecret(privateSupportId) : code.Text, handshake.Token); }
+                try { await pairedClient.PairAsync(PrivateInternet ? "" : code.Text, handshake.Token); }
                 catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.PairingTimedOut); }
             }
             await pairedClient.PreferDirectAtSessionStartAsync(pairingCts.Token);

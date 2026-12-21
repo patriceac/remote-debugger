@@ -1,6 +1,6 @@
 # Remote Debugger for Android
 
-Remote Debugger uses Android 13 or later. Android can control authorized Windows or Android devices over LAN, a saved WAN address, or the private relay. It can also receive support from enrolled Windows or Android controllers. Use Remote Debugger 0.6.40 or later on a Windows receiver and 0.6.45 or later on both devices for an Android receiver.
+Remote Debugger uses Android 13 or later. Android can control authorized Windows or Android devices over LAN, a saved WAN address, or the private relay. It can also receive support from enrolled Windows or Android controllers. Update both ends to 0.9.5 or later for private support.
 
 Remote Debugger follows your preferred Android language and falls back to English
 (United States) when no preferred language is supported. To select English
@@ -28,8 +28,7 @@ controller's current authorization expires. Pair again to renew.
 
 ## Manual setup and controller activation
 
-The installer for the approved controller can include a device-bound activation
-file unlocked by passphrase. **Settings** also supports manual provisioning.
+All devices install the same signed APK. The application preserves the phone’s receiver key and any active mobile controller grant across an in-place update.
 
 1. Install the signed Android APK. In Remote Debugger, open **Settings** and
    choose **Create enrollment request**. Copy that request directly from your
@@ -46,7 +45,7 @@ file unlocked by passphrase. **Settings** also supports manual provisioning.
    support enabled. The blue spinner shows while the search runs. The access file can supply saved
    connection addresses. The private relay determines which devices appear, including offline
    devices. Removing a device on either controller unpairs it across the group and ends support.
-   Update all devices to 0.9.4 or later. Even direct private sessions require an online access check.
+   Update all devices to 0.9.5 or later. Even direct private sessions require an online access check.
    A removed phone needs a new approved pairing to receive support and a new administrator
    grant to act as a controller.
    Tap **⋮ → Wake** on an offline device to open its saved
@@ -75,11 +74,7 @@ standard input using a masked prompt.
 Read-Host 'Activation passphrase' -MaskInput | ./RemoteDebugger.exe cli mobile-enroll --role controller --request RemoteDebugger.rdphone-request --file controller-activation.rdphone
 ```
 
-Bundle the encrypted file by placing it in
-`%LOCALAPPDATA%\RemoteDebugger-build\controller-activation.rdphone` before building
-the Android release. Alternatively, import the encrypted activation file on the
-approved phone. Renew it after 90 days. Re-enrolling after a phone reset requires
-approving its new key and delivering releases with the new fingerprint.
+Import the encrypted activation file on the approved phone. Renew it after 90 days. A phone reset that deletes the key requires new approval. Keep activation files out of both APKs.
 
 Update the Windows and Android receivers to enforce the policy on LAN, WAN and
 relay connections. Updating restarts each receiver and drops in-memory mobile
@@ -172,11 +167,7 @@ mapping and a one-use ticket for each connection. Windows checks the phone's
 certificate before using the connection. The relay remains available if
 the direct connection fails. Screen sharing still requires Android approval.
 
-Receiving uses the existing private setup unlocked by the desktop setup
-password. Each controller proves possession of its enrolled key over TLS
-and completes the same private pairing exchange as desktop support. An
-Android controller's enrollment must belong to this private network. The
-setup password itself is used to unlock the desktop profile locally.
+Both devices prove possession of their enrolled keys. The controller also presents its role authorization. Cloudflare issues a short-lived ticket bound to that controller and receiver, including for direct sessions.
 
 When controlling a phone from another phone, use taps and multi-finger
 gestures on the remote screen. Swipe inward from a screen edge for Back,
@@ -223,10 +214,7 @@ in this order.
 ./scripts/Build-Installer.ps1 -Sign
 ./scripts/Build-Android.ps1 -Publish
 ```
-
-Packaging checks the actual Windows and Android versions. Publication also
-requires the matching signed Windows installer. Keep the three ignored files
-in `relay/android-release` for subsequent deployments. Only the download link
+Publication verifies matching signed Windows and Android versions. Keep the signed 0.9.5 migration assets in `relay/android-release` until the last original Android device has migrated or been removed. Each later update requires an approved device signature.
 can fetch the clean receiver build. The private update feed stays authenticated.
 
 Before installing an update, check the receiving device for a reserved session,

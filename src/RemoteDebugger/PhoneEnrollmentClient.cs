@@ -100,8 +100,7 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         if (action != "cancel")
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", relay.AccessKey);
-            foreach (var header in relay.ControllerHeaders(path, root)) request.Headers.Add(header.Key, header.Value);
+            DeviceProof.Authorize(request, body, root, relay);
         }
         using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();

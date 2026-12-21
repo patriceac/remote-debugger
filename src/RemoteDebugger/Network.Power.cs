@@ -80,7 +80,7 @@ public sealed partial class AgentServer
             {
                 if (action == "restart")
                 {
-                    lock (authLock) reconnect = restartStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, id);
+                    lock (authLock) reconnect = restartStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, id, controllerFingerprint);
                     restartStore.RegisterStartup(); session.AwaitRestart(reconnect.Value.Authorization.ExpiresUtc);
                 }
                 var issued = await SupportPlatform.BrokerCallAsync("power.issue", new

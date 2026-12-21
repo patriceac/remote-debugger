@@ -10,15 +10,18 @@ namespace RemoteDebugger;
 internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = null,
     InternetSettings? Internet = null, byte[]? Invitation = null, string DesktopRoot = "", string RegisteredUserSid = "")
 {
+    internal UnattendedProfile WithoutSecrets() => Internet == null ? this : this with { Internet = Internet.WithoutSecrets() };
+
     internal void Validate()
     {
         if (!Enabled) return;
         if (!Path.IsPathFullyQualified(DesktopRoot)) throw new InvalidDataException("The desktop data directory is required.");
         if (Certificate is not { Length: > 0 and <= 16384 } || Invitation is not { Length: > 0 and <= 2048 } || Internet == null)
             throw new InvalidDataException("Unattended support requires an unlocked private setup and a device identity.");
-        Internet.Validate(requirePairingKey: true);
+        Internet.Validate();
         using var certificate = new X509Certificate2(Certificate, (string?)null, X509KeyStorageFlags.EphemeralKeySet);
-        if (!certificate.HasPrivateKey) throw new InvalidDataException("The device identity has no private key.");
+        using var key = certificate.GetRSAPrivateKey();
+        if (key == null) throw new InvalidDataException("The device identity has no RSA private key.");
         var invitation = JsonSerializer.Deserialize<JsonElement>(Invitation);
         _ = InternetSettings.SessionId(invitation.Str("id"));
         if (!PairingExchange.ValidHash(invitation.Str("key"))) throw new InvalidDataException("Invalid private invitation.");
@@ -26,7 +29,8 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
 }
 
 internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, string ControllerHash, string BinaryHash,
-    DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null);
+    DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null,
+    string? ControllerFingerprint = null);
 
 internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess, string? BootId = null);
 
@@ -81,6 +85,11 @@ internal static class UnattendedSupport
                 ? value.Deserialize<DesktopHandoff>(Json.Options) : null;
             pendingTransport = result.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object
                 ? transport.Deserialize<DesktopTransport>(Json.Options) : null;
+            if (PendingHandoff != null && !AgentServer.ValidPrivateIdentity(PendingHandoff.ControllerFingerprint))
+            {
+                if (pendingTransport != null) await ReleaseDesktopAsync(ct);
+                pendingTransport = null; PendingHandoff = null;
+            }
             if (new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root) ||
                 InternetSettings.Load(root) is { } settings && PrivateAccess.IsRemoved(root, settings))
             {
@@ -176,9 +185,15 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         {
             try
             {
-                profile = JsonSerializer.Deserialize<UnattendedProfile>(Vault.Read(UnattendedSupport.ProfilePath), Json.Options);
+                var saved = JsonSerializer.Deserialize<UnattendedProfile>(Vault.Read(UnattendedSupport.ProfilePath), Json.Options);
+                profile = saved?.WithoutSecrets();
                 profile?.Validate();
                 if (profile?.RegisteredUserSid != configuration.RegisteredUserSid) profile = null;
+                if (profile != null && profile != saved)
+                {
+                    profile.Internet!.Save(UnattendedSupport.Root);
+                    Vault.Save(UnattendedSupport.ProfilePath, JsonSerializer.SerializeToUtf8Bytes(profile, Json.Options));
+                }
             }
             catch (Exception ex) { profile = null; Trace.WriteLine("Unattended setup unavailable: " + ex.GetType().Name); }
         }
@@ -201,7 +216,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     {
         if (caller.UserSid != configuration.RegisteredUserSid)
             throw new UnauthorizedAccessException("Only the registered desktop user can configure unattended support.");
-        var updated = args.Deserialize<UnattendedProfile>(Json.Options) ?? throw new InvalidDataException("Missing unattended setup.");
+        var updated = args.Deserialize<UnattendedProfile>(Json.Options)?.WithoutSecrets() ?? throw new InvalidDataException("Missing unattended setup.");
         updated.Validate();
         updated = updated with { RegisteredUserSid = caller.UserSid };
         lock (sync)

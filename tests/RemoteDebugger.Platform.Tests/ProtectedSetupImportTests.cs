@@ -7,20 +7,25 @@ using Xunit;
 public sealed class ProtectedSetupImportTests
 {
     [Fact]
-    public void MigrationReusesOnlyASavedSessionForTheSameComputerAndLegacyProfile()
+    public void MigrationStripsSharedKeysButKeepsTheReceiverIdentity()
     {
         string root = Path.Combine(Path.GetTempPath(), "RemoteDebugger-Session-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var previous = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64));
-            var device = new SecurityDevice("Computer", "RD-0123-4567-89AB-CDEF");
-            var connection = new Connection(device.LegacyHost, 443, new string('c', 64), "test-session-token", previous.RelayUrl, previous.AccessKey);
-            new RemoteClient(connection).Save(Path.Combine(root, "controller.connection"));
-            var store = new SecurityMigrationStore(root);
-            Assert.Equal(connection, store.PreviousConnection(previous, device));
-            Assert.Null(store.PreviousConnection(previous, device with { LegacyHost = "RD-1111-2222-3333-4444" }));
-            Assert.Null(store.PreviousConnection(previous, device with { Fingerprint = new string('d', 64) }));
-            Assert.Null(store.PreviousConnection(previous with { AccessKey = new string('e', 64) }, device));
+            var old = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64), Guid.NewGuid().ToString("N"));
+            AgentServer.CreateIdentity(root);
+            string? fingerprint = AgentServer.StoredFingerprint(root);
+            foreach (string file in new[] { "internet.dpapi", "security-migration.dpapi", "security-relay-prepared.dpapi" })
+                Vault.Save(Path.Combine(root, file), JsonSerializer.SerializeToUtf8Bytes(old, Json.Options));
+            var clean = InternetSettings.Load(root)!;
+            Assert.Equal(old.WithoutSecrets(), clean);
+            Assert.Null(clean.AccessKey);
+            Assert.Null(clean.PairingKey);
+            Assert.Equal(Safety.Hash(old.AccessKey!.ToUpperInvariant()), clean.GroupId);
+            Assert.Equal(clean, JsonSerializer.Deserialize<InternetSettings>(Vault.Read(Path.Combine(root, "internet.dpapi")), Json.Options));
+            Assert.False(File.Exists(Path.Combine(root, "security-migration.dpapi")));
+            Assert.False(File.Exists(Path.Combine(root, "security-relay-prepared.dpapi")));
+            Assert.Equal(fingerprint, AgentServer.StoredFingerprint(root));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -32,7 +37,7 @@ public sealed class ProtectedSetupImportTests
         Directory.CreateDirectory(root);
         try
         {
-            var previous = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64));
+            var previous = new InternetSettings("https://relay.example", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64));
             previous.Save(root);
             var current = new InternetSettings(previous.RelayUrl, new string('c', 64), new string('d', 64), Guid.NewGuid().ToString("N"));
             const string password = "several randomly selected test words";
@@ -46,13 +51,14 @@ public sealed class ProtectedSetupImportTests
             Assert.Throws<CryptographicException>(() => store.Unlock("wrong password"));
             Assert.Equal(previous, InternetSettings.Load(root));
             store.Unlock(password);
-            Assert.Equal(current, InternetSettings.Load(root));
+            Assert.Equal(current.WithoutSecrets(), InternetSettings.Load(root));
+            Assert.True(AgentServer.ValidPrivateIdentity(AgentServer.StoredFingerprint(root)));
             Assert.False(File.Exists(store.PendingSetupPath));
             InternetSettings.Import(profile, root);
             Assert.False(File.Exists(store.PendingSetupPath));
             File.WriteAllBytes(profile, JsonSerializer.SerializeToUtf8Bytes(previous, Json.Options));
-            Assert.Throws<InvalidOperationException>(() => InternetSettings.Import(profile, root));
-            Assert.Equal(current, InternetSettings.Load(root));
+            Assert.Throws<ArgumentException>(() => InternetSettings.Import(profile, root));
+            Assert.Equal(current.WithoutSecrets(), InternetSettings.Load(root));
         }
         finally { Directory.Delete(root, true); }
     }

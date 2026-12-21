@@ -2,8 +2,7 @@
 param(
     [string]$CompilerPath,
     [switch]$Sign,
-    [string]$InternetProfilePath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger\RemoteDebugger-Protected.rdrelay'),
-    [string]$AdminCredentialPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger\RemoteDebugger-Admin.rdadmin'),
+    [string]$InternetProfilePath,
     [switch]$WithoutInternetProfile,
     [switch]$Install,
     [switch]$Unattended
@@ -46,32 +45,24 @@ if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does 
 & "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 
 $compilerArguments = @('/DAppVersion=' + $version)
-if (Test-Path -LiteralPath $AdminCredentialPath -PathType Leaf) {
-    $adminFile = Get-Item -LiteralPath $AdminCredentialPath
-    if ($adminFile.Length -gt 16384) { throw 'Invalid admin credential.' }
-    $adminEnvelope = Get-Content -LiteralPath $adminFile.FullName -Raw | ConvertFrom-Json
-    if ($adminEnvelope.format -cne 'RemoteDebugger.ProtectedSetup.v1' -or $null -ne $adminEnvelope.privateKey) {
-        throw 'Only a password-encrypted admin credential may be included in the installer.'
-    }
-    $compilerArguments += '/DAdminCredentialPath=' + $adminFile.FullName
-}
 if (-not $WithoutInternetProfile) {
+    if (!$InternetProfilePath) {
+        $InternetProfilePath = Join-Path $projectRoot 'artifacts\release\RemoteDebugger-Network.rdrelay'
+        & $releaseExecutable cli network-profile --file $InternetProfilePath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'The local administrator could not sign the public network profile.' }
+    }
     $profileFile = Get-Item -LiteralPath $InternetProfilePath -ErrorAction Stop
     if ($profileFile.PSIsContainer -or $profileFile.Length -gt 16384) { throw 'Invalid internet setup file.' }
     try { $profile = Get-Content -LiteralPath $profileFile.FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Invalid internet setup JSON.' }
-    if ($profile.format -cne 'RemoteDebugger.ProtectedSetup.v1' -or
-        [string]$profile.profileId -cnotmatch '^[a-f0-9]{32}$' -or
-        $null -ne $profile.accessKey -or $null -ne $profile.pairingKey) {
-        throw 'Create a passphrase-protected setup in the application Security window. Plaintext profiles cannot be packaged.'
+    if ($profile.format -cne 'RemoteDebugger.Network.v1' -or
+        [string]$profile.securityId -cnotmatch '^[a-f0-9]{32}$' -or
+        [string]$profile.groupId -cnotmatch '^[A-F0-9]{64}$' -or
+        [string]$profile.relayUrl -cnotmatch '^https://[a-zA-Z0-9.:-]+/?$' -or
+        [string]$profile.signature -cnotmatch '^[a-zA-Z0-9+/]{86}==$' -or
+        @($profile.psobject.Properties.Name | Where-Object { $_ -cnotin @('format','securityId','groupId','relayUrl','signature') }).Count) {
+        throw 'Only a signed, public network profile may be packaged.'
     }
-    try {
-        if ([Convert]::FromBase64String($profile.salt).Length -ne 16 -or
-            [Convert]::FromBase64String($profile.nonce).Length -ne 12 -or
-            [Convert]::FromBase64String($profile.tag).Length -ne 16 -or
-            [Convert]::FromBase64String($profile.ciphertext).Length -notin 1..8192) { throw 'Invalid encrypted profile.' }
-    } catch { throw 'Invalid encrypted profile.' }
-    # Pass the local filename to the compiler, never the credential itself.
     $compilerArguments += '/DRelayProfilePath=' + $profileFile.FullName
 }
 

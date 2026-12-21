@@ -10,7 +10,8 @@ const validName = (s: unknown): s is string => typeof s === "string" && s.trim()
   !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(s);
 const isObject = (o: unknown): o is Record<string, unknown> => !!o && typeof o === "object" && !Array.isArray(o);
 type Auth = {
-  authorize(): Promise<boolean>;
+  authorize(raw: string, start?: string): Promise<number>;
+  actor(): string;
   hash(s: string): Promise<string>;
   controllerKey(spki: string): Promise<CryptoKey>;
 };
@@ -52,9 +53,9 @@ async function validEnvelope(envelope: unknown, auth: Auth, delegation: string |
     mobile.expiresUnix === approved.expiresUnix && mobile.relayBinding === approved.relayBinding;
 }
 
-export type PairingInput = { secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
+export type PairingInput = { issuer: string; secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
   code: string; challenge: string; token: string; envelope: string };
-type Result = number | { state?: string; name?: string | null; code?: string; expiresUnix?: number; ok?: boolean;
+export type PairingResult = number | { state?: string; name?: string | null; code?: string; expiresUnix?: number; ok?: boolean;
   approvedFingerprint?: string | null;
   publicKey?: string; encryptionKey?: string; challenge?: string | null; envelope?: Record<string, string | Record<string, string | number>> };
 const signed = new Set(["invite", "claim", "poll", "approve", "installer"]);
@@ -70,15 +71,20 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
   const raw = await readBody(request, download ? 80 : action === "approve" ? 8800 : 2048);
   if (raw === null) return error(413);
   if (signed.has(action)) {
-    if (url.search !== "?sha256=" + (await auth.hash(raw)).toUpperCase() || !await auth.authorize()) return error(403);
+    if (url.search !== "?sha256=" + (await auth.hash(raw)).toUpperCase()) return error(403);
+    const status = await auth.authorize(raw);
+    if (status !== 204) return error(status);
   } else if (url.search) return error(400);
   const data = parse(raw, download);
   if (!data) return error(400);
   if (action !== "installer" && !download && !isSecret(data.secret)) return error(400);
   if (["start", "invite", "claim"].includes(action) && !validName(data.name)) return error(400);
-  if (action === "start" && (data.publicKey === data.encryptionKey ||
-      (data.fingerprint !== undefined && !isSecret(data.fingerprint)) ||
-      !await validKey(data.publicKey, auth) || !await validKey(data.encryptionKey, auth))) return error(400);
+  if (action === "start") {
+    if (data.publicKey === data.encryptionKey || !isSecret(data.fingerprint) ||
+        !await validKey(data.publicKey, auth) || !await validKey(data.encryptionKey, auth)) return error(400);
+    const status = await auth.authorize(raw, data.fingerprint);
+    if (status !== 204) return error(status);
+  }
   if (action === "claim" && (typeof data.code !== "string" || !/^\d{6}$/.test(data.code))) return error(400);
   if ((action === "scan" || download) && !isSecret(data.token)) return error(400);
   if (action === "approve" && (!isSecret(data.challenge) ||
@@ -87,6 +93,7 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
   const ticket = action === "invite" || action === "installer" ? randomSecret() : "";
   const token = ticket || (action === "scan" || download ? String(data.token) : "");
   const input: PairingInput = {
+    issuer: signed.has(action) ? auth.actor() : "",
     secret: isSecret(data.secret) ? await auth.hash(data.secret) : "",
     token: token ? await auth.hash((download || action === "installer" ? "install:" : "invite:") + token) : "",
     name: validName(data.name) ? data.name.trim() : "",
@@ -96,11 +103,9 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
     envelope: action === "approve" ? JSON.stringify(data.envelope) : ""
   };
   const ip = await auth.hash(request.headers.get("CF-Connecting-IP") ?? "local");
-  if (action === "approve") {
-    const status = await env.DIRECTORY.getByName("private-clients-" + scope).approvePhone(scope, input, ip, request.headers.has("X-Controller-Delegation"));
-    return status === 200 ? Response.json({ ok: true }, { headers: noStore }) : error(status);
-  }
-  const result = await env.PAIRING.getByName(scope).run(action, input, ip);
+  const result = input.issuer && action !== "poll"
+    ? await env.DIRECTORY.getByName("private-clients-" + scope).signedPair(scope, action, input, ip, request.headers.has("X-Controller-Delegation"))
+    : await env.PAIRING.getByName(scope).run(action, input, ip);
   if (typeof result === "number") return download ? installPage(request, result) : error(result);
   if (download) return receiverApk(request, env.ANDROID_RELEASE);
   return Response.json(ticket ? { token: ticket, ...result } : result, { headers: noStore });
@@ -112,9 +117,9 @@ function parse(raw: string, download: boolean): Record<string, unknown> | null {
   catch { return null; }
 }
 
-type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
+type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string; device: string; issuer: string;
   controller: string | null; host: string | null; challenge: string | null; envelope: string | null; expires: number };
-type Ticket = { owner: string | null; name: string; used: number; expires: number };
+type Ticket = { owner: string | null; name: string; used: number; expires: number; issuer: string };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 // One private room per protected relay scope. Raw polling and invitation
@@ -127,8 +132,11 @@ export class PairingRoom extends DurableObject<Env> {
       publicKey TEXT, encryptionKey TEXT, controller TEXT UNIQUE, host TEXT, challenge TEXT, envelope TEXT, expires INTEGER);
       CREATE TABLE IF NOT EXISTS tickets (token TEXT PRIMARY KEY, owner TEXT UNIQUE, name TEXT, used INTEGER, expires INTEGER);
       CREATE TABLE IF NOT EXISTS limits (bucket TEXT PRIMARY KEY, hits INTEGER, expires INTEGER)`);
-    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(pairs)").toArray().some(column => column.name === "fingerprint"))
-      this.sql.exec("ALTER TABLE pairs ADD COLUMN fingerprint TEXT");
+    // Drop short-lived pre-cutover attempts with unverified receiver identities.
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(pairs)").toArray().some(column => column.name === "device")) {
+      this.sql.exec("DELETE FROM pairs; DELETE FROM tickets; ALTER TABLE pairs ADD COLUMN device TEXT; " +
+        "ALTER TABLE pairs ADD COLUMN issuer TEXT; ALTER TABLE tickets ADD COLUMN issuer TEXT");
+    }
   }
 
   private purge(now: number) {
@@ -147,10 +155,11 @@ export class PairingRoom extends DurableObject<Env> {
   }
 
   revoke(fingerprint: string) {
-    this.sql.exec("DELETE FROM pairs WHERE fingerprint=?", fingerprint);
+    this.sql.exec("DELETE FROM pairs WHERE device=? OR issuer=?", fingerprint, fingerprint);
+    this.sql.exec("DELETE FROM tickets WHERE issuer=?", fingerprint);
   }
 
-  async run(action: string, input: PairingInput, ip: string): Promise<Result> {
+  async run(action: string, input: PairingInput, ip: string): Promise<PairingResult> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 60000);
     return this.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
@@ -161,13 +170,13 @@ export class PairingRoom extends DurableObject<Env> {
     });
   }
 
-  private execute(action: string, input: PairingInput, now: number): Result {
+  private execute(action: string, input: PairingInput, now: number): PairingResult {
     const { secret, token, name, publicKey, encryptionKey, code, challenge, envelope } = input;
     const findPhone = (key: string) => this.sql.exec<Phone>("SELECT * FROM pairs WHERE receiver=? OR controller=?", key, key).toArray()[0];
     const invitation = (key: string) => this.sql.exec<Ticket>("SELECT * FROM tickets WHERE owner=?", key).toArray()[0];
     const ok = { ok: true };
     if (action === "installer") {
-      this.sql.exec("INSERT INTO tickets VALUES (?, NULL, NULL, 0, ?)", token, now + 900);
+      this.sql.exec("INSERT INTO tickets VALUES (?, NULL, NULL, 0, ?, ?)", token, now + 900, input.issuer);
       return { expiresUnix: now + 900 };
     }
     if (action === "download")
@@ -180,14 +189,14 @@ export class PairingRoom extends DurableObject<Env> {
         const n = crypto.getRandomValues(new Uint32Array(1))[0];
         if (n >= 4294000000) continue; // Uniform six-digit codes.
         const candidate = (n % 1000000).toString().padStart(6, "0");
-        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires,fingerprint)
+        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires,device)
           VALUES (?,?,?,?,?,?,?) RETURNING code`, secret, candidate, name, publicKey, encryptionKey, now + 300, input.fingerprint).toArray().length)
           return { code: candidate, expiresUnix: now + 300 };
       }
     }
     if (action === "invite") {
       if (current) return 409;
-      this.sql.exec("INSERT OR REPLACE INTO tickets VALUES (?,?,?,0,?)", token, secret, name, now + 60);
+      this.sql.exec("INSERT OR REPLACE INTO tickets VALUES (?,?,?,0,?,?)", token, secret, name, now + 60, input.issuer);
       return { expiresUnix: now + 60 };
     }
     if (action === "cancel") {
@@ -205,18 +214,19 @@ export class PairingRoom extends DurableObject<Env> {
       if (receiver.controller || (!scan && current)) return 409;
       const controller = ticket?.owner ?? secret;
       this.sql.exec("UPDATE tickets SET owner=NULL, name=NULL, used=1 WHERE owner=?", controller);
-      this.sql.exec("UPDATE pairs SET controller=?, host=?, challenge=?, expires=? WHERE receiver=?",
-        controller, ticket?.name ?? name, randomSecret(), now + 120, receiver.receiver);
+      this.sql.exec("UPDATE pairs SET controller=?, host=?, challenge=?, expires=?, issuer=? WHERE receiver=?",
+        controller, ticket?.name ?? name, randomSecret(), now + 120, ticket?.issuer ?? input.issuer, receiver.receiver);
       return ok;
     }
     if (action === "approve") {
-      if (!current || current.controller !== secret) return 404;
+      if (!current || current.controller !== secret || current.issuer !== input.issuer) return 404;
       if (current.envelope || current.challenge !== challenge) return 409;
       this.sql.exec("UPDATE pairs SET envelope=?, expires=? WHERE controller=?", envelope, now + 120, secret);
-      return { approvedFingerprint: current.fingerprint, name: current.phone };
+      return { approvedFingerprint: current.device, name: current.phone };
     }
     const poll = action === "poll";
-    if (poll && invitation(secret)) return { state: "waiting" };
+    if (poll && invitation(secret)?.issuer === input.issuer) return { state: "waiting" };
+    if (poll && current?.issuer !== input.issuer) return 404;
     if (!current || (poll ? current.controller : current.receiver) !== secret) return 404;
     if (current.envelope) return poll ? { state: "approved" } : { state: "approved", envelope: JSON.parse(current.envelope) };
     if (!current.controller) return { state: "waiting" };

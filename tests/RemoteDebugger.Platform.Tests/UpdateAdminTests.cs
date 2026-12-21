@@ -83,7 +83,7 @@ public sealed class UpdateAdminTests
             Assert.True(File.Exists(pendingSetup));
             restored.Restore(restored.PendingPath, "fixture password 1234");
             Assert.True(restored.IsAdmin);
-            Assert.Equal(settings, InternetSettings.Load(target));
+            Assert.Equal(settings.WithoutSecrets(), InternetSettings.Load(target));
             Assert.False(File.Exists(pendingSetup));
             string proof = restored.Sign(new('C', 64), new('D', 64), "update.begin", new('E', 64));
             UpdateAdminProof.Verify(proof, new('C', 64), new('D', 64), "update.begin", new('E', 64), publicKey);

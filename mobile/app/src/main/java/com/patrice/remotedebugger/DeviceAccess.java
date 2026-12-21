@@ -2,7 +2,12 @@ package com.patrice.remotedebugger;
 
 import android.content.Context;
 
+import org.json.JSONObject;
+
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
@@ -24,21 +29,81 @@ final class DeviceAccess {
         @Override public String text(Context context) { return context.getString(R.string.device_unpaired); }
     }
 
-    static void decision(int status, boolean own, boolean mobile) throws IOException {
+    static void decision(int status, boolean own) throws IOException {
         if (status == 204) return;
-        // A 403 concerns the delegated controller. Only the exact receiver's 410 revokes its enrollment.
-        if (status == 410 || status == 403 && mobile) throw new Denied(status == 410 && own, status == 410);
+        // A 403 may concern another controller. Only the exact receiver's 410 revokes its enrollment.
+        if (status == 410 || status == 403) throw new Denied(status == 410 && own, status == 410);
         throw new UiError.Io(R.string.relay_http_error, status);
     }
 
-    static void require(PhoneAccess.Relay relay, String fingerprint, boolean mobile, boolean own) throws IOException {
+    static String proofMessage(String path, byte[] body, String time, String nonce, String sessionKey) throws Exception {
+        return String.join("\n", "RD.Device.1", body == null ? "GET" : "POST", path,
+                Wire.hex(Wire.sha256(body == null ? new byte[0] : body)), time, nonce, sessionKey);
+    }
+
+    static Request.Builder request(URI origin, PhoneAccess.ReceiverIdentity device, String path,
+                                   byte[] body, String sessionKey) throws Exception {
+        String time = Long.toString(Instant.now().getEpochSecond()), nonce = DesktopTransport.nonce();
+        var request = new Request.Builder().url(origin.resolve(path).toString())
+                .header("X-Device-Certificate", Wire.base64(device.certificate().getEncoded()))
+                .header("X-Device-Time", time).header("X-Device-Nonce", nonce)
+                .header("X-Device-Signature", device.sign(proofMessage(path, body, time, nonce, sessionKey)));
+        if (!sessionKey.isEmpty()) request.header("X-Session-Key", sessionKey);
+        if (body != null) request.post(RequestBody.create(body, MediaType.get("application/json")));
+        return request;
+    }
+
+    static Request.Builder request(PhoneAccess.Relay relay, String path, byte[] body) throws Exception {
+        return request(relay.origin(), relay.device(), path, body, "");
+    }
+
+    static void require(PhoneAccess.Identity identity, String peer, boolean mobile, String controller,
+                        String discovery) throws Exception {
+        var request = accessRequest(identity, peer, mobile, controller, discovery);
+        try (var result = HTTP.newCall(request).execute()) {
+            decision(result.code(), peer == null);
+        }
+    }
+
+    static Request accessRequest(PhoneAccess.Identity identity, String peer, boolean mobile, String controller,
+                                 String discovery) throws Exception {
+        boolean own = peer == null;
+        String fingerprint = own ? identity.relay().device().fingerprint() : peer;
         if (!Wire.hashValue(fingerprint)) throw new UiError.Io(R.string.remote_identity_unverified);
         var body = Wire.json("fingerprint", fingerprint.toUpperCase(Locale.ROOT), "mobile", mobile);
-        var request = new Request.Builder().url(relay.origin().resolve("/v1/access").toString())
-                .header("Authorization", "Bearer " + relay.accessKey()).header("Cache-Control", "no-store")
-                .post(RequestBody.create(Wire.utf8(body.toString()), MediaType.get("application/json"))).build();
-        try (var result = HTTP.newCall(request).execute()) {
-            decision(result.code(), own, mobile);
+        if (controller != null) body.put("controllerFingerprint", controller);
+        if (discovery != null) body.put("discovery", discovery);
+        byte[] bytes = Wire.utf8(body.toString());
+        var builder = own ? request(identity.relay(), "/v1/access", bytes)
+                : DesktopTransport.controllerRequest(identity, "/v1/access", bytes);
+        return builder.header("Cache-Control", "no-store").build();
+    }
+
+    static String discovery(PhoneAccess.Identity identity) throws Exception {
+        return exchange(DesktopTransport.controllerRequest(identity, "/v1/discover", Wire.utf8("{}")), "ticket");
+    }
+
+    static String grant(PhoneAccess.Identity identity, String fingerprint) throws Exception {
+        if (!Wire.hashValue(fingerprint) || fingerprint.equalsIgnoreCase(identity.relay().device().fingerprint()))
+            throw new UiError.Io(R.string.remote_identity_unverified);
+        byte[] body = Wire.utf8(Wire.json("fingerprint", fingerprint.toUpperCase(Locale.ROOT)).toString());
+        return exchange(DesktopTransport.controllerRequest(identity, "/v1/grant", body), "ticket");
+    }
+
+    static String accept(PhoneAccess.Relay relay, String ticket, boolean mobile) throws Exception {
+        if (!ticket.matches("[A-F0-9]{64}")) throw new UiError.Io(R.string.invalid_pairing_code);
+        byte[] body = Wire.utf8(Wire.json("ticket", ticket, "mobile", mobile).toString());
+        return exchange(request(relay, "/v1/accept", body), "controllerFingerprint");
+    }
+
+    private static String exchange(Request.Builder request, String field) throws Exception {
+        try (var result = HTTP.newCall(request.header("Cache-Control", "no-store").build()).execute()) {
+            if (result.code() != 200 || result.body() == null) throw new UiError.Io(R.string.pairing_verification_failed);
+            byte[] data = result.body().byteStream().readNBytes(1025);
+            if (data.length > 1024) throw new UiError.Io(R.string.pairing_verification_failed);
+            String value = new JSONObject(new String(data, StandardCharsets.UTF_8)).getString(field);
+            if (!value.matches("[A-F0-9]{64}")) throw new UiError.Io(R.string.pairing_verification_failed);
+            return value;
         }
     }
 }

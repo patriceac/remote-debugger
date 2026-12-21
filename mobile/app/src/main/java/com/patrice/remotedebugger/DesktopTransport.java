@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -38,10 +37,8 @@ import javax.net.ssl.X509KeyManager;
 import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Dns;
-import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
@@ -147,8 +144,7 @@ final class DesktopTransport {
 
     JSONObject roster(byte[] payload) throws Exception {
         String path = "/v1/roster?sha256=" + Wire.hex(Wire.sha256(payload));
-        var call = http.newCall(controllerRequest(identity, path)
-                .post(RequestBody.create(payload, MediaType.get("application/json"))).build());
+        var call = http.newCall(controllerRequest(identity, path, payload).build());
         call.timeout().timeout(3, TimeUnit.SECONDS);
         try (var response = call.execute()) {
             if (!response.isSuccessful() || response.body() == null)
@@ -160,17 +156,15 @@ final class DesktopTransport {
     }
 
     private Request relayRequest(String path) throws Exception {
-        return controllerRequest(identity, path).build();
+        return controllerRequest(identity, path, null).build();
     }
 
-    static Request.Builder controllerRequest(PhoneAccess.Identity identity, String path) throws Exception {
+    static Request.Builder controllerRequest(PhoneAccess.Identity identity, String path, byte[] body) throws Exception {
         var relay = identity.relay();
         String now = Long.toString(Instant.now().getEpochSecond()), nonce = nonce();
-        String fingerprint = Wire.hash(relay.accessKey().toUpperCase(Locale.ROOT));
-        return new Request.Builder().url(relay.origin().resolve(path).toString())
-                .header("Authorization", "Bearer " + relay.accessKey())
+        return DeviceAccess.request(relay, path, body)
                 .header("X-Controller-Time", now).header("X-Controller-Nonce", nonce)
-                .header("X-Controller-Proof", identity.sign(nonce, fingerprint, "support.relay", Wire.hash(now + "\n" + path)))
+                .header("X-Controller-Proof", identity.sign(nonce, relay.groupId(), "support.relay", Wire.hash(now + "\n" + path)))
                 .header("X-Controller-Delegation", Wire.base64(Wire.utf8(identity.credential().toString())));
     }
 
@@ -204,7 +198,7 @@ final class DesktopTransport {
                 chain[0].checkValidity();
                 fingerprint = Wire.hex(Wire.sha256(chain[0].getEncoded()));
                 if (!expected.isEmpty() && !expected.equals(fingerprint)) throw new CertificateException("The selected device's identity changed.");
-                // Initial pairing confirms this certificate through J-PAKE before the phone accepts a session token.
+                // Manual private connections obtain a one-use grant for this exact certificate before pairing.
             } catch (Exception e) {
                 throw e instanceof CertificateException cert ? cert : new CertificateException(e);
             }

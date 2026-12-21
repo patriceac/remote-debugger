@@ -1,46 +1,81 @@
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 
 namespace RemoteDebugger;
 
 public sealed partial class AgentServer
 {
-    private InternetSettings? privateProfile;
+    private readonly InternetSettings? privateProfile;
     private int privateRemoved;
-    private readonly long[] accessUntil = new long[2];
+    private string? controllerFingerprint;
+    private long accessUntil;
 
-    // A grant can span several TLS sockets. They share a short lease, never across controller roles.
-    private bool AccessCurrent(bool mobile) => Environment.TickCount64 < Volatile.Read(ref accessUntil[mobile ? 1 : 0]);
+    internal static bool ValidPrivateIdentity(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitUpper);
+    internal static bool CanRestoreController(bool isProtected, string? fingerprint) =>
+        isProtected ? ValidPrivateIdentity(fingerprint) : fingerprint == null;
+
+    private async Task<string> AcceptControllerAsync(string ticket, bool mobile, CancellationToken ct)
+    {
+        if (!ValidPrivateIdentity(ticket) || PrivateAccess.IsRemoved(securityRoot, privateProfile!))
+            throw new UnauthorizedAccessException("A fresh pairing ticket is required.");
+        var fingerprint = await PrivateAccess.AcceptAsync(securityRoot, privateProfile!, ticket, mobile, ct);
+        if (!ValidPrivateIdentity(fingerprint)) throw new UnauthorizedAccessException("Controller approval is required.");
+        return fingerprint;
+    }
+
+    // Called under authLock only after a successful exchange, or to drop its lease.
+    private void BindController(string? fingerprint)
+    {
+        controllerFingerprint = fingerprint;
+        accessUntil = fingerprint == null ? 0 : Environment.TickCount64 + 25_000;
+    }
+
+    private bool AccessCurrent(bool mobile)
+    {
+        lock (authLock) return controllerFingerprint != null && mobile == (controllerMobileKey != null) &&
+            Environment.TickCount64 < accessUntil;
+    }
 
     private async Task<bool> PermitPrivateRequestAsync(string operation, bool mobile, CancellationToken ct)
     {
         if (Volatile.Read(ref privateRemoved) != 0) return false;
-        if (operation is not ("pair.v2" or "admin.connect" or "admin.inspect" or "admin.wake" or "power.resume" or "update.resume")
-            && Paired && AccessCurrent(mobile)) return true;
+        // These entry points redeem their own single-use ticket before granting access.
+        if (operation is "pair.v2" or "admin.connect" or "admin.inspect" or "admin.wake") return true;
+        if (operation is not ("power.resume" or "update.resume") && AccessCurrent(mobile)) return true;
         return await CheckPrivateAccessAsync(mobile, ct);
     }
 
     private async Task<bool> CheckPrivateAccessAsync(bool mobile, CancellationToken ct)
     {
+        string? controller;
+        CancellationToken grant;
+        lock (authLock)
+        {
+            controller = controllerFingerprint;
+            if (controller == null || mobile != (controllerMobileKey != null)) return false;
+            grant = grantLifetime.Token;
+        }
         try
         {
             if (Volatile.Read(ref privateRemoved) != 0) return false;
             var status = PrivateAccess.IsRemoved(securityRoot, privateProfile!) ? HttpStatusCode.Gone :
-                await PrivateAccess.CheckAsync(privateProfile!, Fingerprint, mobile, ct);
-            if (status == HttpStatusCode.NoContent && Volatile.Read(ref privateRemoved) == 0)
+                await PrivateAccess.CheckAsync(securityRoot, privateProfile!, Fingerprint, mobile, ct, controller);
+            if (status == HttpStatusCode.Gone) { OnPrivateRemoval(); return false; }
+            if (status == HttpStatusCode.NoContent)
             {
-                Volatile.Write(ref accessUntil[mobile ? 1 : 0], Environment.TickCount64 + 25_000);
-                return true;
+                lock (authLock)
+                {
+                    if (privateRemoved != 0 || grant.IsCancellationRequested || controllerFingerprint != controller) return false;
+                    accessUntil = Environment.TickCount64 + 25_000;
+                    return true;
+                }
             }
-            if (status == HttpStatusCode.Gone) OnPrivateRemoval();
-            else if (status == HttpStatusCode.Forbidden && mobile)
-            {
-                Volatile.Write(ref accessUntil[1], 0);
-                await EndPrivateGrantAsync(true);
-            }
+            if (status == HttpStatusCode.Forbidden) await EndPrivateGrantAsync(mobile, grant);
             return false;
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or
+            UnauthorizedAccessException or CryptographicException or InvalidOperationException)
         {
             ct.ThrowIfCancellationRequested();
             return false;
@@ -57,13 +92,14 @@ public sealed partial class AgentServer
                 if (PrivateAccess.IsRemoved(securityRoot, privateProfile!)) { OnPrivateRemoval(); return; }
                 if (Paired)
                 {
-                    bool mobile = Session.MobileController;
+                    bool mobile; CancellationToken grant;
+                    lock (authLock) { mobile = controllerMobileKey != null; grant = grantLifetime.Token; }
                     if (Environment.TickCount64 >= next)
                     {
                         next = Environment.TickCount64 + 10_000;
                         await CheckPrivateAccessAsync(mobile, stop.Token);
                     }
-                    if (!AccessCurrent(mobile)) await EndPrivateGrantAsync(mobile);
+                    if (!AccessCurrent(mobile)) await EndPrivateGrantAsync(mobile, grant);
                 }
                 await Task.Delay(500, stop.Token);
             }
@@ -71,17 +107,18 @@ public sealed partial class AgentServer
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
-    private async Task EndPrivateGrantAsync(bool mobile)
+    private async Task EndPrivateGrantAsync(bool mobile, CancellationToken grant)
     {
         lock (authLock)
         {
-            if (privateRemoved != 0 || tokenHash.Length == 0 || mobile != (controllerMobileKey != null)) return;
+            if (privateRemoved != 0 || tokenHash.Length == 0 || grant.IsCancellationRequested || mobile != (controllerMobileKey != null)) return;
+            BindController(null);
             grantLifetime.Cancel();
             if (mobile)
             {
                 Revoke();
                 session.ResetForPairing();
-                if (SupportEnabled && Internet != null) Pairing.OpenPrivate(Internet.AuthenticationSecret);
+                if (SupportEnabled) Pairing.OpenPrivate();
                 return;
             }
         }

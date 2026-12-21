@@ -9,28 +9,19 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ControllerRosterTests
 {
     [Fact]
-    public void RequestsSendOnlyNamedLiveIdentitiesOrOneExplicitRemoval()
+    public void OnlyAnExplicitApprovalCanAddAnIdentity()
     {
-        string self = new('A', 64), phone = new('b', 64), pc = new('C', 64);
+        string self = new('A', 64), phone = new('b', 64);
         var local = new Peer("PC", "192.0.2.1", 45832, self.ToLowerInvariant());
         Assert.True(PeerDiscovery.IsLocalPeer(local, null, self));
-        var body = ControllerRoster.RequestBody([
-            local,
-            new("  Yolande (Android)  ", "192.0.2.2", 45832, phone, "RD-1111-2222-3333-4444", "android"),
-            new("RD-Office", "192.0.2.3", 45832, pc),
-            new("192.0.2.4", "192.0.2.4", 45832, new string('D', 64)),
-            new("RD-0000-0000-0000-0000", "192.0.2.5", 45832, new string('E', 64)),
-            new("Invalid", "192.0.2.6", 45832, ""),
-            new("Offline", "", 0, new string('F', 64))
-        ], self);
-        Assert.Equal(Json.Text(new { controllerFingerprint = self, observed = new[] {
-            new { fingerprint = phone.ToUpperInvariant(), name = "Yolande", platform = "android" },
-            new { fingerprint = pc, name = "RD-Office", platform = "windows" }
-        }}), Encoding.UTF8.GetString(body));
-        Assert.Equal("{}", Encoding.UTF8.GetString(ControllerRoster.RequestBody([], null)));
-        Assert.Equal(Json.Text(new { controllerFingerprint = self }), Encoding.UTF8.GetString(ControllerRoster.RequestBody([], self)));
+        var device = new ControllerRoster.Row(phone, "  Yolande (Android)  ", "android");
+        Assert.Equal(Json.Text(new { controllerFingerprint = self, approve = new {
+            fingerprint = phone.ToUpperInvariant(), name = "Yolande", platform = "android" }}),
+            Encoding.UTF8.GetString(ControllerRoster.RequestBody(self, approve: device)));
+        Assert.Throws<ArgumentException>(() => ControllerRoster.RequestBody(self, phone, device));
+        Assert.Equal(Json.Text(new { controllerFingerprint = self }), Encoding.UTF8.GetString(ControllerRoster.RequestBody(self)));
         Assert.Equal(Json.Text(new { controllerFingerprint = self, remove = phone.ToUpperInvariant() }),
-            Encoding.UTF8.GetString(ControllerRoster.RequestBody([], self, phone)));
+            Encoding.UTF8.GetString(ControllerRoster.RequestBody(self, phone)));
     }
 
     [Fact]
@@ -41,9 +32,11 @@ public sealed class ControllerRosterTests
         try
         {
             new InternetSettings("https://relay.example", new string('A', 64), new string('B', 64), Guid.NewGuid().ToString("N")).Save(root);
+            AgentServer.CreateIdentity(root);
+            var self = AgentServer.StoredFingerprint(root)!;
             new RemoteClient(new Connection("pc", 443, id, new string('B', 64), "https://relay.example")).Save(path);
             var status = HttpStatusCode.ServiceUnavailable;
-            ControllerAccess Client() => new((_, _, _, _) => Task.FromResult(status));
+            ControllerAccess Client() => new((_, fp, _, _) => Task.FromResult(fp == self ? HttpStatusCode.NoContent : status));
             await Assert.ThrowsAsync<IOException>(() => Client().RequireAsync(root, id, default));
             status = HttpStatusCode.Gone;
             await Assert.ThrowsAsync<RemoteOperationException>(() => Client().RequireAsync(root, new string('C', 64), default));

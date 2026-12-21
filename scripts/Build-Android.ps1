@@ -3,7 +3,7 @@ param(
     [string]$SdkRoot = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }),
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/android-signing'),
     [string]$MobileControllerKeyPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/mobile-controller.sha256'),
-    [string]$ControllerActivationPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/controller-activation.rdphone'),
+    [string]$RelayNamespace,
     [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
@@ -11,16 +11,6 @@ $ErrorActionPreference = 'Stop'
 $mobileControllerKey = Read-MobileControllerKeySha256 -Path $MobileControllerKeyPath
 if ($Publish -and !$mobileControllerKey) { throw 'Publishing requires the approved controller fingerprint.' }
 $gradleArguments = @(':app:assembleRelease', '--console=plain', "-PmobileControllerKeySha256=$mobileControllerKey")
-if (Test-Path -LiteralPath $ControllerActivationPath -PathType Leaf) {
-    $activation = Get-Item -LiteralPath $ControllerActivationPath
-    if (!$mobileControllerKey -or $activation.Length -gt 16384) { throw 'Invalid controller activation file or approved key.' }
-    $sealed = Get-Content -LiteralPath $activation.FullName -Raw | ConvertFrom-Json
-    if ($sealed.format -cne 'RemoteDebugger.ProtectedSetup.v1' -or
-        @($sealed.psobject.Properties.Name | Where-Object { $_ -cnotin @('format','profileId','salt','nonce','ciphertext','tag') }).Count) {
-        throw 'Only the passphrase-protected mobile activation file can be packaged.'
-    }
-    $activationArgument = '-PcontrollerActivationFile=' + $activation.FullName
-}
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
@@ -33,17 +23,10 @@ $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool.exe' } el
 $androidHomeBefore = $env:ANDROID_HOME
 $env:ANDROID_HOME = $SdkRoot
 $unsigned = Join-Path $mobile 'app/build/outputs/apk/release/app-release-unsigned.apk'
-$unsignedReceiver = $unsigned
 Push-Location $mobile
 try {
     & './gradlew.bat' @gradleArguments
     if ($LASTEXITCODE -ne 0) { throw 'Android Release build failed.' }
-    if ($activationArgument) {
-        $unsignedReceiver = Join-Path $mobile 'app/build/receiver-unsigned.apk'
-        Copy-Item -LiteralPath $unsigned -Destination $unsignedReceiver -Force
-        & './gradlew.bat' @gradleArguments $activationArgument
-        if ($LASTEXITCODE -ne 0) { throw 'Android controller build failed.' }
-    }
 } finally {
     Pop-Location
     $env:ANDROID_HOME = $androidHomeBefore
@@ -71,14 +54,17 @@ try {
     }
     $apk = Join-Path $artifact "RemoteDebugger-$version-Android.apk"
     $receiverApk = Join-Path $artifact "RemoteDebugger-$version-Receiver.apk"
-    foreach ($output in @($receiverApk, $apk)) {
-        $inputApk = if ($output -eq $receiverApk) { $unsignedReceiver } else { $unsigned }
-        & $apksigner sign --ks $keystore --ks-key-alias remote-debugger --ks-pass env:RD_MOBILE_SIGNING_PASSWORD --in $inputApk --out $output
-        if ($LASTEXITCODE -ne 0) { throw 'Android APK signing failed.' }
-        & $apksigner verify --print-certs $output
-        if ($LASTEXITCODE -ne 0) { throw 'Android APK did not verify.' }
-        Get-FileHash -LiteralPath $output -Algorithm SHA256
-    }
+    # All roles use the same binary. A controller keeps its device-bound grant in Keystore.
+    & $apksigner sign --ks $keystore --ks-key-alias remote-debugger --ks-pass env:RD_MOBILE_SIGNING_PASSWORD --in $unsigned --out $apk
+    if ($LASTEXITCODE -ne 0) { throw 'Android APK signing failed.' }
+    & $apksigner verify --print-certs $apk
+    if ($LASTEXITCODE -ne 0) { throw 'Android APK did not verify.' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($apk)
+    try {
+        if ($zip.Entries.FullName -match '\.(rdphone|rdadmin|rdrelay|pfx|p12)$') { throw 'Private material in the update.' }
+    } finally { $zip.Dispose() }
+    Copy-Item -LiteralPath $apk -Destination $receiverApk -Force
+    Get-FileHash -LiteralPath $apk,$receiverApk -Algorithm SHA256
 } finally { Remove-Item Env:RD_MOBILE_SIGNING_PASSWORD -ErrorAction SilentlyContinue }
 
 & "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
@@ -98,9 +84,23 @@ if ($Publish) {
         size = (Get-Item $apk).Length
         sha256 = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash
     } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $release 'latest.json') -Encoding utf8NoBOM
+    if ($build.versionCode -eq 9005) {
+        foreach ($extension in 'json','apk') {
+            Copy-Item -LiteralPath "$release/latest.$extension" -Destination "$release/migration-9005.$extension" -Force
+        }
+    }
+    $deployArgs = @('deploy')
+    if ($RelayNamespace) {
+        $ids = Get-Content -LiteralPath $RelayNamespace -Raw | ConvertFrom-Json
+        foreach ($key in 'RD_DIRECTORY_ID','RD_GROUP_ID','RD_ROSTER_SHA256') {
+            $pattern = if ($key -eq 'RD_DIRECTORY_ID') { '^[a-f0-9]{64}$' } else { '^[A-F0-9]{64}$' }
+            if ([string]$ids.$key -cnotmatch $pattern) { throw "Invalid cutover identifier $key" }
+            $deployArgs += @('--var', ($key + ':' + $ids.$key))
+        }
+    }
     Push-Location $relay
     try {
-        & './node_modules/.bin/wrangler.cmd' deploy
+        & './node_modules/.bin/wrangler.cmd' @deployArgs
         if ($LASTEXITCODE -ne 0) { throw 'Android release deployment failed.' }
     } finally { Pop-Location }
 }

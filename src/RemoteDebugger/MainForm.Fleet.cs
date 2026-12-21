@@ -87,11 +87,11 @@ public sealed partial class MainForm
         }
     }
 
-    private async Task<Roster?> ExchangeRosterAsync(IEnumerable<Peer> live, CancellationToken ct, string? remove = null)
+    private async Task<Roster?> ExchangeRosterAsync(CancellationToken ct, string? remove = null)
     {
         try
         {
-            return await Task.Run(() => ControllerRoster.ExchangeAsync(root, live, localReceiverFingerprint, ct, remove), ct);
+            return await Task.Run(() => ControllerRoster.ExchangeAsync(root, ct, remove), ct);
         }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or
             UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException or InvalidOperationException)
@@ -137,7 +137,7 @@ public sealed partial class MainForm
         if (!managedRoster)
             return (live.Where(p => !computerStore.IsRemoved(DeviceKey(p))).ToList(), result.UsedLanFallback, null);
         int revision = rosterRevision;
-        var members = await ExchangeRosterAsync(live, ct);
+        var members = await ExchangeRosterAsync(ct);
         // A local command can complete after the UI has already applied a removal.
         if (revision != rosterRevision) members = null;
         return (ControllerRoster.Members(live, members, fleet), result.UsedLanFallback, members);
@@ -316,9 +316,7 @@ public sealed partial class MainForm
                     timeout.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
                     if (initial.State == "legacy")
                     {
-                        var settings = InternetSettings.Load(root)!;
-                        string id = device.Peer.SupportId.Length > 0 ? device.Peer.SupportId : device.Peer.Host;
-                        await target.PairAsync(settings.AuthenticationSecret(id), timeout.Token);
+                        await target.PairAsync("", timeout.Token);
                     }
                     else await target.AdminRequestAsync("admin.connect", timeout.Token);
                     acquired = true;

@@ -38,7 +38,6 @@ public sealed record Connection(
     string Fingerprint,
     string Token,
     string RelayUrl = "",
-    string RelayAccessKey = "",
     string DirectHost = "",
     int DirectPort = 0,
     DirectEndpoint? WanEndpoint = null,
@@ -54,12 +53,14 @@ public static class Discovery
 {
     public const int Port = 45833;
     public const string Query = "REMOTEDEBUGGER_DISCOVER_V2";
-    internal sealed record Authorization(string Nonce, string Binary, string Proof, MobileController? Mobile = null);
+    internal sealed record Authorization(string Nonce, string Binary, string Proof, MobileController? Mobile = null, string? Discovery = null);
     internal static string Identity => Safety.Hash(Query);
     public static async Task<List<Peer>> FindAsync(int milliseconds = 2500, CancellationToken ct = default, string? controllerRoot = null)
     {
-        var authority = new UpdateAdminStore(controllerRoot ?? Vault.DefaultRoot);
+        controllerRoot ??= Vault.DefaultRoot;
+        var authority = new UpdateAdminStore(controllerRoot);
         authority.RequireController();
+        string? discovery = await PrivateAccess.DiscoveryTicketAsync(controllerRoot, ct);
         using var udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
         udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
         var endpoints = new HashSet<string> { "255.255.255.255" };
@@ -99,7 +100,7 @@ public static class Discovery
                         {
                             pendingPeers[r.RemoteEndPoint.ToString()] = nonce;
                             await udp.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new Authorization(nonce, ExecutableIdentity.Sha256,
-                                authority.Sign(nonce, Identity, "support.discover", ExecutableIdentity.Sha256)), Json.Options), r.RemoteEndPoint, timeout.Token);
+                                authority.Sign(nonce, Identity, "support.discover", ExecutableIdentity.Sha256), Discovery: discovery), Json.Options), r.RemoteEndPoint, timeout.Token);
                         }
                         continue;
                     }
@@ -207,6 +208,7 @@ public sealed partial class AgentServer : IDisposable
     private CancellationTokenSource grantLifetime = new();
     private CancellationTokenSource supportLifetime = new();
     private readonly string authPath;
+    private readonly string securityRoot;
     private string tokenHash = "";
     private string controllerBinaryHash = "";
     private string? controllerMobileKey;
@@ -239,6 +241,11 @@ public sealed partial class AgentServer : IDisposable
     public string Fingerprint => certificate.GetCertHashString(HashAlgorithmName.SHA256);
     private static string CertificatePath(string root) => Path.Combine(root, "identity.pfx.dpapi");
 
+    internal static void EnsureIdentity(string root)
+    {
+        if (!File.Exists(CertificatePath(root))) CreateIdentity(root);
+    }
+
     internal static void CreateIdentity(string root)
     {
         using var rsa = RSA.Create(3072);
@@ -249,6 +256,14 @@ public sealed partial class AgentServer : IDisposable
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
 
+    internal static X509Certificate2 LoadIdentity(string root, bool forTls = false)
+    {
+        byte[] pfx = Vault.Read(CertificatePath(root));
+        // Schannel needs a Windows key container. Signing a proof does not.
+        try { return new X509Certificate2(pfx, (string?)null, forTls ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+
     // The local receiver can be switched off, leaving no live invitation to filter by.
     internal static string? StoredFingerprint(string root)
     {
@@ -256,13 +271,8 @@ public sealed partial class AgentServer : IDisposable
         if (!File.Exists(path)) return null;
         try
         {
-            byte[] pfx = Vault.Read(path);
-            try
-            {
-                using var cert = new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.EphemeralKeySet);
-                return cert.GetCertHashString(HashAlgorithmName.SHA256);
-            }
-            finally { CryptographicOperations.ZeroMemory(pfx); }
+            using var cert = LoadIdentity(root);
+            return cert.GetCertHashString(HashAlgorithmName.SHA256);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { return null; }
     }
@@ -284,7 +294,7 @@ public sealed partial class AgentServer : IDisposable
     {
         securityRoot = root;
         var settings = InternetSettings.Load(root);
-        privateProfile = settings?.SecurityId.Length > 0 ? settings : null;
+        privateProfile = settings?.IsProtected == true ? settings : null;
         if (privateProfile != null && PrivateAccess.IsRemoved(root, privateProfile))
             throw new UnauthorizedAccessException("This device must be enrolled again.");
         supportEnabled = !new UpdateAdminStore(root).IsAdmin || AdminMaintenancePreference.Load(root);
@@ -294,10 +304,8 @@ public sealed partial class AgentServer : IDisposable
         // The protected broker already checked the boot for this returning grant.
         restartStore = desktopTransport?.BootId is { } bootId ? new(root, () => bootId) : new(root);
         Directory.CreateDirectory(root); Port = port; authPath = Path.Combine(root, "agent.auth");
-        string certPath = CertificatePath(root);
-        if (!File.Exists(certPath)) CreateIdentity(root);
-        // Schannel needs a Windows user key container; EphemeralKeySet fails TLS on Windows.
-        certificate = new X509Certificate2(Vault.Read(certPath), (string?)null, X509KeyStorageFlags.UserKeySet);
+        EnsureIdentity(root);
+        certificate = LoadIdentity(root, forTls: true);
         // A normal launch always starts a new support session. Persisted grants from
         // older versions must never silently grant access on a fresh launch.
         if (File.Exists(authPath)) Vault.Save(authPath, []);
@@ -308,23 +316,29 @@ public sealed partial class AgentServer : IDisposable
             restartAuthorization = restartStore.Restore(ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
         if (UnattendedSupport.IsWorker) restartAuthorization = UnattendedSupport.ReturningRestart;
         if (!supportEnabled) { resumed = null; restartAuthorization = null; }
+        if (!CanRestoreController(privateProfile != null, resumed?.ControllerFingerprint)) resumed = null;
+        if (!CanRestoreController(privateProfile != null, restartAuthorization?.ControllerFingerprint)) restartAuthorization = null;
         var handoff = UnattendedSupport.TakeHandoff();
         bool restoreDesktop = supportEnabled && handoff != null && handoff.ExpiresUtc > DateTimeOffset.UtcNow &&
             handoff.ExpiresUtc <= DateTimeOffset.UtcNow.AddMinutes(10) && Safety.Equal(handoff.Fingerprint, Fingerprint) &&
             Safety.Equal(handoff.BinaryHash, ExecutableIdentity.Sha256) && PairingExchange.ValidHash(handoff.GrantHash) &&
-            PairingExchange.ValidHash(handoff.ControllerHash);
+            PairingExchange.ValidHash(handoff.ControllerHash) &&
+            CanRestoreController(privateProfile != null, handoff.ControllerFingerprint);
         if (desktopTransport != null && !restoreDesktop)
             throw new UnauthorizedAccessException("The registered desktop handoff does not match this support session.");
         if (resumed != null)
         {
             tokenHash = resumed.GrantHash; controllerBinaryHash = resumed.ControllerHash;
+            controllerFingerprint = resumed.ControllerFingerprint;
             updateOnly = resumed.UpdateOnly;
             session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));
         }
         else if (restartAuthorization is { } restart)
         {
             tokenHash = restart.GrantHash; controllerBinaryHash = restart.ControllerHash;
+            controllerFingerprint = restart.ControllerFingerprint;
             resumeAccepted = restoreDesktop && Safety.Equal(handoff!.GrantHash, restart.GrantHash) &&
+                handoff.ControllerFingerprint == controllerFingerprint &&
                 Safety.Equal(handoff.AcceptedRestartTicketHash ?? "", restart.TicketHash);
             session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), resumeAccepted ? handoff!.StartedUtc : null);
             session.AwaitRestart(restart.ExpiresUtc);
@@ -333,6 +347,7 @@ public sealed partial class AgentServer : IDisposable
         else if (restoreDesktop)
         {
             tokenHash = handoff!.GrantHash; controllerBinaryHash = handoff.ControllerHash; updateOnly = handoff.UpdateOnly;
+            controllerFingerprint = handoff.ControllerFingerprint;
             session.Pair(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), handoff.StartedUtc);
         }
         else { resumeStore.Clear(); restartStore.Clear(); }
@@ -369,7 +384,7 @@ public sealed partial class AgentServer : IDisposable
         lock (authLock) return supportEnabled && Paired && controllerMobileKey == null && Session.HasPaired &&
             (privateProfile == null || AccessCurrent(false)) && (restartAuthorization == null || resumeAccepted)
             ? new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddMinutes(10), updateOnly,
-                resumeAccepted ? restartAuthorization?.TicketHash : null, Session.StartedUtc)
+                resumeAccepted ? restartAuthorization?.TicketHash : null, Session.StartedUtc, controllerFingerprint)
             : null;
     }
     public void Start()
@@ -381,7 +396,7 @@ public sealed partial class AgentServer : IDisposable
             if (Volatile.Read(ref started) != 0) throw new InvalidOperationException("The agent listener has already started.");
             if (SupportEnabled && !Paired)
             {
-                if (Internet != null) Pairing.OpenPrivate(Internet.AuthenticationSecret);
+                if (privateProfile != null) Pairing.OpenPrivate();
                 else Pairing.Open();
             }
             Volatile.Write(ref started, 1);
@@ -430,7 +445,7 @@ public sealed partial class AgentServer : IDisposable
             }
             else if (!Paired)
             {
-                if (Internet != null) Pairing.OpenPrivate(Internet.AuthenticationSecret); else Pairing.Open();
+                if (privateProfile != null) Pairing.OpenPrivate(); else Pairing.Open();
             }
         }
         Internet?.SetEnabled(enabled);
@@ -528,7 +543,7 @@ public sealed partial class AgentServer : IDisposable
         {
             if (!SupportEnabled || tokenHash.Length == 0 || !Safety.Equal(controllerBinaryHash, replacementHash))
                 throw new UnauthorizedAccessException("Only the authenticated controller binary can replace the agent.");
-            return resumeStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, replacementHash, deadline, updateOnly);
+            return resumeStore.Create(tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, replacementHash, deadline, updateOnly, controllerFingerprint);
         }
     }
     private async Task WatchSessionAsync()
@@ -551,7 +566,6 @@ public sealed partial class AgentServer : IDisposable
                     try { await SetSupportEnabledAsync(null, stop.Token); }
                     catch (Exception ex) when (!stop.IsCancellationRequested) { Status?.Invoke("Support permission cleanup failed: " + ex.Message); }
                 }
-                if (securityCandidate is { Promoted: false } candidate && candidate.Expires <= DateTimeOffset.UtcNow) candidate.Agent.Dispose();
                 if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
                 if (session.ShouldExit)
                 {
@@ -601,12 +615,11 @@ public sealed partial class AgentServer : IDisposable
     }
     public void Revoke()
     {
-        lock (authLock) { tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; grantLifetime.Cancel(); grantLifetime = new(); Pairing.Close(); }
+        lock (authLock) { tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; BindController(null); grantLifetime.Cancel(); grantLifetime = new(); Pairing.Close(); }
         foreach (var job in running.Values) job.Cancel();
         Native.ReleaseAllInput();
         Operations.Maintenance.End(); requests.Clear();
         Operations.Clipboard?.Pause();
-        if (securityCandidate is { Promoted: false } staged) staged.Agent.Dispose();
         resumeStore.Clear(); resumed = null; resumeAccepted = false;
         restartStore.Clear(); restartAuthorization = null;
         Vault.Save(authPath, []);
@@ -635,19 +648,22 @@ public sealed partial class AgentServer : IDisposable
                 try
                 {
                     var proof = JsonSerializer.Deserialize<Discovery.Authorization>(r.Buffer, Json.Options);
-                    if (proof == null || proof.Nonce != pending.Nonce) continue;
+                    if (proof == null || proof.Nonce != pending.Nonce || proof.Mobile != null && privateProfile == null) continue;
                     if (proof.Mobile == null)
                         UpdateAdminProof.Verify(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "");
                     else
                         UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow);
                     challenges.Remove(endpoint);
-                    if (privateProfile != null && !await PermitPrivateRequestAsync("support.discover", proof.Mobile != null, stop.Token)) continue;
+                    if (privateProfile != null && (!ValidPrivateIdentity(proof.Discovery) ||
+                        !await PrivateAccess.DiscoveryAllowedAsync(securityRoot, privateProfile, Fingerprint,
+                            proof.Mobile != null, proof.Discovery!, stop.Token))) continue;
                     if (!SupportEnabled) continue;
                     await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(
                         new { nonce = pending.Nonce, peer = new Peer(Environment.MachineName, "", Port, Fingerprint, Internet?.SupportId ?? "") }, Json.Options),
                         r.RemoteEndPoint, stop.Token);
                 }
-                catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException or CryptographicException or FormatException) { }
+                catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException or CryptographicException or
+                    FormatException or System.Net.Http.HttpRequestException or IOException || ex is OperationCanceledException && !stop.IsCancellationRequested) { }
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
@@ -706,7 +722,7 @@ public sealed partial class AgentServer : IDisposable
         if (Volatile.Read(ref disposed) != 0 || !slots.Wait(0)) return;
         await ServeAsync(transport);
     }
-    private async Task ServeAsync(Stream transport, SecurityCandidate? candidate = null, bool localDesktop = false, IPAddress? directSource = null)
+    private async Task ServeAsync(Stream transport, bool localDesktop = false, IPAddress? directSource = null)
     {
         Task<DirectEndpoint?> RequestedWanAsync(Request request, CancellationToken grant)
         {
@@ -764,7 +780,7 @@ public sealed partial class AgentServer : IDisposable
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this device."), timeout.Token);
                         return;
                     }
-                    if (mobile != null && (!MobileController.Allows(r.Operation) || UnattendedSupport.IsWorker || candidate is { Promoted: false }))
+                    if (mobile != null && (privateProfile == null || !MobileController.Allows(r.Operation) || UnattendedSupport.IsWorker))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "mobile_unavailable", UnattendedSupport.IsWorker
                             ? "Phone support requires a signed-in Windows desktop."
@@ -774,11 +790,6 @@ public sealed partial class AgentServer : IDisposable
                     if (privateProfile != null && !await PermitPrivateRequestAsync(r.Operation, mobile != null, timeout.Token))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Private access could not be confirmed."), timeout.Token);
-                        return;
-                    }
-                    if (candidate != null && !candidate.Promoted)
-                    {
-                        await ServeSecurityCandidateAsync(encrypted!, r, candidate, timeout.Token);
                         return;
                     }
                     if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending &&
@@ -813,22 +824,26 @@ public sealed partial class AgentServer : IDisposable
                         {
                             handshake.CancelAfter(TimeSpan.FromSeconds(30));
                             CancellationToken pairedGrant = default;
+                            string? ticket = privateProfile == null ? null : r.Args.Str("ticket");
+                            string? controller = ticket == null ? null :
+                                await AcceptControllerAsync(ticket, mobile != null, handshake.Token);
                             await PairingTransport.AcceptAsync(tls, r, Pairing, Fingerprint, (token, controllerHash) =>
                             {
                                 lock (authLock)
                                 {
-                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0 || privateProfile != null && !AccessCurrent(mobile != null))
+                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0)
                                         throw new AuthenticationException("Receiving support is disabled on this device.");
                                     if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The device is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
                                     controllerMobileKey = mobile?.PublicKey;
+                                    BindController(controller);
                                     updateOnly = false;
                                     updates.ResetControllerSynchronization();
                                     foreach (var job in running.Values) job.Cancel(); requests.Clear();
                                     session.Pair(mobile == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), mobileController: mobile != null);
                                     pairedGrant = grantLifetime.Token;
                                 }
-                            }, handshake.Token);
+                            }, handshake.Token, ticket);
                             // Prepare the same scoped lease while the phone opens its viewer. Pairing never waits for the router.
                             if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
@@ -1077,34 +1092,6 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (r.Operation == "ui.input" && r.SignInDesktop && !UnattendedSupport.IsWorker)
                             reply = Reply.Success(r.Id, new { sent = false, applied = false });
-                        else if (r.Operation == "security.stage")
-                        {
-                            await updateGate.WaitAsync(timeout.Token);
-                            try { reply = Reply.Success(r.Id, await StageSecurityAsync(r.Args, timeout.Token)); }
-                            finally { updateGate.Release(); }
-                        }
-                        else if (r.Operation == "security.status")
-                            reply = Reply.Success(r.Id, new { securityId = InternetSettings.Load(securityRoot)?.SecurityId ?? "", fingerprint = Fingerprint, computer = Environment.MachineName });
-                        else if (r.Operation is "security.commit" or "security.release")
-                        {
-                            var currentSecurity = InternetSettings.Load(securityRoot);
-                            if (currentSecurity?.SecurityId.Length is not > 0 || currentSecurity.SecurityId != r.Args.Str("securityId"))
-                                reply = Reply.Failure(r.Id, "security_identity_mismatch", "The requested security profile is not active.");
-                            else if (r.Operation == "security.commit")
-                                reply = Reply.Success(r.Id, new { securityId = currentSecurity.SecurityId, protectedAccess = true });
-                            else
-                            {
-                                await Wire.WriteAsync(tls, Reply.Success(r.Id, new { released = true }), timeout.Token);
-                                lock (authLock)
-                                {
-                                    tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; grantLifetime.Cancel(); grantLifetime = new();
-                                    foreach (var job in running.Values) job.Cancel(); requests.Clear();
-                                    Operations.Maintenance.End(); updates.ResetControllerSynchronization();
-                                    session.ResetForPairing(); Pairing.OpenPrivate(Internet!.AuthenticationSecret);
-                                }
-                                return;
-                            }
-                        }
                         else if (r.Operation is "file.upload" or "file.download")
                         {
                             timeout.CancelAfter(TimeSpan.FromHours(12));
@@ -1504,7 +1491,7 @@ public sealed partial class AgentServer : IDisposable
             activeListener = listener;
             activeDiscovery = discovery;
         }
-        Pairing.Close(); stop.Cancel(); Internet?.Dispose(); securityCandidate?.Agent.Dispose();
+        Pairing.Close(); stop.Cancel(); Internet?.Dispose();
         if (automaticWan.Active) automaticWan.Stop().Wait(TimeSpan.FromSeconds(2));
         if (ownsMaintenance) Operations.Maintenance.Dispose(); else Operations.Maintenance.End();
         Native.ReleaseAllInput();
@@ -1640,7 +1627,6 @@ public sealed partial class RemoteClient
                 Host = candidate.Host,
                 Port = candidate.Port,
                 RelayUrl = "",
-                RelayAccessKey = "",
                 DirectHost = "",
                 DirectPort = 0
             };

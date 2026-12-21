@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,8 +9,30 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-public sealed record InternetSettings(string RelayUrl, string AccessKey, string PairingKey = "", string SecurityId = "")
+public sealed record InternetSettings(string RelayUrl,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AccessKey = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PairingKey = null,
+    string SecurityId = "", string GroupId = "")
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsProtected => Guid.TryParseExact(SecurityId, "N", out _) && PairingExchange.ValidHash(GroupId);
+
+    // Read the old envelope once. Its group identifier is public and grants no access.
+    public InternetSettings WithoutSecrets()
+    {
+        var clean = this;
+        if (AccessKey != null || PairingKey != null)
+        {
+            if (!PairingExchange.ValidHash(AccessKey) || !PairingExchange.ValidHash(PairingKey))
+                throw new ArgumentException(UiText.InternetSetupRequired);
+            var group = Safety.Hash(AccessKey!.ToUpperInvariant());
+            if (!string.IsNullOrEmpty(GroupId) && GroupId != group) throw new ArgumentException(UiText.InternetSetupRequired);
+            clean = this with { GroupId = group, AccessKey = null, PairingKey = null };
+        }
+        clean.Validate();
+        return clean;
+    }
+
     private sealed record OnlineClient(string Id, string Name, string Fingerprint = "");
 
     public async Task<List<Peer>> FindAsync(CancellationToken ct = default, string? controllerRoot = null)
@@ -19,10 +40,9 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         Validate();
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 16384 };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", AccessKey);
-        foreach (var header in ControllerHeaders("/v1/clients", controllerRoot ?? Vault.DefaultRoot))
-            http.DefaultRequestHeaders.Add(header.Key, header.Value);
-        using var response = await http.GetAsync(new Uri(new Uri(RelayUrl), "/v1/clients"), ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(RelayUrl), "/v1/clients"));
+        DeviceProof.Authorize(request, [], controllerRoot ?? Vault.DefaultRoot, this);
+        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         var clients = JsonSerializer.Deserialize<List<OnlineClient>>(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), Json.Options)
             ?? throw new IOException("Invalid device list.");
@@ -42,30 +62,22 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         if (!File.Exists(path)) return null;
         var settings = JsonSerializer.Deserialize<InternetSettings>(Vault.Read(path), Json.Options)
             ?? throw new IOException("Invalid internet settings.");
-        settings.Validate(requirePairingKey: true); return settings;
+        var current = settings.WithoutSecrets();
+        if (current != settings)
+        {
+            // Legacy grants do not identify their controller and may carry the retired bearer.
+            RemoteClient.ForgetGrant(root, saved => saved.RelayUrl.Length != 0);
+            current.Save(root);
+        }
+        return current;
     }
 
-    public void Validate(bool requirePairingKey = false)
+    public void Validate()
     {
         if (!Uri.TryCreate(RelayUrl, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
             uri.AbsolutePath != "/" || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
             throw new ArgumentException("The relay must be an HTTPS origin without a path or credentials.");
-        if (AccessKey.Length != 64 || !AccessKey.All(Uri.IsHexDigit))
-            throw new ArgumentException("Invalid private relay access key.");
-        if (requirePairingKey && !PairingExchange.ValidHash(PairingKey))
-            throw new ArgumentException(UiText.InternetSetupRequired);
-        if (SecurityId.Length > 0 && !Guid.TryParseExact(SecurityId, "N", out _))
-            throw new ArgumentException("Invalid security profile identity.");
-    }
-
-    // This separate installer secret is never sent to or stored by the relay.
-    // Binding it to the invitation prevents reusing an exchange across sessions.
-    public string AuthenticationSecret(string invitationId)
-    {
-        Validate(requirePairingKey: true);
-        byte[] key = Convert.FromHexString(PairingKey);
-        try { return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes("RemoteDebugger.Private.v1|" + SessionId(invitationId)))); }
-        finally { CryptographicOperations.ZeroMemory(key); }
+        if (!IsProtected || AccessKey != null || PairingKey != null) throw new ArgumentException(UiText.InternetSetupRequired);
     }
 
     public static void Import(string file, string root)
@@ -73,6 +85,11 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         if (new FileInfo(file).Length > ProtectedSetup.MaximumBytes) throw new IOException("Internet setup file is too large.");
         byte[] bytes = File.ReadAllBytes(file);
         using var document = JsonDocument.Parse(bytes);
+        if (document.RootElement.Str("format") == NetworkProfile.Kind)
+        {
+            JsonSerializer.Deserialize<NetworkProfile>(bytes, Json.Options)!.Import(root);
+            return;
+        }
         if (document.RootElement.TryGetProperty("format", out _))
         {
             var envelope = ProtectedSetup.Read(bytes);
@@ -82,17 +99,13 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
             File.WriteAllBytes(Path.Combine(root, "internet.pending.rdrelay"), bytes);
             return;
         }
-        var settings = JsonSerializer.Deserialize<InternetSettings>(bytes, Json.Options)
-            ?? throw new IOException("Invalid internet setup file.");
-        settings.Validate(requirePairingKey: true);
-        if (Load(root)?.SecurityId.Length > 0) throw new InvalidOperationException("An unprotected profile cannot replace protected access.");
-        settings.Save(root);
+        throw new ArgumentException("Use an encrypted private setup file.");
     }
 
     public void Save(string root)
     {
-        Validate(requirePairingKey: true);
-        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(this, Json.Options));
+        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(WithoutSecrets(), Json.Options));
+        SecurityMigrationStore.RetireLegacyMigration(root);
     }
 
     public static bool IsSupportId(string value) => value.Trim().StartsWith("RD-", StringComparison.OrdinalIgnoreCase);
@@ -109,7 +122,7 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
     {
         if (!IsSupportId(address)) return new(address, port, fingerprint, "");
         var settings = Load(root) ?? throw new InvalidOperationException(UiText.InternetSetupRequired);
-        return new(DisplayId(SessionId(address)), 443, fingerprint, "", settings.RelayUrl, settings.AccessKey,
+        return new(DisplayId(SessionId(address)), 443, fingerprint, "", settings.RelayUrl,
             WanEndpoint: DeviceWanAddress.Load(root, fingerprint));
     }
 
@@ -120,14 +133,16 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
             return Target(peer.Host, peer.Port, peer.Fingerprint, root) with { Platform = peer.Platform };
         var settings = Load(root);
         return settings == null ? new(peer.Host, peer.Port, peer.Fingerprint, "", Platform: peer.Platform)
-            : new(peer.SupportId, 443, peer.Fingerprint, "", settings.RelayUrl, settings.AccessKey, peer.Host, peer.Port,
+            : new(peer.SupportId, 443, peer.Fingerprint, "", settings.RelayUrl, peer.Host, peer.Port,
                 DeviceWanAddress.Load(root, peer.Fingerprint), peer.Platform);
     }
 
-    internal ClientWebSocket Socket(string? sessionKey = null)
+    internal ClientWebSocket Socket(Uri uri, string root, string? sessionKey = null)
     {
+        Validate();
         var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("Authorization", "Bearer " + AccessKey);
+        foreach (var header in DeviceProof.Sign(root, "GET", uri.PathAndQuery, [], sessionKey))
+            socket.Options.SetRequestHeader(header.Key, header.Value);
         if (sessionKey != null) socket.Options.SetRequestHeader("X-Session-Key", sessionKey);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         return socket;
@@ -142,7 +157,7 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         {
             ["X-Controller-Time"] = time,
             ["X-Controller-Nonce"] = nonce,
-            ["X-Controller-Proof"] = authority.Sign(nonce, Safety.Hash(AccessKey.ToUpperInvariant()), "support.relay", Safety.Hash(time + "\n" + path))
+            ["X-Controller-Proof"] = authority.Sign(nonce, GroupId, "support.relay", Safety.Hash(time + "\n" + path))
         };
     }
     internal Uri Address(string id, string suffix) => new(new UriBuilder(RelayUrl) { Scheme = "wss", Port = new Uri(RelayUrl).Port,
@@ -177,11 +192,13 @@ public static class ConnectionTransport
 
     private static async Task<Stream> OpenRelayAsync(Connection target, CancellationToken ct, string controllerRoot)
     {
-        var settings = new InternetSettings(target.RelayUrl, target.RelayAccessKey); settings.Validate();
-        var socket = settings.Socket();
+        var settings = InternetSettings.Load(controllerRoot);
+        if (settings == null || new Uri(settings.RelayUrl) != new Uri(target.RelayUrl))
+            throw new IOException(UiText.InternetSetupRequired);
+        var address = settings.Address(target.Host, "connect");
+        var socket = settings.Socket(address, controllerRoot);
         try
         {
-            var address = settings.Address(target.Host, "connect");
             foreach (var header in settings.ControllerHeaders(address.PathAndQuery, controllerRoot))
                 socket.Options.SetRequestHeader(header.Key, header.Value);
             await socket.ConnectAsync(address, ct).ConfigureAwait(false);
@@ -321,6 +338,7 @@ public sealed class InternetAgent : IDisposable
 {
     private sealed record Invitation(string Id, string Key);
     private readonly InternetSettings settings;
+    private readonly string root;
     private readonly Invitation invitation;
     private readonly Func<Stream, Task> accept;
     private readonly string fingerprint;
@@ -330,14 +348,13 @@ public sealed class InternetAgent : IDisposable
     private volatile bool enabled = true;
     private volatile bool automaticWan;
     public string SupportId => InternetSettings.DisplayId(invitation.Id);
-    public string AuthenticationSecret => settings.AuthenticationSecret(invitation.Id);
     public bool Connected { get; private set; }
     internal event Action? Removed;
     public string PublicIp { get; private set; } = "";
     public string Error { get; private set; } = "";
     public InternetAgent(string root, InternetSettings settings, bool resume, Func<Stream, Task> accept, string fingerprint = "")
     {
-        this.settings = settings; this.accept = accept; this.fingerprint = fingerprint;
+        this.root = root; this.settings = settings; this.accept = accept; this.fingerprint = fingerprint;
         automaticWan = AutomaticWan.Enabled(root) && !UnattendedSupport.IsWorker;
         string path = Path.Combine(root, "internet-invitation.dpapi");
         invitation = resume && File.Exists(path)
@@ -371,13 +388,14 @@ public sealed class InternetAgent : IDisposable
             long connectedAt = 0;
             try
             {
-                using var socket = settings.Socket(invitation.Key); control = socket;
+                var address = settings.Address(invitation.Id, "agent");
+                using var socket = settings.Socket(address, root, invitation.Key); control = socket;
                 socket.Options.CollectHttpResponseDetails = settings.SecurityId.Length > 0;
                 socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
                 if (automaticWan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
                 if (fingerprint.Length > 0) socket.Options.SetRequestHeader("X-Computer-Fingerprint", fingerprint);
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
-                try { await socket.ConnectAsync(settings.Address(invitation.Id, "agent"), connect.Token).ConfigureAwait(false); }
+                try { await socket.ConnectAsync(address, connect.Token).ConfigureAwait(false); }
                 catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Gone && Removed != null)
                 {
                     Removed.Invoke();
@@ -418,10 +436,11 @@ public sealed class InternetAgent : IDisposable
         try
         {
             if (channel.Length != 32 || !channel.All(Uri.IsHexDigit)) return;
-            var socket = settings.Socket(invitation.Key);
+            var address = settings.Address(invitation.Id, "channels/" + channel);
+            var socket = settings.Socket(address, root, invitation.Key);
             await using var stream = new WebSocketStream(socket) { ControllerIp = controllerIp };
             using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
-            await socket.ConnectAsync(settings.Address(invitation.Id, "channels/" + channel), connect.Token).ConfigureAwait(false);
+            await socket.ConnectAsync(address, connect.Token).ConfigureAwait(false);
             using var abort = stop.Token.Register(socket.Abort);
             await accept(stream).ConfigureAwait(false);
         }

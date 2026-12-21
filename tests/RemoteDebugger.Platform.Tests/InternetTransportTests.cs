@@ -16,35 +16,30 @@ using Xunit;
 public sealed class InternetTransportTests
 {
     [Fact]
-    public void InstallerProfileImportProtectsSettingsAndPreservesThemWhenAnImportIsInvalid()
+    public void ExistingDeviceKeepsItsKeyAndDropsBothSecretsOnFirstLoad()
     {
         string directory = Path.Combine(Path.GetTempPath(), "RemoteDebugger-ImportTest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
             string profile = Path.Combine(directory, "setup.rdrelay"), settingsRoot = Path.Combine(directory, "settings");
-            var expected = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64));
-            File.WriteAllText(profile, JsonSerializer.Serialize(expected));
-            InternetSettings.Import(profile, settingsRoot);
-            Assert.Equal(expected, InternetSettings.Load(settingsRoot));
-            Assert.DoesNotContain(expected.AccessKey, Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(settingsRoot, "internet.dpapi"))));
-            Assert.DoesNotContain(expected.PairingKey, Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(settingsRoot, "internet.dpapi"))));
-            File.WriteAllText(profile, JsonSerializer.Serialize(expected with { RelayUrl = "http://relay.example" }));
+            var old = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64), Guid.NewGuid().ToString("N"));
+            var settingsPath = Path.Combine(settingsRoot, "internet.dpapi");
+            AgentServer.CreateIdentity(settingsRoot);
+            string original = AgentServer.StoredFingerprint(settingsRoot)!;
+            Vault.Save(settingsPath, JsonSerializer.SerializeToUtf8Bytes(old, Json.Options));
+            var expected = InternetSettings.Load(settingsRoot)!;
+            Assert.Equal(Safety.Hash(new string('A', 64)), expected.GroupId);
+            Assert.Equal(old.SecurityId, expected.SecurityId);
+            var saved = Encoding.UTF8.GetString(Vault.Read(settingsPath));
+            Assert.DoesNotContain("accessKey", saved);
+            Assert.DoesNotContain("pairingKey", saved);
+            Assert.Equal(original, AgentServer.StoredFingerprint(settingsRoot));
+            File.WriteAllText(profile, JsonSerializer.Serialize(old, Json.Options));
             Assert.Throws<ArgumentException>(() => InternetSettings.Import(profile, settingsRoot));
             Assert.Equal(expected, InternetSettings.Load(settingsRoot));
         }
         finally { Directory.Delete(directory, recursive: true); }
-    }
-
-    [Fact]
-    public void PrivateAuthenticationRequiresTheInstallerSecretAndBindsItToEachInvitation()
-    {
-        var settings = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64));
-        string first = settings.AuthenticationSecret("0123456789ABCDEF");
-        Assert.Equal(first, settings.AuthenticationSecret("RD-0123-4567-89AB-CDEF"));
-        Assert.NotEqual(first, settings.AuthenticationSecret("0123456789ABCDE0"));
-        Assert.NotEqual(first, (settings with { PairingKey = new string('c', 64) }).AuthenticationSecret("0123456789ABCDEF"));
-        Assert.Throws<ArgumentException>(() => (settings with { PairingKey = "" }).AuthenticationSecret("0123456789ABCDEF"));
     }
 
     [Theory]
@@ -208,7 +203,7 @@ public sealed class InternetTransportTests
     public void LanTargetsDoNotRequireOrLoadInternetCredentials()
     {
         var target = InternetSettings.Target("192.168.1.20", 45832, "", "missing-test-root");
-        Assert.Equal("", target.RelayUrl); Assert.Equal("", target.RelayAccessKey);
+        Assert.Equal("", target.RelayUrl);
     }
 
     [Fact]
@@ -371,7 +366,7 @@ public sealed class InternetTransportTests
     public async Task FailedDirectRouteFallsBackOnceAndIsNotRetriedByFollowingCalls()
     {
         var attempts = new List<string>();
-        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", new string('b', 64), "127.0.0.1", 45832);
+        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", "127.0.0.1", 45832);
         var client = new RemoteClient(target, (route, _) =>
         {
             attempts.Add(route.DirectHost.Length > 0 ? "direct" : "relay");
@@ -435,7 +430,7 @@ public sealed class InternetTransportTests
             server.Start();
             string code = server.Pairing.CurrentCode ?? throw new InvalidOperationException("Agent did not expose a pairing code.");
             var pairTarget = directHost == "localhost"
-                ? new Connection("RD-0123-4567-89AB-CDEF", 443, server.Fingerprint, "", "https://relay.example", new string('a', 64),
+                ? new Connection("RD-0123-4567-89AB-CDEF", 443, server.Fingerprint, "", "https://relay.example",
                     "127.0.0.1", ReserveTcpPort(), new(directHost, port))
                 : new Connection("127.0.0.1", port, server.Fingerprint, "");
             var paired = await PairingTransport.PairAsync(pairTarget, code, CancellationToken.None);
@@ -446,7 +441,7 @@ public sealed class InternetTransportTests
                 paired.Fingerprint,
                 paired.Token,
                 "https://relay.example",
-                new string('a', 64), WanEndpoint: directHost == "localhost" ? new(directHost, port) : null));
+                WanEndpoint: directHost == "localhost" ? new(directHost, port) : null));
 
             Assert.True(await client.TryPreferDirectAsync([new DirectEndpoint(directHost, port)]));
             Assert.True(client.UsesDirectTransport);

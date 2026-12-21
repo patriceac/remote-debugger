@@ -13,7 +13,7 @@ internal sealed partial class LabForm
     {
         string root = Path.Combine(output, "give-control-presentation-fixture");
         UiCulture.Apply(System.Globalization.CultureInfo.GetCultureInfo("en"));
-        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", new string('a', 64), new string('b', 64)), Json.Options));
+        Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)), Json.Options));
         AdminMaintenancePreference.Save(root, false);
         using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

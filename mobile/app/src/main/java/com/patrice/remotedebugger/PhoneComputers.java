@@ -30,22 +30,10 @@ final class PhoneComputers {
         return !peer.host().isEmpty() || !peer.wanHost().isEmpty() || !peer.invitation().isEmpty();
     }
 
-    // The wire contract deliberately excludes connection addresses, invitations, WoL and credentials.
-    static JSONObject rosterRow(SupportClient.Peer peer, String machine) {
-        String name = label(machine), fp = peer.fingerprint().toUpperCase(Locale.ROOT);
-        if (!Wire.hashValue(fp) || name.isEmpty() || !SupportClient.invitation(name).isEmpty()) return null;
-        return Wire.json("fingerprint", fp, "name", name,
-                "platform", PhoneReceiver.PLATFORM.equals(peer.platform()) ? "android" : "windows");
-    }
-
-    static JSONObject rosterRequest(List<SupportClient.Peer> live) {
-        var observed = new JSONArray();
-        for (var peer : live) {
-            var row = rosterRow(peer, peer.name());
-            if (row != null) observed.put(row);
-            if (observed.length() == MAX_ROSTER) break;
-        }
-        return observed.length() == 0 ? Wire.json() : Wire.json("observed", observed);
+    // Discovery supplies local routes only. Membership changes require explicit approval or removal.
+    static JSONObject rosterRequest(String controller, String removed) {
+        return removed.isEmpty() ? Wire.json("controllerFingerprint", controller) :
+                Wire.json("controllerFingerprint", controller, "remove", removed);
     }
 
     static JSONArray store(List<Saved> computers) throws JSONException {

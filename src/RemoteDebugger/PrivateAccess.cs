@@ -12,27 +12,88 @@ internal static class PrivateAccess
         { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 4096 };
     private static readonly object StateLock = new();
 
-    internal static HttpRequestMessage Request(InternetSettings settings, string fingerprint, bool mobile)
+    private static HttpRequestMessage Post(string root, InternetSettings settings, string path, object payload, bool controller)
     {
         settings.Validate();
-        if (settings.SecurityId.Length == 0 || !PairingExchange.ValidHash(fingerprint))
-            throw new ArgumentException("Protected access requires a profile and a receiver identity.");
-        var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(settings.RelayUrl), "/v1/access"))
+        var body = JsonSerializer.SerializeToUtf8Bytes(payload, Json.Options);
+        var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(settings.RelayUrl), path))
         {
-            Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
-                new { fingerprint = fingerprint.ToUpperInvariant(), mobile }, Json.Options))
+            Content = new ByteArrayContent(body)
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.AccessKey);
+        DeviceProof.Authorize(request, body, root, controller ? settings : null);
         request.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
         return request;
     }
 
-    internal static async Task<HttpStatusCode> CheckAsync(InternetSettings settings, string fingerprint, bool mobile, CancellationToken ct)
+    internal static HttpRequestMessage Request(string root, InternetSettings settings, string fingerprint, bool mobile,
+        string? controllerFingerprint = null)
     {
-        using var request = Request(settings, fingerprint, mobile);
+        if (!PairingExchange.ValidHash(fingerprint) || (controllerFingerprint != null && !PairingExchange.ValidHash(controllerFingerprint)))
+            throw new ArgumentException("Protected access requires a receiver identity.");
+        fingerprint = fingerprint.ToUpperInvariant();
+        return Post(root, settings, "/v1/access", controllerFingerprint == null
+            ? new { fingerprint, mobile } : new { fingerprint, mobile, controllerFingerprint },
+            fingerprint != AgentServer.StoredFingerprint(root));
+    }
+
+    internal static async Task<HttpStatusCode> CheckAsync(string root, InternetSettings settings, string fingerprint, bool mobile,
+        CancellationToken ct, string? controllerFingerprint = null)
+    {
+        using var request = Request(root, settings, fingerprint, mobile, controllerFingerprint);
         using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
         return response.StatusCode;
+    }
+
+    internal static async Task<string?> GrantAsync(string root, string fingerprint, CancellationToken ct)
+    {
+        var settings = InternetSettings.Load(root);
+        if (settings == null) return null;
+        if (!PairingExchange.ValidHash(fingerprint) || IsRemoved(root, settings)) throw new UnauthorizedAccessException();
+        using var request = Post(root, settings, "/v1/grant", new { fingerprint = fingerprint.ToUpperInvariant() }, true);
+        return await ExchangeAsync(request, "ticket", ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<string?> DiscoveryTicketAsync(string root, CancellationToken ct)
+    {
+        var settings = InternetSettings.Load(root);
+        if (settings == null) return null;
+        using var request = Post(root, settings, "/v1/discover", new { }, true);
+        return await ExchangeAsync(request, "ticket", ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> DiscoveryAllowedAsync(string root, InternetSettings settings, string fingerprint,
+        bool mobile, string discovery, CancellationToken ct)
+    {
+        if (!PairingExchange.ValidHash(discovery)) return false;
+        try
+        {
+            using var request = Post(root, settings, "/v1/access", new { fingerprint, mobile, discovery }, false);
+            using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+            return response.StatusCode == HttpStatusCode.NoContent;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
+    internal static async Task<string> AcceptAsync(string root, InternetSettings settings, string ticket, bool mobile, CancellationToken ct)
+    {
+        if (!PairingExchange.ValidHash(ticket) || IsRemoved(root, settings)) throw new UnauthorizedAccessException();
+        using var request = Post(root, settings, "/v1/accept", new { ticket, mobile }, false);
+        return await ExchangeAsync(request, "controllerFingerprint", ct).ConfigureAwait(false);
+    }
+
+    private static async Task<string> ExchangeAsync(HttpRequestMessage request, string field, CancellationToken ct)
+    {
+        using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.OK) throw new UnauthorizedAccessException(UiText.Get("ConnectionAccessDenied"));
+        using var payload = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
+        string result = payload.RootElement.Str(field);
+        if (!PairingExchange.ValidHash(result)) throw new IOException("Invalid authorization response.");
+        return result;
     }
 
     private static string Marker(string root, InternetSettings settings) =>
@@ -57,7 +118,7 @@ internal static class PrivateAccess
         }
     }
 
-    // Called only after the setup passphrase has authenticated this exact profile.
+    // A replacement identity still needs explicit approval by an enrolled controller.
     internal static void Reactivate(string root, InternetSettings settings)
     {
         lock (StateLock)

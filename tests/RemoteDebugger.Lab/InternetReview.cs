@@ -40,11 +40,11 @@ internal sealed partial class LabForm
             await WaitUiAsync(); WindowState = Forms.FormWindowState.Minimized;
             ResizeProductWindow(1060, 720); Native.FocusWindow(product.Id);
             string supportId = "";
-            var settings = InternetSettings.Load(controllerRoot)!;
+            var settings = InternetSettings.Load(controllerRoot) ?? throw new IOException("The internet lab requires approved receiver and controller profiles.");
             var deadline = Stopwatch.StartNew();
             while (deadline.Elapsed < TimeSpan.FromSeconds(75))
             {
-                supportId = (await settings.FindAsync(stop.Token)).FirstOrDefault(peer => peer.Name == Environment.MachineName)?.Host ?? "";
+                supportId = (await settings.FindAsync(stop.Token, controllerRoot)).FirstOrDefault(peer => peer.Name == Environment.MachineName)?.Host ?? "";
                 if (InternetSettings.IsSupportId(supportId)) break;
                 await Task.Delay(500, stop.Token);
             }
@@ -54,14 +54,17 @@ internal sealed partial class LabForm
             Pass("internet.discovery", "The actual Release is privately discoverable by computer name", new { computer = Environment.MachineName, relay = "Cloudflare" });
             if (Find("agentPairCode", 100) != null) throw new IOException("The private client still displays an authorization code.");
             CaptureDesktop("internet-agent.png");
-            var wrongSettings = settings with { PairingKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) };
-            string controllerSettings = Path.Combine(controllerRoot, "internet.dpapi");
-            Vault.Save(controllerSettings, JsonSerializer.SerializeToUtf8Bytes(wrongSettings, Json.Options));
+            string identity = Path.Combine(controllerRoot, "identity.pfx.dpapi");
+            byte[] original = Vault.Read(identity);
             JsonElement rejected;
-            try { rejected = await CliAsync(["pair", "--host", supportId, "--data-root", controllerRoot], requireSuccess: false); }
-            finally { Vault.Save(controllerSettings, JsonSerializer.SerializeToUtf8Bytes(settings, Json.Options)); }
-            if (rejected.GetProperty("ok").GetBoolean()) throw new IOException("A different installer secret was accepted.");
-            Pass("internet.wrong_installer", "Relay access alone cannot authenticate: a different private installer secret is rejected");
+            try
+            {
+                AgentServer.CreateIdentity(controllerRoot);
+                rejected = await CliAsync(["pair", "--host", supportId, "--data-root", controllerRoot], requireSuccess: false);
+            }
+            finally { Vault.Save(identity, original); CryptographicOperations.ZeroMemory(original); }
+            if (rejected.GetProperty("ok").GetBoolean()) throw new IOException("An unapproved controller certificate was accepted.");
+            Pass("internet.unapproved_controller", "Pairing rejects an unapproved device using the same profile and admin authority");
 
             loopbackController = LaunchInternetProduct(false, controllerRoot); product = loopbackController;
             await WaitUiAsync(); ResizeProductWindow(1060, 720); Native.FocusWindow(product.Id);

@@ -498,7 +498,7 @@ final class SupportClient {
         this.context = context.getApplicationContext();
         this.identity = identity;
         permissions = new PhoneAccess(this.context);
-        ownReceiver = PhoneAccess.receiverIdentity().fingerprint();
+        ownReceiver = (identity.relay() == null ? PhoneAccess.receiverIdentity() : identity.relay().device()).fingerprint();
         transport = new DesktopTransport(identity);
         networks = context.getSystemService(ConnectivityManager.class);
         var digest = MessageDigest.getInstance("SHA-256");
@@ -523,45 +523,49 @@ final class SupportClient {
     }
 
     Session pair(Peer peer, String code, java.util.function.UnaryOperator<Peer> knownAddress) throws Exception {
-        String secret = !peer.invitation().isEmpty() && identity.relay() != null ? identity.relay().secret(peer.invitation()) : code;
-        if (secret == null || (!secret.matches("[0-9]{6}") && !Wire.hashValue(secret)))
+        if (identity.relay() == null && (code == null || !code.matches("[0-9]{6}")))
             throw new UiError.Input(R.string.invalid_pairing_code);
         var failures = new java.util.HashMap<String, Long>();
         int phase = R.string.initial_pairing_request;
-        try (var channel = openRoute(peer, null, failures, RouteOrder.DIRECT_FIRST); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
-            permissions.requireAccess(identity, true, channel.fingerprint);
-            long checked = SystemClock.elapsedRealtime();
-            channel.timeout(12000);
-            var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
-                    "automaticWan", probeWindowsWan(peer, channel.route),
-                    "controllerName", PhoneReceiveService.deviceName(context), "round", exchange.round1()), "", 30);
-            phase = R.string.pairing_challenge_validation;
-            exchange.accept1(Wire.object(first.data()));
-            Wire.write(channel.output, exchange.round2());
-            exchange.accept2(Wire.object(Wire.read(channel.input)));
-            phase = R.string.pairing_code_confirmation;
-            Wire.write(channel.output, exchange.round3());
-            exchange.accept3(Wire.object(Wire.read(channel.input)));
-            Wire.write(channel.output, Wire.json("proof", exchange.proof("controller", "")));
-            phase = R.string.session_authorization;
-            if (PhoneReceiver.PLATFORM.equals(peer.platform())) channel.timeout(60000);
-            var grant = Wire.object(readReply(channel, first.id()).data());
-            String token = grant.optString("token");
-            if (!exchange.verifies(grant.optString("proof"), token)) throw new UiError.Io(R.string.pairing_verification_failed);
-            if (SystemClock.elapsedRealtime() - checked >= DeviceAccess.INTERVAL_MS)
-                permissions.requireAccess(identity, true, channel.fingerprint);
-            Peer verified = peer.paired(channel.fingerprint, grant.optString("platform"));
-            // A manually entered support ID only acquires its device identity after pairing.
-            if (channel.route == ConnectionRoute.RELAY && peer.fingerprint().isEmpty()) {
-                for (var saved : identity.computers())
-                    if (saved.peer().fingerprint().equals(channel.fingerprint))
-                        verified = PhoneComputers.withSavedWan(verified, saved.peer());
-                verified = knownAddress.apply(verified);
+        try (var channel = openRoute(peer, null, failures, RouteOrder.DIRECT_FIRST)) {
+            // Resolve the actual TLS certificate first. Private sessions require a one-use grant even on the LAN.
+            String ticket = identity.relay() == null ? null : DeviceAccess.grant(identity, channel.fingerprint);
+            try (var exchange = new PairExchange(ticket == null ? code : ticket, channel.fingerprint, binary)) {
+                long checked = SystemClock.elapsedRealtime();
+                channel.timeout(12000);
+                var args = Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
+                        "automaticWan", probeWindowsWan(peer, channel.route),
+                        "controllerName", PhoneReceiveService.deviceName(context), "round", exchange.round1());
+                if (ticket != null) args.put("ticket", ticket);
+                var first = exchange(channel, "pair.v2", args, "", 30);
+                phase = R.string.pairing_challenge_validation;
+                exchange.accept1(Wire.object(first.data()));
+                Wire.write(channel.output, exchange.round2());
+                exchange.accept2(Wire.object(Wire.read(channel.input)));
+                phase = R.string.pairing_code_confirmation;
+                Wire.write(channel.output, exchange.round3());
+                exchange.accept3(Wire.object(Wire.read(channel.input)));
+                Wire.write(channel.output, Wire.json("proof", exchange.proof("controller", "")));
+                phase = R.string.session_authorization;
+                if (ticket != null || PhoneReceiver.PLATFORM.equals(peer.platform())) channel.timeout(60000);
+                var grant = Wire.object(readReply(channel, first.id()).data());
+                String token = grant.optString("token");
+                if (!exchange.verifies(grant.optString("proof"), token)) throw new UiError.Io(R.string.pairing_verification_failed);
+                if (SystemClock.elapsedRealtime() - checked >= DeviceAccess.INTERVAL_MS)
+                    permissions.requireAccess(identity, true, channel.fingerprint);
+                Peer verified = peer.paired(channel.fingerprint, grant.optString("platform"));
+                // A manually entered support ID only acquires its device identity after pairing.
+                if (channel.route == ConnectionRoute.RELAY && peer.fingerprint().isEmpty()) {
+                    for (var saved : identity.computers())
+                        if (saved.peer().fingerprint().equals(channel.fingerprint))
+                            verified = PhoneComputers.withSavedWan(verified, saved.peer());
+                    verified = knownAddress.apply(verified);
+                }
+                Session session = new Session(verified, token);
+                session.cooldown.putAll(failures);
+                session.controlRoute = channel.route;
+                return session;
             }
-            Session session = new Session(verified, token);
-            session.cooldown.putAll(failures);
-            session.controlRoute = channel.route;
-            return session;
         } catch (java.io.EOFException | javax.net.ssl.SSLException e) {
             throw new UiError.Io(R.string.pairing_connection_closed, e, context.getString(phase));
         }
@@ -693,21 +697,21 @@ final class SupportClient {
     // Serialize the signed request and its snapshot so a delayed refresh cannot undo a deletion.
     private static final Object ROSTER_LOCK = new Object();
 
-    private boolean updateRoster(PhoneAccess access, JSONObject request) throws Exception {
+    private boolean updateRoster(PhoneAccess access, String removed) throws Exception {
         if (identity.relay() == null) throw new UiError.Io(R.string.relay_is_offline);
         synchronized (ROSTER_LOCK) {
-            request.put("controllerFingerprint", ownReceiver);
+            var request = PhoneComputers.rosterRequest(ownReceiver, removed);
             var response = transport.roster(Wire.utf8(request.toString()));
-            return access.confirmRoster(identity, response, request.optString("remove"));
+            return access.confirmRoster(identity, response, removed);
         }
     }
 
-    boolean syncDevices(PhoneAccess access, List<Peer> live) throws Exception {
-        return updateRoster(access, PhoneComputers.rosterRequest(live));
+    boolean syncDevices(PhoneAccess access) throws Exception {
+        return updateRoster(access, "");
     }
 
     void removeDevice(PhoneAccess access, String fingerprint) throws Exception {
-        updateRoster(access, Wire.json("remove", fingerprint.toUpperCase(Locale.ROOT)));
+        updateRoster(access, fingerprint.toUpperCase(Locale.ROOT));
     }
 
     Discovery discover() throws Exception {
@@ -730,7 +734,7 @@ final class SupportClient {
             return new Discovery(peers, notice);
         });
         List<Peer> local;
-        try { local = lanPeers(); } catch (IOException e) { local = List.of(); }
+        try { local = lanPeers(); } catch (Exception unavailable) { local = List.of(); }
         Discovery remote = relay.get();
         var merged = new LinkedHashMap<String, Peer>();
         for (Peer peer : local) merged.put(peer.fingerprint(), peer);
@@ -768,6 +772,7 @@ final class SupportClient {
     private List<Peer> lanPeers() throws Exception {
         Network network = localNetwork();
         if (network == null) return List.of();
+        String discovery = identity.relay() == null ? null : DeviceAccess.discovery(identity);
         String identityHash = Wire.hash(DISCOVERY);
         try (var socket = new DatagramSocket(null)) {
             socket.bind(new InetSocketAddress(0));
@@ -797,6 +802,7 @@ final class SupportClient {
                         if (!challenges.shouldSign(endpoint, nonce)) continue;
                         var proof = Wire.json("nonce", nonce, "binary", binary, "proof", identity.sign(nonce, identityHash, "support.discover", binary),
                                 "mobile", identity.credential());
+                        if (discovery != null) proof.put("discovery", discovery);
                         byte[] bytes = Wire.utf8(proof.toString());
                         socket.send(new DatagramPacket(bytes, bytes.length, endpoint));
                     } else {

@@ -73,12 +73,16 @@ public sealed class UnattendedSupportTests
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest("CN=Unattended unit test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        var settings = new InternetSettings("https://relay.invalid", new string('A', 64), new string('B', 64));
+        var settings = new InternetSettings("https://relay.invalid", new string('A', 64), new string('B', 64), Guid.NewGuid().ToString("N"));
         var invitation = JsonSerializer.SerializeToUtf8Bytes(new { id = new string('C', 16), key = new string('D', 64) }, Json.Options);
-        var profile = new UnattendedProfile(true, certificate.Export(X509ContentType.Pfx), settings, invitation, Path.GetTempPath());
+        var old = new UnattendedProfile(true, certificate.Export(X509ContentType.Pfx), settings, invitation, Path.GetTempPath());
+        var profile = old.WithoutSecrets();
+        Assert.Equal(old.Certificate, profile.Certificate);
+        Assert.Equal(settings.WithoutSecrets(), profile.Internet);
         profile.Validate();
         Assert.Throws<InvalidDataException>(() => (profile with { Certificate = certificate.Export(X509ContentType.Cert) }).Validate());
         Assert.Throws<InvalidDataException>(() => (profile with { Internet = null }).Validate());
-        Assert.Throws<ArgumentException>(() => (profile with { Internet = settings with { PairingKey = "" } }).Validate());
+        Assert.Throws<ArgumentException>(() => old.Validate());
+        Assert.Throws<ArgumentException>(() => (old with { Internet = settings with { SecurityId = "" } }).WithoutSecrets());
     }
 }

@@ -1,9 +1,10 @@
+import { deviceProof, digest, isFingerprint as validFingerprint } from "./device";
 import { DurableObject } from "cloudflare:workers";
-import { pairingRequest, readBody, type PairingInput } from "./pairing";
+import { pairingRequest, readBody, type PairingInput, type PairingResult } from "./pairing";
 export { PairingRoom } from "./pairing";
 
 type RelayEnv = Env & {
-  ACCESS_KEY?: string; PROTECTED_ACCESS_KEY?: string; CONTROLLER_PUBLIC_KEY?: string;
+  RD_DIRECTORY_ID?: string; RD_GROUP_ID?: string; RD_ROSTER_SHA256?: string; CONTROLLER_PUBLIC_KEY?: string;
   MOBILE_CONTROLLER_KEY_SHA256?: string;
 };
 const controllerPublicKey = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
@@ -15,7 +16,7 @@ type SocketState = {
   bytes: number;
   generation: string;
   name?: string;
-  fingerprint?: string;
+  principal: string;
   mobile?: boolean;
   automaticWan?: boolean;
   scope?: string;
@@ -25,10 +26,9 @@ const unavailable = () => new Response("Session unavailable", { status: 404 });
 const validId = (s: string) => /^[A-F0-9]{16}$/.test(s);
 const validKey = (s: string) => /^[a-fA-F0-9]{64}$/.test(s);
 type Device = { fingerprint: string; name: string; platform: "android" | "windows" };
-type RosterChange = { remove: string } | { add: Device } | { observed: Device[] };
+type RosterChange = { remove?: string; approve?: Device };
 type MobileGrant = { key: string; expires: number };
 const grantLifetime = 90 * 86400;
-const validFingerprint = (value: unknown): value is string => typeof value === "string" && /^[A-F0-9]{64}$/.test(value);
 function device(fingerprint: unknown, name: unknown, platform: unknown): Device | null {
   if (!validFingerprint(fingerprint) ||
       typeof name !== "string" || name.length > 128 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(name) ||
@@ -39,34 +39,25 @@ function device(fingerprint: unknown, name: unknown, platform: unknown): Device 
 function liveDevice(name: string, fingerprint?: string) {
   return device(fingerprint?.toUpperCase(), name, name.endsWith(" (Android)") ? "android" : "windows");
 }
-function parseRoster(body: Record<string, unknown>): RosterChange | null {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  if (body.controllerFingerprint !== undefined && !validFingerprint(body.controllerFingerprint)) return null;
+function parseRoster(body: Record<string, unknown>, actor: string): RosterChange | null {
+  if (body.controllerFingerprint !== undefined && body.controllerFingerprint !== actor) return null;
   const keys = Object.keys(body).filter(field => field !== "controllerFingerprint");
-  if (!keys.length) return { observed: [] };
+  if (!keys.length) return {};
   if (keys.length !== 1) return null;
-  const field = keys[0], value = body[field];
-  if (field === "remove") return validFingerprint(value) ? { remove: value } : null;
-  if (field === "add") {
-    if (!value || typeof value !== "object" || !("fingerprint" in value) || !("name" in value) || !("platform" in value)) return null;
-    const item = device(value.fingerprint, value.name, value.platform);
-    return item && { add: item };
+  if (keys[0] === "remove" && validFingerprint(body.remove)) return { remove: body.remove };
+  const entry = body.approve;
+  if (keys[0] === "approve" && body.controllerFingerprint === actor && entry && typeof entry === "object" &&
+      "fingerprint" in entry && "name" in entry && "platform" in entry) {
+    const item = device(entry.fingerprint, entry.name, entry.platform);
+    return item && { approve: item };
   }
-  if ((field !== "observed" && field !== "known") || !Array.isArray(value) || value.length > 128) return null;
-  const observed: Device[] = [];
-  for (const row of value) {
-    const item = device(row?.fingerprint, row?.name, row?.platform);
-    if (!item) return null;
-    // Older controllers send their complete local history. Treat it as a read.
-    if (field === "observed") observed.push(item);
-  }
-  return { observed };
+  // Old discovery snapshots are reads. They cannot change private membership.
+  const snapshot = body[keys[0]];
+  if ((keys[0] === "observed" || keys[0] === "known") && Array.isArray(snapshot) && snapshot.length <= 128) return {};
+  return null;
 }
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 const hash = async (value: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
-const equalSecret = (left: string, right?: string) => !!right && left.length === right.length &&
-  crypto.subtle.timingSafeEqual(new TextEncoder().encode(left), new TextEncoder().encode(right));
-
 const bytes = (value: string) => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 const text = (value: string) => new TextEncoder().encode(value);
 const controllerKey = (publicKey: string) =>
@@ -87,14 +78,14 @@ async function delegatedKey(header: string, authority: CryptoKey, relayBinding: 
   return { key: await controllerKey(publicKey), grant: { key: approvedKeySha256.toUpperCase(), expires: Number(expiresUnix) } };
 }
 
-async function authorizeController(request: Request, env: RelayEnv, credential: string, scope: string, fingerprint?: string): Promise<number> {
+async function authorizeController(request: Request, env: RelayEnv, scope: string, fingerprint: string): Promise<number> {
   const time = request.headers.get("X-Controller-Time") ?? "";
   const nonce = request.headers.get("X-Controller-Nonce") ?? "";
   const proof = request.headers.get("X-Controller-Proof") ?? "";
   if (!/^\d{10,12}$/.test(time) || Math.abs(Date.now() - Number(time) * 1000) > 60000 || !validKey(nonce) || proof.length > 256) return 403;
   try {
     const url = new URL(request.url);
-    const target = (await hash(credential.toUpperCase())).toUpperCase();
+    const target = env.RD_GROUP_ID!;
     const binary = (await hash(time + "\n" + url.pathname + url.search)).toUpperCase();
     const authority = await controllerKey(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey);
     const delegation = request.headers.get("X-Controller-Delegation");
@@ -102,272 +93,355 @@ async function authorizeController(request: Request, env: RelayEnv, credential: 
     if (delegation !== null && !mobile) return 403;
     const message = `RemoteDebugger.UpdateAdmin.v1|${nonce.toUpperCase()}|${target}|support.relay|${binary}`;
     if (!await verifyController(mobile?.key ?? authority, proof, message)) return 403;
-    return env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`)
-      .consumeControllerNonce(nonce.toUpperCase(), Number(time) * 1000 + 60000, fingerprint, scope === "legacy" ? undefined : mobile?.grant);
+    return env.DIRECTORY.getByName("private-clients-" + scope)
+      .consumeControllerNonce(nonce.toUpperCase(), Number(time) * 1000 + 60000, fingerprint, mobile?.grant);
   } catch { return 403; }
+}
+
+const headers = { "Cache-Control": "no-store" };
+const reply = (status: number) => new Response(null, { status, headers });
+
+async function update(url: URL, assets: Fetcher, migration: boolean) {
+  const apk = url.pathname.endsWith(".apk");
+  const asset = (path: string) => assets.fetch(new Request(new URL(path, url), { redirect: "manual" }));
+  const base = migration ? "/migration-9005" : "/latest";
+  if (migration) {
+    // The old APK knows only the retired bearer. It can fetch exactly one
+    // clean transition release, never later assets or private relay data.
+    const manifest = await asset(base + ".json");
+    if (manifest.status !== 200) return reply(404);
+    const metadata = await manifest.json<{ versionCode: number; size: number; sha256: string }>();
+    if (metadata.versionCode !== 9005 || !validFingerprint(metadata.sha256) ||
+        !Number.isSafeInteger(metadata.size) || metadata.size <= 0 || metadata.size > 16 * 1024 * 1024) return reply(404);
+    if (!apk) return Response.json(metadata, { headers });
+    const file = await asset(base + ".apk");
+    if (file.status !== 200) return reply(404);
+    const contents = new Uint8Array(await file.arrayBuffer());
+    if (contents.length !== metadata.size || digest(contents) !== metadata.sha256) return reply(404);
+    return new Response(contents, { headers: { ...headers, "Content-Type": "application/vnd.android.package-archive" } });
+  }
+  const file = await asset(base + (apk ? ".apk" : ".json"));
+  if (file.status !== 200) return reply(404);
+  return new Response(file.body, { headers: { ...headers, "Content-Type": apk ? "application/vnd.android.package-archive" : "application/json" } });
 }
 
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2 });
-    const authorization = request.headers.get("Authorization") ?? "";
-    const credential = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-    if (url.pathname === "/install" || url.pathname.startsWith("/v1/pair/")) {
-      if (!env.PROTECTED_ACCESS_KEY || !validKey(env.PROTECTED_ACCESS_KEY)) return unavailable();
-      const scope = await hash(env.PROTECTED_ACCESS_KEY);
-      return pairingRequest(request, env, scope, {
-        hash, controllerKey,
-        authorize: async () => validKey(credential) && equalSecret(credential, env.PROTECTED_ACCESS_KEY)
-          && (await authorizeController(request, env, credential, scope)) === 204
-      });
+    const url = new URL(request.url), path = url.pathname;
+    if (request.method === "GET" && path === "/health")
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1 });
+    const scope = env.RD_DIRECTORY_ID;
+    if (!scope || !/^[0-9a-f]{64}$/.test(scope) || !validFingerprint(env.RD_GROUP_ID)) return reply(503);
+    const directory = env.DIRECTORY.getByName("private-clients-" + scope);
+    const delegated = request.headers.has("X-Controller-Delegation");
+    let actor = "";
+    async function authenticate(raw: string, start?: string) {
+      const proof = await deviceProof(request, raw);
+      if (!proof) return 401;
+      if (start && start !== proof.fingerprint) return 403;
+      actor = proof.fingerprint;
+      return directory.authorizeDevice(actor, proof.nonce, proof.expires, !!start);
     }
-    if (url.pathname === "/v1/access") {
-      const reply = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-      if (request.method !== "POST") return reply(405);
-      if (!validKey(credential)) return reply(401);
-      if (!equalSecret(credential, env.PROTECTED_ACCESS_KEY)) return reply(equalSecret(credential, env.ACCESS_KEY) ? 403 : 401);
-      const raw = await readBody(request, 256);
-      if (raw === null) return reply(413);
+    const controller = () => authorizeController(request, env, scope, actor);
+    if (path === "/install" || path.startsWith("/v1/pair/"))
+      return pairingRequest(request, env, scope, {
+        hash, controllerKey, actor: () => actor,
+        authorize: async (raw, start) => {
+          const status = await authenticate(raw, start);
+          return status !== 204 || start ? status : controller();
+        }
+      });
+
+    const ota = path === "/v1/android/latest.json" || path === "/v1/android/latest.apk";
+    if (ota) {
+      if (request.method !== "GET") return reply(405);
+      if (url.search) return reply(400);
+      if (!Array.from(request.headers.keys()).some(h => h.startsWith("x-device-"))) {
+        const bearer = /^Bearer ([0-9a-fA-F]{64})$/.exec(request.headers.get("Authorization") ?? "");
+        if (!bearer || digest(bearer[1]).toLowerCase() !== scope) return reply(401);
+        if (!await directory.migrationOpen()) return reply(403);
+        return update(url, env.ANDROID_RELEASE, true);
+      }
+    }
+
+    const post = ["/v1/roster", "/v1/grant", "/v1/discover", "/v1/accept", "/v1/access"].includes(path);
+    if (request.method !== (post ? "POST" : "GET")) return reply(405);
+    const raw = post ? await readBody(request, path === "/v1/roster" ? 128 * 1024 : 512) : "";
+    if (raw === null) return reply(413);
+    const status = await authenticate(raw);
+    if (status !== 204) return reply(status);
+    if (ota) return update(url, env.ANDROID_RELEASE, false);
+    if (post) {
       let body;
       try { body = JSON.parse(raw); } catch { return reply(400); }
-      if (url.search || !validFingerprint(body?.fingerprint) || (body.mobile !== undefined && typeof body.mobile !== "boolean") ||
-          Object.keys(body).some(k => k !== "fingerprint" && k !== "mobile")) return reply(400);
-      const directory = env.DIRECTORY.getByName("private-clients-" + await hash(credential));
-      return reply(await directory.access(body.fingerprint, body.mobile === true));
+      if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400);
+      if (path === "/v1/roster") {
+        if (url.search !== "?sha256=" + digest(raw)) return reply(403);
+        const change = parseRoster(body, actor);
+        if (!change) return reply(400);
+        const authorized = await controller();
+        if (authorized !== 204) return reply(authorized);
+        const result = await directory.roster(scope, change, actor, delegated);
+        return typeof result === "number" ? reply(result) : Response.json({ devices: result }, { headers });
+      }
+      if (url.search) return reply(400);
+      if (path === "/v1/accept") {
+        if (!validFingerprint(body.ticket) || typeof body.mobile !== "boolean" || Object.keys(body).length !== 2) return reply(400);
+        const controllerFingerprint = await directory.acceptGrant(actor, digest(body.ticket), body.mobile);
+        return controllerFingerprint ? Response.json({ controllerFingerprint }, { headers }) : reply(403);
+      }
+      if (path === "/v1/grant" || path === "/v1/discover") {
+        const discover = path === "/v1/discover";
+        if (discover ? Object.keys(body).length !== 0 : Object.keys(body).length !== 1 || !validFingerprint(body.fingerprint)) return reply(400);
+        const authorized = await controller();
+        if (authorized !== 204) return reply(authorized);
+        const ticket = hex(crypto.getRandomValues(new Uint8Array(32)).buffer).toUpperCase();
+        const result = await directory.grant(actor, discover ? "discovery" : body.fingerprint, delegated, digest(ticket));
+        return result === 204 ? Response.json({ ticket }, { headers }) : reply(result);
+      }
+      if (!validFingerprint(body.fingerprint)) return reply(400);
+      if (body.discovery !== undefined) {
+        if (body.fingerprint !== actor || !validFingerprint(body.discovery) || typeof body.mobile !== "boolean" ||
+            Object.keys(body).length !== 3) return reply(400);
+        return reply(await directory.checkDiscovery(actor, digest(body.discovery), body.mobile));
+      }
+      if ((body.mobile !== undefined && typeof body.mobile !== "boolean") ||
+          (body.controllerFingerprint !== undefined && !validFingerprint(body.controllerFingerprint)) ||
+          Object.keys(body).some(k => !["fingerprint", "mobile", "controllerFingerprint"].includes(k))) return reply(400);
+      if (body.fingerprint !== actor) {
+        if (body.controllerFingerprint || delegated !== (body.mobile === true) || await controller() !== 204) return reply(403);
+        return reply(await directory.access(body.fingerprint, delegated, actor));
+      }
+      if (!body.mobile && !body.controllerFingerprint) return reply(204);
+      return reply(await directory.access(actor, body.mobile === true, body.controllerFingerprint));
     }
-    if (!validKey(credential)) return new Response("Unauthorized", { status: 401 });
-    const scope = equalSecret(credential, env.PROTECTED_ACCESS_KEY) ? await hash(credential)
-      : equalSecret(credential, env.ACCESS_KEY) ? "legacy" : null;
-    if (!scope)
-      return new Response("Unauthorized", { status: 401 });
-    if (url.pathname === "/v1/roster") {
-      const headers = { "Cache-Control": "no-store" };
-      if (request.method !== "POST") return new Response(null, { status: 405, headers });
-      if (scope === "legacy") return new Response(null, { status: 403, headers });
-      const raw = await readBody(request, 128 * 1024);
-      if (raw === null) return new Response(null, { status: 413, headers });
-      if (url.search !== "?sha256=" + (await hash(raw)).toUpperCase()) return new Response(null, { status: 403, headers });
-      let body;
-      try { body = JSON.parse(raw); } catch { return new Response(null, { status: 400, headers }); }
-      const change = parseRoster(body);
-      if (!change) return new Response(null, { status: 400, headers });
-      const status = await authorizeController(request, env, credential, scope, body.controllerFingerprint);
-      if (status !== 204) return new Response(null, { status, headers });
-      const devices = await env.DIRECTORY.getByName("private-clients-" + scope).roster(scope, change, request.headers.has("X-Controller-Delegation"));
-      if (!devices) return new Response(null, { status: 403, headers });
-      return Response.json({ devices }, { headers });
-    }
-    if (url.pathname === "/v1/android/latest.json" || url.pathname === "/v1/android/latest.apk") {
-      const headers = new Headers({ "Cache-Control": "no-store" });
-      if (scope === "legacy") return new Response(null, { status: 403, headers });
-      if (request.method !== "GET") return new Response(null, { status: 405, headers });
-      const apk = url.pathname.endsWith(".apk");
-      const asset = await env.ANDROID_RELEASE.fetch(new Request(new URL(apk ? "/latest.apk" : "/latest.json", url), { redirect: "manual" }));
-      if (asset.status !== 200) return new Response(null, { status: 404, headers });
-      headers.set("Content-Type", apk ? "application/vnd.android.package-archive" : "application/json");
-      return new Response(asset.body, { headers });
-    }
-    const controllerRequest = url.pathname === "/v1/clients" || /^\/v1\/sessions\/[A-F0-9]{16}\/connect$/.test(url.pathname);
-    if (controllerRequest && (request.method !== "GET" || await authorizeController(request, env, credential, scope) !== 204))
-      return new Response("Controller authorization required", { status: 403 });
-    if (request.method === "GET" && url.pathname === "/v1/clients")
-      return Response.json(await env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).list(scope), {
-        headers: { "Cache-Control": "no-store" }
-      });
-    if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
-      return new Response("WebSocket required", { status: 426 });
-    const parts = url.pathname.split("/");
-    if (parts.length < 5 || parts[1] !== "v1" || parts[2] !== "sessions" || !validId(parts[3]))
-      return unavailable();
+
+    const controllerRequest = path === "/v1/clients" || /^\/v1\/sessions\/[A-F0-9]{16}\/connect$/.test(path);
+    if (controllerRequest && await controller() !== 204) return reply(403);
+    if (path === "/v1/clients") return Response.json(await directory.list(scope), { headers });
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return reply(426);
+    const parts = path.split("/");
+    if (parts.length < 5 || parts[1] !== "v1" || parts[2] !== "sessions" || !validId(parts[3])) return unavailable();
     const action = parts.slice(4).join("/");
-    if (action !== "agent" && action !== "connect" && !/^channels\/[a-f0-9]{32}$/.test(action))
-      return unavailable();
-    // Overwrite any caller-supplied scope. Old installers cannot discover or
-    // open channels to a protected registration, even if they know its ID.
+    if (action !== "agent" && action !== "connect" && !/^channels\/[a-f0-9]{32}$/.test(action)) return unavailable();
     const forwarded = new Request(request);
-    forwarded.headers.delete("X-Controller-Delegation");
+    for (const name of ["Authorization", "X-Controller-Delegation", "X-Device-Certificate", "X-Device-Signature"]) forwarded.headers.delete(name);
     forwarded.headers.set("X-Access-Scope", scope);
+    forwarded.headers.set("X-Verified-Device", actor);
     forwarded.headers.set("X-Controller-Verified", controllerRequest ? "true" : "false");
-    forwarded.headers.set("X-Verified-Mobile", controllerRequest && request.headers.has("X-Controller-Delegation") ? "true" : "false");
+    forwarded.headers.set("X-Verified-Mobile", controllerRequest && delegated ? "true" : "false");
     return env.SESSIONS.getByName(parts[3]).fetch(forwarded);
   }
 } satisfies ExportedHandler<RelayEnv>;
 
-// The live directory holds temporary routing IDs. The separate roster stores
-// only device identities and display metadata, never routes or credentials.
+// Routing IDs are ephemeral. Only the explicitly approved certificates in
+// members can take part in support, even when they have never been online.
 export class ClientDirectory extends DurableObject<RelayEnv> {
   private revision = 0;
-  private rosterReady = false;
-  private recovered = false;
-  private cache?: { scope: string; expires: number; clients: { id: string; name: string; fingerprint?: string }[] };
+  private ready = false;
+  private readonly pending = new Set<string>();
+  private cache?: { scope: string; expires: number; clients: { id: string; name: string; fingerprint: string }[] };
+  private get sql() { return this.ctx.storage.sql; }
+
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, registered INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '')");
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS controller_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
-    if (!ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(clients)").toArray().some(column => column.name === "generation"))
-      ctx.storage.sql.exec("ALTER TABLE clients ADD COLUMN generation TEXT NOT NULL DEFAULT ''");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, registered INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '')");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS controller_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
   }
 
-  consumeControllerNonce(nonce: string, expires: number, fingerprint?: string, mobile?: MobileGrant): number {
-    const now = Date.now();
-    if (!validKey(nonce) || expires <= now || expires > now + 120000) return 403;
-    this.ctx.storage.sql.exec("DELETE FROM controller_nonces WHERE expires <= ?", now);
-    if (!this.ctx.storage.sql.exec("INSERT OR IGNORE INTO controller_nonces VALUES (?, ?)", nonce, expires).rowsWritten) return 403;
-    if (!mobile) return fingerprint && this.removed(fingerprint) ? 410 : 204;
-
-    // A verified, body-bound roster proof is the only way to link this key to a receiver.
-    if (fingerprint) this.history.exec("INSERT OR IGNORE INTO mobile_controllers VALUES (?, ?, 0)", mobile.key, fingerprint);
-    const saved = this.mobileController(mobile.key);
-    if (!saved || (fingerprint && saved.fingerprint !== fingerprint)) return 403;
-    // The v2 issuer always signs an expiry 90 days after issuance. Only a
-    // newer admin grant presented with the original binding can lift a ban.
-    if (mobile.expires < saved.expires || mobile.expires <= saved.cutoff || (!fingerprint && saved.expires <= saved.cutoff))
-      return this.removed(saved.fingerprint) ? 410 : 403;
-    if (mobile.expires > saved.expires) {
-      this.history.exec("UPDATE mobile_controllers SET expires=? WHERE keyid=?", mobile.expires, mobile.key);
-      if (fingerprint && saved.cutoff) this.history.exec("DELETE FROM roster_removed WHERE fingerprint=?", fingerprint);
-    }
-    return 204;
-  }
-
-  private get history() {
-    if (!this.rosterReady) {
-      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
-      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS roster_removed (fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
-      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mobile_controllers (keyid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL)");
-      // Retain a cutoff for a removed phone even before its first signed binding.
-      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mobile_cutoffs (fingerprint TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed",
-        Math.floor(Date.now() / 1000) + grantLifetime);
-      this.rosterReady = true;
-    }
-    return this.ctx.storage.sql;
-  }
-
-  private removed(fingerprint: string) {
-    return this.history.exec("SELECT 1 FROM roster_removed WHERE fingerprint=?", fingerprint.toUpperCase()).toArray().length > 0;
-  }
-
-  private mobileController(key: string) {
-    return this.history.exec<{ fingerprint: string; expires: number; cutoff: number }>(
-      "SELECT c.fingerprint,c.expires,coalesce(r.expires,0) cutoff FROM mobile_controllers c LEFT JOIN mobile_cutoffs r USING (fingerprint) WHERE keyid=?", key).toArray()[0];
-  }
-
-  private mobileActive() {
-    const grant = this.mobileController(this.env.MOBILE_CONTROLLER_KEY_SHA256?.toUpperCase() ?? "");
-    return !!grant && grant.expires > Math.max(grant.cutoff, Math.floor(Date.now() / 1000));
-  }
-
-  access(fingerprint: string, mobile = false, session?: { id: string; generation: string }): number {
-    if (!validKey(fingerprint) || this.removed(fingerprint)) return 410;
-    if (session && !this.history.exec("SELECT 1 FROM clients WHERE id=? AND generation=?", session.id, session.generation).toArray().length) return 410;
-    return mobile && !this.mobileActive() ? 403 : 204;
-  }
-
-  private remember(item: Device, seen: number) {
-    if (this.removed(item.fingerprint)) return 0;
-    return this.history.exec("INSERT INTO roster VALUES (?, ?, ?, ?) ON CONFLICT(fingerprint) DO UPDATE SET " +
-      "name=excluded.name, platform=excluded.platform, seen=excluded.seen WHERE excluded.seen > roster.seen",
-      item.fingerprint, item.name, item.platform, seen).rowsWritten;
-  }
-
-  private trimRoster() {
-    this.history.exec("DELETE FROM roster WHERE rowid IN (SELECT rowid FROM roster ORDER BY seen DESC, rowid LIMIT -1 OFFSET 128)");
-  }
-
-  // Serialize approvals with removal. A challenge issued before removal cannot
-  // arrive late and clear its marker, even if both requests race across objects.
-  approvePhone(scope: string, input: PairingInput, ip: string, delegated: boolean): Promise<number> {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      if (delegated && !this.mobileActive()) return 403;
-      const result = await this.env.PAIRING.getByName(scope).run("approve", input, ip);
-      if (typeof result === "number") return result;
-      const item = device(result.approvedFingerprint, result.name, "android");
-      if (item) {
-        this.history.exec("DELETE FROM roster_removed WHERE fingerprint=?", item.fingerprint);
-        if (this.history.exec("INSERT OR IGNORE INTO roster VALUES (?, ?, ?, ?)",
-          item.fingerprint, item.name, item.platform, Date.now()).rowsWritten) this.trimRoster();
-        this.cache = undefined; this.revision++;
-      }
-      return 200;
-    });
-  }
-
-  async roster(scope: string, change: RosterChange, delegated = false): Promise<Device[] | null> {
-    if (!this.recovered && !("remove" in change)) await this.list(scope);
-    if (delegated && !this.mobileActive()) return null;
-    const sql = this.history;
-    if ("remove" in change) {
-      const mobile = await this.ctx.blockConcurrencyWhile(async () => {
-        await this.env.PAIRING.getByName(scope).revoke(change.remove);
-        return this.ctx.storage.transactionSync(() => {
-          sql.exec("DELETE FROM roster WHERE fingerprint=?", change.remove);
-          sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", change.remove);
-          this.cache = undefined; this.revision++;
-          const grants = sql.exec<{ keyid: string; expires: number }>("SELECT keyid, expires FROM mobile_controllers WHERE fingerprint=?", change.remove).toArray();
-          sql.exec("INSERT INTO mobile_cutoffs VALUES (?,?) ON CONFLICT(fingerprint) DO UPDATE SET expires=max(expires,excluded.expires)",
-            change.remove, Math.max(Math.floor(Date.now() / 1000) + grantLifetime, ...grants.map(g => g.expires)));
-          return grants.some(g => g.keyid === this.env.MOBILE_CONTROLLER_KEY_SHA256?.toUpperCase());
-        });
+  private initialize() {
+    if (this.ready) return true;
+    const table = (name: string) => this.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", name).toArray().length > 0;
+    if (!table("members")) {
+      // Snapshot the pre-cutover roster exactly once. A late legacy registration
+      // changes the admin-provided digest and stops promotion of the entire set.
+      if (!table("roster") || !validFingerprint(this.env.RD_ROSTER_SHA256)) return false;
+      const rows = this.sql.exec<Device>("SELECT fingerprint,name,platform FROM roster ORDER BY fingerprint LIMIT 129").toArray();
+      if (!rows.length || rows.length > 128 || rows.some(r => !device(r.fingerprint, r.name, r.platform)) ||
+          digest(rows.map(r => r.fingerprint).join(",")) !== this.env.RD_ROSTER_SHA256) return false;
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE roster RENAME TO members");
+        this.sql.exec("CREATE TABLE migration_pending (fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
+        this.sql.exec("INSERT INTO migration_pending SELECT fingerprint FROM members WHERE platform='android'");
+        this.sql.exec("DELETE FROM clients");
       });
-      const sessions = sql.exec<{ id: string }>("SELECT id FROM clients").toArray();
-      await Promise.all(sessions.map(({ id }) => this.env.SESSIONS.getByName(id).revoke(scope, change.remove, mobile)));
     }
-    return this.ctx.storage.transactionSync(() => {
-      if ("add" in change) {
-        this.remember(change.add, Date.now());
-        this.trimRoster();
-      } else if ("observed" in change) {
-        let updated = 0;
-        // A delayed LAN observation can fill a gap, never rename a registered peer.
-        for (const item of change.observed) updated += this.remember(item, 0);
-        if (updated) this.trimRoster();
-      }
-      return sql.exec<Device>("SELECT fingerprint, name, platform FROM roster ORDER BY seen DESC, rowid").toArray();
-    });
-  }
-
-  register(id: string, generation = "", item: Device | null = null): boolean {
-    if (item && this.removed(item.fingerprint)) return false;
-    this.cache = undefined; this.revision++;
-    const now = Date.now();
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);
-    const retired = this.ctx.storage.sql.exec<{ id: string; generation: string }>(
-      "DELETE FROM clients WHERE id NOT IN (SELECT id FROM clients ORDER BY registered DESC, rowid DESC LIMIT 32) RETURNING id, generation").toArray();
-    // Never leave a protected session connected beyond the reach of revocation.
-    if (item) for (const old of retired) this.ctx.waitUntil(this.env.SESSIONS.getByName(old.id).retire(old.generation));
-    if (item && this.remember(item, now)) this.trimRoster();
+    this.sql.exec("CREATE TABLE IF NOT EXISTS roster_removed (fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS mobile_controllers (keyid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS mobile_cutoffs (fingerprint TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
+    this.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed", Math.floor(Date.now() / 1000) + grantLifetime);
+    this.sql.exec("CREATE TABLE IF NOT EXISTS device_grants (ticket TEXT PRIMARY KEY, controller TEXT, receiver TEXT, mobile INTEGER, expires INTEGER)");
+    for (const row of this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM migration_pending")) this.pending.add(row.fingerprint);
+    this.ready = true;
     return true;
   }
 
-  unregister(id: string, generation: string): void {
-    this.ctx.storage.sql.exec("DELETE FROM clients WHERE id = ? AND generation = ?", id, generation);
+  migrationOpen() {
+    return this.initialize() && this.pending.size > 0;
+  }
+
+  private migrated(fingerprint: string) {
+    if (this.pending.delete(fingerprint)) this.sql.exec("DELETE FROM migration_pending WHERE fingerprint=?", fingerprint);
+  }
+
+  private consume(nonce: string, expires: number) {
+    const now = Date.now();
+    if (expires <= now || expires > now + 120000) return false;
+    this.sql.exec("DELETE FROM controller_nonces WHERE expires <= ?", now);
+    return this.sql.exec("INSERT OR IGNORE INTO controller_nonces VALUES (?, ?)", nonce, expires).rowsWritten > 0;
+  }
+
+  authorizeDevice(actor: string, nonce: string, expires: number, enrollment: boolean) {
+    if (!this.initialize()) return 503;
+    const allowed = enrollment ? 204 : this.membership(actor);
+    if (allowed !== 204) return allowed;
+    if (!this.consume("device:" + nonce, expires)) return 403;
+    this.migrated(actor);
+    return 204;
+  }
+
+  consumeControllerNonce(nonce: string, expires: number, actor: string, mobile?: MobileGrant): number {
+    if (!this.consume(nonce, expires)) return 403;
+    const status = this.membership(actor);
+    if (status !== 204 || !mobile) return status;
+    // Both the device and this delegated signing key proved possession. Keep
+    // the binding sticky, including after receiver-only re-enrollment.
+    this.sql.exec("INSERT OR IGNORE INTO mobile_controllers VALUES (?, ?, 0)", mobile.key, actor);
+    const saved = this.mobileController(mobile.key);
+    if (!saved || saved.fingerprint !== actor || mobile.expires < saved.expires || mobile.expires <= saved.cutoff) return 403;
+    if (mobile.expires > saved.expires) this.sql.exec("UPDATE mobile_controllers SET expires=? WHERE keyid=?", mobile.expires, mobile.key);
+    return 204;
+  }
+
+  private membership(fingerprint: string) {
+    if (this.sql.exec("SELECT 1 FROM roster_removed WHERE fingerprint=?", fingerprint).toArray().length) return 410;
+    return this.sql.exec("SELECT 1 FROM members WHERE fingerprint=?", fingerprint).toArray().length ? 204 : 403;
+  }
+
+  private mobileController(key: string) {
+    return this.sql.exec<{ fingerprint: string; expires: number; cutoff: number }>(
+      "SELECT c.fingerprint,c.expires,coalesce(r.expires,0) cutoff FROM mobile_controllers c LEFT JOIN mobile_cutoffs r USING (fingerprint) WHERE keyid=?", key).toArray()[0];
+  }
+
+  private mobileActive(controller: string) {
+    const grant = this.mobileController(this.env.MOBILE_CONTROLLER_KEY_SHA256?.toUpperCase() ?? "");
+    return !!grant && grant.fingerprint === controller && grant.expires > Math.max(grant.cutoff, Math.floor(Date.now() / 1000));
+  }
+
+  access(receiver: string, mobile = false, controller?: string, session?: { id: string; generation: string }): number {
+    if (!this.initialize()) return 503;
+    const status = this.membership(receiver);
+    if (status !== 204) return status;
+    if (session && !this.sql.exec("SELECT 1 FROM clients WHERE id=? AND generation=?", session.id, session.generation).toArray().length) return 403;
+    if (controller && this.membership(controller) !== 204) return 403;
+    return mobile && !this.mobileActive(controller ?? receiver) ? 403 : 204;
+  }
+
+  grant(controller: string, receiver: string, mobile: boolean, ticket: string) {
+    const discover = receiver === "discovery";
+    const status = this.access(discover ? controller : receiver, mobile, controller);
+    if (status !== 204) return status;
+    const now = Date.now();
+    this.sql.exec("DELETE FROM device_grants WHERE expires<=?", now);
+    this.sql.exec("INSERT INTO device_grants VALUES (?,?,?,?,?)", ticket, controller, receiver, Number(mobile), now + (discover ? 10000 : 60000));
+    return 204;
+  }
+
+  checkDiscovery(receiver: string, ticket: string, mobile: boolean) {
+    const row = this.sql.exec<{ controller: string }>(
+      "SELECT controller FROM device_grants WHERE ticket=? AND receiver='discovery' AND mobile=? AND expires>?",
+      ticket, Number(mobile), Date.now()).toArray()[0];
+    return row ? this.access(receiver, mobile, row.controller) : 403;
+  }
+
+  acceptGrant(receiver: string, ticket: string, mobile: boolean) {
+    const grant = this.sql.exec<{ controller: string }>(
+      "DELETE FROM device_grants WHERE ticket=? AND receiver=? AND mobile=? AND expires>? RETURNING controller",
+      ticket, receiver, Number(mobile), Date.now()).toArray()[0];
+    return grant && this.access(receiver, mobile, grant.controller) === 204 ? grant.controller : null;
+  }
+
+  private full() {
+    return this.sql.exec<{ n: number }>("SELECT count(*) n FROM members").one().n >= 128;
+  }
+
+  private approve(item: Device) {
+    this.sql.exec("DELETE FROM roster_removed WHERE fingerprint=?", item.fingerprint);
+    this.sql.exec("INSERT OR IGNORE INTO members VALUES (?, ?, ?, ?)", item.fingerprint, item.name, item.platform, Date.now());
     this.cache = undefined; this.revision++;
   }
 
-  async list(scope: string): Promise<{ id: string; name: string; fingerprint?: string }[]> {
+  // Serialize invitation issuance and approval with issuer or receiver removal.
+  signedPair(scope: string, action: string, input: PairingInput, ip: string, delegated: boolean): Promise<PairingResult> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (this.access(input.issuer, delegated) !== 204) return 403;
+      if (action === "approve" && this.full()) return 409;
+      const result = await this.env.PAIRING.getByName(scope).run(action, input, ip);
+      if (action !== "approve" || typeof result === "number") return result;
+      const item = device(result.approvedFingerprint, result.name, "android");
+      if (!item) return 400;
+      this.approve(item);
+      return { ok: true };
+    });
+  }
+
+  async roster(scope: string, change: RosterChange, actor: string, delegated: boolean): Promise<Device[] | number> {
+    if (this.access(actor, delegated) !== 204) return 403;
+    if (change.approve) {
+      if (delegated || !this.sql.exec("SELECT 1 FROM members WHERE fingerprint=? AND platform='windows'", actor).toArray().length) return 403;
+      if (this.full() && this.membership(change.approve.fingerprint) !== 204) return 409;
+      this.approve(change.approve);
+    }
+    const removed = change.remove;
+    if (removed) {
+      await this.ctx.blockConcurrencyWhile(async () => {
+        await this.env.PAIRING.getByName(scope).revoke(removed);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("DELETE FROM members WHERE fingerprint=?", removed);
+          this.migrated(removed);
+          this.sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", removed);
+          this.sql.exec("DELETE FROM device_grants WHERE controller=? OR receiver=?", removed, removed);
+          const grants = this.sql.exec<{ expires: number }>("SELECT expires FROM mobile_controllers WHERE fingerprint=?", removed).toArray();
+          this.sql.exec("INSERT INTO mobile_cutoffs VALUES (?,?) ON CONFLICT(fingerprint) DO UPDATE SET expires=max(expires,excluded.expires)",
+            removed, Math.max(Math.floor(Date.now() / 1000) + grantLifetime, ...grants.map(g => g.expires)));
+          this.cache = undefined; this.revision++;
+        });
+      });
+      const sessions = this.sql.exec<{ id: string }>("SELECT id FROM clients").toArray();
+      await Promise.all(sessions.map(({ id }) => this.env.SESSIONS.getByName(id).revoke(scope, removed)));
+    }
+    return this.sql.exec<Device>("SELECT fingerprint, name, platform FROM members ORDER BY seen DESC, rowid").toArray();
+  }
+
+  register(id: string, generation: string, item: Device): number {
+    const status = this.access(item.fingerprint);
+    if (status !== 204) return status;
+    this.cache = undefined; this.revision++;
+    const now = Date.now();
+    this.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);
+    const retired = this.sql.exec<{ id: string; generation: string }>(
+      "DELETE FROM clients WHERE id NOT IN (SELECT id FROM clients ORDER BY registered DESC, rowid DESC LIMIT 32) RETURNING id, generation").toArray();
+    for (const old of retired) this.ctx.waitUntil(this.env.SESSIONS.getByName(old.id).retire(old.generation));
+    this.sql.exec("UPDATE members SET name=?, seen=? WHERE fingerprint=?", item.name, now, item.fingerprint);
+    return 204;
+  }
+
+  unregister(id: string, generation: string): void {
+    this.sql.exec("DELETE FROM clients WHERE id = ? AND generation = ?", id, generation);
+    this.cache = undefined; this.revision++;
+  }
+
+  async list(scope: string): Promise<{ id: string; name: string; fingerprint: string }[]> {
     if (this.cache?.scope === scope && Date.now() < this.cache.expires) return this.cache.clients;
     const revision = this.revision;
-    const rows = this.ctx.storage.sql.exec<{ id: string; generation: string; registered: number }>("SELECT id, generation, registered FROM clients").toArray();
+    const rows = this.sql.exec<{ id: string; generation: string }>("SELECT id, generation FROM clients").toArray();
     const clients = await Promise.all(rows.map(async ({ id, generation }) => {
       const peer = await this.env.SESSIONS.getByName(id).presence(scope);
-      if (peer === null) this.ctx.storage.sql.exec("DELETE FROM clients WHERE id = ? AND generation = ?", id, generation);
-      return peer ? { id, ...peer } : null;
+      if (peer === null) this.sql.exec("DELETE FROM clients WHERE id = ? AND generation = ?", id, generation);
+      return peer ? { id, name: peer.name, fingerprint: peer.fingerprint } : null;
     }));
-    // Recover sockets already connected at rollout. New registrations save immediately.
-    if (!this.recovered && scope !== "legacy" && revision === this.revision) {
-      let updated = 0;
-      clients.forEach((peer, i) => {
-        const item = peer && liveDevice(peer.name, peer.fingerprint);
-        if (item) updated += this.remember(item, rows[i].registered);
-      });
-      if (updated) this.trimRoster();
-      this.recovered = true;
-    }
-    const result = clients.filter((client): client is { id: string; name: string; fingerprint?: string } =>
-      client !== null && (scope === "legacy" || (!!client.fingerprint && !this.removed(client.fingerprint))));
+    const result = clients.filter((client): client is { id: string; name: string; fingerprint: string } =>
+      client !== null && this.membership(client.fingerprint) === 204);
     if (revision === this.revision) this.cache = { scope, expires: Date.now() + 5000, clients: result };
     return result;
   }
@@ -379,19 +453,19 @@ export class SupportSession extends DurableObject<RelayEnv> {
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-    // Hibernating sockets can predate the enforcement of 0.9.3 removals.
     for (const socket of ctx.getWebSockets("agent")) {
       const state = socket.deserializeAttachment() as SocketState;
-      if (!state.scope || state.scope === "legacy") continue;
+      if (!state.principal || !state.id || !state.scope || state.scope !== env.RD_DIRECTORY_ID) {
+        this.closePair(socket, "Device proof required");
+        continue;
+      }
+      const directory = env.DIRECTORY.getByName("private-clients-" + state.scope);
+      const session = { id: state.id, generation: state.generation };
       ctx.blockConcurrencyWhile(async () => {
-        const directory = env.DIRECTORY.getByName("private-clients-" + state.scope);
-        const controls = ctx.getWebSockets("controller");
-        const status = !state.fingerprint || !state.id ? 410 : await directory.access(state.fingerprint,
-          controls.some(control => control.deserializeAttachment()?.mobile === true), { id: state.id, generation: state.generation });
-        if (status === 410) this.closePair(socket, "Access revoked");
-        else for (const control of controls) {
+        if (await directory.access(state.principal, false, undefined, session) !== 204) this.closePair(socket, "Access revoked");
+        else for (const control of ctx.getWebSockets("controller")) {
           const controller = control.deserializeAttachment() as SocketState;
-          if (controller.mobile === undefined || (controller.mobile && status !== 204))
+          if (!controller.principal || await directory.access(state.principal, !!controller.mobile, controller.principal) !== 204)
             this.closePair(control, "Controller authorization required");
         }
       });
@@ -403,66 +477,61 @@ export class SupportSession extends DurableObject<RelayEnv> {
       if (agent.deserializeAttachment()?.generation === generation) this.closePair(agent, "Registration expired");
   }
 
-  revoke(scope: string, fingerprint: string, mobile: boolean) {
-    for (const agent of this.ctx.getWebSockets("agent")) {
-      const state = agent.deserializeAttachment() as SocketState;
-      if (state.scope !== scope) continue;
-      if (state.fingerprint?.toUpperCase() === fingerprint) this.closePair(agent, "Access revoked");
-      else if (mobile) for (const control of this.ctx.getWebSockets("controller"))
-        if (control.deserializeAttachment()?.mobile !== false) this.closePair(control, "Controller authorization revoked");
+  revoke(scope: string, fingerprint: string) {
+    for (const socket of this.ctx.getWebSockets()) {
+      const state = socket.deserializeAttachment() as SocketState;
+      if (state.scope === scope && state.principal === fingerprint) this.closePair(socket, "Access revoked");
     }
   }
 
   async fetch(request: Request): Promise<Response> {
     const action = new URL(request.url).pathname.split("/").slice(4).join("/");
     const scope = request.headers.get("X-Access-Scope");
-    if (!scope) return unavailable();
+    const principal = request.headers.get("X-Verified-Device");
+    if (!scope || scope !== this.env.RD_DIRECTORY_ID || !validFingerprint(principal)) return unavailable();
+    const directory = this.env.DIRECTORY.getByName("private-clients-" + scope);
     if (action === "agent") {
       let name = "";
       try { name = decodeURIComponent(request.headers.get("X-Computer-Name") ?? "").trim(); }
-      catch { return new Response("Invalid computer name", { status: 400 }); }
-      if (name.length > 128 || /[\x00-\x1f\x7f]/.test(name)) return new Response("Invalid computer name", { status: 400 });
-      const fingerprint = request.headers.get("X-Computer-Fingerprint") ?? "";
-      if (fingerprint && !validKey(fingerprint)) return new Response("Invalid computer identity", { status: 400 });
-      const item = scope === "legacy" ? null : liveDevice(name, fingerprint);
-      if (scope !== "legacy" && !item) return new Response("Missing computer identity", { status: 400 });
+      catch { return reply(400); }
+      if (request.headers.get("X-Computer-Fingerprint")?.toUpperCase() !== principal) return reply(403);
+      const item = liveDevice(name, principal);
+      if (!item) return reply(400);
       const key = request.headers.get("X-Session-Key") ?? "";
       if (!validKey(key)) return unavailable();
       const owner = await hash(key);
       const id = new URL(request.url).pathname.split("/")[3], generation = crypto.randomUUID();
       const accepted = await this.ctx.blockConcurrencyWhile(async () => {
-        const existing = await this.ctx.storage.get<string>("owner");
-        const existingScope = await this.ctx.storage.get<string>("scope") ?? "legacy";
-        if (existing && (existing !== owner || existingScope !== scope)) return 404;
-        if (name && !await this.env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`)
-          .register(id, generation, item)) return 410;
-        if (!existing) await this.ctx.storage.put({ owner, scope });
+        const previous = await this.ctx.storage.get<string>("principal");
+        if (previous && (previous !== principal || await this.ctx.storage.get<string>("owner") !== owner ||
+            await this.ctx.storage.get<string>("scope") !== scope)) return 404;
+        const status = await directory.register(id, generation, item);
+        if (status !== 204) return status;
+        if (!previous) await this.ctx.storage.put({ owner, scope, principal });
         return 101;
       });
-      if (accepted !== 101) return new Response(null, { status: accepted });
+      if (accepted !== 101) return reply(accepted);
       for (const socket of this.ctx.getWebSockets()) this.close(socket, "Agent reconnected");
       const [client, server] = Object.values(new WebSocketPair());
-      this.accept(server, "agent", "", generation, scope, { name, fingerprint: fingerprint || undefined, id, automaticWan: request.headers.get("X-Automatic-WAN") === "1" });
+      this.accept(server, "agent", "", generation, scope, { name, principal, id, automaticWan: request.headers.get("X-Automatic-WAN") === "1" });
       server.send(JSON.stringify({ type: "registered", publicIp: request.headers.get("CF-Connecting-IP") ?? "" }));
       return new Response(null, { status: 101, webSocket: client });
     }
-    if ((await this.ctx.storage.get<string>("scope") ?? "legacy") !== scope) return unavailable();
     const agents = this.ctx.getWebSockets("agent").filter(s => s.readyState === WebSocket.OPEN);
     if (agents.length !== 1) return unavailable();
     const agent = agents[0].deserializeAttachment() as SocketState;
-    const allowed = async (mobile: boolean) => scope === "legacy" || (!!agent.fingerprint && !!agent.id &&
-      await this.env.DIRECTORY.getByName("private-clients-" + scope).access(agent.fingerprint, mobile, { id: agent.id, generation: agent.generation }) === 204 &&
-      agents[0].readyState === WebSocket.OPEN);
+    if (agent.scope !== scope || !agent.principal || !agent.id) return unavailable();
+    const session = { id: agent.id, generation: agent.generation };
+    const allowed = async (mobile: boolean, controller: string) => !!controller &&
+      await directory.access(agent.principal, mobile, controller, session) === 204 && agents[0].readyState === WebSocket.OPEN;
     if (action === "connect") {
-      if (request.headers.get("X-Controller-Verified") !== "true") return new Response("Controller authorization required", { status: 403 });
-      if (this.ctx.getWebSockets("controller").length >= 12)
-        return new Response("Session busy", { status: 429 });
+      if (request.headers.get("X-Controller-Verified") !== "true") return reply(403);
+      if (this.ctx.getWebSockets("controller").length >= 12) return reply(429);
       const mobile = request.headers.get("X-Verified-Mobile") === "true";
-      if (!await allowed(mobile)) return unavailable();
+      if (!await allowed(mobile, principal)) return unavailable();
       const channel = crypto.randomUUID().replaceAll("-", "");
       const [client, server] = Object.values(new WebSocketPair());
-      this.accept(server, "controller", channel, agent.generation, scope, { mobile });
-      // Only an opted-in host needs the verified channel's source. Never save it to the directory.
+      this.accept(server, "controller", channel, agent.generation, scope, { mobile, principal });
       const controllerIp = agent.automaticWan ? request.headers.get("CF-Connecting-IP") ?? "" : undefined;
       agents[0].send(JSON.stringify({ type: "open", channel, controllerIp }));
       await this.scheduleCleanup();
@@ -470,40 +539,39 @@ export class SupportSession extends DurableObject<RelayEnv> {
     }
     if (action.startsWith("channels/")) {
       const key = request.headers.get("X-Session-Key") ?? "";
-      if (!validKey(key) || await hash(key) !== await this.ctx.storage.get<string>("owner")) return unavailable();
+      if (principal !== agent.principal || !validKey(key) || await hash(key) !== await this.ctx.storage.get<string>("owner")) return unavailable();
       const channel = action.slice("channels/".length);
-      const pending = this.ctx.getWebSockets(`channel:${channel}`);
+      const pending = this.ctx.getWebSockets("channel:" + channel);
       if (pending.length !== 1 || pending[0].deserializeAttachment()?.role !== "controller") return unavailable();
       const controller = pending[0].deserializeAttachment() as SocketState;
-      if (controller.generation !== agent.generation || (scope !== "legacy" && controller.mobile === undefined) ||
-          !await allowed(controller.mobile === true) || pending[0].readyState !== WebSocket.OPEN) return unavailable();
+      if (controller.generation !== agent.generation || !await allowed(!!controller.mobile, controller.principal) ||
+          pending[0].readyState !== WebSocket.OPEN) return unavailable();
       const [client, server] = Object.values(new WebSocketPair());
-      this.accept(server, "stream", channel, controller.generation, scope, { mobile: controller.mobile });
+      this.accept(server, "stream", channel, controller.generation, scope, { principal, mobile: controller.mobile });
       pending[0].send("ready");
       return new Response(null, { status: 101, webSocket: client });
     }
     return unavailable();
   }
 
-  async presence(scope: string): Promise<{ name: string; fingerprint?: string } | null | undefined> {
+  presence(scope: string): { name: string; fingerprint: string } | null | undefined {
     const socket = this.ctx.getWebSockets("agent").find(s => s.readyState === WebSocket.OPEN);
     if (!socket) return null;
-    if ((await this.ctx.storage.get<string>("scope") ?? "legacy") !== scope) return undefined;
     const state = socket.deserializeAttachment() as SocketState;
+    if (state.scope !== scope || !state.principal) return null;
     const lastSeen = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? state.created;
-    return Date.now() - lastSeen < 60000 && state.name
-      ? { name: state.name, ...(state.fingerprint ? { fingerprint: state.fingerprint } : {}) } : undefined;
+    return Date.now() - lastSeen < 60000 && state.name ? { name: state.name, fingerprint: state.principal } : undefined;
   }
 
   private accept(socket: WebSocket, role: SocketState["role"], channel: string, generation: string, scope: string,
-    details: Pick<SocketState, "name" | "fingerprint" | "id" | "automaticWan" | "mobile">): void {
+    details: Pick<SocketState, "name" | "principal" | "id" | "automaticWan" | "mobile">): void {
     this.ctx.acceptWebSocket(socket, [role, `channel:${channel}`]);
     socket.serializeAttachment({ role, channel, created: Date.now(), window: Date.now(), bytes: 0, generation, scope, ...details } satisfies SocketState);
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
     const state = socket.deserializeAttachment() as SocketState;
-    if ((state.scope ?? "legacy") === "legacy" && !this.env.ACCESS_KEY) { this.closePair(socket, "Access retired"); return; }
+    if (!state.principal || state.scope !== this.env.RD_DIRECTORY_ID) { this.closePair(socket, "Access retired"); return; }
     if (state.role === "agent" || typeof message === "string" || message.byteLength > 65536) {
       this.closePair(socket, "Invalid relay frame"); return;
     }
@@ -528,9 +596,8 @@ export class SupportSession extends DurableObject<RelayEnv> {
     const peers = state.role === "agent" ? this.ctx.getWebSockets() : this.ctx.getWebSockets(`channel:${state.channel}`);
     for (const peer of peers)
       if (peer.deserializeAttachment()?.generation === state.generation) this.close(peer, reason);
-    if (state.role === "agent" && state.id) {
-      const scope = state.scope ?? "legacy";
-      this.ctx.waitUntil(this.env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).unregister(state.id, state.generation));
+    if (state.role === "agent" && state.id && state.principal && state.scope === this.env.RD_DIRECTORY_ID) {
+      this.ctx.waitUntil(this.env.DIRECTORY.getByName("private-clients-" + state.scope).unregister(state.id, state.generation));
     }
     this.ctx.waitUntil(this.scheduleCleanup());
   }

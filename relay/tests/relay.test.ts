@@ -1,10 +1,11 @@
 import { SELF } from "cloudflare:test";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import relay from "../src/index";
+import { pc, phone, receiver, outsider, seed } from "./device-fixtures";
 
-const key = "a".repeat(64), owner = "b".repeat(64);
+const key = "d".repeat(64), owner = "b".repeat(64);
 const fixturePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6MIKQCb9hd+6mwrTH6xla5DJkkCUn/dWn2VfBTxwQIyhRANCAATX0gmmV4xFew1daC+Co6KDNU443W146jewsX4zt8+cvaRsBZductNpiUvi+Klznv4SUzfSQHZuDzhehgNZZzZn";
 const fixturePhonePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg5YEyNhPm/1dno5I/8S5kHS/5pyIBqGYrWDo/Gz4/2aOhRANCAAQxuzyBxn/+efRCdCTjEo9zQjXKf8eH4AMxaL1Q4/9KQ54b/h8JVBuMFy2x22FHAOqDLKwyuG4+GRkd3gSRj1ma";
 const toBase64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -16,14 +17,7 @@ async function signedHeaders(url: string, credential = key, time = Math.floor(Da
   const message = `RemoteDebugger.UpdateAdmin.v1|${nonce}|${await digest(credential.toUpperCase())}|support.relay|${await digest(time + "\n" + path)}`;
   const signer = sender ?? await authority();
   const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signer, new TextEncoder().encode(message)));
-  return { Authorization: `Bearer ${credential}`, "X-Controller-Time": time, "X-Controller-Nonce": nonce, "X-Controller-Proof": btoa(String.fromCharCode(...signature)) };
-}
-async function authorizedFetch(url: string, options: RequestInit = {}) {
-  const headers = new Headers(options.headers);
-  const credential = headers.get("Authorization")?.slice(7);
-  if (credential && (url.includes("/v1/clients") || url.endsWith("/connect")))
-    for (const [name, value] of Object.entries(await signedHeaders(url, credential))) headers.set(name, value);
-  return SELF.fetch(url, { ...options, headers });
+  return { "X-Controller-Time": time, "X-Controller-Nonce": nonce, "X-Controller-Proof": btoa(String.fromCharCode(...signature)) };
 }
 const sockets: WebSocket[] = [];
 const id = () => crypto.randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase();
@@ -32,72 +26,92 @@ const receive = (ws: WebSocket) => new Promise<string | ArrayBuffer>((resolve, r
   ws.addEventListener("close", () => reject(new Error("closed")), { once: true });
 });
 const alarmAt = (room: string) => runInDurableObject(env.SESSIONS.getByName(room), (_, state) => state.storage.getAlarm());
-async function connect(room: string, action: string, ownerKey?: string, name?: string, automaticWan = false) {
-  const headers: Record<string, string> = { Authorization: `Bearer ${key}`, Upgrade: "websocket" };
-  if (ownerKey) headers["X-Session-Key"] = ownerKey;
-  if (action === "connect") headers["CF-Connecting-IP"] = "203.0.113.47";
-  if (automaticWan) headers["X-Automatic-WAN"] = "1";
-  if (name) headers["X-Computer-Name"] = encodeURIComponent(name);
-  const response = await authorizedFetch(`https://relay/v1/sessions/${room}/${action}`, { headers });
-  expect(response.status).toBe(101);
-  const ws = response.webSocket!; ws.binaryType = "arraybuffer"; ws.accept(); sockets.push(ws); return ws;
-}
+
+type Identity = typeof pc;
+const secret = () => id().repeat(4);
+const scope = (await digest(key)).toLowerCase();
+const directory = env.DIRECTORY.getByName("private-clients-" + scope);
+
+beforeEach(async () => {
+  await runInDurableObject(directory, (_, state) => {
+    const sql = state.storage.sql;
+    sql.exec("DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
+      "DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
+    sql.exec("CREATE TABLE roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
+    for (const row of seed) sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
+  });
+  await evictDurableObject(directory);
+});
 afterEach(() => { for (const ws of sockets.splice(0)) ws.close(); });
 
-const protectedKey = "d".repeat(64);
-const secret = () => id().repeat(4);
-const access = (body: object, bearer = protectedKey) => SELF.fetch("https://relay/v1/access", {
-  method: "POST", headers: { Authorization: "Bearer " + bearer }, body: JSON.stringify(body)
-});
+async function deviceHeaders(identity: Identity, url: string, body = "", session = "", time = String(Math.floor(Date.now() / 1000))) {
+  const nonce = secret(), path = new URL(url).pathname + new URL(url).search;
+  const message = ["RD.Device.1", body ? "POST" : "GET", path, await digest(body), time, nonce, session].join("\n");
+  const alg = identity.rsa ? { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } : { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" };
+  const signer = await crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(identity.privateKey), c => c.charCodeAt(0)), alg, false, ["sign"]);
+  const signature = await crypto.subtle.sign(alg, signer, new TextEncoder().encode(message));
+  return { "X-Device-Time": time, "X-Device-Nonce": nonce, "X-Device-Certificate": identity.certificate, "X-Device-Signature": toBase64(signature) };
+}
+
+async function post(path: string, data: object, actor: Identity, role = false) {
+  const body = JSON.stringify(data), url = "https://relay/v1/" + path;
+  const headers = { ...await deviceHeaders(actor, url, body), ...role && await signedHeaders(url) };
+  return SELF.fetch(url, { method: "POST", headers, body });
+}
+const access = (identity: Identity, data: object = { fingerprint: identity.fingerprint }, role = false) => post("access", data, identity, role);
+const grant = (target: Identity, controller = pc) => post("grant", { fingerprint: target.fingerprint }, controller, true);
+const acceptGrant = (ticket: string, identity = receiver, mobile = false) => post("accept", { ticket, mobile }, identity);
+const roster = async (change: object = {}, actor = pc) => post("roster?sha256=" + await digest(JSON.stringify(change)), change, actor, true);
+async function devices(change: object = {}) {
+  const result = await roster(change);
+  expect(result.status).toBe(200);
+  return (await result.json<{ devices: typeof seed }>()).devices;
+}
+const list = async () => {
+  const url = "https://relay/v1/clients";
+  return (await SELF.fetch(url, { headers: { ...await deviceHeaders(pc, url), ...await signedHeaders(url) } })).json();
+};
 const accept = (response: Response) => {
   expect(response.status).toBe(101);
-  const socket = response.webSocket!; socket.accept(); sockets.push(socket); return socket;
+  const socket = response.webSocket!; socket.binaryType = "arraybuffer"; socket.accept(); sockets.push(socket); return socket;
 };
-const protectedSocket = async (room: string, action: string, fingerprint = "", name = "PC") => {
+async function socketRequest(room: string, action: string, actor = action === "connect" ? pc : receiver,
+    name = "PC", session = action === "connect" ? "" : owner, extra: Record<string, string> = {}) {
   const url = "https://relay/v1/sessions/" + room + "/" + action;
-  return authorizedFetch(url, { headers: { Authorization: "Bearer " + protectedKey, Upgrade: "websocket",
-    "X-Session-Key": owner, "X-Computer-Name": encodeURIComponent(name), "X-Computer-Fingerprint": fingerprint } });
-};
-async function roster(change: object = {}) {
-  const body = JSON.stringify(change), url = "https://relay/v1/roster?sha256=" + await digest(body);
-  return SELF.fetch(url, { method: "POST", headers: await signedHeaders(url, protectedKey), body });
+  const response = await SELF.fetch(url, { headers: {
+    ...await deviceHeaders(actor, url, "", session), ...action === "connect" && await signedHeaders(url),
+    Upgrade: "websocket", "X-Session-Key": session, "X-Computer-Name": encodeURIComponent(name),
+    "X-Computer-Fingerprint": actor.fingerprint, "CF-Connecting-IP": "203.0.113.47", ...extra
+  } });
+  if (!response.webSocket) await response.arrayBuffer();
+  return response;
 }
-async function devices(change: object = {}) {
-  return (await (await roster(change)).json<{ devices: { fingerprint: string; name: string; platform: string }[] }>()).devices;
+async function connect(room: string, action: string, session?: string, name = "PC", automaticWan = false) {
+  return accept(await socketRequest(room, action, undefined, name, session, { "X-Automatic-WAN": automaticWan ? "1" : "0" }));
 }
 async function pair(action: string, data: object, sign = false, changeBody?: string) {
-  const body = JSON.stringify(data);
-  const url = "https://relay/v1/pair/" + action + (sign ? "?sha256=" + await digest(body) : "");
-  return SELF.fetch(url, { method: "POST", headers: sign ? await signedHeaders(url, protectedKey) : {},
-    body: changeBody ?? body });
+  const body = JSON.stringify(data), url = "https://relay/v1/pair/" + action + (sign ? "?sha256=" + await digest(body) : "");
+  const headers = sign ? { ...await signedHeaders(url), ...await deviceHeaders(pc, url, body) }
+    : action === "start" ? await deviceHeaders(outsider, url, body) : {};
+  return SELF.fetch(url, { method: "POST", headers, body: changeBody ?? body });
 }
-async function receiver() {
+async function newPhone() {
   const publicKey = async () => {
     const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
     return toBase64(await crypto.subtle.exportKey("spki", keys.publicKey));
   };
-  return { secret: secret(), name: "P10P Yolande", publicKey: await publicKey(), encryptionKey: await publicKey() };
+  return { fingerprint: outsider.fingerprint, secret: secret(), name: "P10P Yolande", publicKey: await publicKey(), encryptionKey: await publicKey() };
 }
-async function approveReceiver(fingerprint: string) {
-  const phone = { ...await receiver(), fingerprint }, host = { secret: secret(), name: "PC" };
-  const { code } = await (await pair("start", phone)).json<{ code: string }>();
-  expect((await pair("claim", { ...host, code }, true)).status).toBe(200);
-  const { challenge } = await (await pair("status", phone)).json<{ challenge: string }>();
-  const envelope = { format: "RemoteDebugger.MobileEnrollment.v1", ephemeralKey: phone.publicKey,
-    nonce: btoa("n".repeat(12)), ciphertext: btoa("c".repeat(32)), signature: btoa("s".repeat(64)) };
-  expect((await pair("approve", { secret: host.secret, challenge, envelope }, true)).status).toBe(200);
-}
-
 describe("phone setup", () => {
   it("binds controller approval to one matching code, challenge and exact signed body", async () => {
-    const phone = { ...await receiver(), fingerprint: secret() }, host = { secret: secret(), name: "PC" };
+    const phone = await newPhone(), host = { secret: secret(), name: "PC" };
     const row = { name: phone.name, fingerprint: phone.fingerprint, platform: "android" };
     const old = { ...phone, secret: secret() };
     const previous = await (await pair("start", old)).json<{ code: string }>();
     await pair("claim", { ...host, code: previous.code }, true);
     await roster({ remove: phone.fingerprint });
     expect((await pair("status", old)).status).toBe(404);
-    expect((await access({ fingerprint: phone.fingerprint })).status).toBe(410);
+    expect((await access(outsider)).status).toBe(410);
     expect((await pair("start", { ...phone, fingerprint: "bad" })).status).toBe(400);
     expect((await pair("start", { ...phone, publicKey: phone.encryptionKey })).status).toBe(400);
     expect((await pair("start", { ...phone, name: "P10P\nYolande" })).status).toBe(400);
@@ -120,7 +134,7 @@ describe("phone setup", () => {
     expect(await devices({ observed: [row] })).not.toContainEqual(row);
     expect(await (await pair("approve", approve, true)).json()).toEqual({ ok: true });
     expect(await devices()).toContainEqual(row);
-    expect((await access({ fingerprint: phone.fingerprint })).status).toBe(204);
+    expect((await access(outsider)).status).toBe(204);
     expect((await pair("approve", approve, true)).status).toBe(409);
     await pair("cancel", host);
     expect(await (await pair("status", phone)).json()).toEqual({ state: "approved", envelope });
@@ -129,7 +143,7 @@ describe("phone setup", () => {
   });
 
   it("allows only one receiver to scan an invitation and invalidates both sides on cancellation", async () => {
-    const a = await receiver(), b = await receiver(), host = { secret: secret(), name: "Patrice" };
+    const a = await newPhone(), b = await newPhone(), host = { secret: secret(), name: "Patrice" };
     await pair("start", a);
     await pair("start", b);
     const { token } = await (await pair("invite", host, true)).json<{ token: string }>();
@@ -149,7 +163,7 @@ describe("phone setup", () => {
     expect(await landing.text()).toContain("Download APK");
     const assets = { fetch: async (req: Request) => new Response(new URL(req.url).pathname) } as Fetcher;
     const redeem = () => relay.fetch(new Request(url, { method: "POST", body: new URLSearchParams({ token }) }),
-      { ...env, PROTECTED_ACCESS_KEY: protectedKey, ANDROID_RELEASE: assets });
+      { ...env, ANDROID_RELEASE: assets });
     const download = await redeem();
     expect(download.headers.get("Content-Type")).toBe("application/vnd.android.package-archive");
     expect(new TextDecoder().decode(await download.arrayBuffer())).toBe("/receiver.apk");
@@ -158,120 +172,170 @@ describe("phone setup", () => {
   });
 });
 
-describe("private encrypted transport relay", () => {
-  it("only discloses a private access status for a valid protected fingerprint", async () => {
-    const fingerprint = "A".repeat(64);
-    for (const [body, bearer, status] of [
-      [{ fingerprint }, protectedKey, 204], [{ fingerprint }, key, 403], [{ fingerprint }, owner, 401],
-      [{ fingerprint: fingerprint.toLowerCase() }, protectedKey, 400], [{ fingerprint, mobile: 1 }, protectedKey, 400],
-      [{ fingerprint, other: 1 }, protectedKey, 400], [{ fingerprint, mobile: true }, protectedKey, 403]
-    ] as const) {
-      const response = await access(body, bearer);
-      expect(response.status).toBe(status);
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      expect(await response.text()).toBe("");
-    }
-    expect((await protectedSocket(id(), "agent")).status).toBe(400);
-    expect((await roster({ controllerFingerprint: "bad" })).status).toBe(400);
-    // An existing 0.9.3 marker has neither a time nor a mobile binding.
-    const directory = env.DIRECTORY.getByName("private-clients-" + (await digest(protectedKey)).toLowerCase());
+describe("certificate-bound private relay", () => {
+  it("promotes exactly the pinned eight-device snapshot once with no discovery auto-enrollment", async () => {
+    const row = { name: "Unapproved", fingerprint: outsider.fingerprint, platform: "android" };
     await runInDurableObject(directory, (_, state) => {
-      state.storage.sql.exec("INSERT INTO roster_removed VALUES (?)", fingerprint);
+      state.storage.sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
     });
+    expect((await roster()).status).toBe(503);
+    await runInDurableObject(directory, (_, state) => {
+      state.storage.sql.exec("DELETE FROM roster WHERE fingerprint=?", outsider.fingerprint);
+    });
+    expect(await devices()).toEqual(seed);
+    expect(await devices({ observed: [row] })).toEqual(seed);
+    expect(await devices({ known: [row] })).toEqual(seed);
+    expect((await roster({ add: row })).status).toBe(400);
+    expect((await access(outsider)).status).toBe(403);
+    expect((await socketRequest(id(), "agent", outsider)).status).toBe(403);
+    expect((await roster({}, outsider)).status).toBe(403);
+    expect((await roster({ controllerFingerprint: receiver.fingerprint, approve: row })).status).toBe(400);
+    expect((await roster({ controllerFingerprint: phone.fingerprint, approve: row }, phone)).status).toBe(403);
+    expect(await devices({ controllerFingerprint: pc.fingerprint, approve: row })).toContainEqual(row);
     await evictDurableObject(directory);
-    expect((await access({ fingerprint, mobile: true })).status).toBe(410);
-    expect((await roster({ controllerFingerprint: fingerprint })).status).toBe(410);
-    expect((await protectedSocket(id(), "agent", fingerprint)).status).toBe(410);
+    expect((await access(outsider)).status).toBe(204);
+    const windows = { name: "New PC", fingerprint: secret(), platform: "windows" };
+    expect(await devices({ controllerFingerprint: pc.fingerprint, approve: windows })).toContainEqual(windows);
+    expect(await devices({ remove: outsider.fingerprint })).not.toContainEqual(row);
+    await evictDurableObject(directory);
+    expect(await devices({ observed: [row] })).toHaveLength(9);
+    expect((await access(outsider)).status).toBe(410);
   });
 
-  it("restricts the roster to signed, non-replayed protected controller snapshots", async () => {
-    const body = '{"known":[]}', url = "https://relay/v1/roster?sha256=" + await digest(body);
-    const headers = await signedHeaders(url, protectedKey);
-    const post = (h: HeadersInit, raw = body) => SELF.fetch(url, { method: "POST", headers: h, body: raw });
-    expect((await post({ Authorization: headers.Authorization })).status).toBe(403);
-    expect((await post(await signedHeaders(url, key))).status).toBe(403);
-    expect((await post(headers, body + " ")).status).toBe(403);
-    const response = await post(headers);
-    expect(response.status).toBe(200);
+  it("binds RSA and EC device proofs to the method, exact target, body and session key with durable nonce checks", async () => {
+    const url = "https://relay/v1/access", body = JSON.stringify({ fingerprint: receiver.fingerprint });
+    const data = await deviceHeaders(receiver, url, body);
+    const send = (headers: HeadersInit, raw = body, target = url) => SELF.fetch(target, { method: "POST", headers, body: raw });
+    expect((await send({ Authorization: "Bearer " + key })).status).toBe(401);
+    expect((await send({ ...data, "X-Device-Certificate": "not-a-certificate" })).status).toBe(401);
+    expect((await send({ ...data, "X-Device-Certificate": pc.certificate })).status).toBe(401);
+    expect((await send(data, body + " ")).status).toBe(401);
+    expect((await send(data, body, url + "?extra")).status).toBe(401);
+    expect((await send({ ...data, "X-Session-Key": owner })).status).toBe(401);
+    expect((await send(await deviceHeaders(receiver, url, body, "", String(Math.floor(Date.now() / 1000) - 120)))).status).toBe(401);
+    const response = await send(data);
+    expect(response.status).toBe(204);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect((await post(headers)).status).toBe(403);
-    const stale = { name: "PC", fingerprint: secret(), platform: "windows" };
-    expect(await devices({ known: [stale] })).not.toContainEqual(stale);
-    expect((await roster({ observed: [{ ...stale, fingerprint: "invalid" }] })).status).toBe(400);
-    expect((await roster({ observed: Array(129).fill(stale) })).status).toBe(400);
-    expect((await roster({ remove: stale.fingerprint, add: stale })).status).toBe(400);
-    expect((await roster({ remove: "bad" })).status).toBe(400);
+    expect(await response.text()).toBe("");
+    await evictDurableObject(directory);
+    expect((await send(data)).status).toBe(403);
+    expect((await access(pc)).status).toBe(204);
+    expect((await access(pc, { fingerprint: phone.fingerprint })).status).toBe(403);
+    expect((await access(pc, { fingerprint: phone.fingerprint }, true)).status).toBe(204);
+    expect((await access(pc, { fingerprint: pc.fingerprint, mobile: 1 })).status).toBe(400);
+    expect((await access(pc, { fingerprint: pc.fingerprint, extra: true })).status).toBe(400);
+    expect((await access(pc, { fingerprint: "invalid" })).status).toBe(400);
+    expect((await socketRequest(id(), "agent", receiver, "PC", owner, { "X-Computer-Fingerprint": phone.fingerprint })).status).toBe(403);
+    expect((await pair("start", { ...await newPhone(), fingerprint: pc.fingerprint })).status).toBe(403);
   });
 
-  it("recovers existing registrations and retains the latest name after disconnect without saving routes", async () => {
-    const fingerprint = secret(), saved = { fingerprint, name: "Yolande", platform: "android" };
-    const pc = { fingerprint: secret(), name: "PC", platform: "windows" };
-    const directory = env.DIRECTORY.getByName("private-clients-" + (await digest(protectedKey)).toLowerCase());
-    const register = async (name: string, room = id()) => {
-      const socket = accept(await protectedSocket(room, "agent", fingerprint.toLowerCase(), name + " (Android)"));
-      await receive(socket);
-      return socket;
+  it("requires a separate controller role with its own fresh nonce on administrative requests", async () => {
+    const url = "https://relay/v1/clients", role = await signedHeaders(url);
+    const request = async (proof: Record<string, string>) => SELF.fetch(url, { headers: { ...await deviceHeaders(pc, url), ...proof } });
+    expect((await SELF.fetch(url, { headers: { ...role, Authorization: "Bearer " + key } })).status).toBe(401);
+    expect((await request({ "X-Controller-Verified": "true" })).status).toBe(403);
+    expect((await request(role)).status).toBe(200);
+    await evictDurableObject(directory);
+    expect((await request(role)).status).toBe(403);
+    expect((await request(await signedHeaders(url, "a".repeat(64)))).status).toBe(403);
+    expect((await request(await signedHeaders(url + "?changed"))).status).toBe(403);
+    expect((await request(await signedHeaders(url, key, String(Math.floor(Date.now() / 1000) - 120)))).status).toBe(403);
+    expect((await post("grant", { fingerprint: receiver.fingerprint }, pc)).status).toBe(403);
+    expect((await post("discover", {}, pc)).status).toBe(403);
+    expect((await post("grant?unused", { fingerprint: receiver.fingerprint }, pc, true)).status).toBe(400);
+  });
+
+  it("issues one-use support tickets bound to the receiver, role and still-approved controller", async () => {
+    const issue = async () => {
+      const result = await grant(receiver);
+      expect(result.headers.get("Cache-Control")).toBe("no-store");
+      return (await result.json<{ ticket: string }>()).ticket;
     };
-    const first = await register(saved.name);
-    // Simulate deployment with an existing live registration and no history table.
-    await runInDurableObject(directory, (_, state) => { state.storage.sql.exec("DROP TABLE roster"); });
-    await evictDurableObject(directory);
-    expect(await devices({ observed: [pc, pc] })).toEqual([saved, pc]);
-    first.close();
-    const last = await register("P10P Yolande");
-    last.close();
-    const list = async () => (await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: "Bearer " + protectedKey } })).json();
-    await expect.poll(list).toEqual([]);
-    await evictDurableObject(directory);
-    const renamed = { ...saved, name: "P10P Yolande" };
-    expect(await devices({ observed: [saved] })).toEqual([renamed, pc]);
-
-    // Prime the live cache, then delete while connected. Registration, rollout
-    // recovery and stale observations must all respect the same removal marker.
-    const room = id(), active = await register(renamed.name, room);
-    const open = receive(active), control = accept(await protectedSocket(room, "connect"));
-    const channel = "channels/" + JSON.parse(await open as string).channel;
-    const ready = receive(control), stream = accept(await protectedSocket(room, channel));
-    expect(await ready).toBe("ready");
-    await evictDurableObject(env.SESSIONS.getByName(room));
-    expect(await list()).toHaveLength(1);
-    expect(await devices({ remove: fingerprint })).toEqual([pc]);
-    expect(await list()).toEqual([]);
-    await expect.poll(() => [active, control, stream].every(s => s.readyState !== WebSocket.OPEN)).toBe(true);
-    expect((await protectedSocket(room, "connect")).status).toBe(404);
-    expect((await protectedSocket(room, channel)).status).toBe(404);
-    expect((await protectedSocket(id(), "agent", fingerprint.toLowerCase())).status).toBe(410);
-    await evictDurableObject(directory);
-    expect(await list()).toEqual([]);
-    expect(await devices({ known: [saved] })).toEqual([pc]);
-    expect(await devices({ observed: [renamed] })).toEqual([pc]);
-    expect(await devices({ remove: pc.fingerprint })).toEqual([]);
-    expect(await devices()).toEqual([]);
-    expect(await devices({ add: renamed })).toEqual([]);
-    expect(await devices({ add: pc })).toEqual([]);
-    expect((await protectedSocket(room, "agent", fingerprint)).status).toBe(410);
-    expect(await list()).toEqual([]);
+    const ticket = await issue();
+    expect(ticket).toMatch(/^[A-F0-9]{64}$/);
+    expect((await acceptGrant(ticket, phone)).status).toBe(403);
+    expect((await acceptGrant(ticket, receiver, true)).status).toBe(403);
+    const results = await Promise.all([acceptGrant(ticket), acceptGrant(ticket)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 403]);
+    expect(await results.find(r => r.ok)!.json()).toEqual({ controllerFingerprint: pc.fingerprint });
+    const monitor = { fingerprint: receiver.fingerprint, controllerFingerprint: pc.fingerprint };
+    expect((await access(receiver, monitor)).status).toBe(204);
+    const other = await issue();
+    await roster({ remove: receiver.fingerprint });
+    expect((await acceptGrant(other)).status).toBe(410);
+    expect((await grant(receiver)).status).toBe(410);
+    await roster({ controllerFingerprint: pc.fingerprint, approve: seed[2] });
+    expect((await acceptGrant(other)).status).toBe(403);
+    expect((await grant(outsider)).status).toBe(403);
+    const pending = await issue();
+    const install = await (await pair("installer", {}, true)).json<{ token: string }>();
+    const invite = await (await pair("invite", { secret: secret(), name: "PC" }, true)).json<{ token: string }>();
+    const fresh = await newPhone();
+    expect((await pair("start", fresh)).status).toBe(200);
+    await roster({ remove: pc.fingerprint }, phone);
+    expect((await acceptGrant(pending)).status).toBe(403);
+    expect((await access(receiver, monitor)).status).toBe(403);
+    expect((await access(receiver)).status).toBe(204);
+    expect((await access(pc)).status).toBe(410);
+    expect((await pair("scan", { token: invite.token, secret: fresh.secret })).status).toBe(404);
+    expect((await SELF.fetch("https://relay/install", { method: "POST", body: new URLSearchParams({ token: install.token }) })).status).toBe(410);
   });
 
-  it("serves only the two Android release files to protected devices", async () => {
-    const protectedKey = "d".repeat(64), headers = { Authorization: `Bearer ${protectedKey}` };
-    const assets = { async fetch(request: Request) {
-      expect(request.headers.has("Authorization")).toBe(false);
-      expect(request.redirect).toBe("manual");
-      return new Response(request.url);
+  it("limits discovery to a short broadcast, distinct from a single-receiver grant", async () => {
+    const discovery = (await (await post("discover", {}, pc, true)).json<{ ticket: string }>()).ticket;
+    const discover = (r: Identity, more: object = {}) => access(r, { fingerprint: r.fingerprint, discovery, mobile: false, ...more });
+    expect((await discover(receiver)).status).toBe(204);
+    expect((await discover(phone)).status).toBe(204);
+    expect((await discover(phone, { mobile: true })).status).toBe(403);
+    expect((await discover(phone, { controllerFingerprint: pc.fingerprint })).status).toBe(400);
+    expect((await acceptGrant(discovery)).status).toBe(403);
+    const regular = (await (await grant(receiver)).json<{ ticket: string }>()).ticket;
+    expect((await discover(receiver, { discovery: regular })).status).toBe(403);
+    const lifetimes = await runInDurableObject(directory, (_, state) =>
+      state.storage.sql.exec<{ expires: number }>("SELECT expires FROM device_grants ORDER BY expires").toArray().map(row => row.expires - Date.now()));
+    expect(lifetimes[0]).toBeGreaterThan(0);
+    expect(lifetimes[0]).toBeLessThanOrEqual(10000);
+    expect(lifetimes[1]).toBeLessThanOrEqual(60000);
+    await roster({ remove: pc.fingerprint }, phone);
+    expect((await discover(receiver)).status).toBe(403);
+  });
+
+  it("keeps the retired bearer confined to the fixed, sanitized 9005 migration APK", async () => {
+    const legacy = { Authorization: "Bearer " + key };
+    let versionCode = 9005;
+    const clean = "clean signed receiver only";
+    const assets = { async fetch(req: Request) {
+      expect(req.headers.has("Authorization")).toBe(false);
+      const path = new URL(req.url).pathname;
+      if (path === "/migration-9005.json") return Response.json({ versionCode, versionName: "0.9.5", size: clean.length, sha256: await digest(clean) });
+      return new Response(path === "/migration-9005.apk" ? clean : path);
     } } as Fetcher;
-    for (const name of ["latest.json", "latest.apk"]) {
-      const url = "https://relay/v1/android/" + name;
-      expect((await SELF.fetch(url)).status).toBe(401);
-      expect((await SELF.fetch(url, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(403);
-      expect((await SELF.fetch(url, { method: "PUT", headers })).status).toBe(405);
-      expect((await SELF.fetch("https://relay/" + name)).status).toBe(401);
-      const response = await relay.fetch(new Request(url, { headers }),
-        { ...env, PROTECTED_ACCESS_KEY: protectedKey, ANDROID_RELEASE: assets });
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new TextEncoder().encode("https://relay/" + name));
+    const get = (url: string, headers: HeadersInit) => relay.fetch(new Request(url, { headers }), { ...env, ANDROID_RELEASE: assets });
+    for (const ext of ["json", "apk"]) {
+      const url = "https://relay/v1/android/latest." + ext;
+      expect((await get(url, {})).status).toBe(401);
+      expect((await get(url, { Authorization: "Bearer " + "a".repeat(64) })).status).toBe(401);
+      expect((await get(url, { ...legacy, "X-Device-Signature": "bad" })).status).toBe(401);
+      const bridge = await get(url, legacy);
+      expect(bridge.headers.get("Cache-Control")).toBe("no-store");
+      if (ext === "apk") expect(new TextDecoder().decode(await bridge.arrayBuffer())).toBe(clean);
+      else expect(await bridge.json()).toMatchObject({ versionCode: 9005 });
+      expect(new TextDecoder().decode(await (await get(url, await deviceHeaders(phone, url))).arrayBuffer())).toBe("/latest." + ext);
+      expect((await get(url, await deviceHeaders(outsider, url))).status).toBe(403);
+      versionCode = 9006;
+      expect((await get(url, legacy)).status).toBe(404);
+      versionCode = 9005;
     }
-    expect((await SELF.fetch("https://relay/v1/android/other.apk", { headers })).status).toBe(426);
+    for (const path of ["/latest.apk", "/receiver.apk", "/migration-9005.apk", "/v1/clients", "/v1/sessions/" + id() + "/agent"])
+      expect((await get("https://relay" + path, legacy)).status).toBe(401);
+    const url = "https://relay/v1/android/latest.json";
+    await evictDurableObject(directory);
+    expect((await get(url, legacy)).status).toBe(200);
+    await devices({ remove: receiver.fingerprint });
+    await devices({ controllerFingerprint: pc.fingerprint, approve: seed[2] });
+    await evictDurableObject(directory);
+    expect((await get(url, legacy)).status).toBe(403);
+    expect((await get(url, await deviceHeaders(phone, url))).status).toBe(200);
   });
 
   it("accepts only the approved phone with current authorization in the matching relay scope", async () => {
@@ -291,7 +355,7 @@ describe("private encrypted transport relay", () => {
     }
     async function request(expiresUnix: number, scope = relayBinding, sender = senderKey, key = publicKey, version = "v2") {
       const delegation = await delegate(expiresUnix, scope, key, version);
-      const headers = { ...await signedHeaders(url, undefined, undefined, sender), "X-Controller-Delegation": delegation };
+      const headers = { ...await deviceHeaders(phone, url), ...await signedHeaders(url, undefined, undefined, sender), "X-Controller-Delegation": delegation };
       return SELF.fetch(url, { headers });
     }
     const now = Math.floor(Date.now() / 1000);
@@ -304,169 +368,105 @@ describe("private encrypted transport relay", () => {
       toBase64(await crypto.subtle.exportKey("spki", otherPhone.publicKey)))).status).toBe(403);
     expect((await request(now + 600, relayBinding, senderKey, publicKey, "v1")).status).toBe(403);
 
-    const pc = { name: "PC", fingerprint: secret(), platform: "windows" };
-    const controllerFingerprint = secret(), binding = { controllerFingerprint };
-    const renewed = now + 90 * 86400 + 60;
-    const phoneHeaders = async (endpoint: string, expiry: number) => ({
-      ...await signedHeaders(endpoint, protectedKey, undefined, senderKey),
-      "X-Controller-Delegation": await delegate(expiry, await digest(protectedKey.toUpperCase()))
-    });
-    const fromPhone = async (change: object, expiry = renewed) => {
-      const body = JSON.stringify(change), endpoint = "https://relay/v1/roster?sha256=" + await digest(body);
-      return SELF.fetch(endpoint, { method: "POST", headers: await phoneHeaders(endpoint, expiry), body });
-    };
-    // A previous removal can predate the first 0.9.4 controller binding.
-    expect((await fromPhone({})).status).toBe(403);
-    await roster({ remove: controllerFingerprint });
-    await approveReceiver(controllerFingerprint);
-    expect((await fromPhone(binding, now + 600)).status).toBe(403);
-    const windows = await (await roster({ observed: [pc] })).json<{ devices: object[] }>();
-    expect(windows.devices).toContainEqual(pc);
-    expect(await (await fromPhone(binding)).json()).toEqual(windows);
-    expect((await fromPhone({ controllerFingerprint: secret() })).status).toBe(403);
-    const remaining = await (await fromPhone({ remove: pc.fingerprint })).json<{ devices: object[] }>();
-    expect(remaining.devices).not.toContainEqual(pc);
-    expect(await devices({ observed: [pc] })).toEqual(remaining.devices);
-    expect(await (await fromPhone({ add: pc })).json()).toEqual(remaining);
 
-    const room = id(), fingerprint = secret(), agent = accept(await protectedSocket(room, "agent", fingerprint));
-    await receive(agent);
+    const controllerFingerprint = phone.fingerprint, binding = { controllerFingerprint };
+    const phoneHeaders = async (endpoint: string, body: string, actor = phone, expiry = now + 600) => ({
+      ...await signedHeaders(endpoint, key, undefined, senderKey), ...await deviceHeaders(actor, endpoint, body),
+      "X-Controller-Delegation": await delegate(expiry, relayBinding)
+    });
+    const fromPhone = async (change: object, actor = phone, expiry = now + 600) => {
+      const body = JSON.stringify(change), endpoint = "https://relay/v1/roster?sha256=" + await digest(body);
+      return SELF.fetch(endpoint, { method: "POST", headers: await phoneHeaders(endpoint, body, actor, expiry), body });
+    };
+    expect(await (await fromPhone(binding)).json()).toEqual({ devices: seed });
+    expect((await fromPhone({ controllerFingerprint: receiver.fingerprint }, receiver)).status).toBe(403);
+    expect((await fromPhone({ ...binding, approve: seed[0] })).status).toBe(403);
+    const target = { fingerprint: receiver.fingerprint }, issue = "https://relay/v1/grant", body = JSON.stringify(target);
+    const response = await SELF.fetch(issue, { method: "POST", body, headers: await phoneHeaders(issue, body) });
+    const { ticket } = await response.json<{ ticket: string }>();
+    expect((await acceptGrant(ticket)).status).toBe(403);
+    expect(await (await acceptGrant(ticket, receiver, true)).json()).toEqual(binding);
+    const monitor = { ...binding, ...target, mobile: true };
+    expect((await access(receiver, monitor)).status).toBe(204);
+    const room = id(), agent = await connect(room, "agent"); await receive(agent);
     const endpoint = "https://relay/v1/sessions/" + room + "/connect";
     const connectMobile = async () => SELF.fetch(endpoint, { headers: {
-      ...await phoneHeaders(endpoint, renewed), Upgrade: "websocket", "X-Verified-Mobile": "false" } });
+      ...await phoneHeaders(endpoint, ""), Upgrade: "websocket", "X-Verified-Mobile": "false" } });
     const open = receive(agent), control = accept(await connectMobile());
     const channel = "channels/" + JSON.parse(await open as string).channel;
-    const ready = receive(control), stream = accept(await protectedSocket(room, channel));
+    const ready = receive(control), stream = await connect(room, channel);
     await ready;
     const pending = receive(agent), waiting = accept(await connectMobile());
     const pendingChannel = "channels/" + JSON.parse(await pending as string).channel;
-    const pcOpen = receive(agent), rootController = accept(await protectedSocket(room, "connect")); await pcOpen;
-    expect((await access({ fingerprint, mobile: true })).status).toBe(204);
+    const pcOpen = receive(agent), rootController = await connect(room, "connect"); await pcOpen;
     await devices({ remove: controllerFingerprint });
     await expect.poll(() => [control, stream, waiting].every(s => s.readyState !== WebSocket.OPEN)).toBe(true);
     expect(rootController.readyState).toBe(WebSocket.OPEN);
     expect(agent.readyState).toBe(WebSocket.OPEN);
-    expect((await protectedSocket(room, pendingChannel)).status).toBe(404);
-    expect((await connectMobile()).status).toBe(403);
-    expect((await access({ fingerprint, mobile: true })).status).toBe(403);
-    expect((await access({ fingerprint })).status).toBe(204);
+    expect((await socketRequest(room, pendingChannel)).status).toBe(404);
+    expect((await connectMobile()).status).toBe(410);
+    expect((await access(receiver, monitor)).status).toBe(403);
+    expect((await access(receiver)).status).toBe(204);
     expect((await fromPhone(binding)).status).toBe(410);
-    await approveReceiver(controllerFingerprint);
-    expect((await fromPhone({})).status).toBe(403);
+    await devices({ controllerFingerprint: pc.fingerprint, approve: seed[1] });
+    expect((await access(phone)).status).toBe(204);
     expect((await fromPhone(binding)).status).toBe(403);
-    expect((await access({ fingerprint, mobile: true })).status).toBe(403);
-    await roster({ remove: controllerFingerprint });
-    expect((await fromPhone(binding, renewed + 60)).status).toBe(200);
-    expect((await access({ fingerprint: controllerFingerprint, mobile: true })).status).toBe(204);
+    expect((await access(receiver, monitor)).status).toBe(403);
+    expect((await fromPhone(binding, phone, now + 90 * 86400 + 60)).status).toBe(200);
+    expect((await access(receiver, monitor)).status).toBe(204);
     expect((await fromPhone(binding)).status).toBe(403);
   });
 
-  it("requires controller proof and rejects replay, expired, and differently bound requests", async () => {
-    const url = "https://relay/v1/clients";
-    expect((await SELF.fetch(url, { headers: { Authorization: `Bearer ${key}` } })).status).toBe(403);
-    expect((await SELF.fetch(`https://relay/v1/sessions/${id()}/connect`, { headers: { Authorization: `Bearer ${key}`, Upgrade: "websocket", "X-Controller-Verified": "true" } })).status).toBe(403);
-    const headers = await signedHeaders(url);
-    expect((await SELF.fetch(url, { headers })).status).toBe(200);
-    await evictDurableObject(env.DIRECTORY.getByName("private-clients"));
-    expect((await SELF.fetch(url, { headers })).status).toBe(403);
-    expect((await SELF.fetch(url, { headers: await signedHeaders(url, key, Math.floor(Date.now() / 1000 - 120).toString()) })).status).toBe(403);
-    expect((await SELF.fetch(url, { headers: await signedHeaders(url + "?different=1") })).status).toBe(403);
-    const crossScope = await signedHeaders(url);
-    crossScope.Authorization = `Bearer ${"d".repeat(64)}`;
-    expect((await SELF.fetch(url, { headers: crossScope })).status).toBe(403);
-    const wrong = await signedHeaders(url); wrong["X-Controller-Proof"] = btoa("x".repeat(64));
-    expect((await SELF.fetch(url, { headers: wrong })).status).toBe(403);
+  it("pins a live agent to its own certificate and closes every channel on removal after hibernation", async () => {
+    const room = id(), agent = await connect(room, "agent", owner, "P10P Yolande (Android)");
+    await receive(agent);
+    const fingerprint = receiver.fingerprint;
+    expect(await list()).toContainEqual({ id: room, name: "P10P Yolande (Android)", fingerprint });
+    expect(await devices()).toContainEqual({ fingerprint, name: "P10P Yolande", platform: "android" });
+    expect(await devices({ controllerFingerprint: pc.fingerprint, approve: seed[2] }))
+      .toContainEqual({ fingerprint, name: "P10P Yolande", platform: "android" });
+    expect((await socketRequest(room, "agent", phone)).status).toBe(404);
+    expect((await socketRequest(room, "agent", receiver, "Fake", "c".repeat(64))).status).toBe(404);
+    const open = receive(agent), control = await connect(room, "connect");
+    const channel = "channels/" + JSON.parse(await open as string).channel;
+    expect((await socketRequest(room, channel, phone)).status).toBe(404);
+    const ready = receive(control), stream = await connect(room, channel);
+    expect(await ready).toBe("ready");
+    await evictDurableObject(env.SESSIONS.getByName(room));
+    expect((await devices({ remove: fingerprint })).some(r => r.fingerprint === fingerprint)).toBe(false);
+    await expect.poll(() => [agent, control, stream].every(s => s.readyState !== WebSocket.OPEN)).toBe(true);
+    expect(await list()).toEqual([]);
+    expect((await socketRequest(room, "connect")).status).toBe(404);
+    expect((await socketRequest(room, channel)).status).toBe(410);
+    expect((await socketRequest(id(), "agent")).status).toBe(410);
   });
 
-  it("publishes a stable fingerprint and cleans ownership after the last disconnect", async () => {
-    const room = id(), fingerprint = "e".repeat(64);
-    const headers = { Authorization: `Bearer ${key}`, Upgrade: "websocket", "X-Session-Key": owner, "X-Computer-Name": "PC", "X-Computer-Fingerprint": fingerprint };
-    expect((await authorizedFetch(`https://relay/v1/sessions/${room}/agent`, { headers: { ...headers, "X-Computer-Fingerprint": "invalid" } })).status).toBe(400);
-    const response = await authorizedFetch(`https://relay/v1/sessions/${room}/agent`, { headers });
-    const agent = response.webSocket!; agent.accept(); sockets.push(agent); await receive(agent);
-    const list = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${key}` } });
-    expect(await list.json()).toContainEqual({ id: room, name: "PC", fingerprint });
-    agent.close();
-    await expect.poll(() => alarmAt(room)).not.toBeNull();
+  it("retires sockets with an old asserted fingerprint and no certificate proof on wake", async () => {
+    const room = id(), agent = await connect(room, "agent"); await receive(agent);
+    const session = env.SESSIONS.getByName(room);
+    await runInDurableObject(session, (_, state) => {
+      const socket = state.getWebSockets("agent")[0], old = socket.deserializeAttachment();
+      old.fingerprint = old.principal; delete old.principal;
+      socket.serializeAttachment(old);
+    });
+    await evictDurableObject(session);
+    expect((await socketRequest(room, "connect")).status).toBe(404);
+    await expect.poll(() => agent.readyState !== WebSocket.OPEN).toBe(true);
+  });
+
+  it("refreshes the live cache on replacement and retains the approved name after disconnect", async () => {
+    const room = id(), first = await connect(room, "agent", owner, "PC-Old"); await receive(first);
+    expect(await list()).toContainEqual({ id: room, name: "PC-Old", fingerprint: receiver.fingerprint });
+    const second = await connect(room, "agent", owner, "PC-New"); await receive(second);
+    const open = receive(second), controller = await connect(room, "connect");
+    expect(JSON.parse(await open as string).type).toBe("open");
+    expect(controller.readyState).toBe(WebSocket.OPEN);
+    expect(await list()).toContainEqual({ id: room, name: "PC-New", fingerprint: receiver.fingerprint });
+    second.close();
+    await expect.poll(list).toEqual([]);
+    expect(await devices({ observed: [seed[2]] })).toContainEqual({ ...seed[2], name: "PC-New" });
     await runDurableObjectAlarm(env.SESSIONS.getByName(room));
     expect(await runInDurableObject(env.SESSIONS.getByName(room), (_, state) => state.storage.get("owner"))).toBeUndefined();
-  });
-  it("isolates migrated computers from every legacy directory and channel request", async () => {
-    const room = id(), fingerprint = secret();
-    const response = await authorizedFetch(`https://relay/v1/sessions/${room}/agent`, {
-      headers: { Authorization: `Bearer ${"d".repeat(64)}`, Upgrade: "websocket", "X-Session-Key": owner, "X-Computer-Name": "Protected PC", "X-Computer-Fingerprint": fingerprint }
-    });
-    expect(response.status).toBe(101);
-    const agent = response.webSocket!; agent.accept(); sockets.push(agent); await receive(agent);
-    const oldList = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${key}` } });
-    expect(await oldList.json()).not.toContainEqual({ id: room, name: "Protected PC" });
-    const newList = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${"d".repeat(64)}` } });
-    expect(await newList.json()).toContainEqual({ id: room, name: "Protected PC", fingerprint });
-    for (const action of ["connect", "agent", `channels/${"e".repeat(32)}`]) {
-      expect((await authorizedFetch(`https://relay/v1/sessions/${room}/${action}`, {
-        headers: { Authorization: `Bearer ${key}`, Upgrade: "websocket", "X-Session-Key": owner, "X-Access-Scope": "forged" }
-      })).status).toBe(404);
-    }
-  });
-  it("privately discovers live computers by name and removes disconnected clients", async () => {
-    expect((await authorizedFetch("https://relay/v1/clients")).status).toBe(401);
-    expect((await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${owner}` } })).status).toBe(401);
-    const room = id(), agent = await connect(room, "agent", owner, "PC-Étude"); await receive(agent);
-    const list = async () => {
-      const response = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${key}` } });
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      return await response.json() as { id: string; name: string }[];
-    };
-    expect(await list()).toContainEqual({ id: room, name: "PC-Étude" });
-    const impostor = await authorizedFetch(`https://relay/v1/sessions/${room}/agent`, {
-      headers: { Upgrade: "websocket", Authorization: `Bearer ${key}`, "X-Session-Key": "c".repeat(64), "X-Computer-Name": "Fake" }
-    });
-    expect(impostor.status).toBe(404);
-    expect(await list()).toContainEqual({ id: room, name: "PC-Étude" });
-    const replacement = await connect(room, "agent", owner, "PC-Renamed"); await receive(replacement);
-    expect((await list()).filter(client => client.id === room)).toEqual([{ id: room, name: "PC-Renamed" }]);
-    replacement.close();
-    await expect.poll(async () => (await list()).some(client => client.id === room)).toBe(false);
-  });
-
-  it("reuses the short-lived directory cache until registration invalidates it", async () => {
-    const room = id(), agent = await connect(room, "agent", owner, "PC-Cached"); await receive(agent);
-    const list = async () => {
-      const response = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${key}` } });
-      expect(response.headers.get("Cache-Control")).toBe("no-store");
-      return await response.json() as { id: string; name: string }[];
-    };
-    expect(await list()).toContainEqual({ id: room, name: "PC-Cached" });
-    await runInDurableObject(env.DIRECTORY.getByName("private-clients"), (_, state) => {
-      state.storage.sql.exec("DELETE FROM clients WHERE id = ?", room);
-    });
-    expect(await list()).toContainEqual({ id: room, name: "PC-Cached" });
-
-    const replacement = await connect(room, "agent", owner, "PC-Invalidated"); await receive(replacement);
-    await expect.poll(async () => (await list()).filter(client => client.id === room)).toEqual([{ id: room, name: "PC-Invalidated" }]);
-    replacement.close();
-    await expect.poll(async () => (await list()).some(client => client.id === room)).toBe(false);
-  });
-
-  it("migrates an old directory schema and prunes an ended session after a cold start", async () => {
-    const directory = env.DIRECTORY.getByName(`migration-${id()}`), room = id();
-    await runInDurableObject(directory, (_, state) => {
-      state.storage.sql.exec("ALTER TABLE clients DROP COLUMN generation");
-      state.storage.sql.exec("INSERT INTO clients (id, registered) VALUES (?, ?)", room, Date.now());
-    });
-    await evictDurableObject(directory);
-
-    const columns = await runInDurableObject(directory, (_, state) =>
-      state.storage.sql.exec<{ name: string }>("PRAGMA table_info(clients)").toArray());
-    expect(columns.some(column => column.name === "generation")).toBe(true);
-    expect(await runInDurableObject(directory, directoryObject => directoryObject.list("legacy"))).toEqual([]);
-    expect(await runInDurableObject(directory, (_, state) =>
-      state.storage.sql.exec<{ id: string }>("SELECT id FROM clients").toArray())).toEqual([]);
-  });
-
-  it("rejects missing hosting credentials and unknown sessions", async () => {
-    expect((await authorizedFetch("https://relay/v1/sessions/1111111111111111/agent", { headers: { Upgrade: "websocket" } })).status).toBe(401);
-    expect((await authorizedFetch(`https://relay/v1/sessions/${id()}/connect`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${key}` } })).status).toBe(404);
   });
 
   it.each([false, true])("relays binary records and respects automatic WAN opt-in (%s)", async automaticWan => {
@@ -498,21 +498,4 @@ describe("private encrypted transport relay", () => {
     stream.close(); controller.close();
   });
 
-  it("prevents another agent from replacing the invitation owner", async () => {
-    const room = id(), agent = await connect(room, "agent", owner); await receive(agent);
-    const response = await authorizedFetch(`https://relay/v1/sessions/${room}/agent`, {
-      headers: { Upgrade: "websocket", Authorization: `Bearer ${key}`, "X-Session-Key": "c".repeat(64) }
-    });
-    expect(response.status).toBe(404);
-  });
-
-  it("does not let a stale disconnect close a replacement registration", async () => {
-    const room = id(), first = await connect(room, "agent", owner, "PC-Old"); await receive(first);
-    const second = await connect(room, "agent", owner, "PC-New"); await receive(second);
-    const open = receive(second), controller = await connect(room, "connect");
-    expect(JSON.parse(await open as string).type).toBe("open");
-    expect(controller.readyState).toBe(WebSocket.OPEN);
-    const list = await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: `Bearer ${key}` } });
-    expect(await list.json()).toContainEqual({ id: room, name: "PC-New" });
-  });
 });

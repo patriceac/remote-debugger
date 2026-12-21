@@ -31,7 +31,7 @@ public sealed class DeviceWanAddressTests
         string root = Path.Combine(Path.GetTempPath(), "RemoteDebugger-Wan-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var settings = new InternetSettings("https://relay.example", new string('a', 64), new string('b', 64));
+            var settings = new InternetSettings("https://relay.example", GroupId: new string('A', 64), SecurityId: Guid.NewGuid().ToString("N"));
             settings.Save(root);
             string fingerprint = new string('c', 64);
             var wan = DeviceWanAddress.Parse("bedros.hd.free.fr:55001");
@@ -55,7 +55,7 @@ public sealed class DeviceWanAddressTests
     public async Task RoutingPrefersLanThenConfiguredWanThenRelay(bool lanWorks, bool configureWan, bool wanWorks, string expected)
     {
         var wan = configureWan ? new DirectEndpoint("bedros.hd.free.fr", 55001) : null;
-        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", new string('b', 64), "127.0.0.1", 45832, wan);
+        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", "127.0.0.1", 45832, wan);
         var attempts = new List<string>();
         var client = new RemoteClient(target, (route, _) =>
         {
@@ -79,7 +79,7 @@ public sealed class DeviceWanAddressTests
     [Fact]
     public async Task UnconfiguredLegacyWanRouteIsSkipped()
     {
-        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", new string('b', 64), "203.0.113.10", 45832);
+        var target = new Connection("RD-0123-4567-89AB-CDEF", 443, new string('a', 64), "token", "https://relay.example", "203.0.113.10", 45832);
         var client = new RemoteClient(target, (route, _) =>
         {
             Assert.Empty(route.DirectHost);
