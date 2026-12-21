@@ -435,33 +435,30 @@ public sealed class AgentUpdateService : IDisposable
 
 internal static class AgentUpdateClient
 {
-    public static async Task<AgentSynchronizationResult> SynchronizeAgentAsync(
+    private static ExecutableSnapshot ValidatedAgent(ExecutableSnapshot controller, JsonElement snapshot)
+    {
+        controller.Validate();
+        var agent = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options) ?? throw new InvalidDataException("Agent did not return an executable snapshot.");
+        agent.Validate();
+        return agent;
+    }
+
+    internal static async Task<JsonElement> TransferAndCommitAsync(
         RemoteClient client,
         ExecutableSnapshot controller,
         JsonElement snapshot,
         CancellationToken ct,
         IProgress<AgentUpdateProgress>? progress = null)
     {
-        controller.Validate();
-        var agent = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options) ?? throw new InvalidDataException("Agent did not return an executable snapshot.");
-        agent.Validate();
-        if (IsExact(controller, agent))
-        {
-            RemoteClient.Require(await client.CallAsync("update.confirm", new { sha256 = controller.Sha256 }, ct, seconds: 30));
-            progress?.Report(new("finalizing", controller.Size, controller.Size));
-            RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct, seconds: SupportOperationTimeouts.ServiceRefreshSeconds));
-            progress?.Report(new("complete", controller.Size, controller.Size));
-            return new(true, false, controller, agent, null, "Agent executable is current and protected support was verified on the same release.");
-        }
-
-        UpdatePolicy.RequireNewerRelease(controller, agent);
-        RequireUpdatePlatform(snapshot);
-        if (!new UpdateAdminStore(client.AdminRoot).IsAdmin)
-            throw new UnauthorizedAccessException("Authorize this device as an update administrator in the installer before updating clients.");
-
-        string transactionId = controller.Sha256[..32].ToLowerInvariant();
         try
         {
+            var agent = ValidatedAgent(controller, snapshot);
+            UpdatePolicy.RequireNewerRelease(controller, agent);
+            RequireUpdatePlatform(snapshot);
+            if (!new UpdateAdminStore(client.AdminRoot).IsAdmin)
+                throw new UnauthorizedAccessException("Authorize this device as an update administrator in the installer before updating clients.");
+
+            string transactionId = controller.Sha256[..32].ToLowerInvariant();
             string authorization = "";
             if (snapshot.TryGetProperty("requiresUpdateAdmin", out var required) && required.GetBoolean())
             {
@@ -496,8 +493,35 @@ internal static class AgentUpdateClient
             }
             progress?.Report(new("verifying", controller.Size, controller.Size));
             await StageTransferredAgentAsync(client, transactionId, ct);
-            var commit = RemoteClient.Require(await client.SendUpdateAsync("update.commit", new { transactionId }, ct, seconds: 60));
+            return RemoteClient.Require(await client.SendUpdateAsync("update.commit", new { transactionId }, ct, seconds: 60));
+        }
+        finally
+        {
             await client.CloseUpdateChannelAsync().ConfigureAwait(false);
+        }
+    }
+
+    public static async Task<AgentSynchronizationResult> SynchronizeAgentAsync(
+        RemoteClient client,
+        ExecutableSnapshot controller,
+        JsonElement snapshot,
+        CancellationToken ct,
+        IProgress<AgentUpdateProgress>? progress = null)
+    {
+        var agent = ValidatedAgent(controller, snapshot);
+        if (IsExact(controller, agent))
+        {
+            RemoteClient.Require(await client.CallAsync("update.confirm", new { sha256 = controller.Sha256 }, ct, seconds: 30));
+            progress?.Report(new("finalizing", controller.Size, controller.Size));
+            RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct, seconds: SupportOperationTimeouts.ServiceRefreshSeconds));
+            progress?.Report(new("complete", controller.Size, controller.Size));
+            return new(true, false, controller, agent, null, "Agent executable is current and protected support was verified on the same release.");
+        }
+
+        string transactionId = controller.Sha256[..32].ToLowerInvariant();
+        var commit = await TransferAndCommitAsync(client, controller, snapshot, ct, progress);
+        try
+        {
             progress?.Report(new("restarting", controller.Size, controller.Size));
             string ticket = commit.Str("reconnectTicket");
             DateTimeOffset expires = commit.GetProperty("reconnectExpiresUtc").GetDateTimeOffset();

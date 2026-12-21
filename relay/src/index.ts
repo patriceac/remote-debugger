@@ -1,4 +1,5 @@
 import { deviceProof, digest, isFingerprint as validFingerprint } from "./device";
+import { WindowsMigration } from "./windows-migration";
 import { DurableObject } from "cloudflare:workers";
 import { pairingRequest, readBody, type PairingInput, type PairingResult } from "./pairing";
 export { PairingRoom } from "./pairing";
@@ -151,25 +152,65 @@ export default {
         }
       });
 
+    const unsigned = !Array.from(request.headers.keys()).some(h => h.startsWith("x-device-"));
+    const retiredCredential = () => {
+      const bearer = /^Bearer ([0-9a-fA-F]{64})$/.exec(request.headers.get("Authorization") ?? "");
+      return !!bearer && digest(bearer[1]).toLowerCase() === scope;
+    };
     const ota = path === "/v1/android/latest.json" || path === "/v1/android/latest.apk";
     if (ota) {
       if (request.method !== "GET") return reply(405);
       if (url.search) return reply(400);
-      if (!Array.from(request.headers.keys()).some(h => h.startsWith("x-device-"))) {
-        const bearer = /^Bearer ([0-9a-fA-F]{64})$/.exec(request.headers.get("Authorization") ?? "");
-        if (!bearer || digest(bearer[1]).toLowerCase() !== scope) return reply(401);
+      if (unsigned) {
+        if (!retiredCredential()) return reply(401);
         if (!await directory.migrationOpen()) return reply(403);
         return update(url, env.ANDROID_RELEASE, true);
       }
     }
 
-    const post = ["/v1/roster", "/v1/grant", "/v1/discover", "/v1/accept", "/v1/access"].includes(path);
+    // Old Windows agents cannot sign until they are upgraded. They can only
+    // wait on the four isolated upgrade listeners or check a short admin lease.
+    const socket = request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+    if (unsigned && !url.search && retiredCredential()) {
+      const ip = request.headers.get("CF-Connecting-IP");
+      const source = ip ? digest(scope + "\n" + ip) : "";
+      const legacy = /^\/v1\/sessions\/([A-F0-9]{16})\/(agent|channels\/[a-f0-9]{32})$/.exec(path);
+      if (legacy && request.method === "GET" && socket && source) {
+        const owner = request.headers.get("X-Session-Key") ?? "";
+        const target = request.headers.get("X-Computer-Fingerprint")?.toUpperCase() ?? "";
+        if (!validKey(owner) || (legacy[2] === "agent" && !validFingerprint(target))) return reply(401);
+        return directory.fetch("https://migration/" + legacy[1] + "/" + legacy[2],
+          { headers: { Upgrade: "websocket", owner: digest(owner), source, target } });
+      }
+      if (path === "/v1/access" && request.method === "POST" && source) {
+        let body;
+        try { body = JSON.parse(await readBody(request, 256) ?? ""); } catch { return reply(401); }
+        if (validFingerprint(body?.fingerprint) && body.mobile === false && Object.keys(body).length === 2 &&
+            await directory.upgradeAccess(body.fingerprint, source)) return reply(204);
+      }
+      return reply(401);
+    }
+
+    const migration = path === "/v1/windows-migration";
+    const post = migration ? request.method === "POST" : ["/v1/roster", "/v1/grant", "/v1/discover", "/v1/accept", "/v1/access"].includes(path);
     if (request.method !== (post ? "POST" : "GET")) return reply(405);
-    const raw = post ? await readBody(request, path === "/v1/roster" ? 128 * 1024 : 512) : "";
+    const raw = post ? await readBody(request, path === "/v1/roster" ? 128 * 1024 : migration ? 2048 : 512) : "";
     if (raw === null) return reply(413);
     const status = await authenticate(raw);
     if (status !== 204) return reply(status);
     if (ota) return update(url, env.ANDROID_RELEASE, false);
+    const upgrade = /^\/v1\/sessions\/([A-F0-9]{16})\/upgrade$/.exec(path);
+    if (migration || upgrade) {
+      if (delegated || await controller() !== 204) return reply(403);
+      if (upgrade) {
+        if (!socket || !/^\?fingerprint=[0-9A-F]{64}$/.test(url.search)) return reply(400);
+        return directory.fetch("https://migration/" + upgrade[1] + "/upgrade",
+          { headers: { Upgrade: "websocket", issuer: actor, target: url.searchParams.get("fingerprint")! } });
+      }
+      if (url.search || (post && !raw)) return reply(400);
+      const targets = await directory.upgradeAdmin(actor, raw);
+      return typeof targets === "number" ? reply(targets) : Response.json({ targets }, { headers });
+    }
     if (post) {
       let body;
       try { body = JSON.parse(raw); } catch { return reply(400); }
@@ -239,6 +280,7 @@ export default {
 // Routing IDs are ephemeral. Only the explicitly approved certificates in
 // members can take part in support, even when they have never been online.
 export class ClientDirectory extends DurableObject<RelayEnv> {
+  private readonly upgrades = new WindowsMigration(this.ctx, fp => this.access(fp) === 204 && this.windowsAdmin(fp, false));
   private revision = 0;
   private ready = false;
   private readonly pending = new Set<string>();
@@ -247,9 +289,18 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
 
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.sql.exec("CREATE TABLE IF NOT EXISTS clients (id TEXT PRIMARY KEY, registered INTEGER NOT NULL, generation TEXT NOT NULL DEFAULT '')");
     this.sql.exec("CREATE TABLE IF NOT EXISTS controller_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
   }
+
+  fetch(request: Request) { return this.upgrades.socket(request); }
+  webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) { this.upgrades.message(socket, data); }
+  webSocketClose(socket: WebSocket) { this.upgrades.close(socket); }
+  webSocketError(socket: WebSocket) { this.upgrades.close(socket); }
+  alarm() { return this.upgrades.alarm(); }
+  upgradeAdmin(actor: string, raw: string) { return this.upgrades.admin(actor, raw); }
+  upgradeAccess(fp: string, source: string) { return this.upgrades.access(fp, source); }
 
   private initialize() {
     if (this.ready) return true;
@@ -445,6 +496,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
         await this.env.PAIRING.getByName(scope).revoke(removed);
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("DELETE FROM members WHERE fingerprint=?", removed);
+          this.upgrades.retire(removed, false);
           this.migrated(removed);
           this.sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", removed);
           this.sql.exec("DELETE FROM device_grants WHERE controller=? OR receiver=?", removed, removed);
@@ -463,6 +515,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
   register(id: string, generation: string, item: Device): number {
     const status = this.access(item.fingerprint);
     if (status !== 204) return status;
+    this.upgrades.retire(item.fingerprint, true);
     this.cache = undefined; this.revision++;
     const now = Date.now();
     this.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);

@@ -36,7 +36,7 @@ const directory = env.DIRECTORY.getByName("private-clients-" + scope);
 beforeEach(async () => {
   await runInDurableObject(directory, (_, state) => {
     const sql = state.storage.sql;
-    sql.exec("DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
+    sql.exec("DROP TABLE IF EXISTS windows_upgrade; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
       "DROP TABLE IF EXISTS mobile_selection; DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
     sql.exec("CREATE TABLE roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
     for (const row of seed) sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
@@ -554,4 +554,105 @@ describe("certificate-bound private relay", () => {
     stream.close(); controller.close();
   });
 
+});
+
+describe("isolated Windows upgrade", () => {
+  it("only bridges the armed targets to their Windows issuer and retires each legacy path permanently", async () => {
+    const room = id(), fingerprint = outsider.fingerprint, ip = "203.0.113.87";
+    const targets = [fingerprint, ...seed.slice(3, 6).map(r => r.fingerprint)].map((fingerprint, i) => ({ fingerprint, accessGate: i === 0 }));
+    const command = (data: object, actor = pc, role = true) => post("windows-migration", data, actor, role);
+    const arm = { action: "arm", targets };
+    const authorize = { action: "authorize", fingerprint, sessionId: room };
+    const read = async () => {
+      const url = "https://relay/v1/windows-migration";
+      const result = await SELF.fetch(url, { headers: { ...await signedHeaders(url), ...await deviceHeaders(pc, url) } });
+      return (await result.json<{ targets: { fingerprint: string; sessionId: string | null; signed: boolean }[] }>()).targets;
+    };
+    const legacy = { Authorization: "Bearer " + key, "CF-Connecting-IP": ip };
+    const gate = (source = ip, mobile = false, fp = fingerprint) => SELF.fetch("https://relay/v1/access", {
+      method: "POST", headers: { ...legacy, "CF-Connecting-IP": source }, body: JSON.stringify({ fingerprint: fp, mobile })
+    });
+    const old = async (action = "agent", fp = fingerprint, session = owner, source = ip) => {
+      const result = await SELF.fetch("https://relay/v1/sessions/" + room + "/" + action, { headers: {
+        ...legacy, "CF-Connecting-IP": source, Upgrade: "websocket", "X-Session-Key": session,
+        ...action === "agent" && { "X-Computer-Fingerprint": fp, "X-Computer-Name": "Untrusted" }
+      } });
+      if (!result.webSocket) await result.arrayBuffer();
+      return result;
+    };
+    const upgrade = async (fp = fingerprint, trusted = true) => {
+      const url = "https://relay/v1/sessions/" + room + "/upgrade?fingerprint=" + fp;
+      const result = await SELF.fetch(url, { headers: { Upgrade: "websocket", ...await deviceHeaders(pc, url),
+        ...trusted && await signedHeaders(url) } });
+      if (!result.webSocket) await result.arrayBuffer();
+      return result;
+    };
+    expect((await old()).status).toBe(403);
+    expect((await command(arm)).status).toBe(400);
+    await devices({ controllerFingerprint: pc.fingerprint, approve: { name: "Offline", fingerprint, platform: "windows" } });
+    expect((await command(arm, phone)).status).toBe(403);
+    expect((await command(arm, pc, false)).status).toBe(403);
+    expect((await command(arm)).status).toBe(204);
+    expect((await command(arm)).status).toBe(409);
+    expect((await command({ action: "complete", fingerprint })).status).toBe(409);
+    expect((await old("agent", seed[6].fingerprint)).status).toBe(403);
+    const agent = accept(await old()); await receive(agent);
+    expect((await old("agent", targets[1].fingerprint)).status).toBe(403);
+    expect(await list()).toEqual([]);
+    expect((await devices()).find(r => r.fingerprint === fingerprint)?.name).toBe("Offline");
+    expect((await socketRequest(room, "connect")).status).toBe(404);
+    expect((await old("connect")).status).toBe(401);
+    expect((await upgrade(fingerprint, false)).status).toBe(403);
+    expect((await upgrade(targets[1].fingerprint)).status).toBe(403);
+    expect((await read()).find(r => r.fingerprint === fingerprint)?.sessionId).toBe(room);
+    expect((await gate()).status).toBe(401);
+    expect((await command(authorize)).status).toBe(409);
+    const open = receive(agent), control = accept(await upgrade());
+    const channel = "channels/" + JSON.parse(await open as string).channel;
+    expect((await command(authorize)).status).toBe(409);
+    expect((await old(channel, fingerprint, "c".repeat(64))).status).toBe(403);
+    expect((await old(channel, fingerprint, owner, "203.0.113.88")).status).toBe(403);
+    const ready = receive(control), stream = accept(await old(channel));
+    expect(await ready).toBe("ready");
+    expect((await gate()).status).toBe(401);
+    expect((await command(authorize)).status).toBe(204);
+    expect((await gate(ip, true)).status).toBe(401);
+    expect((await gate("203.0.113.88")).status).toBe(401);
+    expect((await gate(ip, false, targets[1].fingerprint)).status).toBe(401);
+    expect((await gate()).status).toBe(204);
+    expect((await gate()).status).toBe(401);
+    const received = receive(stream); control.send(new Uint8Array([22, 3, 3]));
+    expect([...new Uint8Array(await received as ArrayBuffer)]).toEqual([22, 3, 3]);
+    const next = receive(agent), parallel = accept(await upgrade());
+    const parallelReady = receive(parallel), bulk = accept(await old("channels/" + JSON.parse(await next as string).channel));
+    expect(await parallelReady).toBe("ready");
+    expect((await command(authorize)).status).toBe(204);
+    control.close();
+    await expect.poll(() => stream.readyState !== WebSocket.OPEN).toBe(true);
+    expect((await gate()).status).toBe(204);
+    expect((await command(authorize)).status).toBe(204);
+    await runInDurableObject(directory, (_, state) => {
+      const host = state.getWebSockets("target:" + fingerprint).find(s => s.deserializeAttachment().role === "agent")!;
+      const attachment = host.deserializeAttachment();
+      expect(JSON.stringify(attachment)).not.toContain(ip);
+      expect(JSON.stringify(attachment)).not.toContain(owner);
+      expect(attachment.until - Date.now()).toBeLessThanOrEqual(15000);
+      host.serializeAttachment({ ...attachment, until: Date.now() - 1 });
+    });
+    expect((await gate()).status).toBe(401);
+    expect((await command(authorize)).status).toBe(204);
+    await evictDurableObject(directory);
+    expect((await gate()).status).toBe(204);
+    const signed = accept(await socketRequest(id(), "agent", outsider)); await receive(signed);
+    await expect.poll(() => [agent, parallel, bulk].every(ws => ws.readyState !== WebSocket.OPEN)).toBe(true);
+    expect((await read()).find(r => r.fingerprint === fingerprint)).toMatchObject({ signed: true, sessionId: null });
+    expect((await old()).status).toBe(403);
+    expect((await gate()).status).toBe(401);
+    expect((await command({ action: "complete", fingerprint })).status).toBe(204);
+    await devices({ remove: targets[1].fingerprint });
+    await evictDurableObject(directory);
+    expect(await read()).toHaveLength(2);
+    expect((await old("agent", targets[1].fingerprint)).status).toBe(403);
+    expect((await command(arm)).status).toBe(409);
+  });
 });

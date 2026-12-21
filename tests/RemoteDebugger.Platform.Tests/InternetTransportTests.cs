@@ -667,6 +667,25 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
+    public async Task MigrationStreamBindsEveryUpdateRequestToTheSignedPayload()
+    {
+        var stream = new ScriptedInputStream();
+        string payload = new('B', 64);
+        var client = new RemoteClient(new Connection("RD-1234", 443, new string('A', 64), "token"), payload,
+            (_, _) => Task.FromResult<Stream>(stream));
+        try
+        {
+            Assert.True((await client.SendUpdateAsync("update.begin", new { transactionId = payload[..32] })).Ok);
+            Assert.All(stream.Requests, request =>
+            {
+                Assert.Equal(payload, request.BinarySha256);
+                Assert.True(AgentServer.IsUpdateSessionOperation(request.Operation));
+            });
+        }
+        finally { await client.CloseUpdateChannelAsync(); }
+    }
+
+    [Fact]
     public async Task SynchronizationReusesPreparedSnapshotInsteadOfInspectingAgain()
     {
         var stream = new ScriptedInputStream();

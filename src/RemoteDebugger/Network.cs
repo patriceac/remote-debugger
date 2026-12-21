@@ -1530,7 +1530,8 @@ public sealed partial class RemoteClient
     internal string AdminRoot { get; set; } = Vault.DefaultRoot;
     public static string DefaultPath => Path.Combine(Vault.DefaultRoot, "controller.connection");
     public RemoteClient(Connection connection) : this(connection, transportFactory: null) { }
-    internal RemoteClient(Connection connection, string controllerBinarySha256) : this(connection)
+    internal RemoteClient(Connection connection, string controllerBinarySha256,
+        Func<Connection, CancellationToken, Task<Stream>>? transportFactory = null) : this(connection, transportFactory)
     {
         UpdatePolicy.ValidateSha256(controllerBinarySha256, "controller executable");
         this.controllerBinarySha256 = controllerBinarySha256;
@@ -1910,7 +1911,7 @@ public sealed partial class RemoteClient
     private static bool IsLegacyUpdateChannelUnsupported(RemoteOperationException ex) =>
         ex.Code == "binary_mismatch" ||
         (ex.Code == "operation_failed" && ex.Message.Contains("update.open", StringComparison.OrdinalIgnoreCase));
-    private async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct, Stream? callback = null)
+    internal async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct, Stream? callback = null)
     {
         using var controllerCertificate = new UpdateAdminStore(controllerRoot).CreateClientCertificate();
         Stream transport = callback ?? await ConnectionTransport.OpenAsync(connection, ct, controllerRoot).ConfigureAwait(false);
