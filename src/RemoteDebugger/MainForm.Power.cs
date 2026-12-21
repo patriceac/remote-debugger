@@ -294,16 +294,8 @@ public sealed partial class MainForm
         heartbeatLifetime?.Cancel(); clipboardLifetime?.Cancel(); localClipboard?.Pause();
         StopStream(() => UiText.NoActiveConnection); supportSession = heartbeatHealthy = false; sessionGeneration++;
         // Forget this grant locally, even when the target is unreachable. A new support action must pair again.
-        try
-        {
-            if (File.Exists(ConnectionPath))
-            {
-                var saved = RemoteClient.Load(ConnectionPath).Connection;
-                if (Safety.Equal(saved.Fingerprint, target.Connection.Fingerprint) && Safety.Equal(saved.Token, target.Connection.Token))
-                    File.Delete(ConnectionPath);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException) { }
+        RemoteClient.ForgetGrant(root, saved => Safety.Equal(saved.Fingerprint, target.Connection.Fingerprint)
+            && Safety.Equal(saved.Token, target.Connection.Token));
         ClearControllerSession(); SelectControllerPage(0);
     }
 }

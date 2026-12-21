@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -40,6 +41,7 @@ final class SupportClient {
 
     private final Context context;
     private final PhoneAccess.Identity identity;
+    private final PhoneAccess permissions;
     private final DesktopTransport transport;
     private final ConnectivityManager networks;
     private final String binary;
@@ -94,12 +96,29 @@ final class SupportClient {
         private volatile JSONObject reportedRoutes;
         private volatile boolean relayFirst;
         private final String token;
+        private volatile long permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
+        private int accessEpoch;
         private final java.util.concurrent.ConcurrentHashMap<String, Long> cooldown = new java.util.concurrent.ConcurrentHashMap<>();
         final Rpc heartbeat = new Rpc("session.heartbeat");
         final Rpc input = new Rpc("ui.input.open");
         private volatile ConnectionRoute controlRoute;
 
         Session(Peer peer, String token) { this.peer = routePeer = peer; this.token = token; }
+        boolean permitted() { return identity.relay() == null || SystemClock.elapsedRealtime() < permittedUntil; }
+        synchronized void suspendAccess() { accessEpoch++; permittedUntil = 0; }
+        void confirmAccess() throws Exception {
+            int epoch;
+            synchronized (this) { epoch = accessEpoch; }
+            try { permissions.requireAccess(identity, true, peer.fingerprint()); }
+            catch (DeviceAccess.Denied denied) { suspendAccess(); throw denied; }
+            synchronized (this) {
+                if (epoch == accessEpoch) permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
+            }
+        }
+
+        private void requirePermission() throws IOException {
+            if (!permitted()) throw new UiError.Io(R.string.relay_is_offline);
+        }
         Peer peer() { return peer; }
         ConnectionRoute controlRoute() { return controlRoute; }
         boolean heartbeatSwitchPending() { return heartbeat.preferred != null; }
@@ -159,16 +178,18 @@ final class SupportClient {
         }
 
         Object call(String operation, JSONObject args) throws Exception {
-            try (var connection = open()) { return exchange(connection, operation, args, token, 20).data(); }
+            try (var connection = open()) { return request(connection, operation, args, 20).data(); }
         }
 
         Reply request(DesktopTransport.Channel channel, String operation, JSONObject args, int seconds) throws Exception {
+            requirePermission();
             return exchange(channel, operation, args, token, seconds);
         }
 
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
 
         DesktopTransport.Channel open() throws Exception {
+            requirePermission();
             return openRoute(routePeer, temporaryWan, cooldown, relayFirst ? RouteOrder.RELAY_FIRST : RouteOrder.DIRECT_FIRST);
         }
 
@@ -215,6 +236,7 @@ final class SupportClient {
             Wire.Packet next() throws Exception {
                 while (true) {
                     Wire.Packet packet = Wire.readPacket(connection.input);
+                    requirePermission();
                     if (packet.kind() == 3) {
                         JSONObject control = new JSONObject(new String(packet.payload(), StandardCharsets.UTF_8));
                         layout = screenControl(control, layout);
@@ -475,6 +497,7 @@ final class SupportClient {
         if (!identity.canControl()) throw new UiError.Io(R.string.controller_not_approved);
         this.context = context.getApplicationContext();
         this.identity = identity;
+        permissions = new PhoneAccess(this.context);
         ownReceiver = PhoneAccess.receiverIdentity().fingerprint();
         transport = new DesktopTransport(identity);
         networks = context.getSystemService(ConnectivityManager.class);
@@ -494,6 +517,7 @@ final class SupportClient {
             if (!binary.equals(data.optString("binary")) || !Wire.hashValue(data.optString("token")) ||
                     !Wire.hashValue(peer.fingerprint()) || ownReceiver.equalsIgnoreCase(peer.fingerprint()))
                 return null;
+            permissions.requireAccess(identity, true, peer.fingerprint());
             return new Session(peer, data.getString("token"));
         } finally { Arrays.fill(saved, (byte) 0); }
     }
@@ -505,6 +529,8 @@ final class SupportClient {
         var failures = new java.util.HashMap<String, Long>();
         int phase = R.string.initial_pairing_request;
         try (var channel = openRoute(peer, null, failures, RouteOrder.DIRECT_FIRST); var exchange = new PairExchange(secret, channel.fingerprint, binary)) {
+            permissions.requireAccess(identity, true, channel.fingerprint);
+            long checked = SystemClock.elapsedRealtime();
             channel.timeout(12000);
             var first = exchange(channel, "pair.v2", Wire.json("protocol", PairExchange.PROTOCOL, "binarySha256", binary,
                     "automaticWan", probeWindowsWan(peer, channel.route),
@@ -522,6 +548,8 @@ final class SupportClient {
             var grant = Wire.object(readReply(channel, first.id()).data());
             String token = grant.optString("token");
             if (!exchange.verifies(grant.optString("proof"), token)) throw new UiError.Io(R.string.pairing_verification_failed);
+            if (SystemClock.elapsedRealtime() - checked >= DeviceAccess.INTERVAL_MS)
+                permissions.requireAccess(identity, true, channel.fingerprint);
             Peer verified = peer.paired(channel.fingerprint, grant.optString("platform"));
             // A manually entered support ID only acquires its device identity after pairing.
             if (channel.route == ConnectionRoute.RELAY && peer.fingerprint().isEmpty()) {
@@ -668,6 +696,7 @@ final class SupportClient {
     private boolean updateRoster(PhoneAccess access, JSONObject request) throws Exception {
         if (identity.relay() == null) throw new UiError.Io(R.string.relay_is_offline);
         synchronized (ROSTER_LOCK) {
+            request.put("controllerFingerprint", ownReceiver);
             var response = transport.roster(Wire.utf8(request.toString()));
             return access.confirmRoster(identity, response, request.optString("remove"));
         }
@@ -679,11 +708,6 @@ final class SupportClient {
 
     void removeDevice(PhoneAccess access, String fingerprint) throws Exception {
         updateRoster(access, Wire.json("remove", fingerprint.toUpperCase(Locale.ROOT)));
-    }
-
-    void addDevice(PhoneAccess access, Peer verified, String machine) throws Exception {
-        var row = PhoneComputers.rosterRow(verified, machine);
-        if (row != null) updateRoster(access, Wire.json("add", row));
     }
 
     Discovery discover() throws Exception {

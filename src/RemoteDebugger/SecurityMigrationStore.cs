@@ -13,6 +13,8 @@ public sealed class SecurityMigrationStore(string root)
 {
     public string ProtectedSetupPath => Path.Combine(root, "RemoteDebugger-Protected.rdrelay");
     public string PendingSetupPath => Path.Combine(root, "internet.pending.rdrelay");
+    internal bool CanUnlock => File.Exists(PendingSetupPath) ||
+        File.Exists(ProtectedSetupPath) && InternetSettings.Load(root) is { } current && PrivateAccess.IsRemoved(root, current);
     private string StatePath => Path.Combine(root, "security-migration.dpapi");
     public SecurityMigrationState? Load() => File.Exists(StatePath)
         ? JsonSerializer.Deserialize<SecurityMigrationState>(Vault.Read(StatePath), Json.Options) ?? throw new IOException("Invalid migration state.") : null;
@@ -69,15 +71,19 @@ public sealed class SecurityMigrationStore(string root)
 
     public void Unlock(string passphrase)
     {
-        var envelope = ProtectedSetup.Read(File.ReadAllBytes(PendingSetupPath));
+        if (!CanUnlock) throw new InvalidOperationException("No setup is waiting for authorization.");
+        bool pending = File.Exists(PendingSetupPath);
+        var envelope = ProtectedSetup.Read(File.ReadAllBytes(pending ? PendingSetupPath : ProtectedSetupPath));
         byte[] plain = envelope.Open(passphrase);
         try
         {
             var settings = JsonSerializer.Deserialize<InternetSettings>(plain, Json.Options) ?? throw new IOException("Invalid internet settings.");
             settings.Validate(true);
             if (settings.SecurityId != envelope.ProfileId) throw new CryptographicException("Invalid setup identity.");
+            if (!pending && !PrivateAccess.IsRemoved(root, settings)) throw new CryptographicException("Invalid setup identity.");
             settings.Save(root);
-            File.Move(PendingSetupPath, ProtectedSetupPath, true);
+            if (pending) File.Move(PendingSetupPath, ProtectedSetupPath, true);
+            PrivateAccess.Reactivate(root, settings);
         }
         finally { CryptographicOperations.ZeroMemory(plain); }
     }

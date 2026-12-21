@@ -36,15 +36,21 @@ internal static class ControllerRoster
 
     internal static byte[] RequestBody(IEnumerable<Peer> live, string? self, string? remove = null)
     {
+        var body = new Dictionary<string, object>();
+        if (self != null) body["controllerFingerprint"] = self.ToUpperInvariant();
         if (remove != null)
         {
             if (!PairingExchange.ValidHash(remove)) throw new ArgumentException(nameof(remove));
-            return JsonSerializer.SerializeToUtf8Bytes(new { remove = remove.ToUpperInvariant() }, Json.Options);
+            body["remove"] = remove.ToUpperInvariant();
         }
-        var observed = live.Where(p => p.HasEndpoint)
-            .Select(p => Normalize(new(p.Fingerprint, p.Name, p.IsAndroid ? "android" : "windows"), self, p.Host))
-            .OfType<Row>().DistinctBy(row => row.Fingerprint).Take(Limit).ToArray();
-        return observed.Length == 0 ? "{}"u8.ToArray() : JsonSerializer.SerializeToUtf8Bytes(new { observed }, Json.Options);
+        else
+        {
+            var observed = live.Where(p => p.HasEndpoint)
+                .Select(p => Normalize(new(p.Fingerprint, p.Name, p.IsAndroid ? "android" : "windows"), self, p.Host))
+                .OfType<Row>().DistinctBy(row => row.Fingerprint).Take(Limit).ToArray();
+            if (observed.Length > 0) body["observed"] = observed;
+        }
+        return JsonSerializer.SerializeToUtf8Bytes(body, Json.Options);
     }
 
     internal static async Task<Dictionary<string, Row>?> ExchangeAsync(string root, IEnumerable<Peer> live,
@@ -60,6 +66,8 @@ internal static class ControllerRoster
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", relay.AccessKey);
         foreach (var header in relay.ControllerHeaders(path, root)) request.Headers.Add(header.Key, header.Value);
         using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.Gone && self != null)
+            PrivateAccess.MarkRemoved(root, relay, self);
         if (!response.IsSuccessStatusCode) return null;
         return Parse(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), self, remove);
     }

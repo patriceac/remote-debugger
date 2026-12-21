@@ -77,7 +77,7 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
         {
             var envelope = ProtectedSetup.Read(bytes);
             // Installing an update with the same profile must not prompt again.
-            if (Load(root)?.SecurityId == envelope.ProfileId) return;
+            if (Load(root) is { } current && current.SecurityId == envelope.ProfileId && !PrivateAccess.IsRemoved(root, current)) return;
             Directory.CreateDirectory(root);
             File.WriteAllBytes(Path.Combine(root, "internet.pending.rdrelay"), bytes);
             return;
@@ -332,6 +332,7 @@ public sealed class InternetAgent : IDisposable
     public string SupportId => InternetSettings.DisplayId(invitation.Id);
     public string AuthenticationSecret => settings.AuthenticationSecret(invitation.Id);
     public bool Connected { get; private set; }
+    internal event Action? Removed;
     public string PublicIp { get; private set; } = "";
     public string Error { get; private set; } = "";
     public InternetAgent(string root, InternetSettings settings, bool resume, Func<Stream, Task> accept, string fingerprint = "")
@@ -371,11 +372,17 @@ public sealed class InternetAgent : IDisposable
             try
             {
                 using var socket = settings.Socket(invitation.Key); control = socket;
+                socket.Options.CollectHttpResponseDetails = settings.SecurityId.Length > 0;
                 socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
                 if (automaticWan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
                 if (fingerprint.Length > 0) socket.Options.SetRequestHeader("X-Computer-Fingerprint", fingerprint);
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
-                await socket.ConnectAsync(settings.Address(invitation.Id, "agent"), connect.Token).ConfigureAwait(false);
+                try { await socket.ConnectAsync(settings.Address(invitation.Id, "agent"), connect.Token).ConfigureAwait(false); }
+                catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Gone && Removed != null)
+                {
+                    Removed.Invoke();
+                    return;
+                }
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                 Task pulse = PulseAsync(socket, heartbeat.Token);
                 try

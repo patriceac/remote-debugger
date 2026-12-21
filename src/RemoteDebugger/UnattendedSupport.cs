@@ -63,7 +63,7 @@ internal static class UnattendedSupport
     internal static UnattendedProfile CreateProfile(string root, bool enabled)
     {
         var settings = enabled ? InternetSettings.Load(root) : null;
-        return enabled && settings != null
+        return enabled && settings != null && !PrivateAccess.IsRemoved(root, settings)
             ? new UnattendedProfile(true, Vault.Read(Path.Combine(root, "identity.pfx.dpapi")), settings,
                 Vault.Read(Path.Combine(root, "internet-invitation.dpapi")), Path.GetFullPath(root))
             : new UnattendedProfile(false);
@@ -81,7 +81,8 @@ internal static class UnattendedSupport
                 ? value.Deserialize<DesktopHandoff>(Json.Options) : null;
             pendingTransport = result.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object
                 ? transport.Deserialize<DesktopTransport>(Json.Options) : null;
-            if (new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root))
+            if (new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root) ||
+                InternetSettings.Load(root) is { } settings && PrivateAccess.IsRemoved(root, settings))
             {
                 await ConfigureAsync(root, false, ct);
                 pendingTransport = null;
@@ -165,7 +166,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private bool desktopStarted;
     internal Func<bool> UpdateActive { get; set; } = () => false;
     internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
-    internal bool Enabled => profile?.Enabled == true;
+    internal bool Enabled => profile is { Enabled: true, Internet: { } settings } &&
+        !PrivateAccess.IsRemoved(UnattendedSupport.Root, settings);
 
     internal void Initialize()
     {
@@ -220,6 +222,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 Vault.Save(Path.Combine(UnattendedSupport.Root, "identity.pfx.dpapi"), updated.Certificate!);
                 updated.Internet!.Save(UnattendedSupport.Root);
                 Vault.Save(Path.Combine(UnattendedSupport.Root, "internet-invitation.dpapi"), updated.Invitation!);
+                PrivateAccess.AcceptReplacement(UnattendedSupport.Root, updated.Internet);
             }
             profile = updated;
             return new { enabled = updated.Enabled };
@@ -288,7 +291,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         lock (sync)
         {
             var console = InteractiveProcessLauncher.ConsoleSession();
-            if (!ShouldRun(profile?.Enabled == true, console.Id, console.UserSid) || console.Id != sessionId)
+            if (!ShouldRun(Enabled, console.Id, console.UserSid) || console.Id != sessionId)
                 throw new InvalidOperationException("The signed-out console session changed during the update.");
             StopWorker();
             return LaunchWorker(sessionId, arguments);
@@ -318,7 +321,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                     {
                         if (disposed != 0) return;
                         var console = InteractiveProcessLauncher.ConsoleSession();
-                        bool run = ShouldRun(profile?.Enabled == true, console.Id, console.UserSid);
+                        bool run = ShouldRun(Enabled, console.Id, console.UserSid);
                         if (!UpdateActive())
                         {
                             bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid &&

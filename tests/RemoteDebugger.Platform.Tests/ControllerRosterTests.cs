@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using RemoteDebugger.Core;
 using Xunit;
@@ -22,13 +23,39 @@ public sealed class ControllerRosterTests
             new("Invalid", "192.0.2.6", 45832, ""),
             new("Offline", "", 0, new string('F', 64))
         ], self);
-        Assert.Equal(Json.Text(new { observed = new[] {
+        Assert.Equal(Json.Text(new { controllerFingerprint = self, observed = new[] {
             new { fingerprint = phone.ToUpperInvariant(), name = "Yolande", platform = "android" },
             new { fingerprint = pc, name = "RD-Office", platform = "windows" }
         }}), Encoding.UTF8.GetString(body));
-        Assert.Equal("{}", Encoding.UTF8.GetString(ControllerRoster.RequestBody([], self)));
-        Assert.Equal(Json.Text(new { remove = phone.ToUpperInvariant() }),
+        Assert.Equal("{}", Encoding.UTF8.GetString(ControllerRoster.RequestBody([], null)));
+        Assert.Equal(Json.Text(new { controllerFingerprint = self }), Encoding.UTF8.GetString(ControllerRoster.RequestBody([], self)));
+        Assert.Equal(Json.Text(new { controllerFingerprint = self, remove = phone.ToUpperInvariant() }),
             Encoding.UTF8.GetString(ControllerRoster.RequestBody([], self, phone)));
+    }
+
+    [Fact]
+    public async Task OutagePreservesTheGrantAndUnpairForgetsOnlyTheMatchingSavedSession()
+    {
+        string root = Directory.CreateTempSubdirectory("rd-unpair-").FullName;
+        string path = Path.Combine(root, "controller.connection"), id = new('A', 64);
+        try
+        {
+            new InternetSettings("https://relay.example", new string('A', 64), new string('B', 64), Guid.NewGuid().ToString("N")).Save(root);
+            new RemoteClient(new Connection("pc", 443, id, new string('B', 64), "https://relay.example")).Save(path);
+            var status = HttpStatusCode.ServiceUnavailable;
+            ControllerAccess Client() => new((_, _, _, _) => Task.FromResult(status));
+            await Assert.ThrowsAsync<IOException>(() => Client().RequireAsync(root, id, default));
+            status = HttpStatusCode.Gone;
+            await Assert.ThrowsAsync<RemoteOperationException>(() => Client().RequireAsync(root, new string('C', 64), default));
+            Assert.Equal(id, RemoteClient.Load(path).Connection.Fingerprint);
+            var session = Client();
+            await Assert.ThrowsAsync<RemoteOperationException>(() => session.RequireAsync(root, id, default));
+            Assert.False(File.Exists(path));
+            status = HttpStatusCode.NoContent;
+            await Assert.ThrowsAsync<RemoteOperationException>(() => session.RequireAsync(root, id, default));
+            await Client().RequireAsync(root, id, default);
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [Fact]

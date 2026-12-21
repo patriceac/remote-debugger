@@ -29,7 +29,7 @@ internal sealed class SecurityForm : Forms.Form
         for (int i = 0; i < 6; i++) layout.RowStyles.Add(new(i == 4 ? Forms.SizeType.Percent : Forms.SizeType.AutoSize, i == 4 ? 100 : 0));
         layout.ColumnStyles.Add(new(Forms.SizeType.Percent, 100));
         layout.Controls.Add(new Forms.Label { Text = UiText.SecurityTitle, AutoSize = true, Font = new Font(Font.FontFamily, 21, FontStyle.Bold), Margin = new(0, 0, 0, 12) }, 0, 0);
-        bool unlock = File.Exists(store.PendingSetupPath);
+        bool unlock = store.CanUnlock;
         var intro = new Forms.Label { Text = unlock ? UiText.SecurityUnlockHelp : UiText.SecuritySetupHelp, AutoSize = true, MaximumSize = new(660, 0), Margin = new(0, 0, 0, 20) };
         layout.Controls.Add(intro, 0, 1);
         inputs.Controls.Add(new Forms.Label { Text = UiText.SecurityPassphrase, AutoSize = true }); inputs.Controls.Add(passphrase);

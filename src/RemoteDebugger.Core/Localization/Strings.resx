@@ -1005,7 +1005,7 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Remove device</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Remove device</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>Remove {0} from the Devices list on this device?</value></data>
-  <data name="ConnectionRemoveEverywhere" xml:space="preserve"><value>Remove {0} from the Devices list on all controllers?</value></data>
+  <data name="ConnectionRemoveEverywhere" xml:space="preserve"><value>Unpair {0} on all controllers and end its active sessions? You’ll need to pair it again to reconnect.</value></data>
   <data name="ConnectionRemoveUnconfirmed" xml:space="preserve"><value>Couldn’t confirm removal. Check your internet connection and try again.</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Connection settings are unavailable during this operation.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Connection order: LAN → WAN → relay.

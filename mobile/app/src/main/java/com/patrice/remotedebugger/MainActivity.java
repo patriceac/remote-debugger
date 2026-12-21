@@ -102,7 +102,8 @@ public final class MainActivity extends Activity {
     private int page, monitor;
     private long lastSessionContact, lastDevicesRefresh, lastRosterRefresh;
     private boolean rosterPending;
-    private SupportClient.Session newManualPair;
+    private long nextAccessCheck;
+    private boolean accessPending;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private int heartbeatEpoch;
@@ -227,6 +228,8 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        nextAccessCheck = 0;
+        if (session != null) session.suspendAccess();
         pairing.visible(true);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(defaultCallback, main);
         getSystemService(ConnectivityManager.class).registerNetworkCallback(new NetworkRequest.Builder()
@@ -307,6 +310,8 @@ public final class MainActivity extends Activity {
         if (destination == page) return;
         if (page == 1) { hideKeyboard(); stopViewer(); }
         if (destination == 1 && paused) {
+            if (session != null) session.suspendAccess();
+            nextAccessCheck = 0;
             paused = false;
             lastSessionContact = SystemClock.elapsedRealtime();
             preferences.edit().remove("paused").apply();
@@ -386,6 +391,7 @@ public final class MainActivity extends Activity {
     void closeReceiveSupport() { receivingPage = false; render(); pullRoster(); }
 
     private void receiverChanged() {
+        if (identity != null && !access.enrolled()) { unpaired(); return; }
         var state = PhoneReceiveService.state();
         if (capturePrompt && !state.pendingCapture() && !state.sharing()) {
             capturePrompt = false;
@@ -477,6 +483,7 @@ public final class MainActivity extends Activity {
     private void activate(PhoneAccess.Identity loaded, boolean restore) {
         pairing.close();
         recheckingPc = null;
+        nextAccessCheck = 0;
         if (!loaded.canControl()) {
             identity = loaded;
             client = null;
@@ -494,6 +501,9 @@ public final class MainActivity extends Activity {
         async(() -> {
             var controller = new SupportClient(this, loaded);
             access.loadComputers(loaded, controller.ownReceiver);
+            // Bind the delegated signer to this receiver before any mobile status check or session restore.
+            if (loaded.relay() != null) try { controller.syncDevices(access, List.of()); }
+            catch (Exception offline) { /* Discovery and foreground pulls retry independently of updates. */ }
             return controller;
         }, ready -> {
             identity = loaded;
@@ -512,7 +522,13 @@ public final class MainActivity extends Activity {
                     access.clearSession();
                     preferences.edit().remove("paused").apply();
                 } else useSession(saved);
-            }, error -> access.clearSession());
+            }, error -> {
+                if (ready != client || session != null) return;
+                if (error instanceof DeviceAccess.Denied denied) {
+                    if (denied.revoked) access.clearSession();
+                    if (denied.own) unpaired();
+                } else if (loaded.relay() == null) access.clearSession();
+            });
         });
     }
 
@@ -790,13 +806,12 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             busy = false;
             if (identity.relay() == null) hideOnLan(connected.peer().fingerprint(), false);
-            else if (peer.fingerprint().isEmpty() && !access.listed(identity, connected.peer().fingerprint()))
-                newManualPair = connected;
             useSession(connected);
             select(1);
         }, error -> {
             dialog.dismiss();
             busy = false;
+            if (error instanceof DeviceAccess.Denied denied && denied.own) { unpaired(); return; }
             showError(getString(R.string.connection_failed), error);
         });
     }
@@ -832,10 +847,61 @@ public final class MainActivity extends Activity {
         }, ignored -> {});
     }
 
+    private void unpaired() {
+        if (identity == null || access.enrolled()) return;
+        identity = null;
+        client = null;
+        access.clearHistory();
+        pairing.close();
+        checkedActivation = true;
+        peers = List.of();
+        refreshing = receivingPage = false;
+        page = 0;
+        if (session != null) clearSession(session);
+        PhoneReceiveService.stop(this);
+        render();
+    }
+
+    private void checkAccess(SupportClient.Session current, long now) {
+        var profile = identity;
+        if (profile == null || profile.relay() == null || accessPending || now < nextAccessCheck) return;
+        accessPending = true;
+        nextAccessCheck = now + DeviceAccess.INTERVAL_MS;
+        boolean resuming = current != null && !current.permitted();
+        async(() -> {
+            if (current == null) access.requireAccess(profile, profile.canControl(), null);
+            else current.confirmAccess();
+            return null;
+        }, done -> {
+            accessPending = false;
+            if (resuming && session == current && foreground) {
+                lastSessionContact = SystemClock.elapsedRealtime();
+                main.removeCallbacks(pulse);
+                main.post(pulse);
+            }
+        }, error -> {
+            accessPending = false;
+            if (identity != profile || !(error instanceof DeviceAccess.Denied denied)) return;
+            if (denied.own) unpaired();
+            else if (current != null && current == session) {
+                clearSession(current);
+                pullRoster();
+                toast(message(error));
+            }
+        });
+    }
+
     private void pulse() {
         if (!foreground || isDestroyed()) return;
         long now = SystemClock.elapsedRealtime();
         var current = session;
+        checkAccess(current, now);
+        if (current != null && !current.permitted()) {
+            if (viewerTask != null) stopViewer();
+            if (!paused) setStatus(R.string.reconnecting);
+            main.postDelayed(pulse, 5000);
+            return;
+        }
         // A PC restart can drop a direct connection without ever producing a relay 404.
         boolean recheck = current != null && !phoneTarget() && !paused && connectionStatus == R.string.reconnecting
                 && !current.peer().invitation().isEmpty();
@@ -853,13 +919,6 @@ public final class MainActivity extends Activity {
                 if (session != current || !foreground || paused || busy) return;
                 lastSessionContact = SystemClock.elapsedRealtime();
                 pcName = data.optString("machine", current.peer().name());
-                if (newManualPair == current) {
-                    // The initial manual label is a support ID or host. Use the authenticated machine name.
-                    newManualPair = null;
-                    var target = client;
-                    async(() -> { target.addDevice(access, current.peer(), data.optString("machine")); return null; },
-                            done -> { if (client == target && showingDevices()) render(); }, error -> toast(message(error)));
-                }
                 canLockScreen = data.optBoolean("canLockScreen");
                 boolean allowed = data.optBoolean("inputAllowed", true);
                 if (allowed != inputAllowed) {
@@ -1060,12 +1119,12 @@ public final class MainActivity extends Activity {
 
     private void clearSession(SupportClient.Session current) {
         if (session != current) return;
+        current.suspendAccess();
         hideKeyboard();
         keyboard = null;
         setFullScreen(false);
         page = 0;
         session = null;
-        newManualPair = null;
         screenLock = null;
         stopViewer();
         io.execute(current::pause);
@@ -1178,7 +1237,7 @@ public final class MainActivity extends Activity {
 
     private void startViewer() {
         var target = session;
-        if (!foreground || page != 1 || target == null || viewerTask != null || busy || paused) return;
+        if (!foreground || page != 1 || target == null || !target.permitted() || viewerTask != null || busy || paused) return;
         var task = new SupportClient.Task();
         viewerTask = task;
         int selected = monitor;

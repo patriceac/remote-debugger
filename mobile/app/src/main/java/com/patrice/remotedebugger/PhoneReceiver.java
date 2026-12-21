@@ -77,6 +77,7 @@ final class PhoneReceiver implements Closeable {
     }
 
     private record Challenge(String nonce, long expires) {}
+    interface AccessCheck { void require(boolean mobile) throws Exception; }
     static final class Refused extends IOException {
         final String code;
         Refused(String code, String message) { super(message); this.code = code; }
@@ -84,6 +85,7 @@ final class PhoneReceiver implements Closeable {
 
     private final String name, fingerprint, invitation, pairingSecret, relayBinding;
     private final boolean allowTouch;
+    private final AccessCheck access;
     private final Supplier<PhoneCapture> capture;
     private final BooleanSupplier authorizeCapture;
     private final Runnable changed, ended;
@@ -97,15 +99,16 @@ final class PhoneReceiver implements Closeable {
     private final Inet4Address address;
     private final ConnectivityManager networks;
     private final PhoneRelay relay;
-    private volatile long lastContact;
+    private volatile long lastContact, permittedUntil;
     private volatile Grant grant;
     private volatile boolean closed, pairing, visible = true;
 
     PhoneReceiver(String name, boolean allowTouch, ConnectivityManager networks, PhoneAccess.Relay profile,
-                  Supplier<PhoneCapture> capture,
+                  AccessCheck access, Supplier<PhoneCapture> capture,
                   BooleanSupplier authorizeCapture, Runnable changed, Runnable ended) throws Exception {
         this.name = name;
         this.allowTouch = allowTouch;
+        this.access = access;
         this.capture = capture;
         this.authorizeCapture = authorizeCapture;
         this.changed = changed;
@@ -145,6 +148,8 @@ final class PhoneReceiver implements Closeable {
         if (discovery != null) new Thread(this::discover, "rd-phone-discovery").start();
         relay.start();
         workers.scheduleAtFixedRate(this::checkLifetime, 2, 2, TimeUnit.SECONDS);
+        workers.scheduleAtFixedRate(this::refreshAccess, DeviceAccess.INTERVAL_MS,
+                DeviceAccess.INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
     String endpoint() { return listener == null ? "" : address.getHostAddress() + ":" + listener.getLocalPort(); }
@@ -180,9 +185,12 @@ final class PhoneReceiver implements Closeable {
                 var proof = Wire.object(Wire.read(input));
                 if (!exchange.verifies(proof.optString("proof"), "controller", ""))
                     throw new Refused("pairing_failed", "The controller is enrolled in a different private network.");
+                requireAccess(key, false);
                 LatencyTrace.mark("requestCapture", -1, 0);
                 if (!authorizeCapture.getAsBoolean())
                     throw new Refused(CAPTURE_DENIED, "Android screen sharing was not approved. Open Remote Debugger on the phone and try again.");
+                // The user can spend up to 45 seconds in Android's sharing dialog.
+                requireAccess(key, true);
                 LatencyTrace.mark("captureApproved", -1, 0);
 
                 String label = controllerName(args.optString("controllerName"));
@@ -368,7 +376,8 @@ final class PhoneReceiver implements Closeable {
     }
 
     private boolean permitted(Grant active, X509Certificate certificate) {
-        return !closed && active != null && active == grant && certificate.getNotAfter().getTime() > System.currentTimeMillis();
+        return !closed && active != null && active == grant && SystemClock.elapsedRealtime() < permittedUntil
+                && certificate.getNotAfter().getTime() > System.currentTimeMillis();
     }
 
     private synchronized boolean lockScreen(Grant active, X509Certificate certificate) {
@@ -531,9 +540,35 @@ final class PhoneReceiver implements Closeable {
         return false;
     }
 
+    private void requireAccess(String key, boolean capturing) throws Refused {
+        try {
+            access.require(PhoneAccess.delegated(key));
+            permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
+        } catch (Exception problem) {
+            if (capturing || problem instanceof DeviceAccess.Denied denied && denied.own) ended.run();
+            throw new Refused("access_denied", "Phone access could not be verified.");
+        }
+    }
+
+    private void refreshAccess() {
+        var active = grant;
+        if (closed || active == null) return;
+        try {
+            access.require(PhoneAccess.delegated(active.publicKey()));
+            permittedUntil = SystemClock.elapsedRealtime() + DeviceAccess.GRACE_MS;
+        } catch (DeviceAccess.Denied denied) {
+            permittedUntil = 0;
+            close();
+            ended.run();
+        } catch (Exception offline) { /* The last approval expires even if the relay is unreachable. */ }
+    }
+
     private void checkLifetime() {
         long now = SystemClock.elapsedRealtime();
-        if (!closed && grant != null && now - lastContact >= IDLE_MS) ended.run();
+        if (!closed && grant != null && (now - lastContact >= IDLE_MS || now >= permittedUntil)) {
+            close();
+            ended.run();
+        }
     }
 
     private static String controllerName(String value) {

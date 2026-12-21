@@ -31,7 +31,7 @@ public sealed partial class MainForm
         directUpdateLifetime = lifetime;
         try
         {
-            if (!PrivateInternet || !new UpdateAdminStore(root).IsAdmin || quitting || terminating ||
+            if (!PrivateInternet || !new UpdateAdminStore(root).CanControl || quitting || terminating ||
                 FleetBusy || fleetRefreshing || RosterBusy || pairingBusy || clientUpdateBusy || action != null) return;
             var pending = PendingDirectUpdates();
             if (pending.Length == 0) return;

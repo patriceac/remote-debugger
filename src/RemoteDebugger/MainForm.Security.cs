@@ -15,6 +15,7 @@ public sealed partial class MainForm
         dialog.ShowDialog(this);
         if (!dialog.SettingsChanged) return;
         LoadInternetMode();
+        localReceiverFingerprint = AgentServer.StoredFingerprint(root);
         privateSupportEnabled = HasConfiguredPrivateSupport();
         if (agent != null) { agent.Dispose(); agent = null; StartAgent(); _ = PrepareAgentAsync(); }
         else if (rolePages.SelectedIndex == 0 && privateSupportEnabled) { StartAgent(); _ = PrepareAgentAsync(); }

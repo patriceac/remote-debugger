@@ -1,6 +1,6 @@
 # Internet support
 
-Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. A private LAN pair uses the current invitation and protected pairing secret directly, without a relay handshake. Connectivity prefers LAN, a saved WAN address, then a temporary mapping if enabled. HTTPS/WebSockets relay on port 443 remains the fallback. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown. Relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
+Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. Starting or resuming a protected session requires an online authorization check with the private relay, even on LAN or WAN. Direct session traffic still travels between the two devices. Connectivity prefers LAN, a saved WAN address, then a temporary mapping if enabled. HTTPS/WebSockets relay on port 443 remains the fallback. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown. Relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
 
 ## Set up your devices
 
@@ -52,7 +52,9 @@ The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable O
 
 The protected Cloudflare relay maintains the authoritative list of devices for each private group at `/v1/roster`. It stores the name, platform, receiver certificate fingerprint and registration time. An authenticated controller replaces its cached membership after each successful sync, including when the list is empty. Each controller hides itself and checks availability separately. Connection routes and wake settings stay local.
 
-Removing a device requires a successful request to the relay. The change reaches all controllers on their next sync. The visible device list checks for changes about every 20 seconds, independently of the five-minute discovery scan. The relay keeps only the removed fingerprint to prevent stale copies and automatic discovery from adding the device back. Explicit pairing can restore it. Removing an entry does not revoke credentials or end a support session.
+Removing a device unpairs it across the private group once the relay accepts the request. The relay blocks its fingerprint, closes its tunnels and cancels pending pairing approvals. The visible list refreshes about every 20 seconds. Clients from 0.9.4 check active direct sessions about every 10 seconds and stop them if authorization expires during an outage. A temporary outage does not erase enrollment. Update both ends for direct connections.
+
+The relay retains removed fingerprints and revocation cutoffs. It links the approved mobile controller key digest and grant expiry to the phone's receiver fingerprint on its first signed directory request. Re-enroll an Android receiver by approving a new QR or code request. Restoring controller rights requires a new administrator grant. On Windows, unlock the protected setup again to generate a new receiver identity. Removal leaves the group secret and Windows administrator recovery key unchanged.
 
 ```powershell
 cd relay

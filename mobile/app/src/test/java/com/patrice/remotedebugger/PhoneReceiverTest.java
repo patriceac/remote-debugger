@@ -7,6 +7,19 @@ import static android.accessibilityservice.AccessibilityService.*;
 import static org.junit.Assert.*;
 
 public class PhoneReceiverTest {
+    @Test public void onlyOwnRevocationDropsEnrollmentAndOnlyExplicitPermissionAllowsAccess() throws Exception {
+        DeviceAccess.decision(204, true, true);
+        assertTrue(assertThrows(DeviceAccess.Denied.class, () -> DeviceAccess.decision(410, true, false)).own);
+        var target = assertThrows(DeviceAccess.Denied.class, () -> DeviceAccess.decision(410, false, true));
+        assertTrue(target.revoked);
+        assertFalse(target.own);
+        var controller = assertThrows(DeviceAccess.Denied.class, () -> DeviceAccess.decision(403, true, true));
+        assertFalse(controller.own);
+        assertFalse(controller.revoked);
+        for (int status : new int[]{200, 302, 401, 403, 429, 503})
+            assertThrows(UiError.Io.class, () -> DeviceAccess.decision(status, true, false));
+    }
+
     @Test public void activeSharingRequiresAndroidCaptureAndAConnectedController() {
         assertFalse(new PhoneReceiveService.State(true, false, true, true, "", "PC", "", 0).activelySharing());
         assertFalse(new PhoneReceiveService.State(true, true, false, true, "", "", "", 0).activelySharing());

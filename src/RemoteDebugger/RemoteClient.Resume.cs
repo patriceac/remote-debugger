@@ -6,6 +6,22 @@ namespace RemoteDebugger;
 
 public sealed partial class RemoteClient
 {
+    private static readonly object SavedGrantLock = new();
+
+    internal static void ForgetGrant(string root, Predicate<Connection> matches)
+    {
+        var path = Path.Combine(root, "controller.connection");
+        lock (SavedGrantLock)
+        {
+            try
+            {
+                if (File.Exists(path) && matches(Load(path).Connection)) File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+            { System.Diagnostics.Trace.WriteLine(ex.Message); }
+        }
+    }
+
     internal async Task<bool> TryResumeSavedConnectionAsync(CancellationToken ct)
     {
         if (Connection.RelayUrl.Length == 0 || !PairingExchange.ValidHash(Connection.Fingerprint)) return false;

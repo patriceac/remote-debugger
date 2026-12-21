@@ -23,7 +23,8 @@ public sealed partial class AgentServer
             await Wire.WriteAsync(stream, Reply.Success(request.Id, new { nonce }), ct);
             var proof = await Wire.ReadAsync<JsonElement>(stream, ct);
             UpdateAdminProof.Verify(proof.Str("authorization"), nonce, Fingerprint, request.Operation, request.BinarySha256!);
-            if (!SupportEnabled) throw new UnauthorizedAccessException("Receiving support is disabled on this device.");
+            if (!SupportEnabled || privateProfile != null && !AccessCurrent(false))
+                throw new UnauthorizedAccessException("Receiving support is disabled on this device.");
             if (request.Operation == "admin.wake")
             {
                 var sent = await WakeOnLan.SendAsync(request.Args.Str("macAddress"), "", request.Args.Int("port", 9), ct);
@@ -49,7 +50,7 @@ public sealed partial class AgentServer
                 ReclaimDisconnectedUpdateSession();
                 lock (authLock)
                 {
-                    if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
+                    if (!SupportEnabled || privateProfile != null && !AccessCurrent(false) || Session.HasPaired || updates.PendingExitPlan != null)
                         throw new InvalidOperationException("This device is in use. Retry its update after the current session ends.");
                     string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                     tokenHash = Safety.Hash(token); controllerBinaryHash = request.BinarySha256!; controllerMobileKey = null;

@@ -104,6 +104,8 @@ final class PhoneAccess {
         return verifiedNetworkDelegation(key, credential, relayBinding);
     }
 
+    static boolean delegated(String controllerKey) { return !AUTHORITY.equals(controllerKey); }
+
     static boolean verifyControllerProof(JSONObject claim, String nonce, String target, String relayBinding) throws Exception {
         String binary = claim.optString("binary");
         if (!Wire.hashValue(binary) || !nonce.equals(claim.optString("nonce"))) return false;
@@ -351,9 +353,41 @@ final class PhoneAccess {
     private synchronized void saveAccess(byte[] data) throws Exception {
         if (!encrypted.edit().putString("access", encrypt("access", data)).remove("session").commit())
             throw new UiError.Io(R.string.save_phone_access_failed);
+        clearHistory();
+    }
+
+    synchronized void clearHistory() {
         historyOwner = null;
         routes = List.of();
         roster = List.of();
+        rosterCached = false;
+    }
+
+    boolean enrolled() { return encrypted.contains("access"); }
+
+    void requireAccess(Identity identity, boolean mobile, String peer) throws Exception {
+        if (identity.relay() == null) return;
+        String enrollment = encrypted.getString("access", null);
+        if (enrollment == null) throw new DeviceAccess.Denied(true, false);
+        String self;
+        synchronized (this) {
+            if (ownReceiver == null) ownReceiver = receiverIdentity().fingerprint();
+            self = ownReceiver;
+        }
+        try {
+            DeviceAccess.require(identity.relay(), self, mobile, true);
+            if (peer != null) DeviceAccess.require(identity.relay(), peer, mobile, false);
+        } catch (DeviceAccess.Denied denied) {
+            if (denied.own) synchronized (ACCESS_LOCK) {
+                // A late response for the old grant must never invalidate a fresh enrollment.
+                if (enrollment.equals(encrypted.getString("access", null))) {
+                    encrypted.edit().remove("access").remove("session").remove("roster-" + identity.relayBinding())
+                            .remove("paired-" + identity.relayBinding()).commit();
+                }
+            }
+            throw denied;
+        }
+        if (!enrollment.equals(encrypted.getString("access", null))) throw new DeviceAccess.Denied(false, false);
     }
 
     synchronized List<PhoneComputers.Item> computers(Identity identity, List<SupportClient.Peer> live) {
@@ -361,14 +395,10 @@ final class PhoneAccess {
         return PhoneComputers.merge(routes, live, identity.relay() == null ? null : roster);
     }
 
-    synchronized boolean listed(Identity identity, String fingerprint) {
-        return historyOwner == identity && (identity.relay() == null ||
-                roster.stream().anyMatch(peer -> peer.fingerprint().equals(fingerprint)));
-    }
-
     synchronized boolean mayRestore(Identity identity, String fingerprint) {
         // An upgrade can restore an active session before the first roster response arrives.
-        return historyOwner == identity && (!rosterCached || listed(identity, fingerprint));
+        return historyOwner == identity && (identity.relay() == null || !rosterCached ||
+                roster.stream().anyMatch(peer -> peer.fingerprint().equals(fingerprint)));
     }
 
     synchronized void loadComputers(Identity identity, String self) {
@@ -392,7 +422,7 @@ final class PhoneAccess {
     }
 
     synchronized boolean confirmRoster(Identity identity, JSONObject response, String removed) throws Exception {
-        if (identity != historyOwner) throw new UiError.Io(R.string.controller_not_approved);
+        if (identity != historyOwner || !enrolled()) throw new UiError.Io(R.string.controller_not_approved);
         var confirmed = PhoneComputers.rosterResponse(response, ownReceiver);
         if (confirmed.stream().anyMatch(peer -> peer.fingerprint().equals(removed)))
             throw new UiError.Io(R.string.invalid_relay_device_list);
@@ -418,7 +448,7 @@ final class PhoneAccess {
     }
 
     synchronized void saveSession(Identity identity, SupportClient.Session session) throws Exception {
-        if (identity != historyOwner || session.peer().fingerprint().equalsIgnoreCase(ownReceiver))
+        if (identity != historyOwner || !enrolled() || session.peer().fingerprint().equalsIgnoreCase(ownReceiver))
             throw new UiError.Io(R.string.remote_identity_unverified);
         var changes = encrypted.edit().putString("session", encrypt("session", Wire.utf8(session.saved().toString())));
         var saved = PhoneComputers.remember(routes, session.peer());
@@ -458,9 +488,7 @@ final class PhoneAccess {
         synchronized (ACCESS_LOCK) {
             synchronized (this) {
                 if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
-                historyOwner = null;
-                routes = List.of();
-                roster = List.of();
+                clearHistory();
             }
             KeyStore store = keys();
             for (String alias : new String[]{SIGNING, EXCHANGE, STORAGE}) store.deleteEntry(alias);

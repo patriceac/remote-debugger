@@ -66,9 +66,11 @@ internal static class PairingTransport
             LocalCertificateSelectionCallback = (_, _, _, _, _) => controllerCertificate,
             AllowRenegotiation = false
         }, deadline.Token).ConfigureAwait(false);
-        new UpdateAdminStore(controllerRoot).WatchAuthority(tls);
         if (target.Fingerprint.Length != 0 && !Safety.Equal(fingerprint, target.Fingerprint.ToUpperInvariant().Replace(":", "")))
             throw new AuthenticationException("The selected device's identity changed. Refresh discovery and pair again.");
+        var access = new ControllerAccess();
+        await access.RequireAsync(controllerRoot, fingerprint, deadline.Token).ConfigureAwait(false);
+        new UpdateAdminStore(controllerRoot).WatchAuthority(tls, access, fingerprint);
         using var exchange = new PairingExchange("controller", code, fingerprint, ExecutableIdentity.Sha256);
         string id = Guid.NewGuid().ToString();
         string binary = ExecutableIdentity.Sha256;

@@ -239,6 +239,16 @@ public sealed partial class AgentServer : IDisposable
     public string Fingerprint => certificate.GetCertHashString(HashAlgorithmName.SHA256);
     private static string CertificatePath(string root) => Path.Combine(root, "identity.pfx.dpapi");
 
+    internal static void CreateIdentity(string root)
+    {
+        using var rsa = RSA.Create(3072);
+        var req = new CertificateRequest("CN=RemoteDebugger", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var generated = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
+        byte[] pfx = generated.Export(X509ContentType.Pfx);
+        try { Vault.Save(CertificatePath(root), pfx); }
+        finally { CryptographicOperations.ZeroMemory(pfx); }
+    }
+
     // The local receiver can be switched off, leaving no live invitation to filter by.
     internal static string? StoredFingerprint(string root)
     {
@@ -273,6 +283,10 @@ public sealed partial class AgentServer : IDisposable
     public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false)
     {
         securityRoot = root;
+        var settings = InternetSettings.Load(root);
+        privateProfile = settings?.SecurityId.Length > 0 ? settings : null;
+        if (privateProfile != null && PrivateAccess.IsRemoved(root, privateProfile))
+            throw new UnauthorizedAccessException("This device must be enrolled again.");
         supportEnabled = !new UpdateAdminStore(root).IsAdmin || AdminMaintenancePreference.Load(root);
         observedSupportPermission = supportEnabled;
         resumeStore = new(root);
@@ -281,16 +295,9 @@ public sealed partial class AgentServer : IDisposable
         restartStore = desktopTransport?.BootId is { } bootId ? new(root, () => bootId) : new(root);
         Directory.CreateDirectory(root); Port = port; authPath = Path.Combine(root, "agent.auth");
         string certPath = CertificatePath(root);
-        if (File.Exists(certPath)) certificate = new X509Certificate2(Vault.Read(certPath), (string?)null, X509KeyStorageFlags.UserKeySet);
-        else
-        {
-            using var rsa = RSA.Create(3072);
-            var req = new CertificateRequest("CN=RemoteDebugger", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            using var generated = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
-            var pfx = generated.Export(X509ContentType.Pfx); Vault.Save(certPath, pfx);
-            // Schannel needs a Windows user key container; EphemeralKeySet fails TLS on Windows.
-            certificate = new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.UserKeySet);
-        }
+        if (!File.Exists(certPath)) CreateIdentity(root);
+        // Schannel needs a Windows user key container; EphemeralKeySet fails TLS on Windows.
+        certificate = new X509Certificate2(Vault.Read(certPath), (string?)null, X509KeyStorageFlags.UserKeySet);
         // A normal launch always starts a new support session. Persisted grants from
         // older versions must never silently grant access on a fresh launch.
         if (File.Exists(authPath)) Vault.Save(authPath, []);
@@ -351,12 +358,16 @@ public sealed partial class AgentServer : IDisposable
         listener = new TcpListener(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, port);
         if (desktopTransport == null)
             discovery = new UdpClient(new IPEndPoint(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, Discovery.Port));
-        if (enableInternet && InternetSettings.Load(root) is { } internetSettings)
-            Internet = new InternetAgent(root, internetSettings, reuseInvitation || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
+        if (enableInternet && settings != null)
+        {
+            Internet = new InternetAgent(root, settings, reuseInvitation || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
+            if (privateProfile != null) Internet.Removed += OnPrivateRemoval;
+        }
     }
     internal DesktopHandoff? DesktopHandoff()
     {
-        lock (authLock) return supportEnabled && Paired && controllerMobileKey == null && Session.HasPaired && (restartAuthorization == null || resumeAccepted)
+        lock (authLock) return supportEnabled && Paired && controllerMobileKey == null && Session.HasPaired &&
+            (privateProfile == null || AccessCurrent(false)) && (restartAuthorization == null || resumeAccepted)
             ? new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddMinutes(10), updateOnly,
                 resumeAccepted ? restartAuthorization?.TicketHash : null, Session.StartedUtc)
             : null;
@@ -386,6 +397,7 @@ public sealed partial class AgentServer : IDisposable
             }
         }
         _ = Task.Run(WatchSessionAsync);
+        if (privateProfile != null) _ = Task.Run(WatchPrivateAccessAsync);
         Status?.Invoke("Agent ready for pairing; access is visible in this window.");
         if (desktopTransport == null)
         {
@@ -406,6 +418,7 @@ public sealed partial class AgentServer : IDisposable
         bool enabled = !new UpdateAdminStore(securityRoot).IsAdmin || (requested ?? AdminMaintenancePreference.Load(securityRoot));
         lock (authLock)
         {
+            if (privateRemoved != 0) return;
             if (enabled && !supportEnabled) supportLifetime = new();
             supportEnabled = enabled;
             if (!enabled)
@@ -628,6 +641,7 @@ public sealed partial class AgentServer : IDisposable
                     else
                         UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow);
                     challenges.Remove(endpoint);
+                    if (privateProfile != null && !await PermitPrivateRequestAsync("support.discover", proof.Mobile != null, stop.Token)) continue;
                     if (!SupportEnabled) continue;
                     await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(
                         new { nonce = pending.Nonce, peer = new Peer(Environment.MachineName, "", Port, Fingerprint, Internet?.SupportId ?? "") }, Json.Options),
@@ -757,6 +771,11 @@ public sealed partial class AgentServer : IDisposable
                             : "This operation requires a Windows controller."), timeout.Token);
                         return;
                     }
+                    if (privateProfile != null && !await PermitPrivateRequestAsync(r.Operation, mobile != null, timeout.Token))
+                    {
+                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Private access could not be confirmed."), timeout.Token);
+                        return;
+                    }
                     if (candidate != null && !candidate.Promoted)
                     {
                         await ServeSecurityCandidateAsync(encrypted!, r, candidate, timeout.Token);
@@ -798,7 +817,8 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 lock (authLock)
                                 {
-                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0) throw new AuthenticationException("Receiving support is disabled on this device.");
+                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0 || privateProfile != null && !AccessCurrent(mobile != null))
+                                        throw new AuthenticationException("Receiving support is disabled on this device.");
                                     if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The device is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
                                     controllerMobileKey = mobile?.PublicKey;
@@ -1498,6 +1518,7 @@ public sealed partial class AgentServer : IDisposable
 
 public sealed partial class RemoteClient
 {
+    private readonly ControllerAccess access = new();
     private readonly string controllerBinarySha256 = ExecutableIdentity.Sha256;
     private readonly Func<Connection, CancellationToken, Task<Stream>> transportFactory;
     private readonly RpcConnectionPool commands;
@@ -1545,7 +1566,7 @@ public sealed partial class RemoteClient
         var saved = Connection;
         if (saved.TemporaryWan == new DirectEndpoint(saved.DirectHost, saved.DirectPort))
             saved = saved with { DirectHost = "", DirectPort = 0 };
-        Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options));
+        lock (SavedGrantLock) Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options));
     }
     internal static bool CompatibleTarget(Connection target, JsonElement heartbeat) => target.IsAndroid
         ? heartbeat.Str("platform") == "android" && heartbeat.TryGetProperty("session", out var session) &&
@@ -1657,6 +1678,7 @@ public sealed partial class RemoteClient
     }
     public async Task<JsonElement> HeartbeatAsync(CancellationToken ct = default)
     {
+        if (discoverRoutes) await access.RequireAsync(AdminRoot, Connection.Fingerprint, ct).ConfigureAwait(false);
         RequireController();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(20));
         await heartbeatGate.WaitAsync(timeout.Token).ConfigureAwait(false);
@@ -1902,7 +1924,7 @@ public sealed partial class RemoteClient
     private static bool IsLegacyUpdateChannelUnsupported(RemoteOperationException ex) =>
         ex.Code == "binary_mismatch" ||
         (ex.Code == "operation_failed" && ex.Message.Contains("update.open", StringComparison.OrdinalIgnoreCase));
-    private static async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct, Stream? callback = null)
+    private async Task<Stream> OpenAuthenticatedTransportOnceAsync(Connection connection, string controllerRoot, CancellationToken ct, Stream? callback = null)
     {
         using var controllerCertificate = new UpdateAdminStore(controllerRoot).CreateClientCertificate();
         Stream transport = callback ?? await ConnectionTransport.OpenAsync(connection, ct, controllerRoot).ConfigureAwait(false);
@@ -1920,7 +1942,8 @@ public sealed partial class RemoteClient
                 AllowRenegotiation = false
             }, ct).ConfigureAwait(false);
             if (transport is WebSocketStream relay) relay.EnableWriteBuffering();
-            new UpdateAdminStore(controllerRoot).WatchAuthority(tls);
+            await access.RequireAsync(controllerRoot, connection.Fingerprint, ct).ConfigureAwait(false);
+            new UpdateAdminStore(controllerRoot).WatchAuthority(tls, access, connection.Fingerprint);
             return tls;
         }
         catch

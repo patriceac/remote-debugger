@@ -52,7 +52,7 @@ async function validEnvelope(envelope: unknown, auth: Auth, delegation: string |
     mobile.expiresUnix === approved.expiresUnix && mobile.relayBinding === approved.relayBinding;
 }
 
-type Input = { secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
+export type PairingInput = { secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
   code: string; challenge: string; token: string; envelope: string };
 type Result = number | { state?: string; name?: string | null; code?: string; expiresUnix?: number; ok?: boolean;
   approvedFingerprint?: string | null;
@@ -86,7 +86,7 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
 
   const ticket = action === "invite" || action === "installer" ? randomSecret() : "";
   const token = ticket || (action === "scan" || download ? String(data.token) : "");
-  const input: Input = {
+  const input: PairingInput = {
     secret: isSecret(data.secret) ? await auth.hash(data.secret) : "",
     token: token ? await auth.hash((download || action === "installer" ? "install:" : "invite:") + token) : "",
     name: validName(data.name) ? data.name.trim() : "",
@@ -96,14 +96,13 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
     envelope: action === "approve" ? JSON.stringify(data.envelope) : ""
   };
   const ip = await auth.hash(request.headers.get("CF-Connecting-IP") ?? "local");
+  if (action === "approve") {
+    const status = await env.DIRECTORY.getByName("private-clients-" + scope).approvePhone(scope, input, ip, request.headers.has("X-Controller-Delegation"));
+    return status === 200 ? Response.json({ ok: true }, { headers: noStore }) : error(status);
+  }
   const result = await env.PAIRING.getByName(scope).run(action, input, ip);
   if (typeof result === "number") return download ? installPage(request, result) : error(result);
   if (download) return receiverApk(request, env.ANDROID_RELEASE);
-  if (action === "approve") {
-    if (result.approvedFingerprint && result.name)
-      await env.DIRECTORY.getByName("private-clients-" + scope).confirmPhone(result.approvedFingerprint, result.name);
-    return Response.json({ ok: true }, { headers: noStore });
-  }
   return Response.json(ticket ? { token: ticket, ...result } : result, { headers: noStore });
 }
 
@@ -147,7 +146,11 @@ export class PairingRoom extends DurableObject<Env> {
       ON CONFLICT(bucket) DO UPDATE SET hits = hits + 1 RETURNING hits`, bucket, now + 60).one().hits <= max;
   }
 
-  async run(action: string, input: Input, ip: string): Promise<Result> {
+  revoke(fingerprint: string) {
+    this.sql.exec("DELETE FROM pairs WHERE fingerprint=?", fingerprint);
+  }
+
+  async run(action: string, input: PairingInput, ip: string): Promise<Result> {
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 60000);
     return this.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
@@ -158,7 +161,7 @@ export class PairingRoom extends DurableObject<Env> {
     });
   }
 
-  private execute(action: string, input: Input, now: number): Result {
+  private execute(action: string, input: PairingInput, now: number): Result {
     const { secret, token, name, publicKey, encryptionKey, code, challenge, envelope } = input;
     const findPhone = (key: string) => this.sql.exec<Phone>("SELECT * FROM pairs WHERE receiver=? OR controller=?", key, key).toArray()[0];
     const invitation = (key: string) => this.sql.exec<Ticket>("SELECT * FROM tickets WHERE owner=?", key).toArray()[0];
@@ -209,7 +212,7 @@ export class PairingRoom extends DurableObject<Env> {
     if (action === "approve") {
       if (!current || current.controller !== secret) return 404;
       if (current.envelope || current.challenge !== challenge) return 409;
-      this.sql.exec("UPDATE pairs SET envelope=?, expires=?, fingerprint=NULL WHERE controller=?", envelope, now + 120, secret);
+      this.sql.exec("UPDATE pairs SET envelope=?, expires=? WHERE controller=?", envelope, now + 120, secret);
       return { approvedFingerprint: current.fingerprint, name: current.phone };
     }
     const poll = action === "poll";

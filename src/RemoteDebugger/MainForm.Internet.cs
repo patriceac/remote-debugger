@@ -16,13 +16,13 @@ public sealed partial class MainForm
     private bool HasConfiguredPrivateSupport()
     {
         if (!PrivateInternet || File.Exists(new SecurityMigrationStore(root).PendingSetupPath)) return false;
-        try { return InternetSettings.Load(root) != null; }
+        try { return InternetSettings.Load(root) is { } settings && !PrivateAccess.IsRemoved(root, settings); }
         catch { return false; }
     }
 
     private async Task EnablePrivateSupportAsync()
     {
-        if (File.Exists(new SecurityMigrationStore(root).PendingSetupPath)) { ShowSecuritySetup(); return; }
+        if (new SecurityMigrationStore(root).CanUnlock) { ShowSecuritySetup(); return; }
         enableSupport.Enabled = false;
         try
         {

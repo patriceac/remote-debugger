@@ -232,7 +232,7 @@ public sealed partial class MainForm : Forms.Form
         computerStore = new(root);
         agentMaintenance = new MaintenanceSession(root);
         diagnostics = new IncidentLog(root);
-        isUpdateAdmin = new UpdateAdminStore(root).IsAdmin;
+        isUpdateAdmin = new UpdateAdminStore(root).CanControl;
         this.loopbackOnly = loopbackOnly;
         this.startupPreparationError = startupPreparationError;
         startAgentOnLaunch = startAgent;
@@ -784,7 +784,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task ResumeSavedSupportAsync()
     {
-        if (!new UpdateAdminStore(root).IsAdmin) return;
+        if (!new UpdateAdminStore(root).CanControl) return;
         RemoteClient? target = client;
         if (target == null || supportSession || pairingBusy || quitting || terminating) return;
         int generation = ++operationGeneration;
@@ -1076,10 +1076,15 @@ public sealed partial class MainForm : Forms.Form
         {
             nextRoleCheck = Environment.TickCount64 + 500;
             bool wasUpdateAdmin = isUpdateAdmin;
-            isUpdateAdmin = new UpdateAdminStore(root).IsAdmin;
+            isUpdateAdmin = new UpdateAdminStore(root).CanControl;
             if (wasUpdateAdmin != isUpdateAdmin)
             {
-                if (!isUpdateAdmin) directUpdateLifetime?.Cancel();
+                if (!isUpdateAdmin)
+                {
+                    directUpdateLifetime?.Cancel();
+                    privateSupportEnabled = HasConfiguredPrivateSupport();
+                    if (supportSession || pairingBusy) _ = TerminateControllerSessionAsync(remoteSessionEnded: true);
+                }
                 ScheduleDirectUpdates();
             }
             roleController.Enabled = isUpdateAdmin && !terminating;
@@ -1316,7 +1321,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void SelectRole(int index)
     {
-        if (index == 1 && !new UpdateAdminStore(root).IsAdmin) index = 0;
+        if (index == 1 && !new UpdateAdminStore(root).CanControl) index = 0;
         // Role navigation is presentation-only. Keep a local agent and a remote
         // controller session alive independently when the user changes views.
         bool roleChanged = index != rolePages.SelectedIndex;
@@ -1393,7 +1398,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task DiscoverAsync(bool explicitRefresh, bool rosterOnly = false)
     {
-        if (!new UpdateAdminStore(root).IsAdmin) return;
+        if (!new UpdateAdminStore(root).CanControl) return;
         if (RosterBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
         discoveryBusy = true;
         nextRosterRefresh = Environment.TickCount64 + 20_000;
@@ -1522,7 +1527,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task PairSelectedAsync(Peer? freshPhone = null, CancellationToken ct = default)
     {
-        if (!new UpdateAdminStore(root).IsAdmin) return;
+        if (!new UpdateAdminStore(root).CanControl) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
         if (selectedPeer is { HasEndpoint: false }) { connectionState.SetText(SelectedConnectionHint); return; }
         if (removingComputer || pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }

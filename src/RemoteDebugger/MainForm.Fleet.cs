@@ -103,6 +103,7 @@ public sealed partial class MainForm
 
     private void ApplyRoster(Roster members, bool save = true)
     {
+        RemoteClient.ForgetGrant(root, saved => saved.RelayUrl.Length != 0 && !members.ContainsKey(saved.Fingerprint));
         bool changed = ControllerRoster.Reconcile(fleet, members);
         changed |= computerStore.ClearLocalRemovals();
         if (!changed) return;

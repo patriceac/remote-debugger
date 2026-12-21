@@ -47,9 +47,21 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         return UpdateAdminProof.Sign(key, nonce, target, operation, binary);
     }
 
+    // Keep recovery authority intact, but a removed PC cannot use this private profile.
+    internal bool CanControl
+    {
+        get
+        {
+            if (!IsAdmin) return false;
+            try { return InternetSettings.Load(root) is not { } settings || !PrivateAccess.IsRemoved(root, settings); }
+            catch (Exception ex) when (ex is IOException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
+            { return false; }
+        }
+    }
+
     public void RequireController()
     {
-        if (!IsAdmin) throw new UnauthorizedAccessException("Only an enrolled controller can discover or support another device.");
+        if (!CanControl) throw new UnauthorizedAccessException("Only an enrolled controller can discover or support another device.");
     }
 
     public X509Certificate2 CreateClientCertificate()
@@ -68,6 +80,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
 
     public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone, bool receiveOnly)
     {
+        RequireController();
         using var authority = Open();
         if (!receiveOnly && !MobileController.IsApprovedKey(phone.PublicKey))
             throw new UnauthorizedAccessException("This phone is not approved to control devices.");
@@ -95,17 +108,18 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
     }
 
     // Existing duplex streams must lose authority too, even while no new RPC is sent.
-    public async void WatchAuthority(Stream stream)
+    public async void WatchAuthority(Stream stream, ControllerAccess access, string fingerprint)
     {
         try
         {
             while (stream.CanRead)
             {
                 if (!IsAdmin) { stream.Dispose(); return; }
+                await access.RequireAsync(root, fingerprint, CancellationToken.None).ConfigureAwait(false);
                 await Task.Delay(500).ConfigureAwait(false);
             }
         }
-        catch (ObjectDisposedException) { }
+        catch (Exception) { try { stream.Dispose(); } catch (IOException) { } }
     }
 
     internal static bool IsControllerCertificate(X509Certificate? certificate,

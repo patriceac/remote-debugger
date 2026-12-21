@@ -45,7 +45,7 @@ public sealed partial class AgentServer
             {
                 if (Volatile.Read(ref disposed) != 0 || !slots.Wait(0)) return;
                 await ServeAsync(stream, candidate);
-            });
+            }, Fingerprint);
             securityCandidate = staged;
             staged.Agent.Start();
         }
@@ -60,6 +60,8 @@ public sealed partial class AgentServer
     {
         if (!SupportEnabled || candidate.Expires <= DateTimeOffset.UtcNow || Volatile.Read(ref terminating) != 0 ||
             !ReferenceEquals(securityCandidate, candidate)) throw new AuthenticationException("Security migration expired.");
+        if (await PrivateAccess.CheckAsync(candidate.Settings, Fingerprint, false, ct) != System.Net.HttpStatusCode.NoContent)
+            throw new AuthenticationException("Private access could not be confirmed.");
         if (request.Operation == "pair.v2")
         {
             if (!await candidate.PairSlot.WaitAsync(0, ct)) throw new AuthenticationException("Pairing is busy.");
@@ -105,6 +107,9 @@ public sealed partial class AgentServer
                 foreach (var job in running.Values) job.Cancel(); requests.Clear();
                 session.Pair(true); Pairing.Close();
                 previous = Internet; Internet = candidate.Agent; candidate.Promoted = true;
+                privateProfile = candidate.Settings;
+                Internet.Removed += OnPrivateRemoval;
+                _ = Task.Run(WatchPrivateAccessAsync);
             }
             Native.ReleaseAllInput();
             await Wire.WriteAsync(tls, Reply.Success(request.Id, new { securityId = candidate.Settings.SecurityId, protectedAccess = true }), ct);

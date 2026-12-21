@@ -215,7 +215,8 @@
     <string name="remote_identity_unverified">L’appareil distant n’a pas pu prouver son identité.</string>
     <string name="remove">Retirer</string>
     <string name="remove_device">Retirer l’appareil…</string>
-    <string name="remove_device_prompt">Retirer cet appareil de la liste partagée sur tous les contrôleurs ?</string>
+    <string name="remove_device_prompt">Dissocier cet appareil de tous les contrôleurs et couper les sessions en cours ? Vous devrez l’associer à nouveau pour vous reconnecter.</string>
+    <string name="device_unpaired">Accès refusé. Associez de nouveau l’appareil pour vous reconnecter.</string>
     <string name="remove_device_local_prompt">Retirer cet appareil de la liste de ce téléphone ?</string>
     <string name="remove_device_failed">Impossible de retirer l’appareil</string>
     <string name="remove_device_title">Retirer %1$s ?</string>

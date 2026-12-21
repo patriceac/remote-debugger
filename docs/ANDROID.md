@@ -45,7 +45,10 @@ file unlocked by passphrase. **Settings** also supports manual provisioning.
    with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
    support enabled. The blue spinner shows while the search runs. The access file can supply saved
    connection addresses. The private relay determines which devices appear, including offline
-   devices. Removing a device from either controller removes it from the other on its next sync.
+   devices. Removing a device on either controller unpairs it across the group and ends support.
+   Update all devices to 0.9.4 or later. Even direct private sessions require an online access check.
+   A removed phone needs a new approved pairing to receive support and a new administrator
+   grant to act as a controller.
    Tap **⋮ → Wake** on an offline device to open its saved
    Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
    the private support ID when entering a private device's address manually.

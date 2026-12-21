@@ -50,7 +50,7 @@ public sealed partial class MainForm
                     if (request.View == "tray") { if (!trayVisible) HideToTray(); }
                     else
                     {
-                        if (request.View == "take_control" && !new UpdateAdminStore(root).IsAdmin)
+                        if (request.View == "take_control" && !new UpdateAdminStore(root).CanControl)
                             throw new RemoteOperationException("access_denied", "Take control is unavailable on this PC.");
                         if (request.View == "give_control") SelectRole(0);
                         if (request.View == "take_control") SelectRole(1);
@@ -84,7 +84,7 @@ public sealed partial class MainForm
 
     private async Task<object?> LocalPhonesAsync(string deviceId, CancellationToken ct)
     {
-        if (!PrivateInternet || !new UpdateAdminStore(root).IsAdmin)
+        if (!PrivateInternet || !new UpdateAdminStore(root).CanControl)
             throw new RemoteOperationException("access_denied", "Phone control requires an enrolled private controller.");
         if (deviceId.Length > 0 && supportSession)
             throw new RemoteOperationException("local_busy", "A controller session is already active.");
