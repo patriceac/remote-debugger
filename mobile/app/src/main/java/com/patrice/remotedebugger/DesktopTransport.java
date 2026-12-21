@@ -143,6 +143,10 @@ final class DesktopTransport {
     }
 
     private Request relayRequest(String path) throws Exception {
+        return controllerRequest(identity, path).build();
+    }
+
+    static Request.Builder controllerRequest(PhoneAccess.Identity identity, String path) throws Exception {
         var relay = identity.relay();
         String now = Long.toString(Instant.now().getEpochSecond()), nonce = nonce();
         String fingerprint = Wire.hash(relay.accessKey().toUpperCase(Locale.ROOT));
@@ -150,8 +154,7 @@ final class DesktopTransport {
                 .header("Authorization", "Bearer " + relay.accessKey())
                 .header("X-Controller-Time", now).header("X-Controller-Nonce", nonce)
                 .header("X-Controller-Proof", identity.sign(nonce, fingerprint, "support.relay", Wire.hash(now + "\n" + path)))
-                .header("X-Controller-Delegation", Wire.base64(Wire.utf8(identity.credential().toString())))
-                .build();
+                .header("X-Controller-Delegation", Wire.base64(Wire.utf8(identity.credential().toString())));
     }
 
     static String nonce() {

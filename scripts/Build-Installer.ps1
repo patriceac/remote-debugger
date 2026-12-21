@@ -43,6 +43,7 @@ if ([string]::IsNullOrWhiteSpace($CompilerPath) -or !(Test-Path -LiteralPath $Co
 [xml]$buildProperties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
 $version = [string]$buildProperties.Project.PropertyGroup.Version
 if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does not define Version.' }
+& "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 
 $compilerArguments = @('/DAppVersion=' + $version)
 if (Test-Path -LiteralPath $AdminCredentialPath -PathType Leaf) {

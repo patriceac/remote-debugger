@@ -17,12 +17,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "SESSIONS", "class_name": "SupportSession" },
-      { "name": "DIRECTORY", "class_name": "ClientDirectory" }
+      { "name": "DIRECTORY", "class_name": "ClientDirectory" },
+      { "name": "PAIRING", "class_name": "PairingRoom" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["SupportSession"] },
-    { "tag": "v2", "new_sqlite_classes": ["ClientDirectory"] }
+    { "tag": "v2", "new_sqlite_classes": ["ClientDirectory"] },
+    { "tag": "v3", "new_sqlite_classes": ["PairingRoom"] }
   ],
   "observability": { "enabled": true, "head_sampling_rate": 0.01 },
   "vars": { "PROTOCOL": "remote-debugger-relay-v1" }

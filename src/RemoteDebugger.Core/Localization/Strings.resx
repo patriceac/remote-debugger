@@ -1129,4 +1129,27 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionEndUnconfirmed" xml:space="preserve"><value>Disconnected locally. The remote PC didn’t confirm the session ended.</value></data>
   <data name="ConnectionRetryHelp" xml:space="preserve"><value>Check that support is enabled and retry.</value></data>
   <data name="ConnectionRetryStream" xml:space="preserve"><value>Resume stream</value></data>
+  <data name="PhoneAdd" xml:space="preserve"><value>Add a phone</value></data>
+  <data name="PhoneScan" xml:space="preserve"><value>Scan QR code</value></data>
+  <data name="PhoneEnter" xml:space="preserve"><value>Enter phone code</value></data>
+  <data name="PhoneEnterHint" xml:space="preserve"><value>Ask for the six digits on the phone.</value></data>
+  <data name="PhoneExpires" xml:space="preserve"><value>Expires in {0}</value></data>
+  <data name="PhoneNeedApp" xml:space="preserve"><value>Need the app?</value></data>
+  <data name="PhoneShareInstaller" xml:space="preserve"><value>Share installer</value></data>
+  <data name="PhoneConfirm" xml:space="preserve"><value>Confirm pairing</value></data>
+  <data name="PhoneReceiveOnly" xml:space="preserve"><value>Receive support only</value></data>
+  <data name="PhoneCheckDigits" xml:space="preserve"><value>Check that these digits match the phone.</value></data>
+  <data name="PhoneNoSharing" xml:space="preserve"><value>Pairing won’t start screen sharing.</value></data>
+  <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger for Android</value></data>
+  <data name="PhoneInstallerHint" xml:space="preserve"><value>Scan with the phone’s camera to download the app.</value></data>
+  <data name="PhoneDownloadOnly" xml:space="preserve"><value>This link only downloads the app.</value></data>
+  <data name="PhoneCopyLink" xml:space="preserve"><value>Copy link</value></data>
+  <data name="PhoneCopied" xml:space="preserve"><value>Link copied</value></data>
+  <data name="PhoneBack" xml:space="preserve"><value>Back</value></data>
+  <data name="PhoneRefreshQr" xml:space="preserve"><value>New QR code</value></data>
+  <data name="PhoneQrExpired" xml:space="preserve"><value>QR code expired</value></data>
+  <data name="PhoneInvalidCode" xml:space="preserve"><value>Check the code or ask for a new one.</value></data>
+  <data name="PhoneRequestFailed" xml:space="preserve"><value>Request failed. Please try again.</value></data>
+  <data name="PhoneExpired" xml:space="preserve"><value>Request expired. Please start again.</value></data>
+  <data name="PhoneApproved" xml:space="preserve"><value>Pairing approved for {0}. Finish setup on the phone.</value></data>
 </root>

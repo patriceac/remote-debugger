@@ -1,5 +1,5 @@
 param(
-    [switch]$IncludeLab, [switch]$Sign, [string]$Version,
+    [switch]$IncludeLab, [switch]$Sign,
     [string]$MobileControllerKeyPath = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build/mobile-controller.sha256')
 )
 $ErrorActionPreference = 'Stop'
@@ -7,10 +7,8 @@ $ErrorActionPreference = 'Stop'
 $mobileControllerKey = Read-MobileControllerKeySha256 -Path $MobileControllerKeyPath
 $projectRoot = Split-Path $PSScriptRoot
 $artifactRoot = Join-Path $projectRoot 'artifacts'
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    [xml]$buildProperties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
-    $Version = [string]$buildProperties.Project.PropertyGroup.Version
-}
+[xml]$buildProperties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
+$Version = [string]$buildProperties.Project.PropertyGroup.Version
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must use MAJOR.MINOR.PATCH format: $Version" }
 & dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ('-p:Version=' + $Version) ('-p:MobileControllerKeySha256=' + $mobileControllerKey) -o (Join-Path $artifactRoot 'release')
 if ($LASTEXITCODE -ne 0) { throw 'Release publish failed.' }

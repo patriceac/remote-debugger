@@ -4,6 +4,9 @@ param(
     [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build\signing')
 )
 $ErrorActionPreference = 'Stop'
+if (!$PSBoundParameters.ContainsKey('SigningDirectory') -and !(Test-Path -LiteralPath "$SigningDirectory\publisher.pfx")) {
+    $SigningDirectory = Join-Path $env:LOCALAPPDATA 'Packages\openai.codex_2p2nqsd0c76g0\LocalCache\Local\RemoteDebugger-build\signing'
+}
 if (!(Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) { throw 'Build the Release executable before signing.' }
 $keyPath = Join-Path $SigningDirectory 'publisher.pfx'
 $passwordPath = Join-Path $SigningDirectory 'publisher.password.dpapi'

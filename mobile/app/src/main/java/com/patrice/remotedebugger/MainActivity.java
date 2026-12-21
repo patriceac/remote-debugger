@@ -160,6 +160,8 @@ public final class MainActivity extends Activity {
     };
     private MobileUi ui;
     private ReceiveSupport receiverUi;
+    private PairingUi pairing;
+    private boolean checkedActivation;
     private TouchSetup touchSetup;
     private boolean receivingPage;
     private Dialog activationDialog;
@@ -193,6 +195,7 @@ public final class MainActivity extends Activity {
         access = new PhoneAccess(this);
         ui = new MobileUi(this);
         receiverUi = new ReceiveSupport(this, ui);
+        pairing = new PairingUi(this, ui, access, loaded -> activate(loaded, false), this::refresh);
         touchSetup = new TouchSetup(this, ui, preferences);
         workspace = new SupportWorkspace(this, ui, preferences);
         installLayout();
@@ -221,6 +224,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         foreground = true;
+        pairing.visible(true);
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(defaultCallback, main);
         getSystemService(ConnectivityManager.class).registerNetworkCallback(new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -240,6 +244,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         foreground = false;
+        pairing.visible(false);
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(defaultCallback);
         defaultWithDns = null;
         pendingRelay = null;
@@ -259,6 +264,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        pairing.close();
         if (activationDialog != null) {
             activationDialog.setOnDismissListener(null);
             activationDialog.dismiss();
@@ -272,6 +278,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (pairing.active() && pairing.back()) return;
         if (fullScreen && phoneTarget() && remoteInput && inputAllowed && !busy && !paused && liveVideo()) sendPhoneSystemAction("back");
         else if (fullScreen) toggleFullScreen();
         else if (receivingPage) closeReceiveSupport();
@@ -281,7 +288,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateBackNavigation() {
-        boolean needed = foreground && client != null && (page != 0 || receivingPage);
+        boolean needed = foreground && (pairing.active() || client != null && (page != 0 || receivingPage));
         if (needed == backRegistered) return;
         if (needed) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backNavigation);
         else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backNavigation);
@@ -319,6 +326,11 @@ public final class MainActivity extends Activity {
         screenName = screenStatus = statusDot = screenHint = null;
         if (page == 0) {
             if (activationDialog != null) receiverUi.renderActivationBackdrop(body);
+            else if (pairing.active() || identity == null) {
+                if (!pairing.active() && checkedActivation && foreground) pairing.receive();
+                if (pairing.active()) body.addView(pairing.page, new FrameLayout.LayoutParams(FILL, FILL));
+                else body.addView(ui.pageHeader(getString(R.string.receive_support), null));
+            }
             else if (receivingPage || client == null) receiverUi.render(body, identity != null && identity.relay() != null, client != null);
             else computers();
         } else {
@@ -353,12 +365,13 @@ public final class MainActivity extends Activity {
     private void offerTouchSetup() {
         if (!foreground || identity == null || client != null && !receivingPage || activationDialog != null) return;
         var sharing = PhoneReceiveService.state();
-        touchSetup.resume(sharing.sharing() || sharing.pendingCapture());
+        touchSetup.resume(sharing.sharing() || sharing.pendingCapture() || !PhoneReceiveService.canReceive(this));
     }
 
     void openTouchSetup() { touchSetup.open(); }
 
     void openReceiveSupport() {
+        pairing.close();
         if (page != 0) select(0);
         receivingPage = client != null;
         render();
@@ -375,6 +388,7 @@ public final class MainActivity extends Activity {
             if (!foreground) PhoneReceiveService.unlisten(receiverListener);
         }
         if (!foreground || isFinishing() || isDestroyed()) return;
+        if (state.pendingCapture() || state.sharing()) pairing.close();
         if (page == 0) render();
         receiverUi.showNotice();
         if (state.pendingCapture() && !capturePrompt) {
@@ -456,6 +470,7 @@ public final class MainActivity extends Activity {
     }
 
     private void activate(PhoneAccess.Identity loaded, boolean restore) {
+        pairing.close();
         recheckingPc = null;
         if (!loaded.canControl()) {
             identity = loaded;
@@ -470,6 +485,7 @@ public final class MainActivity extends Activity {
             offerTouchSetup();
             return;
         }
+        checkedActivation = false;
         async(() -> {
             access.loadComputers(loaded);
             return new SupportClient(this, loaded);
@@ -500,15 +516,22 @@ public final class MainActivity extends Activity {
                 return stream.readNBytes(ProtectedPhoneSetup.MAX_BYTES + 1);
             } catch (java.io.FileNotFoundException absent) { return null; }
         }, setup -> {
+            checkedActivation = true;
             activationBundle = setup;
             if (setup != null && !BuildConfig.MOBILE_CONTROLLER_KEY_SHA256.equals(
                     preferences.getString(SKIPPED_ACTIVATION_KEY, "")))
                 promptControllerActivation(setup);
+            if (identity == null && activationDialog == null) render();
+        }, error -> {
+            checkedActivation = true;
+            render();
+            showError(getString(R.string.activate_control), error);
         });
     }
 
     private void promptControllerActivation(byte[] setup) {
         if (activationDialog != null || session != null || busy || capturePrompt || PhoneReceiveService.state().sharing()) return;
+        pairing.close();
         touchSetup.dismiss();
         activationDialog = ControllerActivation.create(this, ui, access, setup,
                 () -> preferences.edit().putString(SKIPPED_ACTIVATION_KEY, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256).apply(),
@@ -554,6 +577,15 @@ public final class MainActivity extends Activity {
         }
         if (session == null) {
             ui.space(layout, 10);
+            if (identity != null && identity.canControl() && identity.relay() != null && !PhoneReceiveService.state().sharing()) {
+                var add = ui.option("Phone", getString(R.string.add_phone), null, BLUE, null, () -> {
+                    if (busy || session != null || capturePrompt || PhoneReceiveService.state().sharing()) return;
+                    pairing.add(identity);
+                    render();
+                });
+                add.setPadding(ui.dp(10), 0, 0, 0);
+                layout.addView(add);
+            }
             var manual = ui.option("Plus", getString(R.string.connect_by_address), null, BLUE, null, this::manualAddress);
             manual.setPadding(ui.dp(10), 0, 0, 0);
             layout.addView(manual);
@@ -721,6 +753,7 @@ public final class MainActivity extends Activity {
     }
 
     private void useSession(SupportClient.Session connected) {
+        pairing.close();
         session = connected;
         controlRoute = connected.controlRoute();
         screenLock = new ScreenLock(preferences, connected.peer().fingerprint());
@@ -757,7 +790,7 @@ public final class MainActivity extends Activity {
         // A PC restart can drop a direct connection without ever producing a relay 404.
         boolean recheck = current != null && !phoneTarget() && !paused && connectionStatus == R.string.reconnecting
                 && !current.peer().invitation().isEmpty();
-        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage, recheck, lastDevicesRefresh, now))
+        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage && !pairing.active(), recheck, lastDevicesRefresh, now))
             refresh();
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
@@ -1485,7 +1518,7 @@ public final class MainActivity extends Activity {
         });
         settingsPage.addView(ui.pageHeader(getString(R.string.settings), dialog::dismiss));
         var layout = ui.content(settingsPage);
-        String status = getString(R.string.windows_approval_required);
+        String status = getString(R.string.pair_phone_required);
         if (identity != null) {
             var date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
                     .withLocale(getResources().getConfiguration().getLocales().get(0)).withZone(ZoneId.systemDefault());
@@ -1532,6 +1565,7 @@ public final class MainActivity extends Activity {
                             dialog.dismiss();
                             async(() -> { access.forget(); return null; }, result -> {
                                 PhoneReceiveService.stop(this);
+                                checkedActivation = true;
                                 identity = null; client = null; activationBundle = null; peers = List.of();
                                 notice = ""; refreshing = false; receivingPage = false; page = 0; render();
                             });

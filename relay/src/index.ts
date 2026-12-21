@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { pairingRequest } from "./pairing";
+export { PairingRoom } from "./pairing";
 
 type RelayEnv = Env & {
   ACCESS_KEY?: string; PROTECTED_ACCESS_KEY?: string; CONTROLLER_PUBLIC_KEY?: string;
@@ -70,6 +72,15 @@ export default {
       return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2 });
     const authorization = request.headers.get("Authorization") ?? "";
     const credential = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    if (url.pathname === "/install" || url.pathname.startsWith("/v1/pair/")) {
+      if (!env.PROTECTED_ACCESS_KEY || !validKey(env.PROTECTED_ACCESS_KEY)) return unavailable();
+      const scope = await hash(env.PROTECTED_ACCESS_KEY);
+      return pairingRequest(request, env, scope, {
+        hash, controllerKey,
+        authorize: async () => validKey(credential) && equalSecret(credential, env.PROTECTED_ACCESS_KEY)
+          && authorizeController(request, env, credential, scope)
+      });
+    }
     if (!validKey(credential)) return new Response("Unauthorized", { status: 401 });
     const scope = equalSecret(credential, env.PROTECTED_ACCESS_KEY) ? await hash(credential)
       : equalSecret(credential, env.ACCESS_KEY) ? "legacy" : null;

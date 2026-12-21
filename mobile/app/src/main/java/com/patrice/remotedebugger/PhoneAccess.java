@@ -46,6 +46,7 @@ final class PhoneAccess {
     private static final String STORAGE = "remote-debugger-storage";
     private static final String RECEIVER = "remote-debugger-receiver";
     private static final String ENROLLMENT = "RemoteDebugger.MobileEnrollment.v1";
+    private static final String RECEIVER_APPROVAL = "RemoteDebugger.ReceiverApproval.v1|";
     private static final String DELEGATION = "RemoteDebugger.MobileController.v2";
     private static final String LEGACY_DELEGATION = "RemoteDebugger.MobileController.v1";
     private static final String EXTENSION = "1.3.6.1.4.1.57264.45832.1";
@@ -155,34 +156,40 @@ final class PhoneAccess {
     }
 
     Identity enroll(byte[] envelope) throws Exception {
-        synchronized (ACCESS_LOCK) { return importAccess(envelope, false); }
+        synchronized (ACCESS_LOCK) { return importAccess(envelope, false, null); }
+    }
+
+    Identity enrollReceiver(JSONObject envelope, URI expectedOrigin) throws Exception {
+        synchronized (ACCESS_LOCK) { return importAccess(Wire.utf8(envelope.toString()), false, expectedOrigin); }
     }
 
     Identity activate(byte[] protectedSetup, char[] passphrase) throws Exception {
         byte[] envelope = ProtectedPhoneSetup.open(protectedSetup, passphrase);
         try {
-            synchronized (ACCESS_LOCK) { return importAccess(envelope, true); }
+            synchronized (ACCESS_LOCK) { return importAccess(envelope, true, null); }
         } finally { Arrays.fill(envelope, (byte) 0); }
     }
 
-    private Identity importAccess(byte[] envelope, boolean activate) throws Exception {
+    private Identity importAccess(byte[] envelope, boolean activate, URI expectedOrigin) throws Exception {
         if (envelope.length > MAX_ENROLLMENT) throw new UiError.Io(R.string.access_file_too_large);
         var document = new JSONObject(new String(envelope, java.nio.charset.StandardCharsets.UTF_8));
         if (!ENROLLMENT.equals(document.optString("format"))) throw new UiError.Io(R.string.choose_access_file);
         String ephemeral = document.getString("ephemeralKey"), iv = document.getString("nonce"), ciphertext = document.getString("ciphertext");
-        if (!verify(ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext, document.getString("signature")))
+        String signed = ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext;
+        var mobile = document.optJSONObject("mobile");
+        if (mobile != null) {
+            if (activate || expectedOrigin == null) throw new UiError.Io(R.string.controller_not_approved);
+            String binding = mobile.getString("relayBinding");
+            String signer = verifiedNetworkDelegation(mobile.getString("publicKey"), mobile, binding);
+            if (!verify(signer, RECEIVER_APPROVAL + binding + "|" + signed, document.getString("signature")))
+                throw new UiError.Io(R.string.access_file_not_signed);
+        } else if (!verify(signed, document.getString("signature")))
             throw new UiError.Io(R.string.access_file_not_signed);
         KeyStore store = keys();
         if (!store.containsAlias(SIGNING) || !store.containsAlias(EXCHANGE)) throw new UiError.Io(R.string.enrollment_request_required);
-        byte[] context = Wire.utf8(ENROLLMENT + "|" + publicKey(store, SIGNING) + "|" + publicKey(store, EXCHANGE));
-        KeyAgreement agreement = KeyAgreement.getInstance("ECDH", PROVIDER);
-        agreement.init(store.getKey(EXCHANGE, null));
-        agreement.doPhase(decodeKey(ephemeral), true);
-        byte[] shared = agreement.generateSecret();
-        var digest = MessageDigest.getInstance("SHA-256");
-        digest.update(shared);
-        byte[] key = digest.digest(context);
-        Arrays.fill(shared, (byte) 0);
+        byte[] context = enrollmentContext(publicKey(store, SIGNING), publicKey(store, EXCHANGE));
+        byte[] key = enrollmentKey(KeyAgreement.getInstance("ECDH", PROVIDER),
+                (PrivateKey) store.getKey(EXCHANGE, null), decodeKey(ephemeral), context);
         byte[] plaintext = null;
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -192,7 +199,14 @@ final class PhoneAccess {
             cipher.updateAAD(context);
             plaintext = cipher.doFinal(Wire.unbase64(ciphertext));
             var data = new JSONObject(new String(plaintext, java.nio.charset.StandardCharsets.UTF_8));
+            if (expectedOrigin != null && !"receiver".equals(data.optString("role")))
+                throw new UiError.Io(R.string.controller_not_approved);
             Identity verified = parseIdentity(data, store);
+            if (expectedOrigin != null && (verified.relay() == null || !expectedOrigin.equals(verified.relay().origin().resolve("/"))))
+                throw new UiError.Io(R.string.invalid_private_relay_settings);
+            if (mobile != null && (!verified.relayBinding().equals(mobile.getString("relayBinding"))
+                    || verified.expires() > mobile.getLong("expiresUnix")))
+                throw new UiError.Io(R.string.controller_not_approved);
             if (verified.canControl() != activate) throw new UiError.Io(R.string.controller_not_approved);
             if (activate) saveAccess(plaintext);
             else saveReceiver(data, verified, store);
@@ -200,6 +214,57 @@ final class PhoneAccess {
         } finally {
             Arrays.fill(key, (byte) 0);
             if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    private static byte[] enrollmentContext(String signing, String exchange) {
+        return Wire.utf8(ENROLLMENT + "|" + signing + "|" + exchange);
+    }
+
+    private static byte[] enrollmentKey(KeyAgreement agreement, PrivateKey own, PublicKey peer, byte[] context) throws Exception {
+        agreement.init(own);
+        agreement.doPhase(peer, true);
+        byte[] shared = agreement.generateSecret();
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update(shared);
+            return digest.digest(context);
+        } finally { Arrays.fill(shared, (byte) 0); }
+    }
+
+    // A pinned mobile controller may issue only a receiver grant for its own network.
+    // No Windows authority key, controller certificate or saved computers are transferred.
+    static JSONObject approveReceiver(Identity controller, String signing, String exchange) throws Exception {
+        if (!controller.canControl() || controller.relay() == null || signing.equals(exchange))
+            throw new UiError.Io(R.string.controller_not_approved);
+        var relay = controller.relay();
+        var binding = Wire.hash(relay.accessKey().toUpperCase(Locale.ROOT));
+        var delegation = controller.credential();
+        verifiedNetworkDelegation(Wire.base64(controller.certificate().getPublicKey().getEncoded()), delegation, binding);
+        decodeKey(signing);
+        var recipient = decodeKey(exchange);
+        var generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        var pair = generator.generateKeyPair();
+        byte[] context = enrollmentContext(signing, exchange);
+        byte[] key = enrollmentKey(KeyAgreement.getInstance("ECDH"), pair.getPrivate(), recipient, context);
+        byte[] plain = Wire.utf8(Wire.json("role", "receiver", "expiresUnix", controller.expires(),
+                "relayBinding", binding, "internet", Wire.json("relayUrl", relay.origin().toString(),
+                        "accessKey", relay.accessKey(), "pairingKey", relay.pairingKey())).toString());
+        try {
+            var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+            cipher.updateAAD(context);
+            String ephemeral = Wire.base64(pair.getPublic().getEncoded());
+            String iv = Wire.base64(cipher.getIV()), ciphertext = Wire.base64(cipher.doFinal(plain));
+            var signature = Signature.getInstance("SHA256withECDSA");
+            signature.initSign(controller.signingKey());
+            signature.update(Wire.utf8(RECEIVER_APPROVAL + binding + "|" + ENROLLMENT + "|" + ephemeral + "|" + iv + "|" + ciphertext));
+            return Wire.json("format", ENROLLMENT, "ephemeralKey", ephemeral, "nonce", iv, "ciphertext", ciphertext,
+                    "signature", Wire.base64(rawSignature(signature.sign())), "mobile", delegation);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+            Arrays.fill(plain, (byte) 0);
         }
     }
 

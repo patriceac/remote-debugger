@@ -1,0 +1,40 @@
+#Requires -Version 7.0
+param([string]$SdkRoot = $(if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }),
+      [switch]$ForPublication)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$version = ([xml](Get-Content -LiteralPath "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
+$desktop = Get-Item -LiteralPath "$root/artifacts/release/RemoteDebugger.exe"
+$signature = Get-AuthenticodeSignature -LiteralPath $desktop.FullName
+if ($desktop.VersionInfo.ProductVersion.Split('+')[0] -cne $version -or
+    $desktop.VersionInfo.FileVersionRaw -ne [version]"$version.0" -or
+    !$signature.SignerCertificate -or $signature.Status -eq 'HashMismatch') {
+    throw "Build and sign the Windows client at $version before packaging a release."
+}
+if ($ForPublication) {
+    $setup = Get-Item -LiteralPath "$root/artifacts/installer/RemoteDebugger-$version-Private-Setup.exe"
+    $publisher = Get-AuthenticodeSignature -LiteralPath $setup.FullName
+    if ($setup.VersionInfo.ProductVersion -cne $version -or $publisher.Status -eq 'HashMismatch' -or
+        $publisher.SignerCertificate.Thumbprint -ne $signature.SignerCertificate.Thumbprint) {
+        throw "The signed Windows installer must match the release at $version."
+    }
+}
+$parsed = [version]$version
+$code = $parsed.Major * 1000000 + $parsed.Minor * 1000 + $parsed.Build
+foreach ($variant in 'Android','Receiver') {
+    $apk = Get-Item -LiteralPath "$root/artifacts/android/RemoteDebugger-$version-$variant.apk"
+    $package = (& "$SdkRoot/build-tools/36.0.0/aapt.exe" dump badging $apk.FullName)[0]
+    if (!$package -or !$package.StartsWith("package: name='com.patrice.remotedebugger' versionCode='$code' versionName='$version' ") -or $apk.Length -gt 16MB) {
+        throw "$variant APK does not match Windows $version or exceeds the installer size limit."
+    }
+    $signature = & "$SdkRoot/build-tools/36.0.0/apksigner.bat" verify --print-certs $apk.FullName
+    $cert = $signature | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest:' }
+    if ($LASTEXITCODE -ne 0 -or !$cert) { throw "Invalid $variant signature." }
+    if ($variant -eq 'Android') { $signer = $cert; continue }
+    if ($cert -cne $signer) { throw 'Android installers must share their signing identity.' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($apk.FullName)
+    try {
+        if ($zip.Entries.FullName -match '\.(rdphone|rdadmin|rdrelay|pfx|p12)$') { throw 'Private setup material in the shared installer.' }
+    } finally { $zip.Dispose() }
+}
+Write-Host "Verified Windows, Android and shared installer version $version."

@@ -8,10 +8,28 @@ Remote Debugger follows your preferred Android language and falls back to Englis
 
 ## Set up the phone
 
-Android starts in receive-only mode. An approved controller phone unlocks its
-device-bound activation file with a passphrase. Continuing in receive-only mode
-opens the receive screen. The **Settings** menu can open the same activation
-screen later when the installer includes an activation file for that phone.
+Choose **Add a phone** on the Windows Connection screen or on the approved
+Android controller's Devices screen. Use **Share installer** if the other phone
+needs the app. Its owner can open the link or scan the installer QR with the
+regular camera. The download is valid once for 15 minutes. It contains no
+controller activation file and grants no network access.
+
+Open Remote Debugger on the receiving phone. Either enter its six digits on the
+controller within five minutes, or choose **Scan QR code** inside Remote Debugger
+and scan the controller's pairing QR within one minute. Use the digits if the
+Google scanner is unavailable. Check that the four verification digits agree and
+select **Confirm pairing** on the controller that started the request.
+
+The phone can now receive support from both approved controllers on the same
+private network. Allow notifications and enable touch control if needed.
+Enrollment never starts screen capture. The owner approves each new share.
+Windows grants last 90 days. A phone-issued grant ends when the issuing
+controller's current authorization expires. Pair again to renew.
+
+## Manual setup and controller activation
+
+The installer for the approved controller can include a device-bound activation
+file unlocked by passphrase. **Settings** also supports manual provisioning.
 
 1. Install the signed Android APK. In Remote Debugger, open **Settings** and
    choose **Create enrollment request**. Copy that request directly from your
@@ -33,8 +51,7 @@ screen later when the installer includes an activation file for that phone.
 
 The access file is signed by the Windows controller and encrypted to the
 phone's enrollment key. Android Keystore protects the phone's support key
-and saved credentials. Phone authorization lasts 90 days. Repeat enrollment
-to renew it.
+and saved credentials.
 
 ## Approve a controller phone
 
@@ -192,12 +209,21 @@ under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
 
-Android and Windows share the version in `Directory.Build.props`.
-To publish a new version, update `Version` there and run
-`./scripts/Build-Android.ps1 -Publish` with Wrangler authenticated and the
-relay dependencies installed. This also deploys the relay with the signed APK
-and its metadata. Keep the two ignored files in `relay/android-release` for
-later relay deployments. A fresh checkout needs a published build to serve updates.
+Android and Windows share the version in `Directory.Build.props`. Change it once.
+With Wrangler authenticated and relay dependencies installed, build the release
+in this order.
+
+```powershell
+./scripts/Build.ps1 -Sign
+./scripts/Build-Android.ps1
+./scripts/Build-Installer.ps1 -Sign
+./scripts/Build-Android.ps1 -Publish
+```
+
+Packaging checks the actual Windows and Android versions. Publication also
+requires the matching signed Windows installer. Keep the three ignored files
+in `relay/android-release` for subsequent deployments. Only the download link
+can fetch the clean receiver build. The private update feed stays authenticated.
 
 Before installing an update, check the receiving device for a reserved session,
 even if the phone is on its home screen. Use **End** on the

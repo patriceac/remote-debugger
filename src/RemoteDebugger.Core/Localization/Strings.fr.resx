@@ -1129,4 +1129,27 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ConnectionEndUnconfirmed" xml:space="preserve"><value>Déconnexion locale effectuée. Le PC distant n’a pas confirmé la fin de la session.</value></data>
   <data name="ConnectionRetryHelp" xml:space="preserve"><value>Vérifiez que l’assistance est activée et réessayez.</value></data>
   <data name="ConnectionRetryStream" xml:space="preserve"><value>Reprendre l’affichage</value></data>
+  <data name="PhoneAdd" xml:space="preserve"><value>Ajouter un téléphone</value></data>
+  <data name="PhoneScan" xml:space="preserve"><value>Scanner le QR code</value></data>
+  <data name="PhoneEnter" xml:space="preserve"><value>Saisir le code</value></data>
+  <data name="PhoneEnterHint" xml:space="preserve"><value>Demandez les six chiffres affichés sur le téléphone.</value></data>
+  <data name="PhoneExpires" xml:space="preserve"><value>Expire dans {0}</value></data>
+  <data name="PhoneNeedApp" xml:space="preserve"><value>Besoin de l’appli ?</value></data>
+  <data name="PhoneShareInstaller" xml:space="preserve"><value>Partager l’appli</value></data>
+  <data name="PhoneConfirm" xml:space="preserve"><value>Confirmer le jumelage</value></data>
+  <data name="PhoneReceiveOnly" xml:space="preserve"><value>Réception d’aide uniquement</value></data>
+  <data name="PhoneCheckDigits" xml:space="preserve"><value>Vérifiez que ces chiffres correspondent à ceux du téléphone.</value></data>
+  <data name="PhoneNoSharing" xml:space="preserve"><value>Le jumelage ne lance pas le partage d’écran.</value></data>
+  <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger pour Android</value></data>
+  <data name="PhoneInstallerHint" xml:space="preserve"><value>Scannez avec l’appareil photo du téléphone pour télécharger l’appli.</value></data>
+  <data name="PhoneDownloadOnly" xml:space="preserve"><value>Ce lien sert uniquement à télécharger l’appli.</value></data>
+  <data name="PhoneCopyLink" xml:space="preserve"><value>Copier le lien</value></data>
+  <data name="PhoneCopied" xml:space="preserve"><value>Lien copié</value></data>
+  <data name="PhoneBack" xml:space="preserve"><value>Retour</value></data>
+  <data name="PhoneRefreshQr" xml:space="preserve"><value>Nouveau QR code</value></data>
+  <data name="PhoneQrExpired" xml:space="preserve"><value>QR code expiré</value></data>
+  <data name="PhoneInvalidCode" xml:space="preserve"><value>Vérifiez le code ou demandez-en un autre.</value></data>
+  <data name="PhoneRequestFailed" xml:space="preserve"><value>Échec de la demande. Réessayez.</value></data>
+  <data name="PhoneExpired" xml:space="preserve"><value>Demande expirée. Recommencez.</value></data>
+  <data name="PhoneApproved" xml:space="preserve"><value>Jumelage autorisé pour {0}. Terminez la configuration sur le téléphone.</value></data>
 </root>

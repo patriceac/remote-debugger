@@ -77,6 +77,13 @@ final class ReceiveSupport {
         var state = PhoneReceiveService.state();
         boolean touch = PhoneTouch.ready();
         var panel = panel(state, PhoneReceiveService.deviceName(activity), enrolled, touch, PhoneReceiveService.canReceive(activity));
+        if (!back && panel.action() == R.string.allow_notifications) {
+            var setup = new PairingPage(ui);
+            setup.header(R.string.receive_support, null, ui.iconButton("Settings", activity.getString(R.string.settings), activity::settings));
+            setup.paired(activity, touch);
+            parent.addView(setup.root, new FrameLayout.LayoutParams(FILL, FILL));
+            return;
+        }
         var page = ui.column();
         parent.addView(page, new FrameLayout.LayoutParams(FILL, FILL));
         page.addView(ui.pageHeader(activity.getString(R.string.receive_support), back ? activity::closeReceiveSupport : null,

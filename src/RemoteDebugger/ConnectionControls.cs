@@ -36,11 +36,13 @@ internal static class UiGlyph
         Diagnostics = "\uE9D9", Give = "\uE72A", Take = "\uE72B", Refresh = "\uE72C", Update = "\uE898",
         Wake = "\uE7E8", Settings = "\uE713", Down = "\uE70D", Right = "\uE76C", Close = "close", Info = "info", Shield = "shield",
         Globe = "globe", Moon = "moon", CheckCircle = "checkCircle", Restart = "restart", Layers = "layers",
-        Phone = "phone", More = "more";
+        Phone = "phone", More = "more", AddPhone = "addPhone", Verified = "verified", Clock = "clock",
+        Arrow = "arrow", Share = "share", Download = "download", Lock = "lock";
 
     internal static void Draw(Graphics graphics, string glyph, Rectangle bounds, Color color)
     {
-        if (glyph is Computer or Phone or More or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle or Layers)
+        if (glyph is Computer or Phone or More or Processes or Folder or Diagnostics or Wake or Close or Info or Shield or Link or Give or Take or Refresh or Restart or Update or Down or Right or Globe or Moon or CheckCircle or Layers
+            or AddPhone or Verified or Clock or Arrow or Share or Download or Lock)
         {
             var state = graphics.Save();
             float size = Math.Min(bounds.Width, bounds.Height);
@@ -59,6 +61,28 @@ internal static class UiGlyph
                         graphics.DrawLines(check, new PointF[] { new(6.5f, 12), new(10, 15.5f), new(17.5f, 8) }); break;
                 case Computer:
                     graphics.DrawRectangle(pen, 2, 3, 20, 14); graphics.DrawLine(pen, 12, 17, 12, 21); graphics.DrawLine(pen, 7, 21, 17, 21); break;
+                case AddPhone:
+                    using (var phone = new GraphicsPath())
+                    {
+                        phone.AddLine(16, 8, 16, 3); phone.AddArc(12, 1, 4, 4, 0, -90); phone.AddArc(2, 1, 4, 4, 270, -90);
+                        phone.AddArc(2, 19, 4, 4, 180, -90); phone.AddArc(12, 19, 4, 4, 90, -90); graphics.DrawPath(pen, phone);
+                    }
+                    graphics.DrawLine(pen, 8, 3, 10, 3); graphics.DrawEllipse(pen, 8.6f, 20, .8f, .8f);
+                    graphics.DrawLine(pen, 14, 15, 22, 15); graphics.DrawLine(pen, 18, 11, 18, 19); break;
+                case Clock:
+                    graphics.DrawEllipse(pen, 2, 2, 20, 20); graphics.DrawLines(pen, new Point[] { new(12, 6), new(12, 12), new(16, 15) }); break;
+                case Arrow:
+                    graphics.DrawLine(pen, 2, 12, 22, 12);
+                    graphics.DrawLines(pen, new Point[] { new(15, 5), new(22, 12), new(15, 19) }); break;
+                case Share:
+                    graphics.DrawEllipse(pen, 2, 9.5f, 5, 5); graphics.DrawEllipse(pen, 17, 2, 5, 5);
+                    graphics.DrawEllipse(pen, 17, 17, 5, 5); graphics.DrawLine(pen, 7, 11, 17, 6); graphics.DrawLine(pen, 7, 13, 17, 18); break;
+                case Download:
+                    graphics.DrawLines(pen, new Point[] { new(2, 17), new(2, 22), new(22, 22), new(22, 17) });
+                    graphics.DrawLine(pen, 12, 2, 12, 16); graphics.DrawLines(pen, new Point[] { new(6, 10), new(12, 16), new(18, 10) }); break;
+                case Lock:
+                    using (var body = ControlRegions.RoundedPath(new(4, 10, 16, 12), 1.5f)) graphics.DrawPath(pen, body);
+                    graphics.DrawArc(pen, 7, 2, 10, 10, 180, 180); graphics.DrawLine(pen, 7, 7, 7, 10); graphics.DrawLine(pen, 17, 7, 17, 10); break;
                 case Phone:
                     using (var outline = ControlRegions.RoundedPath(new(5, 1, 14, 22), 2))
                         graphics.DrawPath(pen, outline);
@@ -83,6 +107,8 @@ internal static class UiGlyph
                     graphics.DrawLine(pen, 4, 4, 20, 20); graphics.DrawLine(pen, 20, 4, 4, 20); break;
                 case Info:
                     graphics.DrawEllipse(pen, 2, 2, 20, 20); graphics.DrawLine(pen, 12, 10, 12, 17); graphics.DrawLine(pen, 12, 6, 12, 6.5f); break;
+                case Verified:
+                    graphics.DrawLines(pen, new Point[] { new(7, 12), new(10, 15), new(17, 8) }); goto case Shield;
                 case Shield:
                     graphics.DrawLines(pen, new PointF[] { new(12, 2), new(21, 6), new(20, 16), new(17, 20), new(12, 23), new(7, 20), new(4, 16), new(3, 6), new(12, 2) }); break;
                 case Down:

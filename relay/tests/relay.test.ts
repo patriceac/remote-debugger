@@ -44,6 +44,82 @@ async function connect(room: string, action: string, ownerKey?: string, name?: s
 }
 afterEach(() => { for (const ws of sockets.splice(0)) ws.close(); });
 
+const protectedKey = "d".repeat(64);
+const secret = () => id().repeat(4);
+async function pair(action: string, data: object, sign = false, changeBody?: string) {
+  const body = JSON.stringify(data);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  const sum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  const url = "https://relay/v1/pair/" + action + (sign ? "?sha256=" + sum : "");
+  return SELF.fetch(url, { method: "POST", headers: sign ? await signedHeaders(url, protectedKey) : {},
+    body: changeBody ?? body });
+}
+async function receiver() {
+  const publicKey = async () => {
+    const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    return toBase64(await crypto.subtle.exportKey("spki", keys.publicKey));
+  };
+  return { secret: secret(), name: "P10P Yolande", publicKey: await publicKey(), encryptionKey: await publicKey() };
+}
+
+describe("phone setup", () => {
+  it("binds controller approval to one matching code, challenge and exact signed body", async () => {
+    const phone = await receiver(), host = { secret: secret(), name: "PC" };
+    expect((await pair("start", { ...phone, publicKey: phone.encryptionKey })).status).toBe(400);
+    expect((await pair("start", { ...phone, name: "P10P\nYolande" })).status).toBe(400);
+    const { code } = await (await pair("start", phone)).json<{ code: string }>();
+    expect(code).toMatch(/^\d{6}$/);
+    const claim = { ...host, code };
+    expect((await pair("claim", claim)).status).toBe(403);
+    expect((await pair("claim", claim, true, JSON.stringify({ ...claim, name: "other" }))).status).toBe(403);
+    expect((await pair("claim", claim, true)).status).toBe(200);
+    expect((await pair("claim", { ...claim, secret: secret() }, true)).status).toBe(409);
+    const state = await (await pair("status", { secret: phone.secret })).json<{ challenge: string }>();
+    expect(state).toMatchObject({ state: "matched", name: host.name, challenge: expect.stringMatching(/^[A-F0-9]{64}$/) });
+    expect(await (await pair("poll", host, true)).json()).toEqual({ ...state, name: phone.name });
+    const envelope = { format: "RemoteDebugger.MobileEnrollment.v1", ephemeralKey: phone.publicKey,
+      nonce: btoa("n".repeat(12)), ciphertext: btoa("c".repeat(32)), signature: btoa("s".repeat(64)) };
+    const approve = { secret: host.secret, challenge: state.challenge, envelope };
+    expect((await pair("approve", { ...approve, envelope: { ...envelope, ciphertext: "A".repeat(7900) } }, true)).status).toBe(400);
+    expect((await pair("approve", { ...approve, challenge: secret() }, true)).status).toBe(409);
+    expect((await pair("approve", approve, true)).status).toBe(200);
+    expect((await pair("approve", approve, true)).status).toBe(409);
+    await pair("cancel", host);
+    expect(await (await pair("status", phone)).json()).toEqual({ state: "approved", envelope });
+    await pair("cancel", phone);
+    expect((await pair("status", phone)).status).toBe(404);
+  });
+
+  it("allows only one receiver to scan an invitation and invalidates both sides on cancellation", async () => {
+    const a = await receiver(), b = await receiver(), host = { secret: secret(), name: "Patrice" };
+    await pair("start", a);
+    await pair("start", b);
+    const { token } = await (await pair("invite", host, true)).json<{ token: string }>();
+    const scans = await Promise.all([a, b].map(({ secret }) => pair("scan", { token, secret })));
+    expect(scans.map(x => x.status).sort()).toEqual([200, 409]);
+    await pair("cancel", host);
+    expect((await pair("poll", host, true)).status).toBe(404);
+    expect((await pair("status", scans[0].ok ? a : b)).status).toBe(404);
+  });
+
+  it("keeps install previews inert and exchanges each token only once for the clean APK", async () => {
+    const { token } = await (await pair("installer", {}, true)).json<{ token: string }>();
+    expect(token).toMatch(/^[A-F0-9]{64}$/);
+    const url = "https://relay/install";
+    const landing = await SELF.fetch(url);
+    expect(landing.headers.get("Cache-Control")).toBe("no-store");
+    expect(await landing.text()).toContain("Download APK");
+    const assets = { fetch: async (req: Request) => new Response(new URL(req.url).pathname) } as Fetcher;
+    const redeem = () => relay.fetch(new Request(url, { method: "POST", body: new URLSearchParams({ token }) }),
+      { ...env, PROTECTED_ACCESS_KEY: protectedKey, ANDROID_RELEASE: assets });
+    const download = await redeem();
+    expect(download.headers.get("Content-Type")).toBe("application/vnd.android.package-archive");
+    expect(new TextDecoder().decode(await download.arrayBuffer())).toBe("/receiver.apk");
+    expect((await redeem()).status).toBe(410);
+    expect((await SELF.fetch("https://relay/receiver.apk")).status).toBe(401);
+  });
+});
+
 describe("private encrypted transport relay", () => {
   it("serves only the two Android release files to protected devices", async () => {
     const protectedKey = "d".repeat(64), headers = { Authorization: `Bearer ${protectedKey}` };

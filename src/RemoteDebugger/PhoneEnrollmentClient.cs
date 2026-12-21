@@ -1,0 +1,111 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
+{
+    internal sealed record Invitation(string Payload, long ExpiresUnix);
+    internal sealed record Match(string Name, MobileEnrollmentRequest Phone, string Challenge, long ExpiresUnix)
+    {
+        public string Digits
+        {
+            get
+            {
+                var input = Encoding.UTF8.GetBytes($"RD.Pair.1|{Phone.PublicKey}|{Phone.EncryptionKey}|{Challenge}");
+                uint number = BinaryPrimitives.ReadUInt32BigEndian(SHA256.HashData(input));
+                return (number % 10000).ToString("D4", CultureInfo.InvariantCulture);
+            }
+        }
+    }
+
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 16384 };
+    private static string Name => Environment.MachineName;
+    internal static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+
+    internal async Task<Invitation> InviteAsync(string secret, CancellationToken ct)
+    {
+        var result = await PostAsync("invite", new { secret, name = Name }, ct);
+        return new("RDPAIR1:" + Token(result), result.Long("expiresUnix"));
+    }
+
+    internal async Task<Invitation> InstallerAsync(CancellationToken ct)
+    {
+        var result = await PostAsync("installer", new { }, ct);
+        return new(new Uri(new Uri(relay.RelayUrl), "/install#" + Token(result)).AbsoluteUri, result.Long("expiresUnix"));
+    }
+
+    private static string Token(JsonElement result)
+    {
+        string token = result.Str("token");
+        if (!PairingExchange.ValidHash(token) || result.Long("expiresUnix") <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new InvalidDataException();
+        return token;
+    }
+
+    internal async Task ClaimAsync(string secret, string code, CancellationToken ct)
+    {
+        if (code.Length != 6 || !code.All(char.IsAsciiDigit)) throw new ArgumentException(nameof(code));
+        CheckOk(await PostAsync("claim", new { secret, name = Name, code }, ct));
+    }
+
+    internal async Task<Match?> PollAsync(string secret, CancellationToken ct)
+    {
+        var result = await PostAsync("poll", new { secret }, ct);
+        if (result.Str("state") == "waiting") return null;
+        var phone = new MobileEnrollmentRequest(result.Str("publicKey"), result.Str("encryptionKey"));
+        string challenge = result.Str("challenge"), name = result.Str("name");
+        if (result.Str("state") != "matched" || !PairingExchange.ValidHash(challenge) ||
+            string.IsNullOrWhiteSpace(name) || name.Length > 64 ||
+            name.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029' or >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069') ||
+            phone.PublicKey.Length != 124 || phone.EncryptionKey.Length != 124 || phone.PublicKey == phone.EncryptionKey)
+            throw new InvalidDataException();
+        return new(name, phone, challenge, result.Long("expiresUnix"));
+    }
+
+    // Called only by the explicit confirmation button. Never issue controller credentials here.
+    internal async Task ApproveAsync(string secret, Match match, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (match.ExpiresUnix <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw new InvalidOperationException();
+        var envelope = new UpdateAdminStore(root).EnrollMobile(match.Phone, receiveOnly: true);
+        CheckOk(await PostAsync("approve", new { secret, match.Challenge, envelope }, ct));
+    }
+
+    internal async Task CancelAsync(string secret)
+    {
+        try { await PostAsync("cancel", new { secret }, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { /* Invitations also expire on the relay. */ }
+    }
+
+    private static void CheckOk(JsonElement result)
+    {
+        if (!result.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) throw new InvalidDataException();
+    }
+
+    private async Task<JsonElement> PostAsync(string action, object data, CancellationToken ct)
+    {
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(data, Json.Options);
+        string path = "/v1/pair/" + action;
+        if (action != "cancel") path += "?sha256=" + Convert.ToHexString(SHA256.HashData(body));
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(relay.RelayUrl), path))
+            { Content = new ByteArrayContent(body) };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        if (action != "cancel")
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", relay.AccessKey);
+            foreach (var header in relay.ControllerHeaders(path, root)) request.Headers.Add(header.Key, header.Value);
+        }
+        using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        if (action == "cancel") return default;
+        return JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
+    }
+}

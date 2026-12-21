@@ -7,6 +7,7 @@ public sealed partial class MainForm
 {
     private readonly Forms.Label computerCount = ConnectionLabel("computerCount", 20.5f, true);
     private readonly Forms.Label computerTotal = ConnectionLabel("computerTotal", 20.5f, true);
+    private readonly Forms.Button addPhone = Button(() => UiText.Get("PhoneAdd"), "addPhone");
     private readonly Forms.Label computerSummary = ConnectionLabel("computerSummary", 12.5f);
     private readonly Forms.Label updateExplanation = ConnectionLabel("updateExplanation", 12.5f);
     private readonly Forms.Label updateElapsed = ConnectionLabel("updateElapsed", 22.5f, true);
@@ -94,29 +95,36 @@ public sealed partial class MainForm
         computerCount.Anchor = Forms.AnchorStyles.Top | Forms.AnchorStyles.Left; computerCount.Dock = Forms.DockStyle.None;
         computerTotal.Dock = Forms.DockStyle.None; computerTotal.ForeColor = Color.FromArgb(131, 151, 175);
         ((WorkspaceButton)discoverButton).Glyph = UiGlyph.Refresh;
+        ((WorkspaceButton)addPhone).Glyph = UiGlyph.AddPhone;
+        addPhone.MinimumSize = new(124, 42);
+        addPhone.Click += (_, _) => AddPhone();
         ((WorkspaceButton)updateAllDevices).Glyph = UiGlyph.Update;
         updateAllDevices.BackColor = Surface; updateAllDevices.ForeColor = PrimaryText; updateAllDevices.FlatAppearance.BorderSize = 1;
         updateAllDevices.MinimumSize = new(130, 42); discoverButton.MinimumSize = new(114, 42);
-        foreach (var button in new[] { discoverButton, updateAllDevices }) { button.Font = new Font("Segoe UI", 11.5f); button.Padding = new(5, 0, 5, 0); }
+        foreach (var button in new[] { discoverButton, updateAllDevices, addPhone }) { button.Font = new Font("Segoe UI", 11.5f); button.Padding = new(5, 0, 5, 0); }
         var toolbarActions = PrivateInternet ? ControlRow(discoverButton, updateAllDevices) : ControlRow(discoverButton);
         foreach (Forms.Control button in toolbarActions.Controls) button.Margin = new(0, 0, button.Margin.Right, 0);
         toolbarActions.Dock = Forms.DockStyle.None;
         toolbar.Controls.AddRange([computerCount, computerTotal, toolbarActions]);
+        if (PrivateInternet) toolbar.Controls.Add(addPhone);
         void LayoutToolbar()
         {
             var actions = toolbarActions.GetPreferredSize(Size.Empty);
             int captionWidth = computerCount.PreferredSize.Width + computerTotal.PreferredSize.Width + HeaderPixels(12);
-            bool narrow = toolbar.Width < captionWidth + actions.Width + HeaderPixels(24);
+            int phoneWidth = PrivateInternet ? addPhone.PreferredSize.Width + HeaderPixels(12) : 0;
+            bool narrow = toolbar.Width < captionWidth + phoneWidth + actions.Width + HeaderPixels(24);
             int rowHeight = Math.Max(HeaderPixels(44), actions.Height);
             computerCount.Location = new(0, narrow ? 0 : (rowHeight - computerCount.Height) / 2);
             computerTotal.Location = new(computerCount.Right + HeaderPixels(12), computerCount.Top);
-            toolbarActions.SetBounds(narrow ? 0 : Math.Max(0, toolbar.Width - actions.Width), narrow ? computerCount.Height + HeaderPixels(8) : 0, actions.Width, actions.Height);
+            toolbarActions.SetBounds(narrow ? 0 : Math.Max(0, toolbar.Width - actions.Width), narrow ? Math.Max(computerCount.Height, rowHeight) + HeaderPixels(8) : 0, actions.Width, actions.Height);
+            if (PrivateInternet) addPhone.Location = new(Math.Max(0, (narrow ? toolbar.Width : toolbarActions.Left - HeaderPixels(12)) - addPhone.PreferredSize.Width), 0);
             toolbar.Height = toolbarActions.Top + rowHeight + HeaderPixels(13);
         }
         toolbar.SizeChanged += (_, _) => LayoutToolbar();
         computerCount.TextChanged += (_, _) => LayoutToolbar();
         computerTotal.TextChanged += (_, _) => LayoutToolbar();
         toolbarActions.SizeChanged += (_, _) => LayoutToolbar();
+        addPhone.SizeChanged += (_, _) => LayoutToolbar();
         peerViewport = new Forms.Panel { Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty };
         peers.Dock = Forms.DockStyle.None; peers.LogicalRowHeight = 48; peers.HeaderStyle = Forms.ColumnHeaderStyle.None;
         peers.ShowItemToolTips = true;
@@ -138,6 +146,24 @@ public sealed partial class MainForm
         discoveryState.TextChanged += (_, _) => discoveryState.Visible = discoveryState.Text.Length > 0;
         panel.Controls.AddRange([peerViewport, discoveryState, toolbar]);
         InitializeFleet(); return panel;
+    }
+
+    private void AddPhone()
+    {
+        if (!PrivateInternet || !isUpdateAdmin || supportSession || pairingBusy || terminating) return;
+        try
+        {
+            new UpdateAdminStore(root).RequireController();
+            var relay = InternetSettings.Load(root) ?? throw new InvalidOperationException();
+            using var dialog = new PhoneEnrollmentDialog(this, relay, root);
+            if (dialog.ShowDialog(this) == Forms.DialogResult.OK && dialog.ApprovedName is { } name)
+                discoveryState.SetText(() => UiText.Format(UiText.Get("PhoneApproved"), name));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
+            System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException or ArgumentException)
+        {
+            discoveryState.SetText(() => UiText.InternetSetupRequired);
+        }
     }
 
     private void LayoutComputerList()
@@ -316,6 +342,7 @@ public sealed partial class MainForm
 
     private void RefreshConnectionPresentation()
     {
+        addPhone.Enabled = isUpdateAdmin && !supportSession && !pairingBusy && !terminating;
         RefreshCursorNickname();
         bool fleetUpdating = SelectedFleetUpdate != null;
         if (fleetUpdating)

@@ -354,6 +354,36 @@ final class MobileUi {
                     poly(c, 11, 19, 13, 19);
                 }
                 case "Plus" -> { poly(c, 12, 3, 12, 21); poly(c, 3, 12, 21, 12); }
+                case "Clock" -> { c.drawCircle(12, 12, 9.5f, p); poly(c, 12, 6, 12, 12, 16, 15); }
+                case "Paired" -> {
+                    p.setStrokeWidth(1.35f);
+                    c.drawCircle(12, 12, 10.5f, p);
+                    poly(c, 7, 12, 10.5f, 15.5f, 17.5f, 8.5f);
+                }
+                case "Bell" -> {
+                    var bell = new Path();
+                    bell.moveTo(2, 19); bell.quadTo(5, 17, 5, 14); bell.lineTo(5, 10);
+                    bell.cubicTo(5, 0, 19, 0, 19, 10); bell.lineTo(19, 14);
+                    bell.quadTo(19, 17, 22, 19); bell.close(); c.drawPath(bell, p);
+                    poly(c, 12, 1, 12, 2.5f); c.drawArc(10, 19, 14, 23, 15, 150, false, p);
+                }
+                case "Tap" -> {
+                    c.drawArc(3, 1, 14, 12, 126, 285, false, p);
+                    poly(c, 7, 14, 7, 6, 8.5f, 5, 10, 6, 10, 12, 12, 10, 20, 13, 20, 18, 18, 22,
+                            9, 22, 3, 15, 5, 13, 7, 15);
+                }
+                case "Share" -> {
+                    c.drawCircle(5, 12, 3, p); c.drawCircle(18, 5, 3, p); c.drawCircle(18, 19, 3, p);
+                    poly(c, 8, 10.5f, 15, 6.5f); poly(c, 8, 13.5f, 15, 17.5f);
+                }
+                case "Copy" -> {
+                    c.drawRoundRect(4, 7, 16, 22, 1.5f, 1.5f, p);
+                    poly(c, 9, 4, 9, 2, 21, 2, 21, 17, 19, 17);
+                }
+                case "Download" -> {
+                    poly(c, 3, 16, 3, 21, 21, 21, 21, 16);
+                    poly(c, 6, 10, 12, 16, 18, 10); poly(c, 12, 3, 12, 16);
+                }
                 case "Pause" -> { p.setStrokeWidth(3.6f); poly(c, 8, 5, 8, 19); poly(c, 16, 5, 16, 19); }
                 case "Pause lock" -> {
                     p.setStrokeWidth(3.4f);

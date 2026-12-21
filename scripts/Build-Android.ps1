@@ -19,7 +19,7 @@ if (Test-Path -LiteralPath $ControllerActivationPath -PathType Leaf) {
         @($sealed.psobject.Properties.Name | Where-Object { $_ -cnotin @('format','profileId','salt','nonce','ciphertext','tag') }).Count) {
         throw 'Only the passphrase-protected mobile activation file can be packaged.'
     }
-    $gradleArguments += '-PcontrollerActivationFile=' + $activation.FullName
+    $activationArgument = '-PcontrollerActivationFile=' + $activation.FullName
 }
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
@@ -32,10 +32,18 @@ if (!(Test-Path -LiteralPath $apksigner -PathType Leaf)) { throw 'Android SDK bu
 $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool.exe' } else { (Get-Command keytool.exe).Source }
 $androidHomeBefore = $env:ANDROID_HOME
 $env:ANDROID_HOME = $SdkRoot
+$unsigned = Join-Path $mobile 'app/build/outputs/apk/release/app-release-unsigned.apk'
+$unsignedReceiver = $unsigned
 Push-Location $mobile
 try {
     & './gradlew.bat' @gradleArguments
     if ($LASTEXITCODE -ne 0) { throw 'Android Release build failed.' }
+    if ($activationArgument) {
+        $unsignedReceiver = Join-Path $mobile 'app/build/receiver-unsigned.apk'
+        Copy-Item -LiteralPath $unsigned -Destination $unsignedReceiver -Force
+        & './gradlew.bat' @gradleArguments $activationArgument
+        if ($LASTEXITCODE -ne 0) { throw 'Android controller build failed.' }
+    }
 } finally {
     Pop-Location
     $env:ANDROID_HOME = $androidHomeBefore
@@ -61,17 +69,21 @@ try {
         & $keytool @identity
         if ($LASTEXITCODE -ne 0) { throw 'Android signing identity initialization failed.' }
     }
-    $unsigned = Join-Path $mobile 'app/build/outputs/apk/release/app-release-unsigned.apk'
     $apk = Join-Path $artifact "RemoteDebugger-$version-Android.apk"
-    & $apksigner sign --ks $keystore --ks-key-alias remote-debugger --ks-pass env:RD_MOBILE_SIGNING_PASSWORD --in $unsigned --out $apk
-    if ($LASTEXITCODE -ne 0) { throw 'Android APK signing failed.' }
-    & $apksigner verify --print-certs $apk
-    if ($LASTEXITCODE -ne 0) { throw 'Android APK did not verify.' }
-    Get-FileHash -LiteralPath $apk -Algorithm SHA256
+    $receiverApk = Join-Path $artifact "RemoteDebugger-$version-Receiver.apk"
+    foreach ($output in @($receiverApk, $apk)) {
+        $inputApk = if ($output -eq $receiverApk) { $unsignedReceiver } else { $unsigned }
+        & $apksigner sign --ks $keystore --ks-key-alias remote-debugger --ks-pass env:RD_MOBILE_SIGNING_PASSWORD --in $inputApk --out $output
+        if ($LASTEXITCODE -ne 0) { throw 'Android APK signing failed.' }
+        & $apksigner verify --print-certs $output
+        if ($LASTEXITCODE -ne 0) { throw 'Android APK did not verify.' }
+        Get-FileHash -LiteralPath $output -Algorithm SHA256
+    }
 } finally { Remove-Item Env:RD_MOBILE_SIGNING_PASSWORD -ErrorAction SilentlyContinue }
 
 & "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
 if ($Publish) {
+    & "$PSScriptRoot\Assert-ReleaseVersion.ps1" -SdkRoot $SdkRoot -ForPublication
     $relay = Join-Path $root 'relay'
     $release = Join-Path $relay 'android-release'
     $metadata = Get-Content (Join-Path $mobile 'app/build/outputs/apk/release/output-metadata.json') -Raw | ConvertFrom-Json
@@ -79,6 +91,7 @@ if ($Publish) {
     if ($metadata.applicationId -cne 'com.patrice.remotedebugger' -or $build.versionName -cne $version -or
         (Get-Item $apk).Length -gt 16MB) { throw 'Unexpected Android release metadata or size.' }
     Copy-Item -LiteralPath $apk -Destination (Join-Path $release 'latest.apk') -Force
+    Copy-Item -LiteralPath $receiverApk -Destination (Join-Path $release 'receiver.apk') -Force
     @{
         versionCode = $build.versionCode
         versionName = $version

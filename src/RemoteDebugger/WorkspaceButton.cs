@@ -58,7 +58,12 @@ internal sealed class WorkspaceButton : Button
         var textBounds = new Rectangle(Padding.Left + 4 + iconSpace, Padding.Top, Math.Max(0, Width - Padding.Horizontal - 8 - iconSpace - trailingSpace), Height - Padding.Vertical);
         Color ink = Enabled ? ForeColor : AppTheme.Dark ? AppTheme.Muted : RailStyle ? Color.FromArgb(147, 167, 179) : Color.FromArgb(112, 134, 154);
         int iconLeft = DisclosureStyle ? 5 : RailStyle ? Padding.Left : 14;
-        if (Glyph.Length > 0) UiGlyph.Draw(e.Graphics, Glyph, Text.Length == 0 ? Rectangle.Inflate(ClientRectangle, -8, -8) : new Rectangle((int)(iconLeft * (RailStyle ? 1 : DeviceDpi / 96f)), 0, iconSpace - 8, Height), RailStyle && Selected && Name == "roleController" ? AppTheme.Dark ? AppTheme.Accent : Color.FromArgb(0, 211, 224) : ink);
+        if (Glyph is UiGlyph.Arrow or UiGlyph.Share)
+        {
+            int width = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+            UiGlyph.Draw(e.Graphics, Glyph, new(Math.Max(4, (Width - width - iconSpace) / 2 - 4), 0, iconSpace - 6, Height), ink);
+        }
+        else if (Glyph.Length > 0) UiGlyph.Draw(e.Graphics, Glyph, Text.Length == 0 ? Rectangle.Inflate(ClientRectangle, -8, -8) : new Rectangle((int)(iconLeft * (RailStyle ? 1 : DeviceDpi / 96f)), 0, iconSpace - 8, Height), RailStyle && Selected && Name == "roleController" ? AppTheme.Dark ? AppTheme.Accent : Color.FromArgb(0, 211, 224) : ink);
         if (trailingSpace > 0) UiGlyph.Draw(e.Graphics, TrailingGlyph, new(Width - trailingSpace - 6, 0, trailingSpace, Height), ink);
         if (RailStyle && Selected && (Name.StartsWith("nav", StringComparison.Ordinal) || Name == "roleAgent"))
         {

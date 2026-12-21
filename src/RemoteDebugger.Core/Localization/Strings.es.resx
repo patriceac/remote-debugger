@@ -1129,4 +1129,27 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ConnectionEndUnconfirmed" xml:space="preserve"><value>Se ha desconectado localmente. El PC remoto no confirmó el fin de la sesión.</value></data>
   <data name="ConnectionRetryHelp" xml:space="preserve"><value>Compruebe que la asistencia esté activada y vuelva a intentarlo.</value></data>
   <data name="ConnectionRetryStream" xml:space="preserve"><value>Reanudar transmisión</value></data>
+  <data name="PhoneAdd" xml:space="preserve"><value>Añadir un teléfono</value></data>
+  <data name="PhoneScan" xml:space="preserve"><value>Escanear código QR</value></data>
+  <data name="PhoneEnter" xml:space="preserve"><value>Introducir código</value></data>
+  <data name="PhoneEnterHint" xml:space="preserve"><value>Pide los seis dígitos que aparecen en el teléfono.</value></data>
+  <data name="PhoneExpires" xml:space="preserve"><value>Caduca en {0}</value></data>
+  <data name="PhoneNeedApp" xml:space="preserve"><value>¿Necesitas la app?</value></data>
+  <data name="PhoneShareInstaller" xml:space="preserve"><value>Compartir instalador</value></data>
+  <data name="PhoneConfirm" xml:space="preserve"><value>Confirmar vinculación</value></data>
+  <data name="PhoneReceiveOnly" xml:space="preserve"><value>Solo recibir asistencia</value></data>
+  <data name="PhoneCheckDigits" xml:space="preserve"><value>Comprueba que estos dígitos coinciden con los del teléfono.</value></data>
+  <data name="PhoneNoSharing" xml:space="preserve"><value>Vincular no inicia la pantalla compartida.</value></data>
+  <data name="PhoneInstallerTitle" xml:space="preserve"><value>Remote Debugger para Android</value></data>
+  <data name="PhoneInstallerHint" xml:space="preserve"><value>Escanea con la cámara del teléfono para descargar la app.</value></data>
+  <data name="PhoneDownloadOnly" xml:space="preserve"><value>Este enlace solo permite descargar la app.</value></data>
+  <data name="PhoneCopyLink" xml:space="preserve"><value>Copiar enlace</value></data>
+  <data name="PhoneCopied" xml:space="preserve"><value>Enlace copiado</value></data>
+  <data name="PhoneBack" xml:space="preserve"><value>Volver</value></data>
+  <data name="PhoneRefreshQr" xml:space="preserve"><value>Nuevo código QR</value></data>
+  <data name="PhoneQrExpired" xml:space="preserve"><value>Código caducado</value></data>
+  <data name="PhoneInvalidCode" xml:space="preserve"><value>Comprueba el código o pide uno nuevo.</value></data>
+  <data name="PhoneRequestFailed" xml:space="preserve"><value>Error en la solicitud. Inténtalo de nuevo.</value></data>
+  <data name="PhoneExpired" xml:space="preserve"><value>La solicitud ha caducado. Vuelve a empezar.</value></data>
+  <data name="PhoneApproved" xml:space="preserve"><value>Vinculación aprobada para {0}. Completa la configuración en el teléfono.</value></data>
 </root>
