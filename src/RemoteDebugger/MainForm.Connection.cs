@@ -211,7 +211,7 @@ public sealed partial class MainForm
         identity.Controls.Add(selectedIcon, 0, 0); identity.Controls.Add(identityText, 1, 0);
         var actions = new Forms.ContextMenuStrip { ShowImageMargin = false };
         AppTheme.ConfigureMenu(actions);
-        var remove = actions.Items.Add("", null, (_, _) => RemoveSelectedComputer());
+        var remove = actions.Items.Add("", null, async (_, _) => await RemoveSelectedComputerAsync());
         remove.Name = "removeComputer";
         deviceActions.Click += (_, _) =>
         {
@@ -284,31 +284,51 @@ public sealed partial class MainForm
         return viewport;
     }
 
-    private bool CanRemoveComputer => isUpdateAdmin && !supportSession && !pairingBusy && !clientUpdateBusy &&
-        !FleetBusy && !fleetRefreshing && !wakeBusy && !terminating;
+    private bool CanRemoveComputer => !RosterBusy && isUpdateAdmin && !supportSession && !pairingBusy && !clientUpdateBusy &&
+        !FleetBusy && !fleetRefreshing && !wakeBusy && !terminating && !quitting;
 
-    private void RemoveSelectedComputer()
+    private async Task RemoveSelectedComputerAsync()
     {
         if (selectedPeer is not { } peer || !CanRemoveComputer) return;
         string key = DeviceKey(peer);
-        if (Forms.MessageBox.Show(this, UiText.Format(UiText.Get("ConnectionRemoveConfirm"), peer.Name),
-            UiText.Get("ConnectionRemoveTitle"), Forms.MessageBoxButtons.YesNo, Forms.MessageBoxIcon.Warning,
-            Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes || !CanRemoveComputer || !fleet.ContainsKey(key)) return;
-
-        try { computerStore.Remove(peer, fleet.Values); }
+        removingComputer = true;
+        try
+        {
+            string confirm = managedRoster ? "ConnectionRemoveEverywhere" : "ConnectionRemoveConfirm";
+            if (Forms.MessageBox.Show(this, UiText.Format(UiText.Get(confirm), peer.Name),
+                UiText.Get("ConnectionRemoveTitle"), Forms.MessageBoxButtons.YesNo, Forms.MessageBoxIcon.Warning,
+                Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes || quitting || !isUpdateAdmin || !fleet.ContainsKey(key)) return;
+            if (managedRoster)
+            {
+                var members = await ExchangeRosterAsync([], CancellationToken.None, key);
+                if (quitting || IsDisposed) return;
+                if (members == null)
+                {
+                    connectionState.SetText(() => UiText.Get("ConnectionRemoveUnconfirmed"));
+                    return;
+                }
+                ApplyRoster(members);
+            }
+            else
+            {
+                computerStore.Remove(peer, fleet.Values);
+                fleet.Remove(key);
+                fleetProgress.Remove(key);
+                discoveredPeers.RemoveAll(candidate => computerStore.IsRemoved(DeviceKey(candidate)));
+                if (client?.Connection is { } saved && StringComparer.OrdinalIgnoreCase.Equals(saved.Fingerprint, key)) client = null;
+                ClearComputerSelection();
+                RenderPeers();
+            }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
             connectionState.SetText(UiText.FailurePrefix + ex.Message);
-            return;
         }
-        fleet.Remove(key);
-        fleetProgress.Remove(key);
-        discoveredPeers.RemoveAll(candidate => computerStore.IsRemoved(DeviceKey(candidate)));
-        if (client?.Connection is { } saved && StringComparer.OrdinalIgnoreCase.Equals(saved.Fingerprint, key)) client = null;
-        if (selectedPeer is { } selected && computerStore.IsRemoved(DeviceKey(selected))) ClearComputerSelection();
-        RenderPeers();
-        RefreshControllerControls();
-        ScheduleDirectUpdates();
+        finally
+        {
+            removingComputer = false;
+            if (!IsDisposed) { RefreshControllerControls(); ScheduleDirectUpdates(); }
+        }
     }
 
     private void ClearComputerSelection()

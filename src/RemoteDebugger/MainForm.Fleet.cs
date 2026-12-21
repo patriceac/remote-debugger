@@ -1,6 +1,7 @@
 using System.Text.Json;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
+using Roster = System.Collections.Generic.Dictionary<string, RemoteDebugger.ControllerRoster.Row>;
 
 namespace RemoteDebugger;
 
@@ -33,6 +34,7 @@ public sealed partial class MainForm
     }
     private readonly Dictionary<string, FleetDevice> fleet = new(StringComparer.OrdinalIgnoreCase);
     private readonly FleetComputerStore computerStore;
+    private int rosterRevision;
     private string? localReceiverFingerprint;
     private DateTimeOffset? lastContactSave;
     private readonly Dictionary<string, UpdateProgressTracker> fleetProgress = new(StringComparer.OrdinalIgnoreCase);
@@ -85,29 +87,59 @@ public sealed partial class MainForm
         }
     }
 
-    private async Task RefreshRosterAsync(CancellationToken ct)
+    private async Task<Roster?> ExchangeRosterAsync(IEnumerable<Peer> live, CancellationToken ct, string? remove = null)
     {
-        if (!PrivateInternet || !isUpdateAdmin) return;
         try
         {
-            var known = ControllerRoster.Snapshot(fleet.Values, localReceiverFingerprint);
-            var rows = await Task.Run(() => ControllerRoster.ExchangeAsync(root, known, ct), ct);
-            if (ct.IsCancellationRequested || quitting || IsDisposed || !isUpdateAdmin ||
-                !ControllerRoster.Merge(fleet, rows, localReceiverFingerprint, computerStore.IsRemoved)) return;
-            if (!supportSession && !pairingBusy && selectedPeer != null && fleet.TryGetValue(DeviceKey(selectedPeer), out var selected))
-            {
-                selectedPeer = selected.Peer;
-                selectedPeerName.SetText(DeviceDisplayName(selectedPeer));
-            }
-            if (discoveryState.Text == UiText.NoInternetPcs) discoveryState.SetText("");
-            RenderPeers();
-            computerStore.Save(fleet.Values);
+            return await Task.Run(() => ControllerRoster.ExchangeAsync(root, live, localReceiverFingerprint, ct, remove), ct);
         }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or
             UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException or InvalidOperationException)
         {
-            // A missing or unavailable roster must never mark working LAN or relay peers offline.
+            ct.ThrowIfCancellationRequested();
+            return null;
         }
+    }
+
+    private void ApplyRoster(Roster members, bool save = true)
+    {
+        bool changed = ControllerRoster.Reconcile(fleet, members);
+        changed |= computerStore.ClearLocalRemovals();
+        if (!changed) return;
+        rosterRevision++;
+        fleetProgress.Clear();
+        discoveredPeers.RemoveAll(peer => !fleet.ContainsKey(DeviceKey(peer)));
+        if (client != null && !fleet.ContainsKey(client.Connection.Fingerprint)) client = null;
+        if (selectedPeer != null)
+        {
+            if (!fleet.TryGetValue(DeviceKey(selectedPeer), out var selected)) ClearComputerSelection();
+            else
+            {
+                selectedPeer = selected.Peer;
+                selectedPeerName.SetText(DeviceDisplayName(selectedPeer));
+                connectionState.SetText(SelectedConnectionHint);
+            }
+        }
+        if (discoveryState.Text == UiText.NoInternetPcs && fleet.Count > 0) discoveryState.SetText("");
+        if (!save) return;
+        RenderPeers();
+        computerStore.Save(fleet.Values);
+    }
+
+    private async Task<(List<Peer> Peers, bool UsedLanFallback, Roster? Members)> FindDevicesAsync(int milliseconds, CancellationToken ct)
+    {
+        var result = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(milliseconds, token, root),
+            token => InternetSettings.Load(root)!.FindAsync(token, root), ct);
+        var live = result.Peers.Where(p =>
+            !PeerDiscovery.IsLocalPeer(p, PrivateInternet ? agent?.Internet?.SupportId : null, localReceiverFingerprint) &&
+            (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p))).ToList();
+        if (!managedRoster)
+            return (live.Where(p => !computerStore.IsRemoved(DeviceKey(p))).ToList(), result.UsedLanFallback, null);
+        int revision = rosterRevision;
+        var members = await ExchangeRosterAsync(live, ct);
+        // A local command can complete after the UI has already applied a removal.
+        if (revision != rosterRevision) members = null;
+        return (ControllerRoster.Members(live, members, fleet), result.UsedLanFallback, members);
     }
 
     private void RecordSupportContact(RemoteClient target, string route)

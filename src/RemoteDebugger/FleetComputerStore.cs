@@ -11,6 +11,12 @@ internal sealed class FleetComputerStore(string root)
 
     internal static string Key(Peer peer) => peer.Fingerprint.Length > 0 ? peer.Fingerprint : peer.Host;
     internal bool IsRemoved(string key) => removed.ContainsKey(key);
+    internal bool ClearLocalRemovals()
+    {
+        if (removed.Count == 0) return false;
+        removed.Clear();
+        return true;
+    }
 
     internal FleetDevice[] Load()
     {

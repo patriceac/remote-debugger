@@ -14,7 +14,7 @@ public sealed partial class MainForm
         using var dialog = new SecurityForm(root);
         dialog.ShowDialog(this);
         if (!dialog.SettingsChanged) return;
-        internetConfigured = InternetSettings.Load(root) != null;
+        LoadInternetMode();
         privateSupportEnabled = HasConfiguredPrivateSupport();
         if (agent != null) { agent.Dispose(); agent = null; StartAgent(); _ = PrepareAgentAsync(); }
         else if (rolePages.SelectedIndex == 0 && privateSupportEnabled) { StartAgent(); _ = PrepareAgentAsync(); }

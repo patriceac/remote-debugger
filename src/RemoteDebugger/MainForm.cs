@@ -185,6 +185,9 @@ public sealed partial class MainForm : Forms.Form
     private CancellationTokenSource? heartbeatLifetime;
     private CancellationTokenSource? discoveryLifetime;
     private bool discoveryBusy;
+    private bool removingComputer;
+    private bool RosterBusy => discoveryBusy || removingComputer;
+    private long nextRosterRefresh;
     private CancellationTokenSource? pairingLifetime;
     private CancellationTokenSource? clientUpdateLifetime;
     private Task? heartbeatTask;
@@ -674,7 +677,7 @@ public sealed partial class MainForm : Forms.Form
         mouseEnabled.CheckedChanged += (_, _) => { SaveViewerPreferences(); inputState.Enabled = mouseEnabled.Checked; if (!mouseEnabled.Checked) ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         restartAgent.Click += (_, _) => { agent?.Dispose(); agent = null; agentIdle = false; StartAgent(); _ = PrepareAgentAsync(); };
         Deactivate += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
-        Activated += (_, _) => RefreshInputStatus();
+        Activated += (_, _) => { RefreshInputStatus(); nextRosterRefresh = 0; };
         inputRecoveryTimer.Tick += (_, _) => RetryInputRecovery();
         cursorTimer.Tick += async (_, _) => await RefreshSharedCursorAsync(); cursorTimer.Start();
         screen.MouseDown += (_, e) => { screen.Focus(); RefreshInputStatus(); var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); QueueMouse("down", e, applied); BeginViewerFileGesture(e, applied.Task); };
@@ -727,7 +730,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             var saved = RemoteClient.Load(ConnectionPath);
-            if (computerStore.IsRemoved(saved.Connection.Fingerprint)) return;
+            if (managedRoster ? !fleet.ContainsKey(saved.Connection.Fingerprint) : computerStore.IsRemoved(saved.Connection.Fingerprint)) return;
             client = saved;
             client.RouteFailed = RecordRouteFailure;
             if (!PrivateInternet)
@@ -858,8 +861,12 @@ public sealed partial class MainForm : Forms.Form
     {
         if (!shown || AttendedRestartTarget != null) return;
         bool visible = OnConnectionPage && Visible && WindowState != Forms.FormWindowState.Minimized && !trayVisible;
-        if (discoveryRefreshGate.ShouldRefresh(visible, isUpdateAdmin && discoverButton.Enabled && !quitting, Environment.TickCount64))
+        long now = Environment.TickCount64;
+        bool ready = isUpdateAdmin && discoverButton.Enabled && !quitting && !RosterBusy;
+        if (discoveryRefreshGate.ShouldRefresh(visible, ready, now))
             _ = DiscoverAsync(true);
+        else if (visible && ready && managedRoster && now >= nextRosterRefresh)
+            _ = DiscoverAsync(false, rosterOnly: true);
     }
 
     internal static bool CanAutomaticallyResumeSavedSession(bool binaryMatched, string agentSha256, string controllerSha256) =>
@@ -1384,28 +1391,29 @@ public sealed partial class MainForm : Forms.Form
         if (index == 3 && fileRows.Count == 0 && supportSession && heartbeatHealthy) _ = BrowseFilesAsync();
     }
 
-    private async Task DiscoverAsync(bool explicitRefresh)
+    private async Task DiscoverAsync(bool explicitRefresh, bool rosterOnly = false)
     {
         if (!new UpdateAdminStore(root).IsAdmin) return;
-        if (discoveryBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
+        if (RosterBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
         discoveryBusy = true;
-        discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
-        discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
-        discoveryLifetime?.Cancel(); discoveryLifetime = new CancellationTokenSource();
+        nextRosterRefresh = Environment.TickCount64 + 20_000;
+        discoveryLifetime?.Dispose(); discoveryLifetime = new CancellationTokenSource();
         try
         {
-            var result = await PeerDiscovery.FindAsync(
-                PrivateInternet,
-                token => Discovery.FindAsync(2500, token, root),
-                token => InternetSettings.Load(root)!.FindAsync(token, root),
-                discoveryLifetime.Token);
-            var found = result.Peers;
-            if (pairingBusy || supportSession || rolePages.SelectedIndex != 1) return;
+            if (rosterOnly)
+            {
+                var members = await ExchangeRosterAsync([], discoveryLifetime.Token);
+                if (members != null && !pairingBusy && !supportSession && !FleetBusy && !fleetRefreshing &&
+                    !quitting && !IsDisposed && isUpdateAdmin) ApplyRoster(members);
+                return;
+            }
+            discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
+            discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
+            var result = await FindDevicesAsync(2500, discoveryLifetime.Token);
+            if (pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting || IsDisposed || !isUpdateAdmin) return;
+            if (result.Members != null) ApplyRoster(result.Members, save: false);
             discoveredPeers.Clear();
-            string? localSupportId = PrivateInternet ? agent?.Internet?.SupportId : null;
-            discoveredPeers.AddRange(PeerDiscovery.DistinctPeers(found.Where(p =>
-                !computerStore.IsRemoved(DeviceKey(p)) && !PeerDiscovery.IsLocalPeer(p, localSupportId, localReceiverFingerprint) &&
-                (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)))).OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
+            discoveredPeers.AddRange(result.Peers.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
             ObserveFleet(); SaveFleet();
             if (selectedPeer != null) selectedPeer = PeerDiscovery.Rebind(selectedPeer, discoveredPeers) ?? selectedPeer;
             if (selectedPeer != null)
@@ -1427,12 +1435,12 @@ public sealed partial class MainForm : Forms.Form
             if (discoveredPeers.Count == 1 && selectedPeer == null &&
                 peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && peer == discoveredPeers[0]) is { } only)
                 only.Selected = true;
-            await Task.WhenAll(RefreshFleetVersionsAsync(discoveryLifetime.Token), RefreshRosterAsync(discoveryLifetime.Token));
+            await RefreshFleetVersionsAsync(discoveryLifetime.Token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (PrivateInternet)
+            if (PrivateInternet && !rosterOnly)
             {
                 foreach (var key in fleet.Keys.ToArray()) fleet[key] = fleet[key] with { Online = false, State = "offline", Detail = "" };
                 RenderPeers();
@@ -1512,16 +1520,12 @@ public sealed partial class MainForm : Forms.Form
     internal static string OfflineHint(Peer peer) =>
         UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
-    private Task<PeerDiscoveryResult> FindPrivatePeersAsync(CancellationToken ct) =>
-        PeerDiscovery.FindAsync(true, token => Discovery.FindAsync(1500, token, root),
-            token => InternetSettings.Load(root)!.FindAsync(token, root), ct);
-
     private async Task PairSelectedAsync(Peer? freshPhone = null, CancellationToken ct = default)
     {
         if (!new UpdateAdminStore(root).IsAdmin) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
         if (selectedPeer is { HasEndpoint: false }) { connectionState.SetText(SelectedConnectionHint); return; }
-        if (pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }
+        if (removingComputer || pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }
         if (!PrivateInternet && (code.Text.Length != 6 || !code.Text.All(char.IsAsciiDigit))) { connectionState.SetText(() => UiText.CodeMustBeSixDigits); code.Focus(); return; }
         if (freshPhone != null && (!PrivateInternet || !freshPhone.IsAndroid || selectedPeer != freshPhone)) return;
         if (PrivateInternet && freshPhone == null && !SaveWanAddress()) return;
@@ -1534,7 +1538,8 @@ public sealed partial class MainForm : Forms.Form
             // Rebind before pairing so its authentication secret is never stale.
             if (freshPhone == null && PrivateInternet && selectedPeer is { } previous)
             {
-                var fresh = await FindPrivatePeersAsync(pairingCts.Token);
+                var fresh = await FindDevicesAsync(1500, pairingCts.Token);
+                if (fresh.Members != null && !RosterBusy && !quitting && !IsDisposed) ApplyRoster(fresh.Members);
                 if (PeerDiscovery.Rebind(previous, fresh.Peers) is not { } found)
                 {
                     if (fleet.TryGetValue(DeviceKey(previous), out var known))
@@ -1564,8 +1569,11 @@ public sealed partial class MainForm : Forms.Form
                 catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.PairingTimedOut); }
             }
             await pairedClient.PreferDirectAtSessionStartAsync(pairingCts.Token);
-            computerStore.AllowAgain(pairedClient.Connection.Fingerprint, fleet.Values);
-            computerStore.AllowAgain(targetAddress, fleet.Values);
+            if (!managedRoster)
+            {
+                computerStore.AllowAgain(pairedClient.Connection.Fingerprint, fleet.Values);
+                computerStore.AllowAgain(targetAddress, fleet.Values);
+            }
             pairedClient.Save(ConnectionPath); synchronizingAgent = true; connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion); ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshFooter();
             using (var synchronization = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {

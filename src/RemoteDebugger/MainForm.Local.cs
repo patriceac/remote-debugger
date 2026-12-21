@@ -27,7 +27,7 @@ internal sealed record LocalCommand(string Id, string Operation, string TargetId
 public sealed partial class MainForm
 {
     private readonly string localTargetId = "local-" + Guid.NewGuid().ToString("N");
-    private bool LocalBusy => quitting || terminating || pairingBusy || clientUpdateBusy ||
+    private bool LocalBusy => quitting || terminating || removingComputer || pairingBusy || clientUpdateBusy ||
         synchronizingAgent || FleetBusy || agent != null && IsOngoingUpdate(agent.UpdateProgress);
 
     internal Task<ConnectedReply> LocalCommandAsync(LocalCommand request, CancellationToken ct)
@@ -89,11 +89,13 @@ public sealed partial class MainForm
         if (deviceId.Length > 0 && supportSession)
             throw new RemoteOperationException("local_busy", "A controller session is already active.");
         int generation = sessionGeneration;
-        var found = await FindPrivatePeersAsync(ct);
+        var found = await FindDevicesAsync(1500, ct);
         ct.ThrowIfCancellationRequested();
+        if (removingComputer || quitting) throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
+        if (found.Members != null && !RosterBusy && !LocalBusy && !supportSession && !fleetRefreshing)
+            ApplyRoster(found.Members);
         var phones = found.Peers.Where(p => p.IsAndroid && PairingExchange.ValidHash(p.Fingerprint) &&
-            InternetSettings.IsSupportId(p.SupportId) && !computerStore.IsRemoved(DeviceKey(p)) &&
-            !PeerDiscovery.IsLocalPeer(p, agent?.Internet?.SupportId, localReceiverFingerprint) && (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)));
+            InternetSettings.IsSupportId(p.SupportId));
         if (deviceId.Length == 0)
             return new { devices = phones.Select(p => new { deviceId = PhoneChoice(localTargetId, p),
                 name = DeviceDisplayName(p), p.Platform, lan = !InternetSettings.IsSupportId(p.Host) }).ToArray() };

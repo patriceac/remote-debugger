@@ -50,7 +50,9 @@ Private internet pairing reads the installer secret from protected settings, wit
 
 The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable Object per invitation, and a private directory. Live discovery checks up to 32 recent routing IDs. Deploy into a Workers Free account. It needs no KV, R2, domain purchase, or paid plan enablement.
 
-The PC and approved controller phone share a list of known devices through `/v1/roster`. The protected relay remembers only the name, platform and receiver certificate fingerprint for each entry. A saved entry grants no access. Each controller checks live availability separately and hides itself and any devices removed locally.
+The protected Cloudflare relay maintains the authoritative list of devices for each private group at `/v1/roster`. It stores the name, platform, receiver certificate fingerprint and registration time. An authenticated controller replaces its cached membership after each successful sync, including when the list is empty. Each controller hides itself and checks availability separately. Connection routes and wake settings stay local.
+
+Removing a device requires a successful request to the relay. The change reaches all controllers on their next sync. The visible device list checks for changes about every 20 seconds, independently of the five-minute discovery scan. The relay keeps only the removed fingerprint to prevent stale copies and automatic discovery from adding the device back. Explicit pairing can restore it. Removing an entry does not revoke credentials or end a support session.
 
 ```powershell
 cd relay

@@ -216,7 +216,9 @@
     <string name="remote_identity_unverified">The remote device could not verify its identity.</string>
     <string name="remove">Remove</string>
     <string name="remove_device">Remove device…</string>
-    <string name="remove_device_prompt">Remove this device from the Devices list on this phone?</string>
+    <string name="remove_device_prompt">Remove this device from the shared list on all controllers?</string>
+    <string name="remove_device_local_prompt">Remove this device from the Devices list on this phone?</string>
+    <string name="remove_device_failed">Couldn’t remove the device</string>
     <string name="remove_device_title">Remove %1$s?</string>
     <string name="renew_phone_access">Phone access needs renewal. Open Settings to import a new access file.</string>
     <string name="replace">Replace</string>

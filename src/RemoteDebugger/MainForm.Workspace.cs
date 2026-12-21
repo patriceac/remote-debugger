@@ -93,15 +93,15 @@ public sealed partial class MainForm
         var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
         host.Enabled = code.Enabled = state.CanPair;
         pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer is { HasEndpoint: true });
-        peers.Enabled = !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
+        peers.Enabled = !removingComputer && !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
         updateClientButton.Visible = (supportSession || clientUpdateBusy) && !phone;
         updateClientButton.Enabled = isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;
         updateClientButton.SetText(() => clientUpdateBusy ? UiText.Synchronizing : clientUpToDate ? UiText.ClientUpToDate : UiText.UpdateClient);
         updateAllDevices.Enabled = FleetBusy || isUpdateAdmin && !NewerDeviceKnown && !fleetRefreshing && !pairingBusy && !clientUpdateBusy && !terminating && action == null && fleet.Values.Any(d => d.Online && d.State is "available" or "legacy" or "failed");
         updateAllDevices.SetText(() => fleetRefreshing ? UiText.CheckingVersion : FleetBusy ? UiText.StopUpdates : UiText.ConnectionUpdateAll);
         if (NewerDeviceKnown) discoveryState.SetText(() => UiText.UpdateControllerFirst);
-        discoverButton.Enabled = !discoveryBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !fleetRefreshing && !terminating && !supportSession;
-        if (FleetBusy || fleetRefreshing || wakeBusy || powerBusy) { pairButton.Enabled = false; discoverButton.Enabled = false; updateClientButton.Enabled = false; updateAllDevices.Enabled = false; }
+        discoverButton.Enabled = !RosterBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !fleetRefreshing && !terminating && !supportSession;
+        if (removingComputer || FleetBusy || fleetRefreshing || wakeBusy || powerBusy) { pairButton.Enabled = false; discoverButton.Enabled = false; updateClientButton.Enabled = false; updateAllDevices.Enabled = false; }
         refreshResourcesButton.Enabled = state.CanOperate && !resourcesLoading;
         bool filesAvailable = state.CanOperate && !filesLoading && fileTransferLifetime == null;
         browseFilesButton.Enabled = fileDirectory.Enabled = openFolderButton.Enabled = filesAvailable;

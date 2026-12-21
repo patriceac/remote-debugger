@@ -1005,6 +1005,8 @@ Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre
   <data name="ConnectionRemoveComputer" xml:space="preserve"><value>Quitar dispositivo</value></data>
   <data name="ConnectionRemoveTitle" xml:space="preserve"><value>Quitar dispositivo</value></data>
   <data name="ConnectionRemoveConfirm" xml:space="preserve"><value>¿Quitar {0} de la lista de dispositivos en este dispositivo?</value></data>
+  <data name="ConnectionRemoveEverywhere" xml:space="preserve"><value>¿Quitar {0} de la lista de dispositivos de todos los controladores?</value></data>
+  <data name="ConnectionRemoveUnconfirmed" xml:space="preserve"><value>No se pudo confirmar la eliminación. Comprueba tu conexión a Internet e inténtalo de nuevo.</value></data>
   <data name="ConnectionSettingsBusy" xml:space="preserve"><value>Los ajustes de conexión no están disponibles durante esta operación.</value></data>
   <data name="ConnectionWanHelp" xml:space="preserve"><value>Orden: LAN → WAN → relé.
 Deje el campo vacío para la selección automática de ruta. Puerto predeterminado 45832.</value></data>

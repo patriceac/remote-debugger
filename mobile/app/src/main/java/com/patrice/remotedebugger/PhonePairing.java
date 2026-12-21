@@ -49,6 +49,7 @@ final class PhonePairing {
         if (controller != null) throw new Failure(403);
         request = new JSONObject(new String(access.request(), StandardCharsets.UTF_8));
         var result = post("start", Wire.json("secret", secret, "name", deviceName,
+                "fingerprint", PhoneAccess.receiverIdentity().fingerprint(),
                 "publicKey", request.getString("publicKey"), "encryptionKey", request.getString("encryptionKey")));
         String code = result.getString("code");
         if (!code.matches("[0-9]{6}")) throw new Failure(400);

@@ -10,7 +10,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.Callable;
 
 final class PhoneComputers {
@@ -32,19 +31,21 @@ final class PhoneComputers {
     }
 
     // The wire contract deliberately excludes connection addresses, invitations, WoL and credentials.
-    static byte[] rosterRequest(List<Saved> saved, Set<String> removed) {
-        var known = new JSONArray();
-        for (var item : saved) {
-            var peer = item.peer();
-            String name = label(peer.name()), fp = peer.fingerprint().toUpperCase(Locale.ROOT);
-            // A manual connection initially uses the typed address or support ID as its display name.
-            if (!Wire.hashValue(fp) || removed.contains(fp) || name.isEmpty() || name.equalsIgnoreCase(peer.host()) ||
-                    name.equalsIgnoreCase(peer.wanHost()) || !SupportClient.invitation(name).isEmpty()) continue;
-            known.put(Wire.json("fingerprint", fp, "name", name,
-                    "platform", PhoneReceiver.PLATFORM.equals(peer.platform()) ? "android" : "windows"));
-            if (known.length() == MAX_ROSTER) break;
+    static JSONObject rosterRow(SupportClient.Peer peer, String machine) {
+        String name = label(machine), fp = peer.fingerprint().toUpperCase(Locale.ROOT);
+        if (!Wire.hashValue(fp) || name.isEmpty() || !SupportClient.invitation(name).isEmpty()) return null;
+        return Wire.json("fingerprint", fp, "name", name,
+                "platform", PhoneReceiver.PLATFORM.equals(peer.platform()) ? "android" : "windows");
+    }
+
+    static JSONObject rosterRequest(List<SupportClient.Peer> live) {
+        var observed = new JSONArray();
+        for (var peer : live) {
+            var row = rosterRow(peer, peer.name());
+            if (row != null) observed.put(row);
+            if (observed.length() == MAX_ROSTER) break;
         }
-        return Wire.utf8(Wire.json("known", known).toString());
+        return observed.length() == 0 ? Wire.json() : Wire.json("observed", observed);
     }
 
     static JSONArray store(List<Saved> computers) throws JSONException {
@@ -73,36 +74,20 @@ final class PhoneComputers {
         return List.copyOf(known.values());
     }
 
-    static List<SupportClient.Peer> rosterResponse(JSONObject response) throws Exception {
+    static List<SupportClient.Peer> rosterResponse(JSONObject response, String self) throws Exception {
         var devices = response.getJSONArray("devices");
         if (devices.length() > MAX_ROSTER) throw new UiError.Io(R.string.invalid_relay_device_list);
-        var result = new ArrayList<SupportClient.Peer>();
+        var result = new LinkedHashMap<String, SupportClient.Peer>();
         for (int i = 0; i < devices.length(); i++) {
             var row = devices.getJSONObject(i);
-            String fp = row.getString("fingerprint"), name = label(row.getString("name")), platform = row.getString("platform");
+            String fp = row.getString("fingerprint").toUpperCase(Locale.ROOT);
+            String name = label(row.getString("name")), platform = row.getString("platform");
             if (name.isEmpty() || !Wire.hashValue(fp) || !(platform.equals("windows") || platform.equals("android")))
                 throw new UiError.Io(R.string.invalid_relay_device_list);
-            result.add(new SupportClient.Peer(name, "", SupportClient.DEFAULT_PORT, fp.toUpperCase(Locale.ROOT),
+            if (!fp.equals(self)) result.put(fp, new SupportClient.Peer(name, "", SupportClient.DEFAULT_PORT, fp,
                     "", "", SupportClient.DEFAULT_PORT, platform));
         }
-        return result;
-    }
-
-    // The newest live name wins. Only enrollment and verified sessions supply durable routes.
-    static List<Saved> history(List<Saved> saved, List<SupportClient.Peer> shared, List<SupportClient.Peer> live, String self) {
-        var known = new LinkedHashMap<String, Saved>();
-        for (var item : saved) if (!item.peer().fingerprint().equalsIgnoreCase(self)) known.put(item.peer().fingerprint(), item);
-        for (var changes : List.of(shared, live)) for (var peer : changes) {
-            String name = label(peer.name()), fp = peer.fingerprint().toUpperCase(Locale.ROOT);
-            if (name.isEmpty() || !Wire.hashValue(fp) || fp.equals(self)) continue;
-            var old = known.get(fp);
-            var route = old == null ? new SupportClient.Peer(name, "", SupportClient.DEFAULT_PORT, fp,
-                    "", "", SupportClient.DEFAULT_PORT) : old.peer();
-            var current = new SupportClient.Peer(name, route.host(), route.port(), fp, route.invitation(),
-                    route.wanHost(), route.wanPort(), peer.platform());
-            known.put(fp, new Saved(current, old == null ? null : old.wake()));
-        }
-        return List.copyOf(known.values());
+        return List.copyOf(result.values());
     }
 
     static List<Saved> read(JSONArray rows) throws IOException, JSONException {
@@ -187,17 +172,27 @@ final class PhoneComputers {
         return result;
     }
 
-    static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered, Set<String> removed) {
+    // Only a profile with no configured relay uses local membership. An empty roster is authoritative.
+    static List<Item> merge(List<Saved> saved, List<SupportClient.Peer> discovered, List<SupportClient.Peer> roster) {
+        var routes = new LinkedHashMap<String, Saved>();
         var live = new LinkedHashMap<String, SupportClient.Peer>();
+        for (var item : saved) routes.put(item.peer().fingerprint(), item);
         for (var peer : discovered) live.put(peer.fingerprint(), peer);
-        var result = new ArrayList<Item>();
-        for (var computer : saved) {
-            var peer = live.remove(computer.peer().fingerprint());
-            boolean online = peer != null;
-            result.add(new Item(online ? withSavedWan(peer, computer.peer()) : computer.peer(), computer.wake(), online));
+        if (roster == null) {
+            var local = new LinkedHashMap<>(live);
+            for (var item : saved) local.putIfAbsent(item.peer().fingerprint(), item.peer());
+            roster = List.copyOf(local.values());
         }
-        for (var peer : live.values()) result.add(new Item(peer, null, true));
-        result.removeIf(item -> removed.contains(item.peer().fingerprint()));
+        var result = new ArrayList<Item>();
+        for (var member : roster) {
+            var local = routes.get(member.fingerprint());
+            var remote = live.get(member.fingerprint());
+            var route = local == null ? member : local.peer();
+            if (remote != null) route = withSavedWan(remote, route);
+            var peer = new SupportClient.Peer(member.name(), route.host(), route.port(), member.fingerprint(),
+                    route.invitation(), route.wanHost(), route.wanPort(), member.platform());
+            result.add(new Item(peer, local == null ? null : local.wake(), remote != null));
+        }
         result.sort(Comparator.comparing(item -> item.peer().name(), String.CASE_INSENSITIVE_ORDER));
         return result;
     }

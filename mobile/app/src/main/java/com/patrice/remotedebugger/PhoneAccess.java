@@ -54,7 +54,9 @@ final class PhoneAccess {
     static final int MAX_ENROLLMENT = 8192;
     private static final Object ACCESS_LOCK = new Object();
     private final SharedPreferences encrypted;
-    private volatile List<PhoneComputers.Saved> computers = List.of();
+    private List<PhoneComputers.Saved> routes = List.of();
+    private List<SupportClient.Peer> roster = List.of();
+    private boolean rosterCached;
     private Identity historyOwner;
     private String ownReceiver;
 
@@ -350,11 +352,23 @@ final class PhoneAccess {
         if (!encrypted.edit().putString("access", encrypt("access", data)).remove("session").commit())
             throw new UiError.Io(R.string.save_phone_access_failed);
         historyOwner = null;
-        computers = List.of();
+        routes = List.of();
+        roster = List.of();
     }
 
-    synchronized List<PhoneComputers.Saved> computers(Identity identity) {
-        return historyOwner == identity ? computers : List.of();
+    synchronized List<PhoneComputers.Item> computers(Identity identity, List<SupportClient.Peer> live) {
+        if (historyOwner != identity) return List.of();
+        return PhoneComputers.merge(routes, live, identity.relay() == null ? null : roster);
+    }
+
+    synchronized boolean listed(Identity identity, String fingerprint) {
+        return historyOwner == identity && (identity.relay() == null ||
+                roster.stream().anyMatch(peer -> peer.fingerprint().equals(fingerprint)));
+    }
+
+    synchronized boolean mayRestore(Identity identity, String fingerprint) {
+        // An upgrade can restore an active session before the first roster response arrives.
+        return historyOwner == identity && (!rosterCached || listed(identity, fingerprint));
     }
 
     synchronized void loadComputers(Identity identity, String self) {
@@ -365,16 +379,36 @@ final class PhoneAccess {
             byte[] data = read("paired-" + identity.relayBinding());
             if (data != null) paired = PhoneComputers.read(new JSONArray(new String(data, java.nio.charset.StandardCharsets.UTF_8)));
         } catch (Exception ignored) { /* An unreadable local list must not block enrollment. */ }
-        computers = PhoneComputers.restore(identity.computers(), paired, self);
+        // Old enrollment and pairing snapshots supply connection settings only, never relay membership.
+        routes = PhoneComputers.restore(identity.computers(), paired, self);
+        roster = List.of();
+        rosterCached = false;
+        try {
+            byte[] data = read("roster-" + identity.relayBinding());
+            if (data != null) roster = PhoneComputers.rosterResponse(
+                    new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8)), self);
+            rosterCached = data != null;
+        } catch (Exception ignored) { /* Wait for the next confirmed roster. */ }
     }
 
-    synchronized void rememberDevices(Identity identity, List<SupportClient.Peer> shared, List<SupportClient.Peer> live) {
-        if (identity != historyOwner) return;
-        var saved = PhoneComputers.history(computers, shared, live, ownReceiver);
-        if (saved.equals(computers)) return;
-        computers = saved;
-        try { writeComputers(encrypted.edit(), identity, saved).apply(); }
-        catch (Exception ignored) { /* Keep discovery available when the keystore is temporarily locked. */ }
+    synchronized boolean confirmRoster(Identity identity, JSONObject response, String removed) throws Exception {
+        if (identity != historyOwner) throw new UiError.Io(R.string.controller_not_approved);
+        var confirmed = PhoneComputers.rosterResponse(response, ownReceiver);
+        if (confirmed.stream().anyMatch(peer -> peer.fingerprint().equals(removed)))
+            throw new UiError.Io(R.string.invalid_relay_device_list);
+        if (rosterCached && roster.equals(confirmed)) return false;
+        String key = "roster-" + identity.relayBinding();
+        roster = confirmed;
+        rosterCached = false;
+        try {
+            if (!encrypted.edit().putString(key, encrypt(key, Wire.utf8(response.toString()))).commit())
+                throw new UiError.Io(R.string.save_phone_access_failed);
+            rosterCached = true;
+        } catch (Exception error) {
+            encrypted.edit().remove(key).commit();
+            throw error;
+        }
+        return true;
     }
 
     private SharedPreferences.Editor writeComputers(SharedPreferences.Editor changes, Identity identity,
@@ -387,10 +421,10 @@ final class PhoneAccess {
         if (identity != historyOwner || session.peer().fingerprint().equalsIgnoreCase(ownReceiver))
             throw new UiError.Io(R.string.remote_identity_unverified);
         var changes = encrypted.edit().putString("session", encrypt("session", Wire.utf8(session.saved().toString())));
-        var saved = PhoneComputers.remember(computers, session.peer());
-        if (saved != computers) writeComputers(changes, identity, saved);
+        var saved = PhoneComputers.remember(routes, session.peer());
+        if (saved != routes) writeComputers(changes, identity, saved);
         if (!changes.commit()) throw new UiError.Io(R.string.save_phone_access_failed);
-        computers = saved;
+        routes = saved;
     }
 
     private String encrypt(String name, byte[] data) throws Exception {
@@ -425,7 +459,8 @@ final class PhoneAccess {
             synchronized (this) {
                 if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
                 historyOwner = null;
-                computers = List.of();
+                routes = List.of();
+                roster = List.of();
             }
             KeyStore store = keys();
             for (String alias : new String[]{SIGNING, EXCHANGE, STORAGE}) store.deleteEntry(alias);

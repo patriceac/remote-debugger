@@ -28,7 +28,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -663,16 +662,28 @@ final class SupportClient {
         throw new UiError.Io(R.string.no_connection_route);
     }
 
-    // Roster traffic belongs only to a Devices refresh, never to pairing or route recovery.
-    void syncDevices(PhoneAccess access, Discovery discovery, Set<String> removed) {
-        List<Peer> shared = List.of();
-        if (identity.relay() != null && discovery.notice().isEmpty()) {
-            try {
-                var known = PhoneComputers.history(access.computers(identity), List.of(), discovery.peers(), ownReceiver);
-                shared = PhoneComputers.rosterResponse(transport.roster(PhoneComputers.rosterRequest(known, removed)));
-            } catch (Exception ignored) { /* Older or unreachable relays must not break live discovery. */ }
+    // Serialize the signed request and its snapshot so a delayed refresh cannot undo a deletion.
+    private static final Object ROSTER_LOCK = new Object();
+
+    private boolean updateRoster(PhoneAccess access, JSONObject request) throws Exception {
+        if (identity.relay() == null) throw new UiError.Io(R.string.relay_is_offline);
+        synchronized (ROSTER_LOCK) {
+            var response = transport.roster(Wire.utf8(request.toString()));
+            return access.confirmRoster(identity, response, request.optString("remove"));
         }
-        access.rememberDevices(identity, shared, discovery.peers());
+    }
+
+    boolean syncDevices(PhoneAccess access, List<Peer> live) throws Exception {
+        return updateRoster(access, PhoneComputers.rosterRequest(live));
+    }
+
+    void removeDevice(PhoneAccess access, String fingerprint) throws Exception {
+        updateRoster(access, Wire.json("remove", fingerprint.toUpperCase(Locale.ROOT)));
+    }
+
+    void addDevice(PhoneAccess access, Peer verified, String machine) throws Exception {
+        var row = PhoneComputers.rosterRow(verified, machine);
+        if (row != null) updateRoster(access, Wire.json("add", row));
     }
 
     Discovery discover() throws Exception {

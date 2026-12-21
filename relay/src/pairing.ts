@@ -52,9 +52,10 @@ async function validEnvelope(envelope: unknown, auth: Auth, delegation: string |
     mobile.expiresUnix === approved.expiresUnix && mobile.relayBinding === approved.relayBinding;
 }
 
-type Input = { secret: string; name: string; publicKey: string; encryptionKey: string;
+type Input = { secret: string; name: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
   code: string; challenge: string; token: string; envelope: string };
 type Result = number | { state?: string; name?: string | null; code?: string; expiresUnix?: number; ok?: boolean;
+  approvedFingerprint?: string | null;
   publicKey?: string; encryptionKey?: string; challenge?: string | null; envelope?: Record<string, string | Record<string, string | number>> };
 const signed = new Set(["invite", "claim", "poll", "approve", "installer"]);
 const open = new Set(["start", "scan", "status", "cancel"]);
@@ -76,6 +77,7 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
   if (action !== "installer" && !download && !isSecret(data.secret)) return error(400);
   if (["start", "invite", "claim"].includes(action) && !validName(data.name)) return error(400);
   if (action === "start" && (data.publicKey === data.encryptionKey ||
+      (data.fingerprint !== undefined && !isSecret(data.fingerprint)) ||
       !await validKey(data.publicKey, auth) || !await validKey(data.encryptionKey, auth))) return error(400);
   if (action === "claim" && (typeof data.code !== "string" || !/^\d{6}$/.test(data.code))) return error(400);
   if ((action === "scan" || download) && !isSecret(data.token)) return error(400);
@@ -88,6 +90,7 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
     secret: isSecret(data.secret) ? await auth.hash(data.secret) : "",
     token: token ? await auth.hash((download || action === "installer" ? "install:" : "invite:") + token) : "",
     name: validName(data.name) ? data.name.trim() : "",
+    fingerprint: action === "start" && isSecret(data.fingerprint) ? data.fingerprint : null,
     publicKey: action === "start" ? String(data.publicKey) : "", encryptionKey: action === "start" ? String(data.encryptionKey) : "",
     code: action === "claim" ? String(data.code) : "", challenge: action === "approve" ? String(data.challenge) : "",
     envelope: action === "approve" ? JSON.stringify(data.envelope) : ""
@@ -96,6 +99,11 @@ export async function pairingRequest(request: Request, env: Env, scope: string, 
   const result = await env.PAIRING.getByName(scope).run(action, input, ip);
   if (typeof result === "number") return download ? installPage(request, result) : error(result);
   if (download) return receiverApk(request, env.ANDROID_RELEASE);
+  if (action === "approve") {
+    if (result.approvedFingerprint && result.name)
+      await env.DIRECTORY.getByName("private-clients-" + scope).confirmPhone(result.approvedFingerprint, result.name);
+    return Response.json({ ok: true }, { headers: noStore });
+  }
   return Response.json(ticket ? { token: ticket, ...result } : result, { headers: noStore });
 }
 
@@ -105,7 +113,7 @@ function parse(raw: string, download: boolean): Record<string, unknown> | null {
   catch { return null; }
 }
 
-type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string;
+type Phone = { receiver: string; phone: string; publicKey: string; encryptionKey: string; fingerprint: string | null;
   controller: string | null; host: string | null; challenge: string | null; envelope: string | null; expires: number };
 type Ticket = { owner: string | null; name: string; used: number; expires: number };
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -120,6 +128,8 @@ export class PairingRoom extends DurableObject<Env> {
       publicKey TEXT, encryptionKey TEXT, controller TEXT UNIQUE, host TEXT, challenge TEXT, envelope TEXT, expires INTEGER);
       CREATE TABLE IF NOT EXISTS tickets (token TEXT PRIMARY KEY, owner TEXT UNIQUE, name TEXT, used INTEGER, expires INTEGER);
       CREATE TABLE IF NOT EXISTS limits (bucket TEXT PRIMARY KEY, hits INTEGER, expires INTEGER)`);
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(pairs)").toArray().some(column => column.name === "fingerprint"))
+      this.sql.exec("ALTER TABLE pairs ADD COLUMN fingerprint TEXT");
   }
 
   private purge(now: number) {
@@ -167,8 +177,8 @@ export class PairingRoom extends DurableObject<Env> {
         const n = crypto.getRandomValues(new Uint32Array(1))[0];
         if (n >= 4294000000) continue; // Uniform six-digit codes.
         const candidate = (n % 1000000).toString().padStart(6, "0");
-        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires)
-          VALUES (?,?,?,?,?,?) RETURNING code`, secret, candidate, name, publicKey, encryptionKey, now + 300).toArray().length)
+        if (this.sql.exec(`INSERT OR IGNORE INTO pairs (receiver,code,phone,publicKey,encryptionKey,expires,fingerprint)
+          VALUES (?,?,?,?,?,?,?) RETURNING code`, secret, candidate, name, publicKey, encryptionKey, now + 300, input.fingerprint).toArray().length)
           return { code: candidate, expiresUnix: now + 300 };
       }
     }
@@ -199,8 +209,8 @@ export class PairingRoom extends DurableObject<Env> {
     if (action === "approve") {
       if (!current || current.controller !== secret) return 404;
       if (current.envelope || current.challenge !== challenge) return 409;
-      this.sql.exec("UPDATE pairs SET envelope=?, expires=? WHERE controller=?", envelope, now + 120, secret);
-      return ok;
+      this.sql.exec("UPDATE pairs SET envelope=?, expires=?, fingerprint=NULL WHERE controller=?", envelope, now + 120, secret);
+      return { approvedFingerprint: current.fingerprint, name: current.phone };
     }
     const poll = action === "poll";
     if (poll && invitation(secret)) return { state: "waiting" };

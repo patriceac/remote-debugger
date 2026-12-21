@@ -59,9 +59,10 @@ import java.util.function.Consumer;
 import static com.patrice.remotedebugger.MobileUi.*;
 
 public final class MainActivity extends Activity {
-    private static final String REMOVED_COMPUTERS = "removed-computers";
+    private static final String LAN_REMOVALS = "removed-computers";
     private static final String SKIPPED_ACTIVATION_KEY = "skipped-controller-key";
     private static final long DEVICE_REFRESH_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final long ROSTER_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(20);
     private static final long RECONNECT_REFRESH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(15);
     private static final int INTERACTIVE_PULSE_MS = 40;
     private static final int EXPORT_ACCESS = 1, IMPORT_ACCESS = 2, SAVE_OUTPUT = 3, PICK_UPLOAD = 4;
@@ -99,7 +100,9 @@ public final class MainActivity extends Activity {
     private long nextUpdateCheck;
     private boolean backRegistered;
     private int page, monitor;
-    private long lastSessionContact, lastDevicesRefresh;
+    private long lastSessionContact, lastDevicesRefresh, lastRosterRefresh;
+    private boolean rosterPending;
+    private SupportClient.Session newManualPair;
     private volatile int inputEpoch;
     private volatile SupportClient.Task viewerTask;
     private int heartbeatEpoch;
@@ -315,6 +318,7 @@ public final class MainActivity extends Activity {
         page = destination;
         setFullScreen(false);
         render();
+        if (page == 0) pullRoster();
     }
 
     void render() {
@@ -359,6 +363,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         LatencyTrace.refresh();
         if (receivingPage || client == null) render();
+        pullRoster();
         offerTouchSetup();
     }
 
@@ -378,7 +383,7 @@ public final class MainActivity extends Activity {
         offerTouchSetup();
     }
 
-    void closeReceiveSupport() { receivingPage = false; render(); }
+    void closeReceiveSupport() { receivingPage = false; render(); pullRoster(); }
 
     private void receiverChanged() {
         var state = PhoneReceiveService.state();
@@ -502,7 +507,8 @@ public final class MainActivity extends Activity {
             refresh();
             if (restore) async(() -> ready.restore(access.read("session")), saved -> {
                 if (ready != client || session != null || busy) return;
-                if (saved == null || removedComputers().contains(saved.peer().fingerprint())) {
+                if (saved == null || localRemovals().contains(saved.peer().fingerprint()) ||
+                        !access.mayRestore(loaded, saved.peer().fingerprint())) {
                     access.clearSession();
                     preferences.edit().remove("paused").apply();
                 } else useSession(saved);
@@ -557,7 +563,9 @@ public final class MainActivity extends Activity {
                     connectionStatus == R.string.connected && controlRoute != null,
                     () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
-        var computers = PhoneComputers.merge(access.computers(identity), peers, removedComputers());
+        var computers = access.computers(identity, peers);
+        var hidden = localRemovals();
+        if (!hidden.isEmpty() && !computers.isEmpty()) computers.removeIf(item -> hidden.contains(item.peer().fingerprint()));
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
@@ -596,8 +604,14 @@ public final class MainActivity extends Activity {
         devices.addView(ui.receiveButton(PhoneReceiveService.state(), this::openReceiveSupport), spec);
     }
 
-    private Set<String> removedComputers() {
-        return preferences.getStringSet(REMOVED_COMPUTERS, Set.of());
+    private Set<String> localRemovals() {
+        return identity.relay() == null ? preferences.getStringSet(LAN_REMOVALS, Set.of()) : Set.of();
+    }
+
+    private void hideOnLan(String fingerprint, boolean hidden) {
+        var removed = new HashSet<>(localRemovals());
+        if (hidden ? removed.add(fingerprint) : removed.remove(fingerprint))
+            preferences.edit().putStringSet(LAN_REMOVALS, removed).apply();
     }
 
     private void computerMenu(SupportClient.Peer peer, PhoneComputers.Wake wake) {
@@ -606,16 +620,41 @@ public final class MainActivity extends Activity {
         ui.space(menu.content, 12);
         if (wake != null) menu.add("Wake on LAN", R.string.wake, () -> workspace.wakeForm(false, wake));
         menu.add("Network", R.string.wan_address, () -> wanAddress(peer));
+        int prompt = identity.relay() == null ? R.string.remove_device_local_prompt : R.string.remove_device_prompt;
         menu.add("Close", R.string.remove_device, RED, () -> ui.sheet(getString(R.string.remove_device_title, peer.name()))
-                .confirm(R.string.remove_device_prompt, R.string.remove, () -> {
+                .confirm(prompt, R.string.remove, () -> {
                     var active = session;
-                    if (active != null && peer.fingerprint().equals(active.peer().fingerprint())) return;
-                    var removed = new HashSet<>(removedComputers());
-                    removed.add(peer.fingerprint());
-                    preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
-                    render();
+                    if (busy || client == null || active != null && peer.fingerprint().equals(active.peer().fingerprint())) return;
+                    if (identity.relay() == null) {
+                        hideOnLan(peer.fingerprint(), true);
+                        render();
+                        return;
+                    }
+                    var target = client;
+                    busy = true;
+                    async(() -> { target.removeDevice(access, peer.fingerprint()); return null; }, done -> {
+                        busy = false;
+                        if (target == client) render();
+                    }, error -> {
+                        busy = false;
+                        if (target == client) showError(getString(R.string.remove_device_failed), error);
+                    });
                 }));
         menu.show();
+    }
+
+    private boolean showingDevices() { return page == 0 && !receivingPage && !pairing.active(); }
+
+    private void pullRoster() {
+        if (!foreground || !showingDevices() || client == null || identity.relay() == null ||
+                refreshing || busy || rosterPending) return;
+        var target = client;
+        rosterPending = true;
+        lastRosterRefresh = SystemClock.elapsedRealtime();
+        async(() -> target.syncDevices(access, List.of()), changed -> {
+            rosterPending = false;
+            if (changed && target == client && showingDevices()) render();
+        }, error -> rosterPending = false);
     }
 
     private void refresh() {
@@ -625,11 +664,14 @@ public final class MainActivity extends Activity {
         refreshing = true;
         lastDevicesRefresh = SystemClock.elapsedRealtime();
         if (page == 0) render();
-        boolean showingList = page == 0 && !receivingPage && !pairing.active() && !busy;
-        var removed = removedComputers();
+        boolean sync = showingDevices() && !busy && identity.relay() != null;
+        if (sync) lastRosterRefresh = lastDevicesRefresh;
         async(() -> {
             var result = PhoneComputers.discoverAfterEnd(ended, target::discover);
-            if (showingList) target.syncDevices(access, result, removed);
+            if (sync) try { target.syncDevices(access, result.peers()); }
+            catch (Exception error) {
+                return new SupportClient.Discovery(result.peers(), UiError.message(this, error, R.string.relay_is_offline));
+            }
             return result;
         }, discovered -> {
             if (target != client) return;
@@ -747,9 +789,9 @@ public final class MainActivity extends Activity {
         }, connected -> {
             dialog.dismiss();
             busy = false;
-            var removed = new HashSet<>(removedComputers());
-            if (removed.remove(connected.peer().fingerprint()))
-                preferences.edit().putStringSet(REMOVED_COMPUTERS, removed).apply();
+            if (identity.relay() == null) hideOnLan(connected.peer().fingerprint(), false);
+            else if (peer.fingerprint().isEmpty() && !access.listed(identity, connected.peer().fingerprint()))
+                newManualPair = connected;
             useSession(connected);
             select(1);
         }, error -> {
@@ -797,8 +839,9 @@ public final class MainActivity extends Activity {
         // A PC restart can drop a direct connection without ever producing a relay 404.
         boolean recheck = current != null && !phoneTarget() && !paused && connectionStatus == R.string.reconnecting
                 && !current.peer().invitation().isEmpty();
-        if (client != null && !busy && !refreshing && devicesRefreshDue(page == 0 && !receivingPage && !pairing.active(), recheck, lastDevicesRefresh, now))
+        if (client != null && !busy && !refreshing && devicesRefreshDue(showingDevices(), recheck, lastDevicesRefresh, now))
             refresh();
+        else if (now - lastRosterRefresh >= ROSTER_REFRESH_INTERVAL_MS) pullRoster();
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
             finishPhoneSession(current);
         } else if (current != null && !heartbeatPending && !paused && !busy) {
@@ -810,6 +853,13 @@ public final class MainActivity extends Activity {
                 if (session != current || !foreground || paused || busy) return;
                 lastSessionContact = SystemClock.elapsedRealtime();
                 pcName = data.optString("machine", current.peer().name());
+                if (newManualPair == current) {
+                    // The initial manual label is a support ID or host. Use the authenticated machine name.
+                    newManualPair = null;
+                    var target = client;
+                    async(() -> { target.addDevice(access, current.peer(), data.optString("machine")); return null; },
+                            done -> { if (client == target && showingDevices()) render(); }, error -> toast(message(error)));
+                }
                 canLockScreen = data.optBoolean("canLockScreen");
                 boolean allowed = data.optBoolean("inputAllowed", true);
                 if (allowed != inputAllowed) {
@@ -1015,6 +1065,7 @@ public final class MainActivity extends Activity {
         setFullScreen(false);
         page = 0;
         session = null;
+        newManualPair = null;
         screenLock = null;
         stopViewer();
         io.execute(current::pause);

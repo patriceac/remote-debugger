@@ -43,9 +43,10 @@ file unlocked by passphrase. **Settings** also supports manual provisioning.
 3. Copy the resulting access file back to the phone and choose **Settings**
    then **Import phone access**. A receiver enrollment enables incoming support
    with the private relay. On an activated controller, tap **Refresh** in **Devices** to find devices with
-   support enabled. The blue spinner shows while the search runs. The access file also brings over the Windows controller's
-   saved Windows device list and configured connection addresses. Saved devices stay listed
-   while offline. Tap **⋮ → Wake** on an offline device to open its saved
+   support enabled. The blue spinner shows while the search runs. The access file can supply saved
+   connection addresses. The private relay determines which devices appear, including offline
+   devices. Removing a device from either controller removes it from the other on its next sync.
+   Tap **⋮ → Wake** on an offline device to open its saved
    Wake on LAN settings. Use the pairing code for a LAN-only Windows device or
    the private support ID when entering a private device's address manually.
 

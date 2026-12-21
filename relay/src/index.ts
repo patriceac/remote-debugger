@@ -24,6 +24,7 @@ const unavailable = () => new Response("Session unavailable", { status: 404 });
 const validId = (s: string) => /^[A-F0-9]{16}$/.test(s);
 const validKey = (s: string) => /^[a-fA-F0-9]{64}$/.test(s);
 type Device = { fingerprint: string; name: string; platform: "android" | "windows" };
+type RosterChange = { remove: string } | { add: Device } | { observed: Device[] };
 function device(fingerprint: unknown, name: unknown, platform: unknown): Device | null {
   if (typeof fingerprint !== "string" || !/^[A-F0-9]{64}$/.test(fingerprint) ||
       typeof name !== "string" || name.length > 128 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(name) ||
@@ -33,6 +34,28 @@ function device(fingerprint: unknown, name: unknown, platform: unknown): Device 
 }
 function liveDevice(name: string, fingerprint?: string) {
   return device(fingerprint?.toUpperCase(), name, name.endsWith(" (Android)") ? "android" : "windows");
+}
+function parseRoster(raw: string): RosterChange | null {
+  const body = JSON.parse(raw);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const keys = Object.keys(body);
+  if (!keys.length) return { observed: [] };
+  if (keys.length !== 1) return null;
+  const field = keys[0], value = body[field];
+  if (field === "remove") return typeof value === "string" && /^[A-F0-9]{64}$/.test(value) ? { remove: value } : null;
+  if (field === "add") {
+    const item = device(value?.fingerprint, value?.name, value?.platform);
+    return item && { add: item };
+  }
+  if ((field !== "observed" && field !== "known") || !Array.isArray(value) || value.length > 128) return null;
+  const observed: Device[] = [];
+  for (const row of value) {
+    const item = device(row?.fingerprint, row?.name, row?.platform);
+    if (!item) return null;
+    // Older controllers send their complete local history. Treat it as a read.
+    if (field === "observed") observed.push(item);
+  }
+  return { observed };
 }
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 const hash = async (value: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
@@ -105,17 +128,10 @@ export default {
       if (raw === null) return new Response(null, { status: 413, headers });
       if (url.search !== "?sha256=" + (await hash(raw)).toUpperCase() ||
           !await authorizeController(request, env, credential, scope)) return new Response(null, { status: 403, headers });
-      const known: Device[] = [];
-      try {
-        const rows = JSON.parse(raw)?.known;
-        if (!Array.isArray(rows) || rows.length > 128) return new Response(null, { status: 400, headers });
-        for (const row of rows) {
-          const item = device(row?.fingerprint, row?.name, row?.platform);
-          if (!item) return new Response(null, { status: 400, headers });
-          known.push(item);
-        }
-      } catch { return new Response(null, { status: 400, headers }); }
-      const devices = await env.DIRECTORY.getByName("private-clients-" + scope).roster(scope, known);
+      let change: RosterChange | null;
+      try { change = parseRoster(raw); } catch { change = null; }
+      if (!change) return new Response(null, { status: 400, headers });
+      const devices = await env.DIRECTORY.getByName("private-clients-" + scope).roster(scope, change);
       return Response.json({ devices }, { headers });
     }
     if (url.pathname === "/v1/android/latest.json" || url.pathname === "/v1/android/latest.apk") {
@@ -178,12 +194,18 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
   private get history() {
     if (!this.rosterReady) {
       this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
+      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS roster_removed (fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
       this.rosterReady = true;
     }
     return this.ctx.storage.sql;
   }
 
+  private removed(fingerprint: string) {
+    return this.history.exec("SELECT 1 FROM roster_removed WHERE fingerprint=?", fingerprint.toUpperCase()).toArray().length > 0;
+  }
+
   private remember(item: Device, seen: number) {
+    if (this.removed(item.fingerprint)) return 0;
     return this.history.exec("INSERT INTO roster VALUES (?, ?, ?, ?) ON CONFLICT(fingerprint) DO UPDATE SET " +
       "name=excluded.name, platform=excluded.platform, seen=excluded.seen WHERE excluded.seen > roster.seen",
       item.fingerprint, item.name, item.platform, seen).rowsWritten;
@@ -193,13 +215,44 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     this.history.exec("DELETE FROM roster WHERE rowid IN (SELECT rowid FROM roster ORDER BY seen DESC, rowid LIMIT -1 OFFSET 128)");
   }
 
-  async roster(scope: string, known: Device[]): Promise<Device[]> {
+  private clearRemoval(fingerprint: string) {
+    if (this.history.exec("DELETE FROM roster_removed WHERE fingerprint=?", fingerprint).rowsWritten) {
+      this.cache = undefined; this.revision++;
+      this.recovered = false; // An existing live socket may already be waiting.
+    }
+  }
+
+  confirmPhone(fingerprint: string, name: string) {
+    const item = device(fingerprint, name, "android");
+    if (!item) return;
+    this.ctx.storage.transactionSync(() => {
+      this.clearRemoval(item.fingerprint);
+      if (this.history.exec("INSERT OR IGNORE INTO roster VALUES (?, ?, ?, ?)",
+        item.fingerprint, item.name, item.platform, Date.now()).rowsWritten) this.trimRoster();
+    });
+  }
+
+  async roster(scope: string, change: RosterChange): Promise<Device[]> {
     if (!this.recovered) await this.list(scope);
-    // Offline snapshots can fill gaps, but cannot undo a rename from a live registration.
-    let inserted = 0;
-    for (const item of known) inserted += this.remember(item, 0);
-    if (inserted) this.trimRoster();
-    return this.history.exec<Device>("SELECT fingerprint, name, platform FROM roster ORDER BY seen DESC, rowid").toArray();
+    const sql = this.history;
+    return this.ctx.storage.transactionSync(() => {
+      if ("remove" in change) {
+        sql.exec("DELETE FROM roster WHERE fingerprint=?", change.remove);
+        sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", change.remove);
+        this.cache = undefined; this.revision++;
+      } else if ("add" in change) {
+        // Only a controller explicitly re-pairing the device can clear a removal.
+        this.clearRemoval(change.add.fingerprint);
+        this.remember(change.add, Date.now());
+        this.trimRoster();
+      } else {
+        let updated = 0;
+        // A delayed LAN observation can fill a gap, never rename a registered peer.
+        for (const item of change.observed) updated += this.remember(item, 0);
+        if (updated) this.trimRoster();
+      }
+      return sql.exec<Device>("SELECT fingerprint, name, platform FROM roster ORDER BY seen DESC, rowid").toArray();
+    });
   }
 
   register(id: string, generation = "", item: Device | null = null): void {
@@ -207,7 +260,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     const now = Date.now();
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);
     this.ctx.storage.sql.exec("DELETE FROM clients WHERE id NOT IN (SELECT id FROM clients ORDER BY registered DESC LIMIT 32)");
-    if (item) { this.remember(item, now); this.trimRoster(); }
+    if (item && this.remember(item, now)) this.trimRoster();
   }
 
   unregister(id: string, generation: string): void {
@@ -234,7 +287,8 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
       if (updated) this.trimRoster();
       this.recovered = true;
     }
-    const result = clients.filter((client): client is { id: string; name: string; fingerprint?: string } => client !== null);
+    const result = clients.filter((client): client is { id: string; name: string; fingerprint?: string } =>
+      client !== null && (scope === "legacy" || !client.fingerprint || !this.removed(client.fingerprint)));
     if (revision === this.revision) this.cache = { scope, expires: Date.now() + 5000, clients: result };
     return result;
   }

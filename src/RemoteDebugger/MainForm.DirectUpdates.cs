@@ -16,7 +16,7 @@ public sealed partial class MainForm
         if (IsDisposed) return;
         directUpdateTimer.Stop();
         if (AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
-            discoveryBusy || fleetRefreshing || FleetBusy) return;
+            RosterBusy || fleetRefreshing || FleetBusy) return;
         directUpdateSchedule.Refresh(PendingDirectUpdates().Select(device => DeviceKey(device.Peer) + ":" + ExecutableIdentity.Sha256), DateTimeOffset.UtcNow);
         if (directUpdateSchedule.DueUtc is not { } due) return;
         directUpdateTimer.Interval = (int)Math.Clamp((due - DateTimeOffset.UtcNow).TotalMilliseconds, 1, int.MaxValue);
@@ -26,13 +26,13 @@ public sealed partial class MainForm
     private async Task RunDirectUpdatesAsync()
     {
         directUpdateTimer.Stop();
-        if (directUpdateLifetime != null || discoveryBusy || fleetRefreshing || FleetBusy) return;
+        if (directUpdateLifetime != null || RosterBusy || fleetRefreshing || FleetBusy) return;
         using var lifetime = new CancellationTokenSource();
         directUpdateLifetime = lifetime;
         try
         {
             if (!PrivateInternet || !new UpdateAdminStore(root).IsAdmin || quitting || terminating ||
-                FleetBusy || fleetRefreshing || discoveryBusy || pairingBusy || clientUpdateBusy || action != null) return;
+                FleetBusy || fleetRefreshing || RosterBusy || pairingBusy || clientUpdateBusy || action != null) return;
             var pending = PendingDirectUpdates();
             if (pending.Length == 0) return;
             if (pending.Any(device => device.KnownDirectAddress != null))
@@ -45,7 +45,8 @@ public sealed partial class MainForm
                     var nearby = await Discovery.FindAsync(1000, lifetime.Token, root);
                     foreach (var device in pending)
                         if (nearby.FirstOrDefault(peer => string.Equals(peer.Fingerprint, device.Peer.Fingerprint, StringComparison.OrdinalIgnoreCase)) is { } peer)
-                            fleet[DeviceKey(peer)] = fleet[DeviceKey(peer)].Observe(peer);
+                            fleet[DeviceKey(peer)] = fleet[DeviceKey(peer)].Observe(managedRoster
+                                ? peer with { Name = device.Peer.Name, Platform = device.Peer.Platform } : peer);
                     pending = PendingDirectUpdates();
                 }
                 catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException) { }

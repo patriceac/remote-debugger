@@ -9,6 +9,7 @@ public sealed partial class MainForm
     private string? internetSetupError;
     private bool internetConfigured;
     private bool PrivateInternet => internetConfigured;
+    private bool managedRoster;
     private bool privateSupportEnabled;
     private readonly Forms.Button enableSupport = Button(() => UiText.EnableOnThisPc, "enableSupport", 200, primary: true);
 
@@ -64,7 +65,12 @@ public sealed partial class MainForm
 
     private void LoadInternetMode()
     {
-        try { internetConfigured = InternetSettings.Load(root) != null || File.Exists(new SecurityMigrationStore(root).PendingSetupPath); }
+        try
+        {
+            var settings = InternetSettings.Load(root);
+            internetConfigured = settings != null || File.Exists(new SecurityMigrationStore(root).PendingSetupPath);
+            managedRoster = settings?.SecurityId.Length > 0;
+        }
         catch (Exception ex) { internetSetupError = ex.Message; }
     }
 
