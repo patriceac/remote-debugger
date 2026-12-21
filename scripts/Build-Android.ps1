@@ -89,7 +89,8 @@ if ($Publish) {
             Copy-Item -LiteralPath "$release/latest.$extension" -Destination "$release/migration-9005.$extension" -Force
         }
     }
-    $deployArgs = @('deploy')
+    # Use the same approved controller public key fingerprint as both clients.
+    $deployArgs = @('deploy', '--var', "MOBILE_CONTROLLER_KEY_SHA256:$mobileControllerKey")
     if ($RelayNamespace) {
         $ids = Get-Content -LiteralPath $RelayNamespace -Raw | ConvertFrom-Json
         foreach ($key in 'RD_DIRECTORY_ID','RD_GROUP_ID','RD_ROSTER_SHA256') {
