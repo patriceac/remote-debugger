@@ -15,8 +15,8 @@ try {
   await client.connect(new StdioClientTransport({ command: process.execPath,
     args: [fileURLToPath(new URL('../server.mjs', import.meta.url))],
     env: { ...process.env, REMOTE_DEBUGGER_EXE: resolve(executable), REMOTE_DEBUGGER_CONNECTION: resolve(connection) }, stderr: 'pipe' }));
-  assert.equal((await client.listTools()).tools.length, 18);
-  checks.push('stdio_initialize_and_eighteen_tools');
+  assert.equal((await client.listTools()).tools.length, 20);
+  checks.push('stdio_initialize_and_twenty_tools');
   const call = async (name, args = {}, expectError = false) => {
     const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 45000 });
     assert.equal(result.isError, expectError, JSON.stringify(result.structuredContent));

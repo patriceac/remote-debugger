@@ -6,6 +6,7 @@ import { createServer, definitions, invokeTool } from '../tools.mjs';
 
 const targetId = 'A'.repeat(64) + '.' + 'B'.repeat(64);
 const localId = 'local-' + 'a'.repeat(32);
+const deviceId = 'D'.repeat(64);
 const sessionId = 'C'.repeat(64);
 const layoutId = '39d70e7c-8789-4e56-9171-e51aba956920';
 const definition = name => definitions.find(tool => tool.name === name);
@@ -18,9 +19,13 @@ test('real SDK handshake discovers typed tools and propagates no-session failure
   try {
     await server.connect(serverTransport); await client.connect(clientTransport);
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 20);
     assert.equal(tools.find(t => t.name === 'local_status').annotations.readOnlyHint, true);
     assert.equal(tools.find(t => t.name === 'local_view').annotations.destructiveHint, false);
+    assert.equal(tools.find(t => t.name === 'local_devices').annotations.readOnlyHint, true);
+    const connect = tools.find(t => t.name === 'local_connect');
+    assert.equal(connect.annotations.idempotentHint, false);
+    assert.deepEqual(connect.inputSchema.required.sort(), ['deviceId', 'targetId']);
     const end = tools.find(t => t.name === 'local_end_support');
     assert.equal(end.annotations.destructiveHint, true);
     assert.deepEqual(end.inputSchema.required.sort(), ['role', 'sessionId', 'targetId']);
@@ -42,6 +47,7 @@ test('real SDK handshake discovers typed tools and propagates no-session failure
 
 test('local tools use the running GUI and bind end support to the inspected role and session', async () => {
   for (const [operation, args] of [['local.status', {}], ['local.view', { view: 'give_control' }],
+    ['local.devices', {}], ['local.connect', { deviceId }],
     ['local.end_support', { role: 'receiver', sessionId }]]) {
     const expected = operation === 'local.status' ? {} : { targetId: localId };
     const requests = [];
@@ -50,17 +56,20 @@ test('local tools use the running GUI and bind end support to the inspected role
       return { ...success(request), targetId: localId, data: { receiver: { sessionId } } };
     });
     assert.equal(result.isError, false);
-    assert.deepEqual(requests, [{ id: result.structuredContent.id, operation, args, timeoutSeconds: 60, ...expected }]);
+    assert.deepEqual(requests, [{ id: result.structuredContent.id, operation, args, timeoutSeconds: operation === 'local.connect' ? 90 : 60, ...expected }]);
   }
 });
 
 test('local and remote IDs cannot cross boundaries and local tools reject unscoped actions', async () => {
   const end = { targetId: localId, role: 'controller', sessionId };
   for (const [name, input] of [['local_status', { targetId: localId }], ['remote_system', { targetId: localId }],
+    ['local_devices', { targetId }], ['local_connect', { targetId, deviceId }],
+    ['local_connect', { targetId: localId, deviceId: deviceId.toLowerCase() }], ['local_connect', { targetId: localId, host: 'phone' }],
     ['local_view', { targetId, view: 'tray' }], ['local_view', { targetId: localId, view: 'pair' }],
     ['local_end_support', { ...end, sessionId: undefined }], ['local_end_support', { ...end, role: 'all' }],
     ['local_end_support', { ...end, force: true }]]) assert.equal(definition(name).schema.safeParse(input).success, false);
   for (const [name, input, reply] of [['local_status', {}, { targetId }], ['remote_status', {}, { targetId: localId }],
+    ['local_connect', { targetId: localId, deviceId }, { targetId: 'local-' + 'b'.repeat(32) }],
     ['local_end_support', end, { targetId: 'local-' + 'b'.repeat(32) }], ['local_end_support', end, { targetId: localId, rpcOk: false }]]) {
     const result = await invokeTool(definition(name), input, async request => ({ ...success(request), ...reply }));
     assert.equal(result.structuredContent.error, 'invalid_reply');

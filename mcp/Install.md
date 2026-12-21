@@ -16,7 +16,7 @@ If I supplied an older prompt, look up the latest `RemoteDebugger-MCP-Install.md
 
 ## Check the desktop client
 
-Use the installed `RemoteDebugger.exe`, normally in `%ProgramFiles%\RemoteDebugger`. If missing or older than 0.8.3, find the newest `RemoteDebugger-*-Private-Setup.exe` in Dev by numeric version. Verify the setup file against the Drive checksum and its Authenticode signer before launching the installer. {{publisher}}
+Use the installed `RemoteDebugger.exe`, normally in `%ProgramFiles%\RemoteDebugger`. If missing or older than 0.8.4, find the newest `RemoteDebugger-*-Private-Setup.exe` in Dev by numeric version. Verify the setup file against the Drive checksum and its Authenticode signer before launching the installer. {{publisher}}
 
 Select **Authorize device updates** for controller access and let me enter the setup passphrase and admin password in RD. Never request passwords in chat. Leave support permissions unchanged. If I want to control this PC from my phone, remind me where to enable **Support enabled**. Open the installed client if it is closed. It can stay in the tray.
 

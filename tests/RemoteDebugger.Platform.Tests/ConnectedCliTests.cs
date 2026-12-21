@@ -31,6 +31,25 @@ public sealed class ConnectedCliTests
     }
 
     [Fact]
+    public async Task LocalConnectionRequiresOneDeviceIdAndTheCurrentDesktopTarget()
+    {
+        var list = new LocalCommand(Guid.NewGuid().ToString(), "local.devices", "local-" + Guid.NewGuid().ToString("N"), "", "", "", 60);
+        list.Validate();
+        var phone = new Peer("Pixel", "192.168.1.16", 45832, Safety.Hash("test"), "RD-1234-5678-90AB-CDEF", "android");
+        var connect = list with { Operation = "local.connect", DeviceId = MainForm.PhoneChoice(list.TargetId, phone) };
+        Assert.NotEqual(connect.DeviceId, MainForm.PhoneChoice(list.TargetId, phone with { Fingerprint = Safety.Hash("other") }));
+        Assert.NotEqual(connect.DeviceId, MainForm.PhoneChoice(list.TargetId, phone with { SupportId = "RD-0000-0000-0000-0000" }));
+        connect.Validate();
+        Assert.Throws<ArgumentException>(() => (list with { TargetId = "" }).Validate());
+        Assert.Throws<ArgumentException>(() => (list with { DeviceId = connect.DeviceId }).Validate());
+        Assert.Throws<ArgumentException>(() => (connect with { DeviceId = new string('a', 64) }).Validate());
+        Assert.Throws<ArgumentException>(() => (connect with { DeviceId = "" }).Validate());
+        var request = Json.Element(new { connect.Operation, connect.TargetId, args = new { connect.DeviceId, host = "unexpected" } });
+        var reply = await ConnectedCli.ExecuteAsync(request, () => throw new Exception("Loaded a remote profile"), default);
+        Assert.Equal("invalid_request", reply.Error);
+    }
+
+    [Fact]
     public async Task StoredReportsAreAvailableWithoutLoadingOrContactingARemoteConnection()
     {
         string root = Path.Combine(Path.GetTempPath(), "rd-reports-" + Guid.NewGuid().ToString("N"));

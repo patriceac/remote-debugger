@@ -65,7 +65,7 @@ internal static class ConnectedCli
             if (operation.StartsWith("local.", StringComparison.Ordinal))
             {
                 if (localScope != null) ArgumentException.ThrowIfNullOrWhiteSpace(localScope);
-                var command = new LocalCommand(id, operation, expected, args.Str("view"), args.Str("role"), args.Str("sessionId"), seconds);
+                var command = new LocalCommand(id, operation, expected, args.Str("view"), args.Str("role"), args.Str("sessionId"), seconds, args.Str("deviceId"));
                 command.Validate();
                 using var desktop = SingleInstance.ForCurrentSession(localScope != null, localScope);
                 return await desktop.SendLocalAsync(command, ct);
@@ -175,7 +175,8 @@ internal static class ConnectedCli
         if (args.ValueKind != JsonValueKind.Object) throw new ArgumentException("args must be an object.");
         string[] allowed = operation switch
         {
-            "status" or "system" or "processes" or "local.status" => [],
+            "status" or "system" or "processes" or "local.status" or "local.devices" => [],
+            "local.connect" => ["deviceId"],
             "local.view" => ["view"],
             "local.end_support" => ["role", "sessionId"],
             "reports" => ["reportId"],
@@ -189,7 +190,8 @@ internal static class ConnectedCli
             "upload" or "download" => ["localPath", "remotePath"],
             _ => throw new ArgumentException("This operation is not exposed by the connected-session interface.")
         };
-        if (args.EnumerateObject().Any(p => !allowed.Contains(p.Name))) throw new ArgumentException("Unexpected operation argument.");
+        if (args.EnumerateObject().Any(p => !allowed.Contains(p.Name)) || args.EnumerateObject().Count() > allowed.Length)
+            throw new ArgumentException("Unexpected operation argument.");
         void Text(string key) { if (string.IsNullOrWhiteSpace(args.Str(key)) || args.Str(key).Contains('\0')) throw new ArgumentException(key + " must be nonempty text without NUL."); }
         if (operation == "process.info" && args.Int("pid") <= 0) throw new ArgumentException("pid must be positive.");
         if (operation == "file.info") Text("path");

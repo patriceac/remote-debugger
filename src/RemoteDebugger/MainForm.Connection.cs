@@ -26,6 +26,7 @@ public sealed partial class MainForm
     };
     private Forms.Panel? peerViewport;
     private Forms.Panel? computerHeader;
+    private (Size Viewport, int NaturalHeight, int Dpi, string Language) computerListLayout;
     private Forms.Control? connectionPairRow;
     private Forms.Control? connectionActionRule;
     private readonly Forms.Timer peerActivityTimer = new() { Interval = 50 };
@@ -145,6 +146,9 @@ public sealed partial class MainForm
         int headerHeight = HeaderPixels(38);
         int rowHeight = peers.Items.Count > 0 && peers.IsHandleCreated ? peers.GetItemRect(0).Height : HeaderPixels(49);
         int naturalHeight = peers.Items.Count * rowHeight + 1;
+        var layout = (peerViewport.ClientSize, naturalHeight, DeviceDpi, System.Globalization.CultureInfo.CurrentUICulture.Name);
+        if (computerListLayout == layout) return;
+        computerListLayout = layout;
         int availableHeight = Math.Max(HeaderPixels(36), peerViewport.Height - HeaderPixels(82));
         int width = Math.Max(0, peerViewport.ClientSize.Width - (naturalHeight > availableHeight ? Forms.SystemInformation.VerticalScrollBarWidth : 0));
         bool compact = PrivateInternet && width < HeaderPixels(640);
@@ -317,7 +321,8 @@ public sealed partial class MainForm
         if (fleetUpdating)
         {
             updateProgressArea.Visible = true;
-            updateProgressFill.BackColor = Teal; updateProgressText.ForeColor = PrimaryText;
+            AppTheme.SetColors(updateProgressFill, background: Teal);
+            AppTheme.SetColors(updateProgressText, foreground: PrimaryText);
             RefreshUpdateProgress();
         }
         else if (showingFleetUpdate) updateProgressArea.Visible = false;
@@ -345,7 +350,7 @@ public sealed partial class MainForm
         bool retry = PrivateInternet && selected is { Online: false } && !pairingBusy && !supportSession;
         selectedIcon.Glyph = (supportSession ? client?.Connection.IsAndroid : selectedPeer?.IsAndroid) == true ? UiGlyph.Phone : UiGlyph.Computer;
         connectionIdentityDot.Visible = PrivateInternet && (selected != null || connected) && !updating;
-        connectionIdentityDot.ForeColor = connected || selected?.Online == true ? Teal : SecondaryText;
+        AppTheme.SetColors(connectionIdentityDot, foreground: connected || selected?.Online == true ? Teal : SecondaryText);
         if (updating) selectedPeerAddress.SetText(() => UiText.Get("ConnectionAgentUpdate"));
         else if (supportSession && PrivateInternet) selectedPeerAddress.SetText(() => heartbeatHealthy ? UiText.Connected : UiText.Reconnecting);
         else if (!pairingBusy && !supportSession && selected != null)
@@ -371,9 +376,13 @@ public sealed partial class MainForm
         if (connectionActionRule != null) connectionActionRule.Visible = !hideConnectAction;
         if (connectionPairRow != null) connectionPairRow.Visible = !updating && !hideConnectAction;
         connectionSettingsNote.Visible = pairingBusy || clientUpdateBusy || FleetBusy;
-        updateTimeline.Interrupted = updateProgressFill.BackColor == DestructiveText;
+        bool interrupted = updateProgressFill.BackColor == DestructiveText;
+        if (updateTimeline.Interrupted != interrupted)
+        {
+            updateTimeline.Interrupted = interrupted;
+            updateTimeline.Invalidate();
+        }
         RefreshConnectionDetails();
-        if (updateTimeline.Interrupted) updateTimeline.Invalidate();
         LayoutComputerList();
     }
 

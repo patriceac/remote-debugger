@@ -174,6 +174,18 @@ internal static class AppTheme
         control.Invalidate(true);
     }
 
+    // Update the original palette directly. Writing a light color to a themed control
+    // first causes two color changes on every status tick, even when nothing changed.
+    internal static void SetColors(Forms.Control control, Color? background = null, Color? foreground = null)
+    {
+        if (controls.TryGetValue(control, out var colors)) colors.Set(background, foreground);
+        else
+        {
+            if (background.HasValue) control.BackColor = background.Value;
+            if (foreground.HasValue) control.ForeColor = foreground.Value;
+        }
+    }
+
     private sealed class Colors
     {
         private readonly Forms.Control control;
@@ -216,6 +228,14 @@ internal static class AppTheme
             }
         }
         private bool HasOwnColor(string property) => TypeDescriptor.GetProperties(control)[property]!.ShouldSerializeValue(control);
+        internal void Set(Color? back, Color? fore)
+        {
+            if ((back == null || back == background) && (fore == null || fore == foreground)) return;
+            background = back ?? background;
+            foreground = fore ?? foreground;
+            Apply();
+        }
+
         private void Changed(bool backgroundChanged)
         {
             if (applying) return;

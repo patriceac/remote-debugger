@@ -58,15 +58,20 @@ prompt is present there. Verify the two Drive checksums after publishing.
 
 ### Local Windows client
 
-With desktop 0.8.3 and adapter 0.3.0 or later, the following tools work even
-when RD is in the tray or has no connected device. They leave the saved remote
-profile alone. They cannot pair a device or change support permissions.
+With desktop 0.8.4 and adapter 0.4.0 or later, the following tools work even
+when RD is in the tray or has no connected device. Only `local_connect`
+starts a support session. Android still requires the owner's screen-sharing approval.
 
 | Tool | Purpose |
 | --- | --- |
 | `local_status` | Read the running client's view, receiver and controller state, and current controller route. |
 | `local_view` | Pass the local `targetId` and a `view` of `restore`, `tray`, `give_control` or `take_control`. |
+| `local_devices` | Pass the local `targetId` to list waiting Android devices, their opaque `deviceId` and LAN availability. |
+| `local_connect` | When asked to connect, pass that `targetId` and the selected `deviceId`. The desktop rechecks the invitation and opens the viewer after approval. It refuses to replace an active controller session. |
 | `local_end_support` | End one authorized session using the local `targetId`, `role` (`receiver` or `controller`) and that role's `sessionId`. |
+
+After connecting, call `remote_status` for the remote target. If approval expires
+or the call is interrupted, check `local_status` again before taking any action.
 
 To clear an interrupted incoming session, first check that `data.receiver.state`
 is `reconnecting`. Use `data.receiver.sessionId` and role `receiver`. The client

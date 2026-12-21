@@ -43,6 +43,30 @@ public sealed class AppThemeTests
     }
 
     [Fact]
+    public void RepeatedStatusTicksDoNotFlashLightColorsInDarkMode()
+    {
+        string original = AppTheme.Preference;
+        using var button = new WorkspaceButton();
+        try
+        {
+            AppTheme.SetPreference("dark"); AppTheme.Apply(button);
+            var rail = Color.FromArgb(31, 72, 85);
+            var ink = Color.FromArgb(9, 18, 38);
+            AppTheme.SetColors(button, rail, ink);
+            int changes = 0;
+            button.BackColorChanged += (_, _) => changes++;
+            button.ForeColorChanged += (_, _) => changes++;
+            AppTheme.SetColors(button, rail, ink);
+            Assert.Equal(0, changes);
+            Assert.Equal(AppTheme.Selected, button.BackColor);
+            AppTheme.SetPreference("light"); AppTheme.Apply(button);
+            Assert.Equal(rail, button.BackColor);
+            Assert.Equal(ink, button.ForeColor);
+        }
+        finally { AppTheme.SetPreference(original); }
+    }
+
+    [Fact]
     public void SwitchingRestoresLightColorsAndPreservesContentAndLayout()
     {
         string original = AppTheme.Preference;

@@ -391,8 +391,8 @@ public sealed partial class MainForm : Forms.Form
         header.Controls.AddRange([headerTitle, headerSubtitle, headerCharts, statusPill, terminateSession]);
         // Compute the parent row on width/state changes, never from a child's Layout event.
         shell.SizeChanged += (_, _) => UpdateHeaderHeight();
-        headerCharts.VisibleChanged += (_, _) => UpdateHeaderHeight();
-        header.SizeChanged += (_, _) => LayoutHeader();
+        headerCharts.VisibleChanged += (_, _) => { UpdateHeaderHeight(); header.Invalidate(); };
+        header.SizeChanged += (_, _) => { LayoutHeader(); header.Invalidate(); };
         headerTitle.TextChanged += (_, _) => LayoutHeader();
         headerTitle.SizeChanged += (_, _) => LayoutHeader();
         statusLabel.TextChanged += (_, _) => LayoutHeader();
@@ -429,7 +429,7 @@ public sealed partial class MainForm : Forms.Form
             statusLabel.Location = new(HeaderPixels(30), (statusPill.Height - statusLabel.Height) / 2);
             headerTitle.Location = new(inset, HeaderPixels(15));
             headerSubtitle.SetBounds(inset, Math.Min(header.Height - HeaderPixels(34), Math.Max(HeaderPixels(60), headerTitle.Bottom + HeaderPixels(2))), Math.Max(0, (statusPill.Visible ? pillLeft - HeaderPixels(12) : terminateSession.Visible ? terminateSession.Left - HeaderPixels(12) : header.Width - inset) - inset), HeaderPixels(30));
-            header.Invalidate(); return;
+            return;
         }
         int center = HeaderPixels(headerCharts.Visible ? HeaderChartsBelow ? 52 : 66 : 48);
         int left = HeaderPixels(18), gap = HeaderPixels(11);
@@ -446,7 +446,6 @@ public sealed partial class MainForm : Forms.Form
         int chartLeft = HeaderChartsBelow ? left : titleWidth;
         int chartRight = HeaderChartsBelow ? header.Width - left : actionsLeft - HeaderPixels(10);
         headerCharts.SetBounds(chartLeft, HeaderPixels(HeaderChartsBelow ? 96 : 34), Math.Max(0, chartRight - chartLeft), HeaderPixels(66));
-        header.Invalidate();
     }
 
     private void BuildFooter()
@@ -1243,9 +1242,9 @@ public sealed partial class MainForm : Forms.Form
         bool pairing = onController && pairingBusy && !synchronizingAgent;
         bool synchronizing = onAgent && (agent?.Session is { Connected: true, Ready: false } || updateOngoing) ||
             onController && ((pairingBusy && synchronizingAgent) || clientUpdateBusy);
-        statusPill.BackColor = connected ? ConnectedBack : reconnecting ? Color.FromArgb(255, 244, 222) : Color.FromArgb(237, 241, 244);
-        statusDot.ForeColor = connected ? Color.FromArgb(50, 137, 91) : reconnecting ? WarningText : SecondaryText;
-        statusLabel.ForeColor = connected ? ConnectedText : reconnecting ? WarningText : Color.FromArgb(80, 103, 113);
+        AppTheme.SetColors(statusPill, connected ? ConnectedBack : reconnecting ? Color.FromArgb(255, 244, 222) : Color.FromArgb(237, 241, 244));
+        AppTheme.SetColors(statusDot, foreground: connected ? Color.FromArgb(50, 137, 91) : reconnecting ? WarningText : SecondaryText);
+        AppTheme.SetColors(statusLabel, foreground: connected ? ConnectedText : reconnecting ? WarningText : Color.FromArgb(80, 103, 113));
         statusLabel.SetText(() => connected ? UiText.Connected : reconnecting ? UiText.Reconnecting : synchronizing ? UiText.SynchronizingEllipsis : pairing ? UiText.Pairing : agentIdle && onAgent ? UiText.SessionClosed : UiText.Waiting);
         statusPill.AccessibleName = statusLabel.Text;
         statusPill.Visible = onAgent ? connected || reconnecting || synchronizing : controllerPages.SelectedIndex != 0;
@@ -1255,11 +1254,16 @@ public sealed partial class MainForm : Forms.Form
         float titleSize = OnConnectionPage || onAgent ? 24 : 19.5f, subtitleSize = OnConnectionPage || onAgent ? 13.5f : 11;
         if (headerTitle.Font.SizeInPoints != titleSize) headerTitle.Font = new Font("Segoe UI", titleSize, FontStyle.Bold);
         if (headerSubtitle.Font.SizeInPoints != subtitleSize) headerSubtitle.Font = new Font("Segoe UI", subtitleSize);
-        headerTitle.ForeColor = OnConnectionPage || onAgent ? PrimaryText : Color.FromArgb(15, 35, 64);
-        headerSubtitle.ForeColor = OnConnectionPage || onAgent ? SecondaryText : Color.FromArgb(143, 156, 169);
+        AppTheme.SetColors(headerTitle, foreground: OnConnectionPage || onAgent ? PrimaryText : Color.FromArgb(15, 35, 64));
+        AppTheme.SetColors(headerSubtitle, foreground: OnConnectionPage || onAgent ? SecondaryText : Color.FromArgb(143, 156, 169));
         UpdateHeaderHeight();
-        ((WorkspaceButton)roleController).Selected = onController;
-        ((WorkspaceButton)roleAgent).Selected = onAgent;
+        static void SelectButton(Forms.Button button, bool selected)
+        {
+            ((WorkspaceButton)button).Selected = selected;
+            AppTheme.SetColors(button, selected ? SelectedRail : Rail);
+        }
+        SelectButton(roleController, onController);
+        SelectButton(roleAgent, onAgent);
         if (roleAgent.Parent is Forms.FlowLayoutPanel roles)
         {
             roles.Margin = onAgent ? new(0, HeaderPixels(2), 0, 0) : new(HeaderPixels(8), 0, HeaderPixels(8), 0);
@@ -1269,14 +1273,12 @@ public sealed partial class MainForm : Forms.Form
                 button.Padding = new(HeaderPixels(onAgent ? 20 : 12), 0, 0, 0);
             }
         }
-        ((WorkspaceButton)navConnection).Selected = onController && controllerPages.SelectedIndex == 0;
-        ((WorkspaceButton)navScreen).Selected = onController && controllerPages.SelectedIndex == 1;
-        ((WorkspaceButton)navProcesses).Selected = onController && controllerPages.SelectedIndex == 2;
-        ((WorkspaceButton)navFiles).Selected = onController && controllerPages.SelectedIndex == 3;
-        ((WorkspaceButton)navDiagnostics).Selected = onController && controllerPages.SelectedIndex == 4;
-        ((WorkspaceButton)navAdvancedTools).Selected = onController && !advancedToolsExpanded && (controllerPages.SelectedIndex is 2 or 4);
-        navAdvancedTools.BackColor = ((WorkspaceButton)navAdvancedTools).Selected ? SelectedRail : Rail;
-        roleAgent.BackColor = onAgent ? SelectedRail : Rail; roleController.BackColor = onController ? SelectedRail : Rail; navConnection.BackColor = onController && controllerPages.SelectedIndex == 0 ? SelectedRail : Rail; navScreen.BackColor = onController && controllerPages.SelectedIndex == 1 ? SelectedRail : Rail; navProcesses.BackColor = onController && controllerPages.SelectedIndex == 2 ? SelectedRail : Rail; navFiles.BackColor = onController && controllerPages.SelectedIndex == 3 ? SelectedRail : Rail; navDiagnostics.BackColor = onController && controllerPages.SelectedIndex == 4 ? SelectedRail : Rail;
+        SelectButton(navConnection, onController && controllerPages.SelectedIndex == 0);
+        SelectButton(navScreen, onController && controllerPages.SelectedIndex == 1);
+        SelectButton(navProcesses, onController && controllerPages.SelectedIndex == 2);
+        SelectButton(navFiles, onController && controllerPages.SelectedIndex == 3);
+        SelectButton(navDiagnostics, onController && controllerPages.SelectedIndex == 4);
+        SelectButton(navAdvancedTools, onController && !advancedToolsExpanded && (controllerPages.SelectedIndex is 2 or 4));
     }
 
     private void RefreshFooter()
@@ -1482,6 +1484,11 @@ public sealed partial class MainForm : Forms.Form
         // adjusted; selecting a row must never replace an active target.
         if (renderingPeers || supportSession || pairingBusy || terminating) return;
         if (peers.SelectedItems.Count == 0 || peers.SelectedItems[0].Tag is not Peer peer) return;
+        SelectPeer(peer);
+    }
+
+    private void SelectPeer(Peer peer)
+    {
         InvalidateInputSession();
         selectedPeer = peer; selectedFingerprint = peer.Fingerprint; host.SetText(peer.Host); selectedPeerName.SetText(DeviceDisplayName(peer));
         RefreshWanAddress();
@@ -1504,24 +1511,28 @@ public sealed partial class MainForm : Forms.Form
     internal static string OfflineHint(Peer peer) =>
         UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
-    private async Task PairSelectedAsync()
+    private Task<PeerDiscoveryResult> FindPrivatePeersAsync(CancellationToken ct) =>
+        PeerDiscovery.FindAsync(true, token => Discovery.FindAsync(1500, token, root),
+            token => InternetSettings.Load(root)!.FindAsync(token, root), ct);
+
+    private async Task PairSelectedAsync(Peer? freshPhone = null, CancellationToken ct = default)
     {
         if (!new UpdateAdminStore(root).IsAdmin) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
         if (pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }
         if (!PrivateInternet && (code.Text.Length != 6 || !code.Text.All(char.IsAsciiDigit))) { connectionState.SetText(() => UiText.CodeMustBeSixDigits); code.Focus(); return; }
-        if (PrivateInternet && !SaveWanAddress()) return;
-        pairingBusy = true; synchronizingAgent = false; pairButton.Enabled = false; discoverButton.Enabled = false; code.Enabled = false; host.Enabled = false; operationGeneration++; int generation = operationGeneration; sessionGeneration++; liveFrameFresh = false; var pairingCts = new CancellationTokenSource(); pairingLifetime = pairingCts;
+        if (freshPhone != null && (!PrivateInternet || !freshPhone.IsAndroid || selectedPeer != freshPhone)) return;
+        if (PrivateInternet && freshPhone == null && !SaveWanAddress()) return;
+        pairingBusy = true; synchronizingAgent = false; pairButton.Enabled = false; discoverButton.Enabled = false; code.Enabled = false; host.Enabled = false; operationGeneration++; int generation = operationGeneration; sessionGeneration++; liveFrameFresh = false; var pairingCts = CancellationTokenSource.CreateLinkedTokenSource(ct); pairingLifetime = pairingCts;
         RemoteClient? pairedClient = null;
         updateProgressArea.Visible = false;
         try
         {
             // Ending support rotates the private invitation, including for a LAN peer.
             // Rebind before pairing so its authentication secret is never stale.
-            if (PrivateInternet && selectedPeer is { } previous)
+            if (freshPhone == null && PrivateInternet && selectedPeer is { } previous)
             {
-                var fresh = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(1500, token, root),
-                    token => InternetSettings.Load(root)!.FindAsync(token, root), pairingCts.Token);
+                var fresh = await FindPrivatePeersAsync(pairingCts.Token);
                 if (PeerDiscovery.Rebind(previous, fresh.Peers) is not { } found)
                 {
                     if (fleet.TryGetValue(DeviceKey(previous), out var known))
@@ -1568,6 +1579,7 @@ public sealed partial class MainForm : Forms.Form
             bool retained = pairedClient != null && await TryRetainFailedSynchronizationAsync(pairedClient, generation);
             if (pairedClient != null && !retained) _ = EndSessionBestEffortAsync(pairedClient);
             if (generation == operationGeneration) { ShowSynchronizationFailure(ConnectionFailureText(ex), ex); RefreshFooter(); }
+            if (freshPhone != null) throw new RemoteOperationException("connection_failed", ConnectionFailureText(ex));
         }
         finally
         {
