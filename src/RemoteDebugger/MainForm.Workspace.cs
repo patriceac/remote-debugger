@@ -92,7 +92,7 @@ public sealed partial class MainForm
         int selectedFiles = fileList.SelectedItems.Count;
         var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
         host.Enabled = code.Enabled = state.CanPair;
-        pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer != null);
+        pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer is { HasEndpoint: true });
         peers.Enabled = !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
         updateClientButton.Visible = (supportSession || clientUpdateBusy) && !phone;
         updateClientButton.Enabled = isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;

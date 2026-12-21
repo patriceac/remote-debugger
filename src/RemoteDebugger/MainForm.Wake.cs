@@ -24,7 +24,7 @@ public sealed partial class MainForm
 
     private void RefreshWakeControls()
     {
-        bool pc = selectedPeer is { IsAndroid: false } && !(supportSession && client?.Connection.IsAndroid == true);
+        bool pc = selectedPeer is { IsAndroid: false, HasEndpoint: true } && !(supportSession && client?.Connection.IsAndroid == true);
         wakeSection.Visible = wakePc.Visible = configureWake.Visible = pc;
         string fingerprint = pc ? selectedPeer!.Fingerprint : "";
         if (wakeFingerprint != fingerprint)

@@ -35,7 +35,7 @@ public sealed partial class MainForm
 
     private void RefreshWanAddress()
     {
-        string fingerprint = selectedPeer?.Fingerprint ?? "";
+        string fingerprint = selectedPeer is { HasEndpoint: true } ? selectedPeer.Fingerprint : "";
         if (fingerprint != wanDeviceFingerprint)
         {
             wanAddress.SetText(DeviceWanAddress.Format(DeviceWanAddress.Load(root, fingerprint)));

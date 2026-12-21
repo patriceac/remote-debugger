@@ -115,6 +115,7 @@ public sealed record InternetSettings(string RelayUrl, string AccessKey, string 
 
     internal static Connection Target(Peer peer, string root)
     {
+        if (!peer.HasEndpoint) throw new InvalidOperationException(UiText.DeviceOffline);
         if (peer.SupportId.Length == 0 || IsSupportId(peer.Host))
             return Target(peer.Host, peer.Port, peer.Fingerprint, root) with { Platform = peer.Platform };
         var settings = Load(root);

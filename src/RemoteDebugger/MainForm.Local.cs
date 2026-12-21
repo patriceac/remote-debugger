@@ -93,7 +93,7 @@ public sealed partial class MainForm
         ct.ThrowIfCancellationRequested();
         var phones = found.Peers.Where(p => p.IsAndroid && PairingExchange.ValidHash(p.Fingerprint) &&
             InternetSettings.IsSupportId(p.SupportId) && !computerStore.IsRemoved(DeviceKey(p)) &&
-            !PeerDiscovery.IsLocalPeer(p, agent?.Internet?.SupportId) && (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)));
+            !PeerDiscovery.IsLocalPeer(p, agent?.Internet?.SupportId, localReceiverFingerprint) && (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)));
         if (deviceId.Length == 0)
             return new { devices = phones.Select(p => new { deviceId = PhoneChoice(localTargetId, p),
                 name = DeviceDisplayName(p), p.Platform, lan = !InternetSettings.IsSupportId(p.Host) }).ToArray() };

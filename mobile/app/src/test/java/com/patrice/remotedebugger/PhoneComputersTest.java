@@ -1,8 +1,10 @@
 package com.patrice.remotedebugger;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -10,6 +12,52 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public class PhoneComputersTest {
+    @Test public void sharedHistoryKeepsLocalRoutesAndWakeButOnlyDiscoveryMakesADeviceOnline() throws Exception {
+        var pc = new SupportClient.Peer("Old PC", "192.0.2.12", 45832, "A1".repeat(32), "", "pc.example", 55001);
+        var wake = new PhoneComputers.Wake("001122334455", "192.0.2.255", 9);
+        var enrollment = List.of(new PhoneComputers.Saved(pc, wake));
+        var phone = new SupportClient.Peer("Yolande", "", 45832, "B2".repeat(32), "1111111111111111", "", 45832, "android");
+        var self = phone.paired("C3".repeat(32), "android");
+        var shared = PhoneComputers.rosterResponse(Wire.json("devices", new JSONArray()
+                .put(Wire.json("fingerprint", pc.fingerprint(), "name", "Renamed PC", "platform", "windows"))
+                .put(Wire.json("fingerprint", phone.fingerprint(), "name", "Old phone (Android)", "platform", "android"))
+                .put(Wire.json("fingerprint", "D4".repeat(32), "name", "Alpha", "platform", "windows", "host", "untrusted"))));
+        var history = PhoneComputers.history(enrollment, shared, List.of(phone, self), self.fingerprint());
+        var cached = PhoneComputers.read(PhoneComputers.store(history));
+        var restored = PhoneComputers.restore(enrollment, cached, self.fingerprint());
+        assertEquals(history, restored);
+        assertEquals(wake, cached.get(0).wake());
+        var list = PhoneComputers.merge(restored, List.of(phone), Set.of());
+        assertEquals(3, list.size());
+        assertEquals("Alpha", list.get(0).peer().name());
+        assertFalse(PhoneComputers.hasRoute(list.get(0).peer()));
+        assertEquals("Renamed PC", list.get(1).peer().name());
+        assertEquals(pc.host(), list.get(1).peer().host());
+        assertEquals(pc.wanHost(), list.get(1).peer().wanHost());
+        assertFalse(list.get(1).online());
+        assertEquals(phone, list.get(2).peer());
+        assertTrue(list.get(2).online());
+        assertFalse(PhoneComputers.merge(restored, List.of(), Set.of()).get(2).online());
+        assertEquals(phone, PhoneComputers.remember(restored, phone).get(1).peer());
+    }
+
+    @Test public void rosterOnlySharesNormalizedMetadataForVisibleDevices() throws Exception {
+        var phone = new SupportClient.Peer("Yolande (Android)", "192.0.2.12", 45832, "ab".repeat(32),
+                "1111111111111111", "secret.example", 55001, "android");
+        var hidden = phone.paired("B2".repeat(32), "");
+        var manual = new SupportClient.Peer("RD-1111-1111-1111-1111", "", 45832, "C3".repeat(32), phone.invitation(), "", 45832);
+        var history = List.of(new PhoneComputers.Saved(phone, new PhoneComputers.Wake("001122334455", "", 9)),
+                new PhoneComputers.Saved(hidden, null), new PhoneComputers.Saved(manual, null));
+        var payload = PhoneComputers.rosterRequest(history, Set.of(hidden.fingerprint()));
+        var known = new JSONObject(new String(payload, StandardCharsets.UTF_8)).getJSONArray("known");
+        assertEquals(1, known.length());
+        var row = known.getJSONObject(0);
+        assertEquals(3, row.length());
+        assertEquals("AB".repeat(32), row.getString("fingerprint"));
+        assertEquals("Yolande", row.getString("name"));
+        assertEquals("android", row.getString("platform"));
+    }
+
     @Test public void pairedPcMissingFromEnrollmentSurvivesRelayRotationAndRestart() throws Exception {
         var pc = new SupportClient.Peer("PC-PATRICE", "", 45832, "A1".repeat(32), "1111111111111111", "pc.example", 55001);
         var saved = PhoneComputers.remember(List.of(), pc);

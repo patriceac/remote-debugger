@@ -487,8 +487,9 @@ public final class MainActivity extends Activity {
         }
         checkedActivation = false;
         async(() -> {
-            access.loadComputers(loaded);
-            return new SupportClient(this, loaded);
+            var controller = new SupportClient(this, loaded);
+            access.loadComputers(loaded, controller.ownReceiver);
+            return controller;
         }, ready -> {
             identity = loaded;
             client = ready;
@@ -556,15 +557,15 @@ public final class MainActivity extends Activity {
                     connectionStatus == R.string.connected && controlRoute != null,
                     () -> select(1), ui.link(R.string.end_short, RED, this::endSupport), null);
         }
-        var computers = PhoneComputers.merge(access.computers(), peers, removedComputers());
+        var computers = PhoneComputers.merge(access.computers(identity), peers, removedComputers());
         for (var item : computers) {
             var peer = knownAddress(item.peer());
             if (session != null && peer.fingerprint().equals(session.peer().fingerprint())) continue;
             boolean checking = recheckingPc != null && peer.fingerprint().equals(recheckingPc.fingerprint());
-            boolean online = item.online() || checking && (refreshing || notice.isEmpty());
+            boolean online = item.online();
             int status = online ? R.string.online : checking ? R.string.unavailable : R.string.offline;
             ui.device(layout, peer, peer.name(), status, online,
-                    session == null ? () -> connectOptions(peer, online || checking) : null, null,
+                    session == null && PhoneComputers.hasRoute(peer) ? () -> connectOptions(peer, online || checking) : null, null,
                     () -> computerMenu(peer, checking || online ? null : item.wake()));
         }
         if (session == null && computers.isEmpty()) {
@@ -601,7 +602,7 @@ public final class MainActivity extends Activity {
 
     private void computerMenu(SupportClient.Peer peer, PhoneComputers.Wake wake) {
         var menu = ui.sheet(peer.name());
-        menu.content.addView(ui.text(getString(peer.routeLabel()), 15, MUTED, false));
+        menu.content.addView(ui.text(getString(PhoneComputers.hasRoute(peer) ? peer.routeLabel() : R.string.offline), 15, MUTED, false));
         ui.space(menu.content, 12);
         if (wake != null) menu.add("Wake on LAN", R.string.wake, () -> workspace.wakeForm(false, wake));
         menu.add("Network", R.string.wan_address, () -> wanAddress(peer));
@@ -624,7 +625,13 @@ public final class MainActivity extends Activity {
         refreshing = true;
         lastDevicesRefresh = SystemClock.elapsedRealtime();
         if (page == 0) render();
-        async(() -> PhoneComputers.discoverAfterEnd(ended, target::discover), discovered -> {
+        boolean showingList = page == 0 && !receivingPage && !pairing.active() && !busy;
+        var removed = removedComputers();
+        async(() -> {
+            var result = PhoneComputers.discoverAfterEnd(ended, target::discover);
+            if (showingList) target.syncDevices(access, result, removed);
+            return result;
+        }, discovered -> {
             if (target != client) return;
             refreshing = false;
             if (ended != recheckingPc) { refresh(); return; }

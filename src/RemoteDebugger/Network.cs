@@ -29,6 +29,7 @@ public static class Vault
 public sealed record Peer(string Name, string Host, int Port, string Fingerprint, string SupportId = "", string Platform = "")
 {
     internal bool IsAndroid => Platform == "android";
+    internal bool HasEndpoint => !string.IsNullOrWhiteSpace(Host);
 }
 public sealed record DirectEndpoint(string Host, int Port);
 public sealed record Connection(
@@ -128,8 +129,9 @@ internal sealed record PeerDiscoveryResult(IReadOnlyList<Peer> Peers, bool UsedL
 
 internal static class PeerDiscovery
 {
-    internal static bool IsLocalPeer(Peer peer, string? localSupportId)
+    internal static bool IsLocalPeer(Peer peer, string? localSupportId, string? localFingerprint = null)
     {
+        if (PairingExchange.ValidHash(localFingerprint) && string.Equals(peer.Fingerprint, localFingerprint, StringComparison.OrdinalIgnoreCase)) return true;
         if (string.IsNullOrWhiteSpace(localSupportId)) return false;
         return string.Equals(peer.SupportId, localSupportId, StringComparison.OrdinalIgnoreCase)
             || string.Equals(peer.Host, localSupportId, StringComparison.OrdinalIgnoreCase);
@@ -235,6 +237,25 @@ public sealed partial class AgentServer : IDisposable
     public PairingGate Pairing { get; } = new();
     public Operations Operations { get; }
     public string Fingerprint => certificate.GetCertHashString(HashAlgorithmName.SHA256);
+    private static string CertificatePath(string root) => Path.Combine(root, "identity.pfx.dpapi");
+
+    // The local receiver can be switched off, leaving no live invitation to filter by.
+    internal static string? StoredFingerprint(string root)
+    {
+        string path = CertificatePath(root);
+        if (!File.Exists(path)) return null;
+        try
+        {
+            byte[] pfx = Vault.Read(path);
+            try
+            {
+                using var cert = new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.EphemeralKeySet);
+                return cert.GetCertHashString(HashAlgorithmName.SHA256);
+            }
+            finally { CryptographicOperations.ZeroMemory(pfx); }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { return null; }
+    }
     public int Port { get; }
     public bool IsListening => Volatile.Read(ref listening) != 0 && Volatile.Read(ref disposed) == 0;
     public bool Paired { get { lock (authLock) return tokenHash.Length != 0; } }
@@ -259,7 +280,7 @@ public sealed partial class AgentServer : IDisposable
         // The protected broker already checked the boot for this returning grant.
         restartStore = desktopTransport?.BootId is { } bootId ? new(root, () => bootId) : new(root);
         Directory.CreateDirectory(root); Port = port; authPath = Path.Combine(root, "agent.auth");
-        string certPath = Path.Combine(root, "identity.pfx.dpapi");
+        string certPath = CertificatePath(root);
         if (File.Exists(certPath)) certificate = new X509Certificate2(Vault.Read(certPath), (string?)null, X509KeyStorageFlags.UserKeySet);
         else
         {

@@ -48,7 +48,9 @@ Private internet pairing reads the installer secret from protected settings, wit
 
 ## Relay deployment
 
-The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable Object per invitation, and a small private directory. Only authenticated requests can list devices; the directory checks live agent connections and stores at most 32 recent routing IDs. Deploy into a Workers Free account. It needs no KV, R2, domain purchase, or paid plan enablement.
+The `relay/` directory contains a Cloudflare Worker, one SQLite-backed Durable Object per invitation, and a private directory. Live discovery checks up to 32 recent routing IDs. Deploy into a Workers Free account. It needs no KV, R2, domain purchase, or paid plan enablement.
+
+The PC and approved controller phone share a list of known devices through `/v1/roster`. The protected relay remembers only the name, platform and receiver certificate fingerprint for each entry. A saved entry grants no access. Each controller checks live availability separately and hides itself and any devices removed locally.
 
 ```powershell
 cd relay

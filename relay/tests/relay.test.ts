@@ -9,8 +9,8 @@ const fixturePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6MIKQ
 const fixturePhonePrivateKey = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg5YEyNhPm/1dno5I/8S5kHS/5pyIBqGYrWDo/Gz4/2aOhRANCAAQxuzyBxn/+efRCdCTjEo9zQjXKf8eH4AMxaL1Q4/9KQ54b/h8JVBuMFy2x22FHAOqDLKwyuG4+GRkd3gSRj1ma";
 const toBase64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const authority = () => crypto.subtle.importKey("pkcs8", Uint8Array.from(atob(fixturePrivateKey), c => c.charCodeAt(0)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
 async function signedHeaders(url: string, credential = key, time = Math.floor(Date.now() / 1000).toString(), sender?: CryptoKey) {
-  const digest = async (s: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
   const nonce = crypto.randomUUID().replaceAll("-", "").repeat(2).toUpperCase();
   const path = new URL(url).pathname + new URL(url).search;
   const message = `RemoteDebugger.UpdateAdmin.v1|${nonce}|${await digest(credential.toUpperCase())}|support.relay|${await digest(time + "\n" + path)}`;
@@ -48,9 +48,7 @@ const protectedKey = "d".repeat(64);
 const secret = () => id().repeat(4);
 async function pair(action: string, data: object, sign = false, changeBody?: string) {
   const body = JSON.stringify(data);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
-  const sum = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
-  const url = "https://relay/v1/pair/" + action + (sign ? "?sha256=" + sum : "");
+  const url = "https://relay/v1/pair/" + action + (sign ? "?sha256=" + await digest(body) : "");
   return SELF.fetch(url, { method: "POST", headers: sign ? await signedHeaders(url, protectedKey) : {},
     body: changeBody ?? body });
 }
@@ -121,6 +119,53 @@ describe("phone setup", () => {
 });
 
 describe("private encrypted transport relay", () => {
+  const roster = async (known: object[] = []) => {
+    const body = JSON.stringify({ known }), url = "https://relay/v1/roster?sha256=" + await digest(body);
+    return SELF.fetch(url, { method: "POST", headers: await signedHeaders(url, protectedKey), body });
+  };
+  it("restricts the roster to signed, non-replayed protected controller snapshots", async () => {
+    const body = '{"known":[]}', url = "https://relay/v1/roster?sha256=" + await digest(body);
+    const headers = await signedHeaders(url, protectedKey);
+    const post = (h: HeadersInit, raw = body) => SELF.fetch(url, { method: "POST", headers: h, body: raw });
+    expect((await post({ Authorization: headers.Authorization })).status).toBe(403);
+    expect((await post(await signedHeaders(url, key))).status).toBe(403);
+    expect((await post(headers, body + " ")).status).toBe(403);
+    const response = await post(headers);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await post(headers)).status).toBe(403);
+    expect((await roster([{ name: "PC", fingerprint: "invalid", platform: "windows" }])).status).toBe(400);
+    expect((await roster(Array(129).fill({ name: "PC", fingerprint: secret(), platform: "windows" }))).status).toBe(400);
+  });
+
+  it("recovers existing registrations and retains the latest name after disconnect without saving routes", async () => {
+    const fingerprint = secret(), saved = { fingerprint, name: "Yolande", platform: "android" };
+    const pc = { fingerprint: secret(), name: "PC", platform: "windows" };
+    const directory = env.DIRECTORY.getByName("private-clients-" + (await digest(protectedKey)).toLowerCase());
+    const register = async (name: string) => {
+      const room = id();
+      const response = await SELF.fetch("https://relay/v1/sessions/" + room + "/agent", { headers: {
+        Authorization: "Bearer " + protectedKey, Upgrade: "websocket", "X-Session-Key": owner,
+        "X-Computer-Name": encodeURIComponent(name + " (Android)"), "X-Computer-Fingerprint": fingerprint.toLowerCase() } });
+      const socket = response.webSocket!; socket.accept(); sockets.push(socket); await receive(socket);
+      return socket;
+    };
+    const first = await register(saved.name);
+    // Simulate deployment with an existing live registration and no history table.
+    await runInDurableObject(directory, (_, state) => { state.storage.sql.exec("DROP TABLE roster"); });
+    await evictDurableObject(directory);
+    const devices = async (seed: object[]) => (await (await roster(seed)).json<{ devices: { fingerprint: string }[] }>())
+      .devices.filter(d => d.fingerprint === pc.fingerprint || d.fingerprint === fingerprint);
+    expect(await devices([pc, pc])).toEqual([saved, pc]);
+    first.close();
+    const last = await register("P10P Yolande");
+    last.close();
+    const list = async () => (await authorizedFetch("https://relay/v1/clients", { headers: { Authorization: "Bearer " + protectedKey } })).json();
+    await expect.poll(list).toEqual([]);
+    await evictDurableObject(directory);
+    expect(await devices([saved])).toEqual([{ ...saved, name: "P10P Yolande" }, pc]);
+  });
+
   it("serves only the two Android release files to protected devices", async () => {
     const protectedKey = "d".repeat(64), headers = { Authorization: `Bearer ${protectedKey}` };
     const assets = { async fetch(request: Request) {
@@ -150,13 +195,15 @@ describe("private encrypted transport relay", () => {
     const phoneKey = await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x, y },
       { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
     const publicKey = toBase64(await crypto.subtle.exportKey("spki", phoneKey));
-    const relayBinding = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key.toUpperCase()))),
-      b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const relayBinding = await digest(key.toUpperCase());
     const root = await authority();
-    async function request(expiresUnix: number, scope = relayBinding, sender = senderKey, key = publicKey, version = "v2") {
+    async function delegate(expiresUnix: number, scope: string, key = publicKey, version = "v2") {
       const signature = toBase64(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, root,
         new TextEncoder().encode(`RemoteDebugger.MobileController.${version}|${key}|${expiresUnix}|${scope}`)));
-      const delegation = btoa(JSON.stringify({ publicKey: key, expiresUnix, relayBinding: scope, signature }));
+      return btoa(JSON.stringify({ publicKey: key, expiresUnix, relayBinding: scope, signature }));
+    }
+    async function request(expiresUnix: number, scope = relayBinding, sender = senderKey, key = publicKey, version = "v2") {
+      const delegation = await delegate(expiresUnix, scope, key, version);
       const headers = { ...await signedHeaders(url, undefined, undefined, sender), "X-Controller-Delegation": delegation };
       return SELF.fetch(url, { headers });
     }
@@ -169,6 +216,14 @@ describe("private encrypted transport relay", () => {
     expect((await request(now + 600, relayBinding, otherPhone.privateKey,
       toBase64(await crypto.subtle.exportKey("spki", otherPhone.publicKey)))).status).toBe(403);
     expect((await request(now + 600, relayBinding, senderKey, publicKey, "v1")).status).toBe(403);
+
+    const pc = { name: "PC", fingerprint: secret(), platform: "windows" };
+    const windows = await (await roster([pc])).json<{ devices: object[] }>();
+    expect(windows.devices).toContainEqual(pc);
+    const body = '{"known":[]}', endpoint = "https://relay/v1/roster?sha256=" + await digest(body);
+    const headers = { ...await signedHeaders(endpoint, protectedKey, undefined, senderKey),
+      "X-Controller-Delegation": await delegate(now + 600, await digest(protectedKey.toUpperCase())) };
+    expect(await (await SELF.fetch(endpoint, { method: "POST", headers, body })).json()).toEqual(windows);
   });
 
   it("requires controller proof and rejects replay, expired, and differently bound requests", async () => {

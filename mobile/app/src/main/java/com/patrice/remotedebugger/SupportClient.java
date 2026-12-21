@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +44,7 @@ final class SupportClient {
     private final DesktopTransport transport;
     private final ConnectivityManager networks;
     private final String binary;
+    final String ownReceiver;
 
     record Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort, String platform) {
         Peer(String name, String host, int port, String fingerprint, String invitation, String wanHost, int wanPort) {
@@ -474,6 +476,7 @@ final class SupportClient {
         if (!identity.canControl()) throw new UiError.Io(R.string.controller_not_approved);
         this.context = context.getApplicationContext();
         this.identity = identity;
+        ownReceiver = PhoneAccess.receiverIdentity().fingerprint();
         transport = new DesktopTransport(identity);
         networks = context.getSystemService(ConnectivityManager.class);
         var digest = MessageDigest.getInstance("SHA-256");
@@ -489,7 +492,8 @@ final class SupportClient {
         try {
             var data = new JSONObject(new String(saved, StandardCharsets.UTF_8));
             Peer peer = Peer.from(data.getJSONObject("peer"));
-            if (!binary.equals(data.optString("binary")) || !Wire.hashValue(data.optString("token")) || !Wire.hashValue(peer.fingerprint()))
+            if (!binary.equals(data.optString("binary")) || !Wire.hashValue(data.optString("token")) ||
+                    !Wire.hashValue(peer.fingerprint()) || ownReceiver.equalsIgnoreCase(peer.fingerprint()))
                 return null;
             return new Session(peer, data.getString("token"));
         } finally { Arrays.fill(saved, (byte) 0); }
@@ -659,6 +663,18 @@ final class SupportClient {
         throw new UiError.Io(R.string.no_connection_route);
     }
 
+    // Roster traffic belongs only to a Devices refresh, never to pairing or route recovery.
+    void syncDevices(PhoneAccess access, Discovery discovery, Set<String> removed) {
+        List<Peer> shared = List.of();
+        if (identity.relay() != null && discovery.notice().isEmpty()) {
+            try {
+                var known = PhoneComputers.history(access.computers(identity), List.of(), discovery.peers(), ownReceiver);
+                shared = PhoneComputers.rosterResponse(transport.roster(PhoneComputers.rosterRequest(known, removed)));
+            } catch (Exception ignored) { /* Older or unreachable relays must not break live discovery. */ }
+        }
+        access.rememberDevices(identity, shared, discovery.peers());
+    }
+
     Discovery discover() throws Exception {
         var relay = CompletableFuture.supplyAsync(() -> {
             var peers = new ArrayList<Peer>();
@@ -668,11 +684,12 @@ final class SupportClient {
                 for (int i = 0; i < list.length(); i++) {
                     JSONObject data = list.getJSONObject(i);
                     String fingerprint = data.optString("fingerprint").toUpperCase(Locale.ROOT);
-                    String name = name(data.optString("name"));
+                    String rawName = name(data.optString("name"));
+                    String name = PhoneComputers.label(rawName);
                     String id = invitation(data.optString("id"));
                     if (!name.isEmpty() && !id.isEmpty() && Wire.hashValue(fingerprint))
                         peers.add(new Peer(name, "", DEFAULT_PORT, fingerprint, id, "", DEFAULT_PORT,
-                                name.endsWith(PhoneReceiver.RELAY_NAME_SUFFIX) ? PhoneReceiver.PLATFORM : ""));
+                                rawName.endsWith(PhoneReceiver.RELAY_NAME_SUFFIX) ? PhoneReceiver.PLATFORM : ""));
                 }
             } catch (Exception e) { notice = UiError.message(context, e, R.string.relay_is_offline); }
             return new Discovery(peers, notice);
@@ -684,6 +701,7 @@ final class SupportClient {
         for (Peer peer : local) merged.put(peer.fingerprint(), peer);
         for (Peer peer : remote.peers()) merged.merge(peer.fingerprint(), peer, (direct, fallback) ->
                 new Peer(direct.name(), direct.host(), direct.port(), direct.fingerprint(), fallback.invitation(), "", DEFAULT_PORT, direct.platform()));
+        merged.remove(ownReceiver);
         var sorted = new ArrayList<>(merged.values());
         sorted.sort(Comparator.comparing(Peer::name, String.CASE_INSENSITIVE_ORDER));
         return new Discovery(sorted, remote.notice());
@@ -748,7 +766,7 @@ final class SupportClient {
                         socket.send(new DatagramPacket(bytes, bytes.length, endpoint));
                     } else {
                         String fp = info.optString("fingerprint").toUpperCase(Locale.ROOT);
-                        String name = name(info.optString("name"));
+                        String name = PhoneComputers.label(info.optString("name"));
                         int port = info.optInt("port");
                         if (!Wire.hashValue(fp) || name.isEmpty() || port < 1 || port > 65535 || !challenges.accept(endpoint, nonce)) continue;
                         peers.put(fp, new Peer(name, endpoint.getAddress().getHostAddress(), port, fp,

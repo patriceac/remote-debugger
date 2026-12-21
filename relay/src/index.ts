@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { pairingRequest } from "./pairing";
+import { pairingRequest, readBody } from "./pairing";
 export { PairingRoom } from "./pairing";
 
 type RelayEnv = Env & {
@@ -23,6 +23,17 @@ type SocketState = {
 const unavailable = () => new Response("Session unavailable", { status: 404 });
 const validId = (s: string) => /^[A-F0-9]{16}$/.test(s);
 const validKey = (s: string) => /^[a-fA-F0-9]{64}$/.test(s);
+type Device = { fingerprint: string; name: string; platform: "android" | "windows" };
+function device(fingerprint: unknown, name: unknown, platform: unknown): Device | null {
+  if (typeof fingerprint !== "string" || !/^[A-F0-9]{64}$/.test(fingerprint) ||
+      typeof name !== "string" || name.length > 128 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(name) ||
+      (platform !== "android" && platform !== "windows")) return null;
+  const label = name.trim().replace(/(?: \(Android\))+$/, "").trim();
+  return label ? { fingerprint, name: label, platform } : null;
+}
+function liveDevice(name: string, fingerprint?: string) {
+  return device(fingerprint?.toUpperCase(), name, name.endsWith(" (Android)") ? "android" : "windows");
+}
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 const hash = async (value: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
 const equalSecret = (left: string, right?: string) => !!right && left.length === right.length &&
@@ -86,6 +97,27 @@ export default {
       : equalSecret(credential, env.ACCESS_KEY) ? "legacy" : null;
     if (!scope)
       return new Response("Unauthorized", { status: 401 });
+    if (url.pathname === "/v1/roster") {
+      const headers = { "Cache-Control": "no-store" };
+      if (request.method !== "POST") return new Response(null, { status: 405, headers });
+      if (scope === "legacy") return new Response(null, { status: 403, headers });
+      const raw = await readBody(request, 128 * 1024);
+      if (raw === null) return new Response(null, { status: 413, headers });
+      if (url.search !== "?sha256=" + (await hash(raw)).toUpperCase() ||
+          !await authorizeController(request, env, credential, scope)) return new Response(null, { status: 403, headers });
+      const known: Device[] = [];
+      try {
+        const rows = JSON.parse(raw)?.known;
+        if (!Array.isArray(rows) || rows.length > 128) return new Response(null, { status: 400, headers });
+        for (const row of rows) {
+          const item = device(row?.fingerprint, row?.name, row?.platform);
+          if (!item) return new Response(null, { status: 400, headers });
+          known.push(item);
+        }
+      } catch { return new Response(null, { status: 400, headers }); }
+      const devices = await env.DIRECTORY.getByName("private-clients-" + scope).roster(scope, known);
+      return Response.json({ devices }, { headers });
+    }
     if (url.pathname === "/v1/android/latest.json" || url.pathname === "/v1/android/latest.apk") {
       const headers = new Headers({ "Cache-Control": "no-store" });
       if (scope === "legacy") return new Response(null, { status: 403, headers });
@@ -121,10 +153,12 @@ export default {
   }
 } satisfies ExportedHandler<RelayEnv>;
 
-// The private install's small directory stores routing IDs only. A computer is
-// listed only while its session has a live, recently responsive agent socket.
+// The live directory holds temporary routing IDs. The separate roster stores
+// only device identities and display metadata, never routes or credentials.
 export class ClientDirectory extends DurableObject<RelayEnv> {
   private revision = 0;
+  private rosterReady = false;
+  private recovered = false;
   private cache?: { scope: string; expires: number; clients: { id: string; name: string; fingerprint?: string }[] };
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
@@ -141,10 +175,39 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     return this.ctx.storage.sql.exec("INSERT OR IGNORE INTO controller_nonces VALUES (?, ?) RETURNING nonce", nonce, expires).toArray().length === 1;
   }
 
-  register(id: string, generation = ""): void {
+  private get history() {
+    if (!this.rosterReady) {
+      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
+      this.rosterReady = true;
+    }
+    return this.ctx.storage.sql;
+  }
+
+  private remember(item: Device, seen: number) {
+    return this.history.exec("INSERT INTO roster VALUES (?, ?, ?, ?) ON CONFLICT(fingerprint) DO UPDATE SET " +
+      "name=excluded.name, platform=excluded.platform, seen=excluded.seen WHERE excluded.seen > roster.seen",
+      item.fingerprint, item.name, item.platform, seen).rowsWritten;
+  }
+
+  private trimRoster() {
+    this.history.exec("DELETE FROM roster WHERE rowid IN (SELECT rowid FROM roster ORDER BY seen DESC, rowid LIMIT -1 OFFSET 128)");
+  }
+
+  async roster(scope: string, known: Device[]): Promise<Device[]> {
+    if (!this.recovered) await this.list(scope);
+    // Offline snapshots can fill gaps, but cannot undo a rename from a live registration.
+    let inserted = 0;
+    for (const item of known) inserted += this.remember(item, 0);
+    if (inserted) this.trimRoster();
+    return this.history.exec<Device>("SELECT fingerprint, name, platform FROM roster ORDER BY seen DESC, rowid").toArray();
+  }
+
+  register(id: string, generation = "", item: Device | null = null): void {
     this.cache = undefined; this.revision++;
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, Date.now(), generation);
+    const now = Date.now();
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);
     this.ctx.storage.sql.exec("DELETE FROM clients WHERE id NOT IN (SELECT id FROM clients ORDER BY registered DESC LIMIT 32)");
+    if (item) { this.remember(item, now); this.trimRoster(); }
   }
 
   unregister(id: string, generation: string): void {
@@ -155,12 +218,22 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
   async list(scope: string): Promise<{ id: string; name: string; fingerprint?: string }[]> {
     if (this.cache?.scope === scope && Date.now() < this.cache.expires) return this.cache.clients;
     const revision = this.revision;
-    const rows = this.ctx.storage.sql.exec<{ id: string; generation: string }>("SELECT id, generation FROM clients").toArray();
+    const rows = this.ctx.storage.sql.exec<{ id: string; generation: string; registered: number }>("SELECT id, generation, registered FROM clients").toArray();
     const clients = await Promise.all(rows.map(async ({ id, generation }) => {
       const peer = await this.env.SESSIONS.getByName(id).presence(scope);
       if (peer === null) this.ctx.storage.sql.exec("DELETE FROM clients WHERE id = ? AND generation = ?", id, generation);
       return peer ? { id, ...peer } : null;
     }));
+    // Recover sockets already connected at rollout. New registrations save immediately.
+    if (!this.recovered && scope !== "legacy" && revision === this.revision) {
+      let updated = 0;
+      clients.forEach((peer, i) => {
+        const item = peer && liveDevice(peer.name, peer.fingerprint);
+        if (item) updated += this.remember(item, rows[i].registered);
+      });
+      if (updated) this.trimRoster();
+      this.recovered = true;
+    }
     const result = clients.filter((client): client is { id: string; name: string; fingerprint?: string } => client !== null);
     if (revision === this.revision) this.cache = { scope, expires: Date.now() + 5000, clients: result };
     return result;
@@ -201,7 +274,8 @@ export class SupportSession extends DurableObject<RelayEnv> {
       const [client, server] = Object.values(new WebSocketPair());
       const id = new URL(request.url).pathname.split("/")[3], generation = crypto.randomUUID();
       this.accept(server, "agent", "", generation, scope, name, fingerprint || undefined, id, request.headers.get("X-Automatic-WAN") === "1");
-      if (name) await this.env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`).register(id, generation);
+      if (name) await this.env.DIRECTORY.getByName(scope === "legacy" ? "private-clients" : `private-clients-${scope}`)
+        .register(id, generation, scope === "legacy" ? null : liveDevice(name, fingerprint));
       server.send(JSON.stringify({ type: "registered", publicIp: request.headers.get("CF-Connecting-IP") ?? "" }));
       return new Response(null, { status: 101, webSocket: client });
     }

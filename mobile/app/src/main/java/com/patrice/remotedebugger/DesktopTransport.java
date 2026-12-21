@@ -3,6 +3,7 @@ package com.patrice.remotedebugger;
 import android.net.Network;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.BufferedOutputStream;
 import java.io.Closeable;
@@ -37,8 +38,10 @@ import javax.net.ssl.X509KeyManager;
 import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Dns;
+import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
@@ -139,6 +142,20 @@ final class DesktopTransport {
             var result = new JSONArray(new String(body, java.nio.charset.StandardCharsets.UTF_8));
             if (result.length() > 32) throw new UiError.Io(R.string.invalid_relay_device_list);
             return result;
+        }
+    }
+
+    JSONObject roster(byte[] payload) throws Exception {
+        String path = "/v1/roster?sha256=" + Wire.hex(Wire.sha256(payload));
+        var call = http.newCall(controllerRequest(identity, path)
+                .post(RequestBody.create(payload, MediaType.get("application/json"))).build());
+        call.timeout().timeout(3, TimeUnit.SECONDS);
+        try (var response = call.execute()) {
+            if (!response.isSuccessful() || response.body() == null)
+                throw new UiError.Io(R.string.relay_http_error, response.code());
+            byte[] body = response.body().byteStream().readNBytes(128 * 1024 + 1);
+            if (body.length > 128 * 1024) throw new UiError.Io(R.string.invalid_relay_device_list);
+            return new JSONObject(new String(body, java.nio.charset.StandardCharsets.UTF_8));
         }
     }
 

@@ -55,6 +55,8 @@ final class PhoneAccess {
     private static final Object ACCESS_LOCK = new Object();
     private final SharedPreferences encrypted;
     private volatile List<PhoneComputers.Saved> computers = List.of();
+    private Identity historyOwner;
+    private String ownReceiver;
 
     record Relay(URI origin, String accessKey, String pairingKey) {
         String secret(String invitation) throws Exception {
@@ -344,33 +346,49 @@ final class PhoneAccess {
                 !isApprovedKey(retiredKey, BuildConfig.MOBILE_CONTROLLER_KEY_SHA256)) store.deleteEntry(SIGNING);
     }
 
-    private void saveAccess(byte[] data) throws Exception {
+    private synchronized void saveAccess(byte[] data) throws Exception {
         if (!encrypted.edit().putString("access", encrypt("access", data)).remove("session").commit())
             throw new UiError.Io(R.string.save_phone_access_failed);
+        historyOwner = null;
+        computers = List.of();
     }
 
-    List<PhoneComputers.Saved> computers() { return computers; }
+    synchronized List<PhoneComputers.Saved> computers(Identity identity) {
+        return historyOwner == identity ? computers : List.of();
+    }
 
-    synchronized void loadComputers(Identity identity) {
-        computers = identity.computers();
+    synchronized void loadComputers(Identity identity, String self) {
+        historyOwner = identity;
+        ownReceiver = self;
+        List<PhoneComputers.Saved> paired = List.of();
         try {
             byte[] data = read("paired-" + identity.relayBinding());
-            if (data == null) return;
-            var paired = PhoneComputers.read(new JSONArray(new String(data, java.nio.charset.StandardCharsets.UTF_8)));
-            for (var pc : paired) computers = PhoneComputers.remember(computers, pc.peer());
+            if (data != null) paired = PhoneComputers.read(new JSONArray(new String(data, java.nio.charset.StandardCharsets.UTF_8)));
         } catch (Exception ignored) { /* An unreadable local list must not block enrollment. */ }
+        computers = PhoneComputers.restore(identity.computers(), paired, self);
+    }
+
+    synchronized void rememberDevices(Identity identity, List<SupportClient.Peer> shared, List<SupportClient.Peer> live) {
+        if (identity != historyOwner) return;
+        var saved = PhoneComputers.history(computers, shared, live, ownReceiver);
+        if (saved.equals(computers)) return;
+        computers = saved;
+        try { writeComputers(encrypted.edit(), identity, saved).apply(); }
+        catch (Exception ignored) { /* Keep discovery available when the keystore is temporarily locked. */ }
+    }
+
+    private SharedPreferences.Editor writeComputers(SharedPreferences.Editor changes, Identity identity,
+                                                    List<PhoneComputers.Saved> saved) throws Exception {
+        String key = "paired-" + identity.relayBinding();
+        return changes.putString(key, encrypt(key, Wire.utf8(PhoneComputers.store(saved).toString())));
     }
 
     synchronized void saveSession(Identity identity, SupportClient.Session session) throws Exception {
+        if (identity != historyOwner || session.peer().fingerprint().equalsIgnoreCase(ownReceiver))
+            throw new UiError.Io(R.string.remote_identity_unverified);
         var changes = encrypted.edit().putString("session", encrypt("session", Wire.utf8(session.saved().toString())));
         var saved = PhoneComputers.remember(computers, session.peer());
-        if (saved != computers) {
-            // Only keep the verified PC endpoints missing from this enrollment. Never retain a session token here.
-            var rows = new JSONArray();
-            for (var pc : saved.subList(identity.computers().size(), saved.size())) rows.put(pc.peer().json());
-            String key = "paired-" + identity.relayBinding();
-            changes.putString(key, encrypt(key, Wire.utf8(rows.toString())));
-        }
+        if (saved != computers) writeComputers(changes, identity, saved);
         if (!changes.commit()) throw new UiError.Io(R.string.save_phone_access_failed);
         computers = saved;
     }
@@ -404,8 +422,11 @@ final class PhoneAccess {
 
     void forget() throws Exception {
         synchronized (ACCESS_LOCK) {
-            if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
-            computers = List.of();
+            synchronized (this) {
+                if (!encrypted.edit().clear().commit()) throw new UiError.Io(R.string.clear_phone_access_failed);
+                historyOwner = null;
+                computers = List.of();
+            }
             KeyStore store = keys();
             for (String alias : new String[]{SIGNING, EXCHANGE, STORAGE}) store.deleteEntry(alias);
         }

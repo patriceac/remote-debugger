@@ -27,12 +27,13 @@ public sealed partial class MainForm
             LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
             LastRoute = route.Length > 0 ? route : LastRoute
         };
-        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => PairingExchange.ValidHash(Peer.Fingerprint)
+        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint)
             && (KnownDirectAddress != null || wan != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
     }
     private readonly Dictionary<string, FleetDevice> fleet = new(StringComparer.OrdinalIgnoreCase);
     private readonly FleetComputerStore computerStore;
+    private string? localReceiverFingerprint;
     private DateTimeOffset? lastContactSave;
     private readonly Dictionary<string, UpdateProgressTracker> fleetProgress = new(StringComparer.OrdinalIgnoreCase);
     private readonly Forms.Button updateAllDevices = Button(() => UiText.UpdateAllDevices, "updateAllDevices", 178, primary: true);
@@ -49,10 +50,12 @@ public sealed partial class MainForm
 
     private void InitializeFleet()
     {
+        localReceiverFingerprint ??= AgentServer.StoredFingerprint(root);
         try
         {
             foreach (var device in computerStore.Load())
-                fleet[DeviceKey(device.Peer)] = device with { Online = false, State = "offline", Percent = 0, Detail = "" };
+                if (!PeerDiscovery.IsLocalPeer(device.Peer, null, localReceiverFingerprint))
+                    fleet[DeviceKey(device.Peer)] = device with { Online = false, State = "offline", Percent = 0, Detail = "" };
         }
         catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException or JsonException) { }
         LoadUpdateTimings();
@@ -71,6 +74,7 @@ public sealed partial class MainForm
     private void ObserveFleet()
     {
         fleetProgress.Clear();
+        if (localReceiverFingerprint != null) fleet.Remove(localReceiverFingerprint);
         foreach (var key in fleet.Keys.ToArray()) fleet[key] = fleet[key] with { Online = false, State = "offline", Detail = "" };
         foreach (var peer in discoveredPeers)
         {
@@ -78,6 +82,31 @@ public sealed partial class MainForm
             string state = peer.IsAndroid ? "phone" : isUpdateAdmin ? "checking" : "unknown";
             fleet[key] = (fleet.GetValueOrDefault(key) ?? new FleetDevice(peer)).Observe(peer)
                 with { Online = true, State = state, Detail = "" };
+        }
+    }
+
+    private async Task RefreshRosterAsync(CancellationToken ct)
+    {
+        if (!PrivateInternet || !isUpdateAdmin) return;
+        try
+        {
+            var known = ControllerRoster.Snapshot(fleet.Values, localReceiverFingerprint);
+            var rows = await Task.Run(() => ControllerRoster.ExchangeAsync(root, known, ct), ct);
+            if (ct.IsCancellationRequested || quitting || IsDisposed || !isUpdateAdmin ||
+                !ControllerRoster.Merge(fleet, rows, localReceiverFingerprint, computerStore.IsRemoved)) return;
+            if (!supportSession && !pairingBusy && selectedPeer != null && fleet.TryGetValue(DeviceKey(selectedPeer), out var selected))
+            {
+                selectedPeer = selected.Peer;
+                selectedPeerName.SetText(DeviceDisplayName(selectedPeer));
+            }
+            if (discoveryState.Text == UiText.NoInternetPcs) discoveryState.SetText("");
+            RenderPeers();
+            computerStore.Save(fleet.Values);
+        }
+        catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or OperationCanceledException or IOException or
+            UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException or InvalidOperationException)
+        {
+            // A missing or unavailable roster must never mark working LAN or relay peers offline.
         }
     }
 

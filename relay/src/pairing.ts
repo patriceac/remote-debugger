@@ -15,7 +15,7 @@ type Auth = {
   controllerKey(spki: string): Promise<CryptoKey>;
 };
 
-async function readBody(request: Request, limit: number): Promise<string | null> {
+export async function readBody(request: Request, limit: number): Promise<string | null> {
   if (!request.body || Number(request.headers.get("Content-Length")) > limit) return null;
   const data = new Uint8Array(limit);
   let length = 0;

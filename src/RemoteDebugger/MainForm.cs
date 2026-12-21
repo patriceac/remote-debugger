@@ -650,7 +650,7 @@ public sealed partial class MainForm : Forms.Form
         adminMaintenanceToggle.CheckedChanged += async (_, _) => await ApplyAdminMaintenancePreferenceAsync();
         discoverButton.Click += async (_, _) => await DiscoverAsync(true);
         peers.SelectedIndexChanged += (_, _) => SelectPeerFromList();
-        peers.MouseDoubleClick += async (_, e) => { if (peers.HitTest(e.Location).Item?.Tag is Peer) await PairSelectedAsync(); };
+        peers.MouseDoubleClick += async (_, e) => { if (peers.HitTest(e.Location).Item?.Tag is Peer { HasEndpoint: true }) await PairSelectedAsync(); };
         host.TextChanged += (_, _) =>
         {
             if (selectedPeer?.Host == host.Text.Trim()) return;
@@ -903,6 +903,7 @@ public sealed partial class MainForm : Forms.Form
             var started = new AgentServer(root, loopbackOnly: loopbackOnly || !agentNetworkPrepared, enableInternet: !loopbackOnly,
                 enableAdminMaintenance: adminMaintenanceEnabled, maintenance: agentMaintenance);
             agent = started;
+            localReceiverFingerprint = started.Fingerprint;
             started.Status += text => PostUi(() => { if (ReferenceEquals(agent, started)) { agentLog.SetText(text); RefreshFooter(); } });
             started.TerminationRequested += reason =>
             {
@@ -1403,7 +1404,7 @@ public sealed partial class MainForm : Forms.Form
             discoveredPeers.Clear();
             string? localSupportId = PrivateInternet ? agent?.Internet?.SupportId : null;
             discoveredPeers.AddRange(PeerDiscovery.DistinctPeers(found.Where(p =>
-                !computerStore.IsRemoved(DeviceKey(p)) && !PeerDiscovery.IsLocalPeer(p, localSupportId) &&
+                !computerStore.IsRemoved(DeviceKey(p)) && !PeerDiscovery.IsLocalPeer(p, localSupportId, localReceiverFingerprint) &&
                 (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p)))).OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
             ObserveFleet(); SaveFleet();
             if (selectedPeer != null) selectedPeer = PeerDiscovery.Rebind(selectedPeer, discoveredPeers) ?? selectedPeer;
@@ -1423,8 +1424,10 @@ public sealed partial class MainForm : Forms.Form
                 : discoveredPeers.Count == 0
                     ? PrivateInternet ? UiText.NoInternetPcs : UiText.NoPcsFound
                     : UiText.Format(UiText.AvailablePcCount, discoveredPeers.Count));
-            if (discoveredPeers.Count == 1 && selectedPeer == null && peers.Items.Count > 0) peers.Items[0].Selected = true;
-            await RefreshFleetVersionsAsync(discoveryLifetime.Token);
+            if (discoveredPeers.Count == 1 && selectedPeer == null &&
+                peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && peer == discoveredPeers[0]) is { } only)
+                only.Selected = true;
+            await Task.WhenAll(RefreshFleetVersionsAsync(discoveryLifetime.Token), RefreshRosterAsync(discoveryLifetime.Token));
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1466,7 +1469,7 @@ public sealed partial class MainForm : Forms.Form
                 }
                 else item.SubItems.Add(fleet.TryGetValue(DeviceKey(peer), out var known) && !known.Online ? UiText.DeviceOffline : UiText.Available);
                 item.Tag = peer; peers.Items.Add(item);
-                if (StringComparer.OrdinalIgnoreCase.Equals(selectedPeer == null ? peer.Host : DeviceKey(peer), keep))
+                if (keep.Length > 0 && StringComparer.OrdinalIgnoreCase.Equals(selectedPeer == null ? peer.Host : DeviceKey(peer), keep))
                     item.Selected = true;
             }
         }
@@ -1491,14 +1494,12 @@ public sealed partial class MainForm : Forms.Form
     {
         InvalidateInputSession();
         selectedPeer = peer; selectedFingerprint = peer.Fingerprint; host.SetText(peer.Host); selectedPeerName.SetText(DeviceDisplayName(peer));
-        RefreshWanAddress();
-        RefreshWakeControls();
         selectedPeerAddress.SetText(() => PrivateInternet
-            ? InternetSettings.IsSupportId(peer.Host) ? UiText.InternetReady : UiText.LanFallbackReady
+            ? !peer.HasEndpoint ? UiText.Get("ConnectionOffline") : InternetSettings.IsSupportId(peer.Host) ? UiText.InternetReady : UiText.LanFallbackReady
             : peer.Host);
         connectionState.SetText(SelectedConnectionHint);
         code.SetText("");
-        RefreshConnectionPresentation();
+        RefreshControllerControls();
         if (PrivateInternet) pairButton.Focus(); else code.Focus();
     }
 
@@ -1519,6 +1520,7 @@ public sealed partial class MainForm : Forms.Form
     {
         if (!new UpdateAdminStore(root).IsAdmin) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
+        if (selectedPeer is { HasEndpoint: false }) { connectionState.SetText(SelectedConnectionHint); return; }
         if (pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }
         if (!PrivateInternet && (code.Text.Length != 6 || !code.Text.All(char.IsAsciiDigit))) { connectionState.SetText(() => UiText.CodeMustBeSixDigits); code.Focus(); return; }
         if (freshPhone != null && (!PrivateInternet || !freshPhone.IsAndroid || selectedPeer != freshPhone)) return;
