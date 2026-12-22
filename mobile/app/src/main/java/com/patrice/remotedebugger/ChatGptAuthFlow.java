@@ -81,7 +81,7 @@ final class ChatGptAuthFlow implements AutoCloseable {
     }
 
     private Grant receive(String saved, String text) throws IOException {
-        long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
         while (!closed) {
             long left = TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime());
             if (left <= 0) throw new SocketTimeoutException();

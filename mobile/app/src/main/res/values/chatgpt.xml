@@ -1,5 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="chatgpt" translatable="false">ChatGPT</string>
+    <string name="chatgpt_account_settings">ChatGPT account and usage</string>
+    <string name="chatgpt_close">Close ChatGPT and stop the task</string>
+    <string name="chatgpt_modes">Remote control</string>
+    <string name="chatgpt_ask">Ask first</string>
+    <string name="chatgpt_auto">Auto</string>
+    <string name="chatgpt_view_hint">Answer questions about this screen without controlling the device.</string>
+    <string name="chatgpt_view_locked">Remote input is off for this session.</string>
+    <string name="chatgpt_ask_hint">Wait for your approval before each click, tap, swipe or keystroke.</string>
+    <string name="chatgpt_auto_hint">Let ChatGPT act on its own. It still asks before typing, pressing keys or taking actions it flags as sensitive. Watch the screen and stop if needed.</string>
+    <string name="chatgpt_prompt">Ask about this screen…</string>
+    <string name="chatgpt_looking">Checking the remote screen…</string>
+    <string name="chatgpt_next">Next step on the remote device</string>
+    <string name="chatgpt_key">Press %1$s</string>
+    <string name="chatgpt_type">Type “%1$s”</string>
+    <string name="chatgpt_stop">Stop</string>
+    <string name="chatgpt_allow_click">Allow click</string>
+    <string name="chatgpt_allow_double">Allow double-click</string>
+    <string name="chatgpt_allow_right">Allow right-click</string>
+    <string name="chatgpt_allow_tap">Allow tap</string>
+    <string name="chatgpt_allow_hold">Allow long press</string>
+    <string name="chatgpt_allow_swipe">Allow swipe</string>
+    <string name="chatgpt_allow_type">Allow typing</string>
+    <string name="chatgpt_allow_key">Allow key press</string>
     <string name="chatgpt_return">Return to Remote Debugger to finish signing in.</string>
     <string name="chatgpt_stopped">Task stopped.</string>
     <string name="chatgpt_no_screen">Wait for a live remote screen, then try again.</string>

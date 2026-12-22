@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chatgpt_connect">Continue with ChatGPT</string>
+    <string name="chatgpt_usage">Manage usage</string>
+    <string name="chatgpt_plan">Using ChatGPT plan</string>
+    <string name="chatgpt_account_plan">Eligible requests use your ChatGPT plan allowance or available credits. You can set limits in ChatGPT settings.</string>
+    <string name="chatgpt_account_sharing">When you ask for help, Remote Debugger sends your messages and screenshots of the remote device to OpenAI, including a new screenshot after each action.</string>
+    <string name="chatgpt_account_welcome">You’re using your ChatGPT plan</string>
+    <string name="chatgpt_account_got_it">Got it</string>
+    <string name="chatgpt_account_choose">Choose a ChatGPT account</string>
+    <string name="chatgpt_account_other">Use another account</string>
+    <string name="chatgpt_account_sign_out">Sign out</string>
+    <string name="chatgpt_account_waiting">Finish signing in to ChatGPT in your browser.</string>
+    <string name="chatgpt_account_failed">Couldn’t sign in to ChatGPT. Check your connection and try again.</string>
+    <string name="chatgpt_account_revoke_failed">You’ve signed out on this phone. OpenAI couldn’t confirm sign-out. Disconnect Remote Debugger in ChatGPT settings.</string>
+</resources>

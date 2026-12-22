@@ -27,6 +27,8 @@ final class DesktopView extends View {
     private final float wheelStep;
     private static final long MOVE_INTERVAL_MS = 16;
     private Bitmap frame;
+    private ChatGptAction proposal;
+    private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
     private SupportClient.Geometry geometry;
     private enum Gesture { NONE, SINGLE, TWO_FINGERS, SCROLL, PINCH }
     private Gesture gesture = Gesture.NONE;
@@ -48,6 +50,12 @@ final class DesktopView extends View {
     // The viewer swaps in a new bitmap for each frame and leaves earlier snapshots intact.
     ChatGptTask.Frame remoteFrame(long received) {
         return frame == null ? null : new ChatGptTask.Frame(frame, geometry, received);
+    }
+
+    void proposal(ChatGptAction action) {
+        proposal = action != null && action.x() >= 0 ? action : null;
+        if (proposal != null) fit();
+        else invalidate();
     }
 
     void restore(Viewport previous) {
@@ -181,7 +189,22 @@ final class DesktopView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (frame == null) return;
-        canvas.drawBitmap(frame, null, rectangle(zoom, panX, panY), paint);
+        RectF draw = rectangle(zoom, panX, panY);
+        canvas.drawBitmap(frame, null, draw, paint);
+        // Draw the proposed target locally, outside the bitmap shared with the model.
+        if (proposal != null) {
+            float scale = draw.width() / (frame.getWidth() * ChatGptTask.imageScale(frame));
+            float x = draw.left + proposal.x() * scale, y = draw.top + proposal.y() * scale;
+            float dp = getResources().getDisplayMetrics().density;
+            marker.setStyle(Paint.Style.STROKE);
+            for (int pass = 0; pass < 2; pass++) {
+                marker.setColor(pass == 0 ? 0xcc101318 : MobileUi.BLUE);
+                marker.setStrokeWidth((pass == 0 ? 4 : 2) * dp);
+                canvas.drawCircle(x, y, 8 * dp, marker);
+                if (proposal.endX() >= 0) canvas.drawLine(x, y, draw.left + proposal.endX() * scale,
+                        draw.top + proposal.endY() * scale, marker);
+            }
+        }
         if (LatencyTrace.enabled) LatencyTrace.mark("draw", System.identityHashCode(frame), 0);
     }
 

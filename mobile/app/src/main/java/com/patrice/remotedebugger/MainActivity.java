@@ -164,6 +164,10 @@ public final class MainActivity extends Activity {
     };
     private MobileUi ui;
     private ChatGptAuth chatAuth;
+    private ChatGptAccount chatAccount;
+    private ChatGptPanel chatPanel;
+    private LinearLayout viewerArea, viewerTools;
+    private DesktopView.Viewport beforeChat;
     private ChatGptTask chatTask;
     private ReceiveSupport receiverUi;
     private PairingUi pairing;
@@ -198,6 +202,10 @@ public final class MainActivity extends Activity {
         access = new PhoneAccess(this);
         chatAuth = new ChatGptAuth(this);
         ui = new MobileUi(this);
+        chatAccount = new ChatGptAccount(this, ui, chatAuth, () -> {
+            stopChatGpt();
+            if (chatPanel != null) chatPanel.accountChanged(chatAuth.signedIn(), chatAccount.pending());
+        });
         receiverUi = new ReceiveSupport(this, ui);
         pairing = new PairingUi(this, ui, access, loaded -> activate(loaded, false), this::refresh);
         touchSetup = new TouchSetup(this, ui, preferences);
@@ -275,7 +283,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        chatAuth.cancelSignIn();
+        chatAccount.cancel();
         pairing.close();
         PhoneReceiveService.unlisten(receiverListener);
         workspace.shutdown();
@@ -286,6 +294,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (chatPanel != null) { closeChatGpt(); return; }
         if (pairing.active() && pairing.back()) return;
         if (fullScreen && phoneTarget() && remoteInput && inputAllowed && !busy && !paused && liveVideo()) sendPhoneSystemAction("back");
         else if (fullScreen) toggleFullScreen();
@@ -329,6 +338,8 @@ public final class MainActivity extends Activity {
     }
 
     void render() {
+        closeChatGpt();
+        viewerArea = viewerTools = null;
         if (desktop != null) viewport = desktop.viewport();
         if (session == null) viewport = null;
         body.removeAllViews();
@@ -1189,9 +1200,18 @@ public final class MainActivity extends Activity {
         screenHint.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         picture.addView(screenHint, new FrameLayout.LayoutParams(FILL, FILL, Gravity.CENTER));
         updateStrip();
-        layout.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
+        viewerArea = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                if (chatPanel != null && viewerArea == this)
+                    sizeChat(MeasureSpec.getSize(width), MeasureSpec.getSize(height));
+                super.onMeasure(width, height);
+            }
+        };
+        viewerArea.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(viewerArea, new LinearLayout.LayoutParams(FILL, 0, 1));
+        viewerArea.addView(picture, new LinearLayout.LayoutParams(FILL, 0, 1));
         if (fullScreen) {
-            if (phoneTarget() && remoteInput && inputAllowed) layout.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
+            if (phoneTarget() && remoteInput && inputAllowed) viewerArea.addView(ui.phoneNavigation(this::sendPhoneSystemAction, this::toggleFullScreen),
                     new LinearLayout.LayoutParams(FILL, ui.dp(48)));
             else {
                 var exit = ui.iconButton("Collapse", getString(R.string.exit_full_screen), this::toggleFullScreen);
@@ -1216,7 +1236,8 @@ public final class MainActivity extends Activity {
                 tool(bar, "Tools", R.string.tools, () -> select(3));
             }
             tool(bar, "Options", R.string.more, this::screenOptions);
-            layout.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
+            viewerTools = bar;
+            viewerArea.addView(bar, new LinearLayout.LayoutParams(FILL, ui.dp(68)));
         }
         startViewer();
     }
@@ -1430,15 +1451,55 @@ public final class MainActivity extends Activity {
         if (chatTask != null) chatTask.stop();
     }
 
+    private void openChatGpt() {
+        if (chatPanel != null || session == null || viewerTools == null || busy || paused) return;
+        hideKeyboard();
+        beforeChat = desktop.viewport();
+        desktop.fit();
+        viewerTools.setVisibility(View.GONE);
+        chatPanel = new ChatGptPanel(this, ui, chatAccount, remoteInput && inputAllowed, this::closeChatGpt);
+        viewerArea.addView(chatPanel);
+        chatPanel.accountChanged(chatAuth.signedIn(), chatAccount.pending());
+    }
+
+    private void sizeChat(int width, int height) {
+        boolean side = width >= ui.dp(600) && width > height;
+        viewerArea.setOrientation(side ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        var image = viewerArea.getChildAt(0).getLayoutParams();
+        image.width = side ? 0 : FILL;
+        image.height = side ? FILL : 0;
+        int dock = Math.min(ui.dp(308), Math.max(ui.dp(202), height * 2 / 3));
+        var panel = chatPanel.getLayoutParams();
+        panel.width = side ? Math.min(ui.dp(412), width / 2) : FILL;
+        panel.height = side ? FILL : Math.min(height, dock);
+    }
+
+    private void closeChatGpt() {
+        if (chatPanel == null) return;
+        stopChatGpt();
+        chatPanel.hideIme();
+        viewerArea.removeView(chatPanel);
+        chatPanel = null;
+        viewerArea.setOrientation(LinearLayout.VERTICAL);
+        viewerArea.getChildAt(0).setLayoutParams(new LinearLayout.LayoutParams(FILL, 0, 1));
+        viewerTools.setVisibility(View.VISIBLE);
+        if (beforeChat != null && beforeChat.geometry() != null && beforeChat.geometry().equals(desktop.viewport().geometry()))
+            desktop.restore(beforeChat);
+        beforeChat = null;
+        desktop.invalidate();
+    }
+
     void askChatGpt(String prompt, ChatGptTask.Mode mode, JSONArray history, ChatGptTask.Listener listener) {
         stopChatGpt();
         chatTask = new ChatGptTask(io, new ChatGptResponses(chatAuth), chatRemote(mode != ChatGptTask.Mode.VIEW),
                 new ChatGptTask.Listener() {
                     public void step(String text, ChatGptAction action, Runnable approve) {
+                        if (desktop != null) desktop.proposal(approve == null ? null : action);
                         listener.step(text, action, approve);
                     }
                     public void finish(String answer, int error) {
                         chatTask = null;
+                        if (desktop != null) desktop.proposal(null);
                         listener.finish(answer, error);
                     }
                 }, phoneTarget(), mode, history);
@@ -1499,6 +1560,8 @@ public final class MainActivity extends Activity {
         var menu = ui.sheet(getString(R.string.session_controls));
         var target = session;
         var preference = screenLock;
+        menu.add("ChatGPT", R.string.chatgpt, BLUE, () -> { if (session == target) openChatGpt(); });
+        ui.divider(menu.content);
         if (canLockScreen) {
             menu.add("Lock", R.string.lock_now, BLUE, () -> lockNow(target));
             if (phoneTarget()) menu.content.addView(ui.text(getString(R.string.lock_phone_hint), 14, MUTED, false));
@@ -1697,6 +1760,8 @@ public final class MainActivity extends Activity {
             PhoneReceiveService.stop(this);
             render();
         });
+        if (client != null || chatAuth.signedIn()) ui.item(layout, "ChatGPT", getString(R.string.chatgpt),
+                getString(R.string.chatgpt_account_settings), chatAccount::show);
         if (client != null) layout.addView(ui.toggle("Network", R.string.relay_economy, getString(R.string.relay_economy_hint), economy, on -> {
             economy = on;
             preferences.edit().putBoolean("economy", economy).apply();

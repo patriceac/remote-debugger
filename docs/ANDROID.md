@@ -90,6 +90,27 @@ for direct private connections. Removing a device from the group ends its access
   sends a lock request. If the receiver cannot confirm locking, the app warns you.
   Android requires touch control and may stop screen sharing when locked.
 
+## Ask ChatGPT about a remote screen
+
+On the controller phone, open **Settings → ChatGPT account and usage** or
+**More → ChatGPT** in a Windows or Android session. Choose **Continue with ChatGPT**,
+allow plan usage in the browser, then return to Remote Debugger. Eligible requests
+use your ChatGPT plan. **Manage usage** opens your limits in ChatGPT settings.
+
+Sending a question shares your message, recent conversation and the full remote
+display with OpenAI. Each step sends an updated screenshot. Close the panel to
+clear the conversation. Share only screens you have permission to share.
+
+- **Ask first** is the initial setting. Review the action and its target before approving.
+- **View only** allows screen questions without sending input.
+- **Auto** allows automatic actions. Typing, key presses and actions ChatGPT marks
+  sensitive still require approval. Watch the remote screen while it works.
+
+The phone remembers your choice. A session without input permission always uses
+**View only** and leaves your preference intact. Tap **Stop**, touch the remote
+screen yourself or leave the viewer to stop further actions. Each request allows
+up to 12 steps. Check the screen before retrying any unconfirmed action.
+
 ## Receive support on a phone
 
 Remote Debugger offers the touch-control guide on the receive screen after enrollment. Choose

@@ -47,7 +47,17 @@ final class ChatGptAuth {
 
     String account() {
         synchronized (STORE) {
-            return signedIn() ? label(active(), selected()) : "";
+            return active().has("id_token") ? label(active(), selected()) : "";
+        }
+    }
+
+    boolean firstUse() {
+        synchronized (STORE) {
+            // Registration slots are stable across sign-outs. Never put an email or token in a preference key.
+            String key = "welcomed-" + selected();
+            if (!signedIn() || preferences.getBoolean(key, false)) return false;
+            preferences.edit().putBoolean(key, true).apply();
+            return true;
         }
     }
 

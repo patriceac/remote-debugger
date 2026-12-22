@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chatgpt_connect">Continuer avec ChatGPT</string>
+    <string name="chatgpt_usage">Gérer l’utilisation</string>
+    <string name="chatgpt_plan">Forfait ChatGPT actif</string>
+    <string name="chatgpt_account_plan">Les demandes admissibles utilisent le quota de votre forfait ChatGPT ou vos crédits disponibles. Vous pouvez fixer des limites dans les paramètres de ChatGPT.</string>
+    <string name="chatgpt_account_sharing">Quand vous demandez de l’aide, Remote Debugger envoie à OpenAI vos messages et des captures de l’écran distant, dont une nouvelle capture après chaque action.</string>
+    <string name="chatgpt_account_welcome">Vous utilisez votre forfait ChatGPT</string>
+    <string name="chatgpt_account_got_it">Compris</string>
+    <string name="chatgpt_account_choose">Choisir un compte ChatGPT</string>
+    <string name="chatgpt_account_other">Utiliser un autre compte</string>
+    <string name="chatgpt_account_sign_out">Se déconnecter</string>
+    <string name="chatgpt_account_waiting">Terminez la connexion à ChatGPT dans votre navigateur.</string>
+    <string name="chatgpt_account_failed">Connexion à ChatGPT impossible. Vérifiez votre connexion Internet et réessayez.</string>
+    <string name="chatgpt_account_revoke_failed">Vous êtes déconnecté sur ce téléphone. OpenAI n’a pas confirmé la déconnexion. Déconnectez Remote Debugger dans les paramètres de ChatGPT.</string>
+</resources>

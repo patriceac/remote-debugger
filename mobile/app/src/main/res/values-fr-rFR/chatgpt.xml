@@ -1,5 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="chatgpt_account_settings">Compte et utilisation de ChatGPT</string>
+    <string name="chatgpt_close">Fermer ChatGPT et arrêter la tâche</string>
+    <string name="chatgpt_modes">Contrôle à distance</string>
+    <string name="chatgpt_ask">Demander</string>
+    <string name="chatgpt_auto">Auto</string>
+    <string name="chatgpt_view_hint">Répondre aux questions sur cet écran sans contrôler l’appareil.</string>
+    <string name="chatgpt_view_locked">La saisie à distance est désactivée pour cette session.</string>
+    <string name="chatgpt_ask_hint">Attendre votre accord avant chaque clic, appui, balayage ou saisie.</string>
+    <string name="chatgpt_auto_hint">Laisser ChatGPT agir seul. Il demande votre accord avant de saisir du texte, d’appuyer sur une touche ou d’effectuer une action qu’il juge sensible. Surveillez l’écran et arrêtez la tâche si nécessaire.</string>
+    <string name="chatgpt_prompt">Poser une question sur cet écran…</string>
+    <string name="chatgpt_looking">Analyse de l’écran distant…</string>
+    <string name="chatgpt_next">Prochaine action sur l’appareil distant</string>
+    <string name="chatgpt_key">Appuyer sur %1$s</string>
+    <string name="chatgpt_type">Saisir « %1$s »</string>
+    <string name="chatgpt_stop">Arrêter</string>
+    <string name="chatgpt_allow_click">Autoriser le clic</string>
+    <string name="chatgpt_allow_double">Double-cliquer</string>
+    <string name="chatgpt_allow_right">Faire un clic droit</string>
+    <string name="chatgpt_allow_tap">Autoriser l’appui</string>
+    <string name="chatgpt_allow_hold">Appui long</string>
+    <string name="chatgpt_allow_swipe">Balayer</string>
+    <string name="chatgpt_allow_type">Autoriser la saisie</string>
+    <string name="chatgpt_allow_key">Appuyer</string>
     <string name="chatgpt_return">Revenez dans Remote Debugger pour terminer la connexion.</string>
     <string name="chatgpt_stopped">Tâche arrêtée.</string>
     <string name="chatgpt_no_screen">Attendez que l’écran distant soit à nouveau visible, puis réessayez.</string>

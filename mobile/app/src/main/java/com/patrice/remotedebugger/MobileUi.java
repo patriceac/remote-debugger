@@ -345,6 +345,17 @@ final class MobileUi {
             c.save();
             c.scale(getWidth() / 24f, getHeight() / 24f);
             switch (name) {
+                case "ChatGPT" -> {
+                    var star = new Path();
+                    star.moveTo(12, 2);
+                    star.cubicTo(14, 9, 15, 10, 22, 12);
+                    star.cubicTo(15, 14, 14, 15, 12, 22);
+                    star.cubicTo(10, 15, 9, 14, 2, 12);
+                    star.cubicTo(9, 10, 10, 9, 12, 2);
+                    c.drawPath(star, p);
+                }
+                case "Send up" -> { poly(c, 5, 11, 12, 4, 19, 11); poly(c, 12, 4, 12, 20); }
+                case "Down" -> poly(c, 6, 9, 12, 15, 18, 9);
                 case "Laptop" -> {
                     c.drawRoundRect(3, 5, 21, 17, 1, 1, p);
                     poly(c, 1, 20, 23, 20);
