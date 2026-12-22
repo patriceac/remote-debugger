@@ -1317,9 +1317,9 @@ public final class MainActivity extends Activity {
         if (frame == null) return;
         if (frame.task() != viewerTask || frame.task().cancelled || desktop == null) { frame.bitmap().recycle(); return; }
         lastSessionContact = SystemClock.elapsedRealtime();
-        if (chatTask != null) chatTask.displayChanged(frame.layout());
         desktop.setFrame(frame.bitmap(), frame.layout());
         video.frame(lastSessionContact);
+        if (chatTask != null) chatTask.displayChanged(frame.layout());
         if (screenRoute == null) main.postDelayed(videoCheck, ViewerVideo.TIMEOUT_MS - 4000);
         setScreenRoute(frame.route());
     }
@@ -1487,6 +1487,7 @@ public final class MainActivity extends Activity {
                         if (desktop != null) desktop.proposal(approve == null ? null : action);
                         listener.step(text, action, approve);
                     }
+                    public void retrying() { step(getString(R.string.chatgpt_retrying), null, null); }
                     public void finish(String answer, int error) {
                         chatTask = null;
                         if (desktop != null) desktop.proposal(null);

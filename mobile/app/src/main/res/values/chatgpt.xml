@@ -27,8 +27,7 @@
     <string name="chatgpt_return">Return to Remote Debugger to finish signing in.</string>
     <string name="chatgpt_stopped">Task stopped.</string>
     <string name="chatgpt_no_screen">Wait for a live remote screen, then try again.</string>
-    <string name="chatgpt_changed">The remote display layout changed. Check the screen and try again.</string>
-    <string name="chatgpt_unstable">The screen kept changing, so I stopped. Try again when it settles.</string>
+    <string name="chatgpt_retrying">I’ll retry automatically once the screen settles…</string>
     <string name="chatgpt_unconfirmed">The device didn’t confirm the action. Check the screen before trying again.</string>
     <string name="chatgpt_sign_again">Sign in again to use your ChatGPT plan.</string>
     <string name="chatgpt_limit">Usage limit reached. Check your plan and the limit for Remote Debugger in ChatGPT settings.</string>

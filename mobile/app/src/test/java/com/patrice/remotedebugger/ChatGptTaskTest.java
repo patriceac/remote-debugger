@@ -136,29 +136,44 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
         assertEquals(1, sent);
     }
 
-    @Test public void continuousMotionStopsLocallyWithoutMoreRequests() {
+    @Test public void prolongedMotionAfterInputWaitsLocallyThenResumesWithoutRepeatingIt() {
         start(ChatGptTask.Mode.AUTO, false);
-        redraw(0xffffffff);
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
-        for (int i = 0; i < 13; i++) {
-            redraw(i % 2 == 0 ? 0xff000000 : 0xffffffff);
+        assertEquals(1, sent);
+        for (int i = 0; i < 32; i++) {
+            redraw(i % 2 == 0 ? 0xffffffff : 0xff000000);
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350));
         }
-        assertEquals(R.string.chatgpt_unstable, error);
+        assertNull(answer);
         assertEquals(1, requests.size());
-        assertEquals(0, sent);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals("Done", answer);
+        assertEquals(2, requests.size());
+        assertEquals(1, sent);
     }
 
-    @Test public void repeatedStaleProposalsHaveABoundedRecheckBudget() {
-        var click = Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", false);
-        start(ChatGptTask.Mode.AUTO, click, click, click);
-        for (int color : new int[]{0xffffffff, 0xff000000, 0xffffffff}) {
-            redraw(color);
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900));
+    @Test public void skippedApprovalsKeepTheTaskAndBudgetWithoutAccumulatingHistory() throws Exception {
+        var steps = new JSONObject[14];
+        java.util.Arrays.fill(steps, Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", false));
+        start(ChatGptTask.Mode.ASK, steps);
+        for (int i = 0; i < 13; i++) {
+            redraw(i % 2 == 0 ? 0xffffffff : 0xff000000);
+            assertNotNull(approve);
+            approve.run();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31));
+            assertEquals(i + 2, requests.size());
+            assertEquals(0, sent);
         }
-        assertEquals(R.string.chatgpt_unstable, error);
-        assertEquals(3, requests.size());
-        assertEquals(0, sent);
+        var next = requests.get(13);
+        assertTrue(next.has("tools"));
+        var input = next.getJSONArray("input");
+        assertTrue(input.toString().contains("Open settings"));
+        assertTrue(input.length() <= 4);
+        assertNotNull(approve);
+        approve.run();
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals("Done", answer);
+        assertEquals(1, sent);
     }
 
     @Test public void viewOnlyCannotInvokeTheToolAndStopInvalidatesPendingApproval() {
@@ -173,11 +188,16 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
         assertEquals(0, sent);
     }
 
-    @Test public void aNewLayoutInvalidatesEvenAnAutomaticClick() {
-        start(ChatGptTask.Mode.AUTO, false);
+    @Test public void rotationReplansAutomaticClickUsingTheNewScreenshot() {
+        var task = start(ChatGptTask.Mode.AUTO,
+                Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", false),
+                Wire.json("kind", "click", "x", 30, "y", 70, "sensitive", false));
         geometry = new SupportClient.Geometry(0, 0, 100, 200, "rotation");
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
-        assertEquals(R.string.chatgpt_changed, error);
-        assertEquals(0, sent);
+        task.displayChanged(geometry);
+        screen = Bitmap.createBitmap(50, 100, Bitmap.Config.ARGB_8888);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+        assertEquals(1, sent);
+        assertEquals(60, lastClick);
+        assertEquals("Done", answer);
     }
 }

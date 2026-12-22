@@ -113,9 +113,10 @@ The phone remembers your choice. A session without input permission always uses
 with your keyboard's microphone. Pinch to zoom or drag two fingers to move the
 enlarged view without interrupting ChatGPT. It still sees the entire remote screen.
 Tap **Stop**, send a manual tap or leave the viewer to stop further actions.
-If the screen changes before an action is sent, the app discards that proposal
-and waits for the screen to settle. ChatGPT can reassess it twice in a row
-within the 12-step limit. An approval applies only to the proposal you reviewed.
+If the screen changes before an action is sent, the app waits locally for the
+screen to settle. ChatGPT then retries that step with a fresh screenshot and
+keeps your progress. Discarded proposals don't count toward the 12-step limit.
+An approval applies only to the proposal you reviewed.
 Check the screen before retrying any unconfirmed action.
 
 ## Receive support on a phone
