@@ -153,13 +153,13 @@ the direct connection fails. Screen sharing still requires Android approval.
 
 Both devices prove possession of their enrolled keys. The controller also presents its role authorization. Cloudflare issues a short-lived ticket bound to that controller and receiver, including for direct sessions.
 
-When controlling a phone from another phone, spread two fingers to zoom in
-and drag one finger to move the enlarged view. Taps and long presses still
-reach the spot under your finger. Pinch back to the full view to send swipes
-to the remote phone. Swipe inward from a screen edge for Back,
-up from the bottom for Home or hold for Overview, and down from the top
-for Notifications. Two fingers from the top open Quick settings. The
-viewer toolbar also offers Back, Home and Tasks. Open **More → Input** for
+When controlling a phone from another phone, tap, hold or swipe with one finger
+to interact with the remote phone at any zoom level. Drag two fingers together
+to move the enlarged view, or pinch and spread to zoom out and in. Two-finger
+gestures stay on the controller, including while ChatGPT is open.
+Swipe inward from a remote screen edge for Back, up from the bottom for
+Home or hold for Overview, and down from the top for Notifications.
+The viewer toolbar also offers Back, Home and Tasks. Open **More → Input** for
 Notifications and Quick settings. Use the expand icon beside **Pause** to
 hide the toolbar and the collapse icon to restore it.
 

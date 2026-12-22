@@ -15,7 +15,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.function.Consumer;
 
 final class DesktopView extends View {
@@ -37,9 +36,7 @@ final class DesktopView extends View {
     private boolean keyboardVisible;
     private boolean touchTarget;
     private boolean chatOpen;
-    private final LinkedHashMap<Integer, PhoneStroke> phoneStrokes = new LinkedHashMap<>();
-    private long phoneGestureStart;
-    private String phoneGestureLayout = "";
+    private final ArrayList<Point> phonePoints = new ArrayList<>();
     private Point mouseDrag, scrollTarget, typingTarget;
     private long lastMove;
 
@@ -78,13 +75,6 @@ final class DesktopView extends View {
         panX = previous.panX();
         panY = previous.panY();
         typingTarget = previous.typingTarget();
-    }
-
-    private static final class PhoneStroke {
-        final ArrayList<Point> points = new ArrayList<>();
-        final long start;
-        long end = -1;
-        PhoneStroke(long start) { this.start = start; }
     }
 
     DesktopView(Context context, Consumer<JSONObject> input, Runnable beginTouch) {
@@ -220,10 +210,14 @@ final class DesktopView extends View {
         if (LatencyTrace.enabled && (event.getActionMasked() == MotionEvent.ACTION_DOWN || event.getActionMasked() == MotionEvent.ACTION_UP))
             LatencyTrace.mark(event.getActionMasked() == MotionEvent.ACTION_DOWN ? "down" : "up", -1,
                     System.currentTimeMillis() - android.os.SystemClock.uptimeMillis() + event.getEventTime());
-        if (touchTarget && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return phoneTouch(event);
+        boolean phone = touchTarget && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN);
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             gesture = frame == null ? Gesture.NONE : Gesture.SINGLE;
+            if (phone) {
+                phonePoints.clear();
+                if (!controlling || point(event.getX(), event.getY()) == null) gesture = Gesture.NONE;
+            }
             if (controlling && frame != null && !touchTarget) beginTouch.run();
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -232,7 +226,11 @@ final class DesktopView extends View {
         } else if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 2 && gesture != Gesture.NONE) {
             twoFingers(event);
         }
-        singleFinger.onTouchEvent(event);
+        // A second finger cancels the buffered remote stroke and takes over the local view.
+        if (phone) {
+            if (gesture == Gesture.SINGLE && event.getPointerCount() == 1 && action != MotionEvent.ACTION_CANCEL)
+                phoneTouch(event);
+        } else singleFinger.onTouchEvent(event);
         if (action == MotionEvent.ACTION_UP && mouseDrag != null) {
             Point end = point(event.getX(), event.getY());
             input.accept(pointer("up", end != null ? end : mouseDrag, "left", 0));
@@ -251,10 +249,17 @@ final class DesktopView extends View {
             scrollTarget = point(x, y);
         } else {
             // Allow a little drift before a pinch. Lock scrolling only at the first wheel tick.
-            if (gesture == Gesture.TWO_FINGERS) {
+            if (gesture == Gesture.TWO_FINGERS || gesture == Gesture.PAN) {
                 float spread = Math.abs(distance - span), travel = Math.abs(y - focusY);
                 if (touchTarget || chatOpen || !controlling) {
-                    if (spread <= 2 * touchSlop && (zoom <= 1 || Math.hypot(x - focusX, travel) <= touchSlop)) return;
+                    if (spread <= 2 * touchSlop) {
+                        if (zoom <= 1 || gesture != Gesture.PAN && Math.hypot(x - focusX, travel) <= touchSlop) return;
+                        gesture = Gesture.PAN;
+                        panBy(x - focusX, y - focusY);
+                        focusX = x;
+                        focusY = y;
+                        return;
+                    }
                     gesture = Gesture.PINCH;
                 } else if (spread > 2 * touchSlop && spread >= travel) gesture = Gesture.PINCH;
                 else if (travel >= wheelStep && travel > spread) gesture = Gesture.SCROLL;
@@ -281,70 +286,22 @@ final class DesktopView extends View {
         span = Math.max(1, distance);
     }
 
-    private boolean phoneTouch(MotionEvent event) {
-        int action = event.getActionMasked(), changed = event.getActionIndex();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) cancelGesture();
-        if (geometry == null || frame == null) return true;
-        long time = event.getEventTime();
-        if (action == MotionEvent.ACTION_DOWN) {
-            gesture = Gesture.SINGLE;
-            focusX = event.getX();
-            focusY = event.getY();
-            phoneGestureStart = time;
-            phoneGestureLayout = geometry.layout();
-        }
-        if (gesture == Gesture.NONE || !geometry.layout().equals(phoneGestureLayout)) return true;
-        // Android gestures are buffered until finger-up, so a pinch can take over without touching the remote phone.
-        if (event.getPointerCount() == 2 && (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE)) {
-            twoFingers(event);
-        } else if (zoom > 1 && (gesture == Gesture.SINGLE || gesture == Gesture.PAN)) {
-            float dx = event.getX() - focusX, dy = event.getY() - focusY;
-            if (gesture == Gesture.PAN || Math.hypot(dx, dy) > touchSlop) {
-                gesture = Gesture.PAN;
-                panBy(dx, dy);
-                focusX = event.getX();
-                focusY = event.getY();
-            }
-        }
-        if (gesture == Gesture.PINCH || gesture == Gesture.PAN || gesture == Gesture.TWO_FINGERS && (chatOpen || zoom > 1)) {
-            phoneStrokes.clear();
-            if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) cancelGesture();
-            return true;
-        }
-        if (!controlling || action == MotionEvent.ACTION_DOWN && point(event.getX(), event.getY()) == null) return true;
-        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
-                (action == MotionEvent.ACTION_DOWN || !phoneStrokes.isEmpty()) && phoneStrokes.size() < PhoneGestures.MAX_STROKES)
-            phoneStrokes.put(event.getPointerId(changed), new PhoneStroke(time));
-
+    private void phoneTouch(MotionEvent event) {
         RectF draw = rectangle(zoom, panX, panY);
-        for (int i = 0; i < event.getPointerCount(); i++) {
-            var stroke = phoneStrokes.get(event.getPointerId(i));
-            if (stroke == null || stroke.end >= 0) continue;
-            int x = (int) clamp((event.getX(i) - draw.left) * geometry.width() / draw.width(), 0, geometry.width() - 1);
-            int y = (int) clamp((event.getY(i) - draw.top) * geometry.height() / draw.height(), 0, geometry.height() - 1);
-            var position = new Point(geometry.x() + x, geometry.y() + y, phoneGestureLayout);
-            int last = stroke.points.size() - 1;
-            if (last < 0 || !position.equals(stroke.points.get(last))) {
-                if (stroke.points.size() < PhoneGestures.MAX_POINTS) stroke.points.add(position);
-                else stroke.points.set(last, position);
-            }
-            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && i == changed) stroke.end = time;
+        int x = (int) clamp((event.getX() - draw.left) * geometry.width() / draw.width(), 0, geometry.width() - 1);
+        int y = (int) clamp((event.getY() - draw.top) * geometry.height() / draw.height(), 0, geometry.height() - 1);
+        var position = new Point(geometry.x() + x, geometry.y() + y, geometry.layout());
+        int last = phonePoints.size() - 1;
+        if (last < 0 || !position.equals(phonePoints.get(last))) {
+            if (phonePoints.size() < PhoneGestures.MAX_POINTS) phonePoints.add(position);
+            else phonePoints.set(last, position);
         }
-        if (action == MotionEvent.ACTION_UP && !phoneStrokes.isEmpty()) sendPhoneGesture(time);
-        return true;
-    }
-
-    private void sendPhoneGesture(long time) {
-        var strokes = new JSONArray();
-        for (var stroke : phoneStrokes.values()) {
-            var points = new JSONArray();
-            for (var point : stroke.points) points.put(new JSONArray().put(point.x()).put(point.y()));
-            long start = Math.min(1000, stroke.start - phoneGestureStart);
-            long duration = Math.max(40, Math.min(1000, (stroke.end < 0 ? time : stroke.end) - stroke.start));
-            strokes.put(Wire.json("start", start, "duration", duration, "points", points));
-        }
-        phoneStrokes.clear();
-        input.accept(Wire.json("kind", "touch", "layoutId", phoneGestureLayout, "strokes", strokes));
+        if (event.getActionMasked() != MotionEvent.ACTION_UP) return;
+        var points = new JSONArray();
+        for (var point : phonePoints) points.put(new JSONArray().put(point.x()).put(point.y()));
+        long duration = Math.max(40, Math.min(1000, event.getEventTime() - event.getDownTime()));
+        var stroke = Wire.json("start", 0, "duration", duration, "points", points);
+        input.accept(Wire.json("kind", "touch", "layoutId", geometry.layout(), "strokes", new JSONArray().put(stroke)));
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -354,7 +311,7 @@ final class DesktopView extends View {
 
     private void cancelGesture() {
         gesture = Gesture.NONE;
-        phoneStrokes.clear();
+        phonePoints.clear();
         if (mouseDrag != null) {
             input.accept(Wire.json("kind", "release"));
             mouseDrag = null;

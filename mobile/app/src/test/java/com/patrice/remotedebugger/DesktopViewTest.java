@@ -11,6 +11,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
@@ -149,16 +150,26 @@ public class DesktopViewTest {
         assertTrue(remoteInput.isEmpty());
     }
 
-    @Test public void phoneStillReceivesParallelSwipesAtFit() throws Exception {
+    @Test public void phoneReceivesOneFingerSwipesAtFitAndAfterZooming() throws Exception {
         view.touchTarget(true);
-        RectF original = drawBounds();
-        parallelSwipe();
-        assertEquals(original, drawBounds());
-        assertEquals(List.of("touch"), kinds());
-        var strokes = remoteInput.get(0).getJSONArray("strokes");
-        assertEquals(2, strokes.length());
-        assertEquals(260, strokes.getJSONObject(0).getJSONArray("points").getJSONArray(0).getInt(0));
-        assertEquals(540, strokes.getJSONObject(1).getJSONArray("points").getJSONArray(0).getInt(0));
+        for (boolean zoomed : List.of(false, true)) {
+            view.chatOpen(zoomed);
+            if (zoomed) pinch();
+            parallelSwipe();
+            assertTrue(remoteInput.isEmpty());
+            RectF bounds = drawBounds();
+            touch(ACTION_DOWN, 140, 180);
+            touch(ACTION_MOVE, 80, 120);
+            touch(ACTION_UP, 80, 120);
+            assertEquals(bounds, drawBounds());
+            assertEquals(List.of("touch"), kinds());
+            var strokes = remoteInput.get(0).getJSONArray("strokes");
+            assertEquals(1, strokes.length());
+            var points = strokes.getJSONObject(0).getJSONArray("points");
+            assertPhonePoint(points.getJSONArray(0), bounds, 140, 180);
+            assertPhonePoint(points.getJSONArray(points.length() - 1), bounds, 80, 120);
+            remoteInput.clear();
+        }
     }
 
     @Test public void pinchAndPanAreLocalOnPhoneButTapsAndHoldsUseTransformedCoordinates() throws Exception {
@@ -166,12 +177,10 @@ public class DesktopViewTest {
         pinch();
         RectF zoomed = drawBounds();
         assertTrue(zoomed.width() > 400);
-        touch(ACTION_DOWN, 140, 180);
-        touch(ACTION_MOVE, 80, 120);
-        touch(ACTION_UP, 80, 120);
+        parallelSwipe();
         RectF moved = drawBounds();
-        assertEquals(zoomed.left - 60, moved.left, .01f);
-        assertEquals(zoomed.top - 60, moved.top, .01f);
+        assertEquals(zoomed.left, moved.left, .01f);
+        assertEquals(zoomed.top - 70, moved.top, .01f);
         assertTrue(remoteInput.isEmpty());
 
         tap(104, 170);
@@ -182,10 +191,13 @@ public class DesktopViewTest {
         for (int i = 0; i < 2; i++) {
             var stroke = remoteInput.get(i).getJSONArray("strokes").getJSONObject(0);
             assertEquals(i == 1, stroke.getInt("duration") >= 600);
-            var point = stroke.getJSONArray("points").getJSONArray(0);
-            assertEquals((int) ((104 - moved.left) * 800 / moved.width()), point.getInt(0));
-            assertEquals((int) ((170 - moved.top) * 600 / moved.height()), point.getInt(1));
+            assertPhonePoint(stroke.getJSONArray("points").getJSONArray(0), moved, 104, 170);
         }
+    }
+
+    private static void assertPhonePoint(JSONArray point, RectF bounds, int x, int y) throws Exception {
+        assertEquals((int) ((x - bounds.left) * 800 / bounds.width()), point.getInt(0));
+        assertEquals((int) ((y - bounds.top) * 600 / bounds.height()), point.getInt(1));
     }
 
     @Test public void twoFingerChatNavigationIsLocalAndProposalsPreserveZoom() {
@@ -208,14 +220,22 @@ public class DesktopViewTest {
             view.proposal(null);
             assertTrue(remoteInput.isEmpty());
         }
+        view.control(false);
+        view.fit();
+        pinch();
+        parallelSwipe();
+        assertTrue(view.viewport().zoom() > 1);
+        assertEquals(-70, view.viewport().panY(), .01f);
+        assertTrue(remoteInput.isEmpty());
     }
 
     private void parallelSwipe() {
         touch(ACTION_DOWN, 130, 150);
         touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 150, 270, 150);
-        touch(ACTION_MOVE, 130, 80, 270, 80);
+        touch(ACTION_MOVE, 129, 80, 271, 80); // A small change in finger spacing should not zoom.
         touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 80, 270, 80);
-        touch(ACTION_UP, 130, 80);
+        touch(ACTION_MOVE, 130, 70);
+        touch(ACTION_UP, 130, 70);
     }
 
     @Test public void twoStationaryTapsSendTwoImmediateClicks() throws Exception {
