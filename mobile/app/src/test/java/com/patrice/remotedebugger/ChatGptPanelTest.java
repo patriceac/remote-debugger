@@ -26,7 +26,7 @@ public class ChatGptPanelTest {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);
         var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
-        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true);
         panel.accountChanged(true, false);
         EditText prompt = ReflectionHelpers.getField(panel, "prompt");
         var info = new EditorInfo();
@@ -43,7 +43,7 @@ public class ChatGptPanelTest {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);
         var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
-        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true);
         panel.accountChanged(false, false);
         assertNotNull(find(panel, "Continue with ChatGPT"));
         panel.accountChanged(true, false);
@@ -51,6 +51,9 @@ public class ChatGptPanelTest {
         assertNull(find(panel, "Ask first"));
         assertNull(find(panel, "Using ChatGPT plan"));
         assertNull(find(panel, "Manage usage"));
+        assertNull(find(panel, "Close ChatGPT"));
+        var send = find(panel, activity.getString(R.string.send));
+        assertEquals(activity.getString(R.string.send), send.getContentDescription());
         assertNull(find(panel, activity.getString(R.string.chatgpt_account_sharing)));
         assertTrue(panel.promptOnly());
         panel.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(412), View.MeasureSpec.EXACTLY),
@@ -58,23 +61,33 @@ public class ChatGptPanelTest {
         assertTrue(panel.getMeasuredHeight() <= ui.dp(64));
         var sent = new AtomicInteger();
         panel.showQuestion("Check my network settings");
+        panel.step("", null, null);
+        assertEquals(activity.getString(R.string.chatgpt_stop), send.getContentDescription());
         assertFalse(panel.promptOnly());
         assertNotNull(find(panel, "Check my network settings"));
         panel.step("I’ll open Network & internet.", new ChatGptAction("click", Wire.json(), "", 42, 26, -1, -1, false),
                 sent::incrementAndGet);
         assertEquals(0, sent.get());
-        assertNotNull(find(panel, "Stop"));
+        var stops = new ArrayList<View>();
+        panel.findViewsWithText(stops, activity.getString(R.string.chatgpt_stop),
+                View.FIND_VIEWS_WITH_TEXT | View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        assertEquals(java.util.List.of(send), stops);
         assertTrue(find(panel, "Allow click").performClick());
         assertEquals(1, sent.get());
-        panel.finish("Done", 0);
+        EditText prompt = ReflectionHelpers.getField(panel, "prompt");
+        prompt.setText("My next question");
+        assertTrue(send.performClick());
+        panel.finish("", R.string.chatgpt_stopped);
         assertNull(find(panel, "Allow click"));
+        assertEquals(activity.getString(R.string.send), send.getContentDescription());
+        assertEquals("My next question", prompt.getText().toString());
     }
 
     @Test public void explanationsStayReadableThroughScreenChecksAndTheFinalReply() {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);
         var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
-        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true);
         panel.accountChanged(true, false);
         ScrollView scroll = ReflectionHelpers.getField(panel, "scroll");
         Runnable layout = () -> {
@@ -107,14 +120,14 @@ public class ChatGptPanelTest {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);
         var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
-        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true);
         panel.accountChanged(true, false);
         assertTrue(find(panel, "ChatGPT settings").performClick());
         selectOption("Remote control");
         selectOption("Auto");
         assertNull(find(panel, "Auto"));
         assertEquals(ChatGptTask.Mode.AUTO, account.mode(true));
-        var locked = new ChatGptPanel(activity, ui, account, false, () -> {});
+        var locked = new ChatGptPanel(activity, ui, account, false);
         locked.accountChanged(true, false);
         assertTrue(find(locked, "ChatGPT settings").performClick());
         assertNotNull(find(settings(), "View only"));

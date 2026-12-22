@@ -29,11 +29,13 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
     private LinearLayout replies;
     private TextView status;
     private final EditText prompt;
+    private final FrameLayout send;
+    private final View arrow, stop;
     private final JSONArray history = new JSONArray();
     private boolean connected, running, temporary, follow, reveal;
     private String question;
 
-    ChatGptPanel(MainActivity activity, MobileUi ui, ChatGptAccount account, boolean canControl, Runnable close) {
+    ChatGptPanel(MainActivity activity, MobileUi ui, ChatGptAccount account, boolean canControl) {
         super(activity);
         this.activity = activity;
         this.ui = ui;
@@ -63,7 +65,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         addView(actions, inset(WRAP, 16, 7, 5));
 
         var bar = ui.row();
-        bar.setPadding(dp(4), 0, 0, 0);
+        bar.setPadding(dp(4), 0, dp(12), 0);
         bar.addView(ui.iconButton("ChatGPT", s(R.string.chatgpt_account_settings), () -> {
             hideIme();
             activity.stopChatGpt();
@@ -96,17 +98,29 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
             return true;
         });
         composer.addView(prompt, new LayoutParams(0, FILL, 1));
-        var send = new FrameLayout(activity);
+        send = new FrameLayout(activity);
         var circle = new FrameLayout(activity);
         circle.setBackground(ui.shape(0xff70bcff, 0, 20));
-        circle.addView(ui.icon("Send up", BACK), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        arrow = ui.icon("Send up", BACK);
+        stop = new View(activity);
+        stop.setBackground(ui.shape(BACK, 0, 2));
+        circle.addView(arrow, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        circle.addView(stop, new FrameLayout.LayoutParams(dp(11), dp(11), Gravity.CENTER));
         send.addView(circle, new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
-        send.setContentDescription(s(R.string.send));
-        ui.action(send, this::submit);
+        ui.action(send, () -> {
+            if (running) activity.stopChatGpt();
+            else submit();
+        });
         composer.addView(send, new LayoutParams(dp(48), FILL));
         bar.addView(composer, new LayoutParams(0, dp(40), 1));
-        bar.addView(ui.iconButton("Close", s(R.string.chatgpt_close), close), new LayoutParams(dp(48), dp(48)));
         addView(bar, new LayoutParams(FILL, dp(61)));
+    }
+
+    private void setRunning(boolean active) {
+        running = active;
+        arrow.setVisibility(active ? GONE : VISIBLE);
+        stop.setVisibility(active ? VISIBLE : GONE);
+        send.setContentDescription(s(active ? R.string.chatgpt_stop : R.string.send));
     }
 
     private int dp(int size) { return ui.dp(size); }
@@ -130,7 +144,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
 
     void accountChanged(boolean signedIn, boolean pending) {
         connected = signedIn && !pending;
-        running = false;
+        setRunning(false);
         while (history.length() > 0) history.remove(0);
         prompt.setText("");
         messages.removeAllViews();
@@ -158,8 +172,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
 
     private void submit() {
         String text = prompt.getText().toString().trim();
-        if (text.isEmpty() || !connected) return;
-        if (running) activity.stopChatGpt();
+        if (text.isEmpty() || !connected || running) return;
         hideIme();
         prompt.setText("");
         showQuestion(text);
@@ -168,7 +181,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
 
     void showQuestion(String text) {
         question = text;
-        running = true;
+        setRunning(true);
         scroll.setVisibility(VISIBLE);
         if (messages.getChildCount() != 0) ui.space(messages, 20);
         var user = ui.text(text, 16, TEXT, false);
@@ -196,22 +209,21 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         if (action != null || !text.isBlank() || status == null || temporary)
             reply(explanation, action == null);
         actions.removeAllViews();
-        actions.setVisibility(VISIBLE);
-        button(R.string.chatgpt_stop, false, activity::stopChatGpt);
-        if (approve != null) button(approval(action.kind()), true, approve);
+        actions.setVisibility(approve == null ? GONE : VISIBLE);
+        if (approve != null) button(approval(action.kind()), approve);
     }
 
     @Override public void finish(String answer, int error) {
-        running = false;
+        setRunning(false);
         actions.removeAllViews();
         if (error == 0) {
             history.put(Wire.json("role", "user", "content", question));
             history.put(Wire.json("role", "assistant", "content", answer));
             while (history.length() > 6) history.remove(0);
         } else if (error == R.string.chatgpt_limit) {
-            button(R.string.chatgpt_usage, true, account::usage);
+            button(R.string.chatgpt_usage, account::usage);
         } else if (error == R.string.chatgpt_sign_again || error == R.string.chatgpt_denied) {
-            button(R.string.chatgpt_connect, true, account::connect);
+            button(R.string.chatgpt_connect, account::connect);
         }
         reply(error == 0 ? answer : s(error), false);
         if (error != 0) status.setTextColor(MUTED);
@@ -242,17 +254,15 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         }
     }
 
-    private void button(int label, boolean primary, Runnable click) {
-        var button = ui.text(s(label), 17, primary ? BACK : RED, true);
+    private void button(int label, Runnable click) {
+        var button = ui.text(s(label), 17, BACK, true);
         button.setGravity(Gravity.CENTER);
         button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setBackground(primary ? ui.shape(0xff70bcff, 0, 9) : ui.shape(BAR, 0xffa4a9b1, 9));
+        button.setBackground(ui.shape(0xff70bcff, 0, 9));
         button.setMinHeight(dp(46));
         button.setPadding(dp(4), dp(4), dp(4), dp(4));
         ui.action(button, click);
-        var spec = new LayoutParams(0, WRAP, 1);
-        if (actions.getChildCount() > 0) spec.leftMargin = dp(11);
-        actions.addView(button, spec);
+        actions.addView(button, new LayoutParams(FILL, WRAP));
     }
 
     private static int approval(String kind) {

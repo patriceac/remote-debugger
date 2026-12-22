@@ -100,7 +100,8 @@ Choose **Remote control** to change the mode or **Manage usage** to check your l
 
 Sending a question shares your message, recent conversation and the full remote
 display with OpenAI. Each step sends an updated screenshot. Scroll up to reread
-your prompt and earlier explanations. Closing the panel clears the conversation.
+your prompt and earlier explanations. Use Android **Back** to close the panel
+and clear the conversation while keeping the remote session connected.
 Share only screens you have permission to share.
 
 - **Ask first** is the initial setting. Review the action and its target before approving.
@@ -113,7 +114,9 @@ The phone remembers your choice. A session without input permission always uses
 **View only** and leaves your preference intact. You can dictate your message
 with your keyboard's microphone. Pinch to zoom or drag two fingers to move the
 enlarged view without interrupting ChatGPT. It still sees the entire remote screen.
-Tap **Stop**, send a manual tap or leave the viewer to stop further actions.
+While ChatGPT works, the send arrow becomes a **Stop** square. Tap it to stop
+the task and keep the conversation open. A manual tap on the remote screen or
+leaving the viewer also stops further actions.
 If the screen changes before an action is sent, the app waits locally for the
 screen to settle. ChatGPT then retries that step with a fresh screenshot and
 keeps your progress. Discarded proposals don't count toward the 12-step limit.

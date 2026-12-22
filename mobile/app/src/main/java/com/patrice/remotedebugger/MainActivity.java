@@ -1451,7 +1451,7 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         desktop.chatOpen(true);
         viewerTools.setVisibility(View.GONE);
-        chatPanel = new ChatGptPanel(this, ui, chatAccount, remoteInput && inputAllowed, this::closeChatGpt);
+        chatPanel = new ChatGptPanel(this, ui, chatAccount, remoteInput && inputAllowed);
         viewerArea.addView(chatPanel);
         chatPanel.accountChanged(chatAuth.signedIn(), chatAccount.pending());
     }

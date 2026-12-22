@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chatgpt_account_settings">Paramètres de ChatGPT</string>
-    <string name="chatgpt_close">Fermer ChatGPT et arrêter la tâche</string>
     <string name="chatgpt_modes">Contrôle à distance</string>
     <string name="chatgpt_ask">Demander</string>
     <string name="chatgpt_auto">Auto</string>
