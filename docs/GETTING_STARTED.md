@@ -38,6 +38,14 @@ All three tables (available devices, processes and files) save column widths and
 
 The mouse and keyboard checkbox is your preference. Temporary input errors do not uncheck it: the separate input status explains whether control is waiting for focus, a fresh frame, or reconnection. Pending mouse movements are combined so a slow connection does not build up a long pointer backlog.
 
+## ChatGPT on the Windows controller
+
+On **Remote screen**, click **ChatGPT** and choose **Continue with ChatGPT**. Sign in through your browser and approve plan access. Sending a request shares your message and the remote screen with OpenAI. ChatGPT checks a fresh screenshot after each action. Eligible requests use your ChatGPT allowance or available credits.
+
+Click the ChatGPT logo beside the prompt for account settings, usage and control modes. **Ask first** is the default. **Auto** asks only for steps ChatGPT flags as sensitive. **View only** disables actions. Windows remembers your choice on this PC and enforces view-only access when remote input is off.
+
+The square stops the task and keeps the conversation. Manual remote input also stops the task. Press **Esc** or click **ChatGPT** again to close and clear the chat while staying connected.
+
 ## Files and diagnostics
 
 In **Files**, enter a full remote folder path and click **Go** (or press Enter), or double-click folders in the list. **Upload file** sends a local file into the open remote folder; **Upload folder** sends a local folder's contents there, preserving subfolders. Select a remote file and click **Download** to choose where to save it on this device. The transfer area shows percentage, bytes, speed and ETA (for the whole selection when uploading a folder), followed by verification. **Cancel** pauses the transfer; repeat it to resume. Files must be accessible to the receiving Windows user. Transfers verify the complete SHA-256 before replacing their destination.

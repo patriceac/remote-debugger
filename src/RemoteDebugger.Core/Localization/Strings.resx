@@ -1157,4 +1157,54 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="PhoneRequestFailed" xml:space="preserve"><value>Request failed. Please try again.</value></data>
   <data name="PhoneExpired" xml:space="preserve"><value>Request expired. Please start again.</value></data>
   <data name="PhoneApproved" xml:space="preserve"><value>Pairing approved for {0}. Finish setup on the phone.</value></data>
+  <data name="ChatAccountSettings" xml:space="preserve"><value>ChatGPT settings</value></data>
+  <data name="ChatAsk" xml:space="preserve"><value>Ask first</value></data>
+  <data name="ChatAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="ChatViewHint" xml:space="preserve"><value>Answer questions about this screen without controlling the device.</value></data>
+  <data name="ChatViewLocked" xml:space="preserve"><value>Remote input is off for this session.</value></data>
+  <data name="ChatAskHint" xml:space="preserve"><value>Wait for your approval before each click, tap, swipe or keystroke.</value></data>
+  <data name="ChatAutoHint" xml:space="preserve"><value>ChatGPT navigates and types on its own. It asks only about steps it flags as sensitive, such as sending a message or deleting a file. Watch the screen and stop if needed.</value></data>
+  <data name="ChatPrompt" xml:space="preserve"><value>Ask ChatGPT…</value></data>
+  <data name="ChatLooking" xml:space="preserve"><value>Checking the remote screen…</value></data>
+  <data name="ChatNext" xml:space="preserve"><value>Next step on the remote device</value></data>
+  <data name="ChatKey" xml:space="preserve"><value>Press {0}</value></data>
+  <data name="ChatType" xml:space="preserve"><value>Type “{0}”</value></data>
+  <data name="ChatStop" xml:space="preserve"><value>Stop</value></data>
+  <data name="ChatAllowClick" xml:space="preserve"><value>Allow click</value></data>
+  <data name="ChatAllowDouble" xml:space="preserve"><value>Allow double-click</value></data>
+  <data name="ChatAllowRight" xml:space="preserve"><value>Allow right-click</value></data>
+  <data name="ChatAllowTap" xml:space="preserve"><value>Allow tap</value></data>
+  <data name="ChatAllowHold" xml:space="preserve"><value>Allow long press</value></data>
+  <data name="ChatAllowSwipe" xml:space="preserve"><value>Allow swipe</value></data>
+  <data name="ChatAllowType" xml:space="preserve"><value>Allow typing</value></data>
+  <data name="ChatAllowKey" xml:space="preserve"><value>Allow key press</value></data>
+  <data name="ChatReturn" xml:space="preserve"><value>Return to Remote Debugger to finish signing in.</value></data>
+  <data name="ChatStopped" xml:space="preserve"><value>Task stopped.</value></data>
+  <data name="ChatNoScreen" xml:space="preserve"><value>Wait for a live remote screen, then try again.</value></data>
+  <data name="ChatRetrying" xml:space="preserve"><value>I’ll retry automatically once the screen settles…</value></data>
+  <data name="ChatUnconfirmed" xml:space="preserve"><value>The device didn’t confirm the action. Check the screen before trying again.</value></data>
+  <data name="ChatSignAgain" xml:space="preserve"><value>Sign in again to use your ChatGPT plan.</value></data>
+  <data name="ChatLimit" xml:space="preserve"><value>Usage limit reached. Check your plan and the limit for Remote Debugger in ChatGPT settings.</value></data>
+  <data name="ChatDenied" xml:space="preserve"><value>ChatGPT plan access wasn’t granted. Check your account and allow plan usage when signing in.</value></data>
+  <data name="ChatInvalid" xml:space="preserve"><value>ChatGPT returned an incomplete or unsupported action. No further input was sent.</value></data>
+  <data name="ChatUnsupported" xml:space="preserve"><value>This ChatGPT account couldn’t complete the screen request. Check model and plan availability.</value></data>
+  <data name="ChatUnavailable" xml:space="preserve"><value>Couldn’t reach ChatGPT. Check your connection and try again.</value></data>
+  <data name="ChatConnect" xml:space="preserve"><value>Continue with ChatGPT</value></data>
+  <data name="ChatUsage" xml:space="preserve"><value>Manage usage</value></data>
+  <data name="ChatAccountPlan" xml:space="preserve"><value>Eligible requests use your ChatGPT plan allowance or available credits. You can set limits in ChatGPT settings.</value></data>
+  <data name="ChatAccountSharing" xml:space="preserve"><value>When you ask for help, Remote Debugger sends your messages and screenshots of the remote device to OpenAI, including a new screenshot after each action.</value></data>
+  <data name="ChatAccountWelcome" xml:space="preserve"><value>You’re using your ChatGPT plan</value></data>
+  <data name="ChatAccountOther" xml:space="preserve"><value>Use another account</value></data>
+  <data name="ChatAccountSignOut" xml:space="preserve"><value>Sign out</value></data>
+  <data name="ChatAccountWaiting" xml:space="preserve"><value>Finish signing in to ChatGPT in your browser.</value></data>
+  <data name="ChatAccountFailed" xml:space="preserve"><value>Couldn’t sign in to ChatGPT. Check your connection and try again.</value></data>
+  <data name="ChatSend" xml:space="preserve"><value>Send</value></data>
+  <data name="ChatAllowScrollUp" xml:space="preserve"><value>Scroll up</value></data>
+  <data name="ChatAllowScrollDown" xml:space="preserve"><value>Scroll down</value></data>
+  <data name="ChatAllowBack" xml:space="preserve"><value>Go back</value></data>
+  <data name="ChatAllowHome" xml:space="preserve"><value>Go to home screen</value></data>
+  <data name="ChatAllowOverview" xml:space="preserve"><value>Show recent apps</value></data>
+  <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Signed out on this PC. OpenAI couldn’t confirm sign-out. Disconnect Remote Debugger in ChatGPT settings.</value></data>
+  <data name="ChatModeSaveFailed" xml:space="preserve"><value>Couldn’t save your control preference.</value></data>
+  <data name="ChatCloseHint" xml:space="preserve"><value>Close and clear chat (Esc)</value></data>
 </root>

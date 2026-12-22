@@ -31,7 +31,7 @@ public sealed partial class MainForm
     {
         int gap = HeaderPixels(8);
         int height = streamOverlay.Height + (resumeStreamButton.Visible ? gap + resumeStreamButton.Height : 0);
-        int LeftOf(Forms.Control control) => Math.Max(0, (screenSurface.Width - control.Width) / 2);
+        int LeftOf(Forms.Control control) => Math.Max(0, (screen.Width - control.Width) / 2);
         streamOverlay.Location = new(LeftOf(streamOverlay), Math.Max(0, (screenSurface.Height - height) / 2));
         resumeStreamButton.Location = new(LeftOf(resumeStreamButton), streamOverlay.Bottom + gap);
     }
@@ -57,6 +57,8 @@ public sealed partial class MainForm
     {
         var previous = displayedFrame;
         if (WanLatency.Enabled) pendingPaint = frame == null ? null : (frame.Sequence, frame.CapturedUtc);
+        chatSignedOutFrame = frame?.SignedOut == true;
+        chatFrameNumber++;
         displayedFrame = image; screen.Image = image.Image;
         previous?.Dispose(); screen.Invalidate();
     }
@@ -117,7 +119,8 @@ public sealed partial class MainForm
         resourceRefreshTimer.Start();
         keyboardCapture = new(CanSendInput, value => QueueInput(value), ReleaseHeldInputForCurrentSession,
             () => SetFullScreen(fullScreenHost == null),
-            () => Forms.Form.ActiveForm == this && (fullScreenHost != null || fullScreenButton.Enabled && rolePages.SelectedIndex == 1 && controllerPages.SelectedIndex == 1));
+            () => Forms.Form.ActiveForm == this && (fullScreenHost != null || fullScreenButton.Enabled && rolePages.SelectedIndex == 1 && controllerPages.SelectedIndex == 1),
+            DismissChat);
         Shown += (_, _) =>
         {
             try { keyboardCapture.Start(); }
@@ -153,6 +156,7 @@ public sealed partial class MainForm
         relayEconomy.Checked = applicable && economyPreferred;
         updatingEconomy = false;
         secureAttention.Enabled = CanSendFocusedInput();
+        RefreshChatAccess();
         secureAttention.SetText(() => client?.Connection.IsAndroid == true ? "Phone controls" : "Ctrl+Alt+Del");
         fullScreenButton.Enabled = supportSession && liveFrameFresh;
         string devicePrefix = (remoteDeviceName.Length > 0 ? remoteDeviceName : selectedPeer?.Name ?? client?.Connection.Host ?? "") + " · ";
@@ -222,12 +226,15 @@ public sealed partial class MainForm
             viewerHost = (Forms.TableLayoutPanel)screenSurface.Parent!;
             fullScreenHost = new Forms.Panel { Name = "fullScreenViewer", Dock = Forms.DockStyle.Fill, BackColor = screen.BackColor };
             var bar = new Forms.TableLayoutPanel { Name = "fullScreenToolbar", Anchor = Forms.AnchorStyles.Top | Forms.AnchorStyles.Left | Forms.AnchorStyles.Right,
-                Size = new(fullScreenHost.ClientSize.Width, 1), AutoSize = true, Visible = false, ColumnCount = 4, RowCount = 1, Padding = new Forms.Padding(16, 4, 8, 4), BackColor = Canvas };
+                Size = new(fullScreenHost.ClientSize.Width, 1), AutoSize = true, Visible = false, ColumnCount = 5, RowCount = 1, Padding = new Forms.Padding(16, 4, 8, 4), BackColor = Canvas };
             bar.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
             bar.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
             bar.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
             bar.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
-            bar.Controls.Add(fullScreenStatus, 0, 0); bar.Controls.Add(fullScreenCharts, 1, 0); bar.Controls.Add(exitFullScreen, 2, 0); bar.Controls.Add(fullScreenEndSupport, 3, 0);
+            bar.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
+            bar.Controls.Add(fullScreenStatus, 0, 0); bar.Controls.Add(fullScreenCharts, 1, 0); bar.Controls.Add(fullScreenChat, 2, 0);
+            bar.Controls.Add(exitFullScreen, 3, 0); bar.Controls.Add(fullScreenEndSupport, 4, 0);
+            AppTheme.Apply(fullScreenChat);
             // Create the destination before reparenting the live native viewer.
             Controls.Add(fullScreenHost);
             fullScreenHost.CreateControl();
@@ -241,6 +248,7 @@ public sealed partial class MainForm
             fullScreenToolbarTimer.Stop();
             var previous = fullScreenHost!; fullScreenHost = null; fullScreenToolbar = null;
             viewerHost!.Controls.Add(screenSurface, 0, 0);
+            fullScreenChat.Parent!.Controls.Remove(fullScreenChat);
             exitFullScreen.Parent!.Controls.Remove(exitFullScreen);
             fullScreenEndSupport.Parent!.Controls.Remove(fullScreenEndSupport);
             fullScreenStatus.Parent!.Controls.Remove(fullScreenStatus);
@@ -257,7 +265,8 @@ public sealed partial class MainForm
             RefreshFullScreenToolbar(); fullScreenToolbarTimer.Start(); host.Show();
         }
         Refresh();
-        screen.Focus();
+        if (chatOpen) chatPanel.FocusComposer();
+        else screen.Focus();
     }
 
     private bool CanRefreshResourcesAutomatically() => supportSession && heartbeatHealthy && client?.Connection.IsAndroid != true && rolePages.SelectedIndex == 1 &&

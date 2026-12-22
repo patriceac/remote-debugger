@@ -252,7 +252,7 @@ internal static class AppTheme
                 if (!background.IsEmpty)
                 {
                     Color themed = Background(background);
-                    if (Dark && background.ToArgb() == Color.White.ToArgb() &&
+                    if (Dark && background.ToArgb() == Color.White.ToArgb() && control.Parent is not ChatGptPanel &&
                         (control is Forms.TextBoxBase or Forms.ComboBox or Forms.UpDownBase)) themed = Input;
                     control.BackColor = themed;
                 }

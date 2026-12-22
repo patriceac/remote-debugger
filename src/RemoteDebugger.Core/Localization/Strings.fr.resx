@@ -1157,4 +1157,54 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="PhoneRequestFailed" xml:space="preserve"><value>Échec de la demande. Réessayez.</value></data>
   <data name="PhoneExpired" xml:space="preserve"><value>Demande expirée. Recommencez.</value></data>
   <data name="PhoneApproved" xml:space="preserve"><value>Jumelage autorisé pour {0}. Terminez la configuration sur le téléphone.</value></data>
+  <data name="ChatAccountSettings" xml:space="preserve"><value>Paramètres de ChatGPT</value></data>
+  <data name="ChatAsk" xml:space="preserve"><value>Demander</value></data>
+  <data name="ChatAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="ChatViewHint" xml:space="preserve"><value>Répondre aux questions sur cet écran sans contrôler l’appareil.</value></data>
+  <data name="ChatViewLocked" xml:space="preserve"><value>La saisie à distance est désactivée pour cette session.</value></data>
+  <data name="ChatAskHint" xml:space="preserve"><value>Attendre votre accord avant chaque clic, appui, balayage ou saisie.</value></data>
+  <data name="ChatAutoHint" xml:space="preserve"><value>ChatGPT navigue et saisit du texte seul. Il demande votre accord uniquement pour les actions qu’il juge sensibles, comme envoyer un message ou supprimer un fichier. Surveillez l’écran et arrêtez la tâche si nécessaire.</value></data>
+  <data name="ChatPrompt" xml:space="preserve"><value>Message à ChatGPT…</value></data>
+  <data name="ChatLooking" xml:space="preserve"><value>Analyse de l’écran distant…</value></data>
+  <data name="ChatNext" xml:space="preserve"><value>Prochaine action sur l’appareil distant</value></data>
+  <data name="ChatKey" xml:space="preserve"><value>Appuyer sur {0}</value></data>
+  <data name="ChatType" xml:space="preserve"><value>Saisir « {0} »</value></data>
+  <data name="ChatStop" xml:space="preserve"><value>Arrêter</value></data>
+  <data name="ChatAllowClick" xml:space="preserve"><value>Autoriser le clic</value></data>
+  <data name="ChatAllowDouble" xml:space="preserve"><value>Double-cliquer</value></data>
+  <data name="ChatAllowRight" xml:space="preserve"><value>Faire un clic droit</value></data>
+  <data name="ChatAllowTap" xml:space="preserve"><value>Autoriser l’appui</value></data>
+  <data name="ChatAllowHold" xml:space="preserve"><value>Appui long</value></data>
+  <data name="ChatAllowSwipe" xml:space="preserve"><value>Balayer</value></data>
+  <data name="ChatAllowType" xml:space="preserve"><value>Autoriser la saisie</value></data>
+  <data name="ChatAllowKey" xml:space="preserve"><value>Appuyer</value></data>
+  <data name="ChatReturn" xml:space="preserve"><value>Revenez dans Remote Debugger pour terminer la connexion.</value></data>
+  <data name="ChatStopped" xml:space="preserve"><value>Tâche arrêtée.</value></data>
+  <data name="ChatNoScreen" xml:space="preserve"><value>Attendez que l’écran distant soit à nouveau visible, puis réessayez.</value></data>
+  <data name="ChatRetrying" xml:space="preserve"><value>Je réessaierai automatiquement dès que l’écran sera stable…</value></data>
+  <data name="ChatUnconfirmed" xml:space="preserve"><value>L’appareil n’a pas confirmé l’action. Vérifiez l’écran avant de réessayer.</value></data>
+  <data name="ChatSignAgain" xml:space="preserve"><value>Reconnectez-vous pour utiliser votre forfait ChatGPT.</value></data>
+  <data name="ChatLimit" xml:space="preserve"><value>Limite d’utilisation atteinte. Vérifiez votre forfait et la limite de Remote Debugger dans les paramètres de ChatGPT.</value></data>
+  <data name="ChatDenied" xml:space="preserve"><value>L’accès au forfait ChatGPT n’a pas été accordé. Vérifiez votre compte et autorisez son utilisation à la connexion.</value></data>
+  <data name="ChatInvalid" xml:space="preserve"><value>ChatGPT a renvoyé une action incomplète ou non prise en charge. Aucune autre commande n’a été envoyée.</value></data>
+  <data name="ChatUnsupported" xml:space="preserve"><value>Impossible d’analyser l’écran avec ce compte ChatGPT. Vérifiez votre forfait et les modèles disponibles.</value></data>
+  <data name="ChatUnavailable" xml:space="preserve"><value>ChatGPT est inaccessible. Vérifiez votre connexion et réessayez.</value></data>
+  <data name="ChatConnect" xml:space="preserve"><value>Continuer avec ChatGPT</value></data>
+  <data name="ChatUsage" xml:space="preserve"><value>Gérer l’utilisation</value></data>
+  <data name="ChatAccountPlan" xml:space="preserve"><value>Les demandes admissibles utilisent le quota de votre forfait ChatGPT ou vos crédits disponibles. Vous pouvez fixer des limites dans les paramètres de ChatGPT.</value></data>
+  <data name="ChatAccountSharing" xml:space="preserve"><value>Quand vous demandez de l’aide, Remote Debugger envoie à OpenAI vos messages et des captures de l’écran distant, dont une nouvelle capture après chaque action.</value></data>
+  <data name="ChatAccountWelcome" xml:space="preserve"><value>Vous utilisez votre forfait ChatGPT</value></data>
+  <data name="ChatAccountOther" xml:space="preserve"><value>Utiliser un autre compte</value></data>
+  <data name="ChatAccountSignOut" xml:space="preserve"><value>Se déconnecter</value></data>
+  <data name="ChatAccountWaiting" xml:space="preserve"><value>Terminez la connexion à ChatGPT dans votre navigateur.</value></data>
+  <data name="ChatAccountFailed" xml:space="preserve"><value>Connexion à ChatGPT impossible. Vérifiez votre connexion Internet et réessayez.</value></data>
+  <data name="ChatSend" xml:space="preserve"><value>Envoyer</value></data>
+  <data name="ChatAllowScrollUp" xml:space="preserve"><value>Défiler vers le haut</value></data>
+  <data name="ChatAllowScrollDown" xml:space="preserve"><value>Défiler vers le bas</value></data>
+  <data name="ChatAllowBack" xml:space="preserve"><value>Retour</value></data>
+  <data name="ChatAllowHome" xml:space="preserve"><value>Aller à l’accueil</value></data>
+  <data name="ChatAllowOverview" xml:space="preserve"><value>Applications récentes</value></data>
+  <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Déconnexion effectuée sur ce PC. OpenAI n’a pas confirmé la déconnexion. Déconnectez Remote Debugger dans les paramètres de ChatGPT.</value></data>
+  <data name="ChatModeSaveFailed" xml:space="preserve"><value>Impossible d’enregistrer le mode de contrôle.</value></data>
+  <data name="ChatCloseHint" xml:space="preserve"><value>Fermer et effacer la conversation (Échap)</value></data>
 </root>

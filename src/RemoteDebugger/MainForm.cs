@@ -514,9 +514,10 @@ public sealed partial class MainForm : Forms.Form
         monitor.Items.Add(new MonitorChoice(0, () => UiText.PrimaryMonitor)); monitor.SelectedIndex = 0;
         economyHost.Controls.Add(relayEconomy);
         var top = new Forms.TableLayoutPanel { Name = "viewerToolbar", Dock = Forms.DockStyle.Top, AutoSize = true, AutoSizeMode = Forms.AutoSizeMode.GrowAndShrink,
-            MinimumSize = new Size(0, 52), ColumnCount = 3, RowCount = 1, Padding = new Forms.Padding(18, 0, 18, 0), Margin = Forms.Padding.Empty, BackColor = Color.FromArgb(247, 249, 251) };
+            MinimumSize = new Size(0, 52), ColumnCount = 4, RowCount = 1, Padding = new Forms.Padding(18, 0, 18, 0), Margin = Forms.Padding.Empty, BackColor = Color.FromArgb(247, 249, 251) };
         top.RowStyles.Add(new Forms.RowStyle(Forms.SizeType.AutoSize));
         top.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.Percent, 100));
+        top.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
         top.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
         top.ColumnStyles.Add(new Forms.ColumnStyle(Forms.SizeType.AutoSize));
         var toolbar = new Forms.FlowLayoutPanel { Dock = Forms.DockStyle.Fill, AutoSize = true, AutoSizeMode = Forms.AutoSizeMode.GrowAndShrink,
@@ -529,15 +530,24 @@ public sealed partial class MainForm : Forms.Form
             toolbarControls[i].Margin = new Forms.Padding(0, 0, i switch { 0 => 14, 1 or 2 => 24, 3 => 26, _ => 0 }, 0);
             toolbar.Controls.Add(toolbarControls[i]);
         }
-        secureAttention.Anchor = fullScreenButton.Anchor = Forms.AnchorStyles.Right;
-        secureAttention.Margin = new Forms.Padding(0, 8, 8, 8); fullScreenButton.Margin = new Forms.Padding(0, 8, 0, 8);
-        top.Controls.Add(toolbar, 0, 0); top.Controls.Add(secureAttention, 1, 0); top.Controls.Add(fullScreenButton, 2, 0);
+        chatToggle.Anchor = secureAttention.Anchor = fullScreenButton.Anchor = Forms.AnchorStyles.Right;
+        chatToggle.Margin = secureAttention.Margin = new Forms.Padding(0, 8, 8, 8); fullScreenButton.Margin = new Forms.Padding(0, 8, 0, 8);
+        top.Controls.Add(toolbar, 0, 0); top.Controls.Add(chatToggle, 1, 0);
+        top.Controls.Add(secureAttention, 2, 0); top.Controls.Add(fullScreenButton, 3, 0);
+        top.SizeChanged += (_, _) =>
+        {
+            int space = top.Width - HeaderPixels(18) - toolbarControls.Sum(c => c.Width + c.Margin.Horizontal)
+                - chatToggle.Width - secureAttention.Width - fullScreenButton.Width - HeaderPixels(16);
+            int inset = Math.Clamp(space, HeaderPixels(18), HeaderPixels(146));
+            if (top.Padding.Right != inset) top.Padding = new Forms.Padding(HeaderPixels(18), 0, inset, 0);
+        };
         toolbarControls[0].ForeColor = Color.FromArgb(91, 105, 121);
         relayEconomy.ForeColor = Color.FromArgb(30, 49, 80);
         resumeStreamButton.Visible = false;
-        screenSurface.Controls.AddRange([screen, liveBadge, streamOverlay, resumeStreamButton]);
+        screenSurface.Controls.AddRange([screen, liveBadge, streamOverlay, resumeStreamButton, chatPanel]);
+        InitializeChat();
         liveBadge.BringToFront(); streamOverlay.BringToFront(); resumeStreamButton.BringToFront(); liveBadge.Location = new Point(16, 14);
-        screenSurface.Resize += CenterStreamOverlay;
+        screen.Resize += CenterStreamOverlay;
         streamOverlay.SizeChanged += CenterStreamOverlay;
         resumeStreamButton.SizeChanged += CenterStreamOverlay;
         resumeStreamButton.VisibleChanged += CenterStreamOverlay;
@@ -1937,7 +1947,7 @@ public sealed partial class MainForm : Forms.Form
                                 target.ScreenSwitchingDesktop = false;
                                 ReleaseHeldInputForCurrentSession();
                             }
-                            Present(frame);
+                            Present(frame, lifetime, generation);
                             if (firstFrame)
                             {
                                 firstFrame = false;
@@ -2011,6 +2021,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void StopStream(Func<string> message)
     {
+        CloseChat();
         ClearReconnectWarning();
         var target = client;
         var running = liveStream;
@@ -2051,17 +2062,19 @@ public sealed partial class MainForm : Forms.Form
         });
     }
 
-    private void Present(DecodedStreamFrame frame)
+    private void Present(DecodedStreamFrame frame, CancellationTokenSource stream, int generation)
     {
         lastPresentedAt = DateTimeOffset.UtcNow;
         if (InvokeRequired)
         {
             if (IsDisposed || !IsHandleCreated) { frame.Dispose(); return; }
-            PostUi(() => Present(frame));
+            PostUi(() => Present(frame, stream, generation));
             return;
         }
         try
         {
+            // A decoded frame can still be queued on the UI thread after switching devices.
+            if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested) return;
             geometry = frame.Geometry;
             ClearReconnectWarning();
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
@@ -2170,6 +2183,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void RefreshInputStatus()
     {
+        RefreshChatAccess();
         inputStatus.SetText(() => !supportSession ? UiText.ConnectToControl : clientUpdateBusy ? UiText.Synchronizing : !inputState.Enabled ? UiText.ViewOnly : !heartbeatHealthy ? UiText.ControlAwaitingConnection : inputBlockMessage ?? (inputState.Suspended ? UiText.RestoringControl : !liveFrameFresh ? UiText.WaitingFreshFrame : ""));
         keyboardCapture?.Refresh();
     }
@@ -2183,6 +2197,7 @@ public sealed partial class MainForm : Forms.Form
         RemoteClient? target = client;
         if (target == null || !supportSession) { applied?.TrySetResult(false); return; }
         string kind = Json.Element(value).Str("kind");
+        if (kind is not ("move" or "pointerLeave" or "keepAlive" or "release")) StopChatTask();
         if ((clientUpdateBusy || powerBusy && !selectingSignInField) && kind != "release") { applied?.TrySetResult(false); return; }
         if (kind == "release") { ReleaseHeldInputForCurrentSession(); return; }
         if (target.ScreenSwitchingDesktop) { applied?.TrySetResult(false); return; }
@@ -2202,6 +2217,7 @@ public sealed partial class MainForm : Forms.Form
     /// </summary>
     private void InvalidateInputSession()
     {
+        CloseChat();
         keyboardCapture?.Reset();
         clipboardLifetime?.Cancel(); localClipboard?.Pause();
         RemoteClient? oldClient = client;
@@ -2244,7 +2260,8 @@ public sealed partial class MainForm : Forms.Form
             return;
         }
 
-        ReleaseHeldInputForCurrentSession();
+        // A failed release must wait for the recovery tick. Requeuing it synchronously can starve the UI.
+        if (!inputRecoveryTimer.Enabled) ReleaseHeldInputForCurrentSession();
         inputRecoveryTimer.Start();
     }
 
@@ -2321,6 +2338,7 @@ public sealed partial class MainForm : Forms.Form
                 if (item.Generation != sessionGeneration || !ReferenceEquals(target, client)) return;
                 RecordIncident("input_failed", ex);
                 inputState.Suspend();
+                RefreshChatAccess();
                 if (ex is RemoteOperationException { Code: "input_blocked" }) inputBlockMessage = ex.Message;
                 inputStatus.SetText(() => ex is RemoteOperationException { Code: "input_blocked" } ? ex.Message : UiText.RestoringControl);
                 output.SetText(() => UiText.InputInterruptedPrefix + ex.Message);
@@ -2819,6 +2837,8 @@ public sealed partial class MainForm : Forms.Form
 
     private void DisposeResources()
     {
+        CloseChat();
+        fullScreenChat.Dispose();
         settingsDialog.Dispose();
         fullScreenToolbarTimer.Dispose();
         cursorTimer.Dispose();

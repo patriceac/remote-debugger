@@ -6,7 +6,8 @@ namespace RemoteDebugger;
 
 // Only the focused viewer owns keyboard input. Keep the hook callback synchronous
 // and short: enqueue network work, never wait for it here.
-internal sealed class RemoteKeyboardCapture(Func<bool> canCapture, Action<object> send, Action release, Action escape, Func<bool>? canEscape = null) : IDisposable
+internal sealed class RemoteKeyboardCapture(Func<bool> canCapture, Action<object> send, Action release, Action escape,
+    Func<bool>? canEscape = null, Func<bool>? dismissChat = null) : IDisposable
 {
     private readonly HashSet<int> swallowed = [];
     private readonly HashSet<int> held = [];
@@ -65,6 +66,11 @@ internal sealed class RemoteKeyboardCapture(Func<bool> canCapture, Action<object
         try
         {
             Refresh();
+            if (down && !suppress && vk == 0x1B && active && dismissChat?.Invoke() == true)
+            {
+                swallowed.Add(vk);
+                return (IntPtr)1;
+            }
             if (down && !suppress && (active || canEscape?.Invoke() == true) && IsReleaseShortcut(vk, pressed))
             {
                 swallowed.Add(vk); Reset(); release(); escape(); return (IntPtr)1;

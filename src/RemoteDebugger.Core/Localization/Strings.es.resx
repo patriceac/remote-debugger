@@ -1157,4 +1157,54 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="PhoneRequestFailed" xml:space="preserve"><value>Error en la solicitud. Inténtalo de nuevo.</value></data>
   <data name="PhoneExpired" xml:space="preserve"><value>La solicitud ha caducado. Vuelve a empezar.</value></data>
   <data name="PhoneApproved" xml:space="preserve"><value>Vinculación aprobada para {0}. Completa la configuración en el teléfono.</value></data>
+  <data name="ChatAccountSettings" xml:space="preserve"><value>Ajustes de ChatGPT</value></data>
+  <data name="ChatAsk" xml:space="preserve"><value>Preguntar primero</value></data>
+  <data name="ChatAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="ChatViewHint" xml:space="preserve"><value>Responder sobre la pantalla sin controlar el dispositivo.</value></data>
+  <data name="ChatViewLocked" xml:space="preserve"><value>El control remoto está desactivado en esta sesión.</value></data>
+  <data name="ChatAskHint" xml:space="preserve"><value>Pedir permiso antes de cada acción.</value></data>
+  <data name="ChatAutoHint" xml:space="preserve"><value>ChatGPT navega y escribe por su cuenta. Pide permiso para las acciones que considera sensibles, como enviar mensajes o eliminar archivos. Supervisa la pantalla y detén la tarea si es necesario.</value></data>
+  <data name="ChatPrompt" xml:space="preserve"><value>Pregunta a ChatGPT…</value></data>
+  <data name="ChatLooking" xml:space="preserve"><value>Revisando la pantalla remota…</value></data>
+  <data name="ChatNext" xml:space="preserve"><value>Siguiente acción en el dispositivo remoto</value></data>
+  <data name="ChatKey" xml:space="preserve"><value>Pulsar {0}</value></data>
+  <data name="ChatType" xml:space="preserve"><value>Escribir «{0}»</value></data>
+  <data name="ChatStop" xml:space="preserve"><value>Detener</value></data>
+  <data name="ChatAllowClick" xml:space="preserve"><value>Permitir clic</value></data>
+  <data name="ChatAllowDouble" xml:space="preserve"><value>Permitir doble clic</value></data>
+  <data name="ChatAllowRight" xml:space="preserve"><value>Permitir clic derecho</value></data>
+  <data name="ChatAllowTap" xml:space="preserve"><value>Permitir toque</value></data>
+  <data name="ChatAllowHold" xml:space="preserve"><value>Mantener pulsado</value></data>
+  <data name="ChatAllowSwipe" xml:space="preserve"><value>Permitir deslizamiento</value></data>
+  <data name="ChatAllowType" xml:space="preserve"><value>Permitir escritura</value></data>
+  <data name="ChatAllowKey" xml:space="preserve"><value>Pulsar tecla</value></data>
+  <data name="ChatReturn" xml:space="preserve"><value>Vuelve a Remote Debugger para terminar de iniciar sesión.</value></data>
+  <data name="ChatStopped" xml:space="preserve"><value>Tarea detenida.</value></data>
+  <data name="ChatNoScreen" xml:space="preserve"><value>Espera a que la pantalla remota esté disponible y vuelve a intentarlo.</value></data>
+  <data name="ChatRetrying" xml:space="preserve"><value>Volveré a intentarlo cuando se estabilice la pantalla…</value></data>
+  <data name="ChatUnconfirmed" xml:space="preserve"><value>El dispositivo no confirmó la acción. Revisa la pantalla antes de volver a intentarlo.</value></data>
+  <data name="ChatSignAgain" xml:space="preserve"><value>Vuelve a iniciar sesión para usar tu plan de ChatGPT.</value></data>
+  <data name="ChatLimit" xml:space="preserve"><value>Has alcanzado el límite de uso. Consulta los límites de Remote Debugger en los ajustes de ChatGPT.</value></data>
+  <data name="ChatDenied" xml:space="preserve"><value>No se ha autorizado el uso del plan de ChatGPT. Revisa la cuenta y permite el uso del plan al iniciar sesión.</value></data>
+  <data name="ChatInvalid" xml:space="preserve"><value>ChatGPT devolvió una acción incompleta o no compatible. No se han enviado más comandos.</value></data>
+  <data name="ChatUnsupported" xml:space="preserve"><value>Esta cuenta de ChatGPT no pudo completar la solicitud. Comprueba el modelo y tu plan.</value></data>
+  <data name="ChatUnavailable" xml:space="preserve"><value>No se pudo contactar con ChatGPT. Comprueba la conexión e inténtalo de nuevo.</value></data>
+  <data name="ChatConnect" xml:space="preserve"><value>Continuar con ChatGPT</value></data>
+  <data name="ChatUsage" xml:space="preserve"><value>Gestionar uso</value></data>
+  <data name="ChatAccountPlan" xml:space="preserve"><value>Las solicitudes elegibles consumen la cuota de tu plan de ChatGPT o tus créditos disponibles. Puedes definir límites en los ajustes de ChatGPT.</value></data>
+  <data name="ChatAccountSharing" xml:space="preserve"><value>Cuando pides ayuda, Remote Debugger envía a OpenAI tus mensajes y capturas de la pantalla remota, incluida una nueva captura después de cada acción.</value></data>
+  <data name="ChatAccountWelcome" xml:space="preserve"><value>Estás usando tu plan de ChatGPT</value></data>
+  <data name="ChatAccountOther" xml:space="preserve"><value>Usar otra cuenta</value></data>
+  <data name="ChatAccountSignOut" xml:space="preserve"><value>Cerrar sesión</value></data>
+  <data name="ChatAccountWaiting" xml:space="preserve"><value>Termina de iniciar sesión en ChatGPT en el navegador.</value></data>
+  <data name="ChatAccountFailed" xml:space="preserve"><value>No se pudo iniciar sesión en ChatGPT. Comprueba la conexión e inténtalo de nuevo.</value></data>
+  <data name="ChatSend" xml:space="preserve"><value>Enviar</value></data>
+  <data name="ChatAllowScrollUp" xml:space="preserve"><value>Desplazar hacia arriba</value></data>
+  <data name="ChatAllowScrollDown" xml:space="preserve"><value>Desplazar hacia abajo</value></data>
+  <data name="ChatAllowBack" xml:space="preserve"><value>Atrás</value></data>
+  <data name="ChatAllowHome" xml:space="preserve"><value>Ir al inicio</value></data>
+  <data name="ChatAllowOverview" xml:space="preserve"><value>Ver aplicaciones recientes</value></data>
+  <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Has cerrado sesión en este equipo. OpenAI no pudo confirmarlo. Desconecta Remote Debugger en los ajustes de ChatGPT.</value></data>
+  <data name="ChatModeSaveFailed" xml:space="preserve"><value>No se pudo guardar el modo de control.</value></data>
+  <data name="ChatCloseHint" xml:space="preserve"><value>Cerrar y borrar el chat (Esc)</value></data>
 </root>

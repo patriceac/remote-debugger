@@ -52,6 +52,7 @@ public sealed partial class MainForm
         try
         {
             LiveText.Refresh(this);
+            chatPanel.Localize();
             LiveText.Refresh(settingsDialog);
             foreach (Forms.ToolStripItem item in tray.ContextMenuStrip!.Items) LiveText.Refresh(item);
             PopulateLanguageChoices(choice.Code);
