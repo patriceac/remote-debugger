@@ -587,6 +587,21 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
+    public async Task EndingSupportCancelsAnUnresponsiveWindowsPeerPromptly()
+    {
+        var attempt = new TaskCompletionSource<Stream>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new RemoteClient(new Connection("127.0.0.1", 45832, new string('a', 64), "token"), (_, ct) =>
+        {
+            ct.Register(() => attempt.TrySetCanceled(ct));
+            return attempt.Task;
+        });
+
+        var ending = MainForm.EndWindowsSessionAsync(client, updating: false);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.WhenAll(ending, attempt.Task).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(ending.IsCanceled && attempt.Task.IsCanceled);
+    }
+
+    [Fact]
     public async Task ClosingHeartbeatChannelDisposesThePersistentStream()
     {
         var stream = new ScriptedInputStream { SupportsPersistentHeartbeat = true };

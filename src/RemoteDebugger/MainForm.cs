@@ -2615,6 +2615,7 @@ public sealed partial class MainForm : Forms.Form
     private async Task<bool> TerminateControllerSessionAsync(bool remoteSessionEnded = false)
     {
         if (terminating || (client == null && !pairingBusy)) return false;
+        bool updating = synchronizingAgent || clientUpdateBusy;
         powerLifetime?.Cancel();
         terminating = true; operationGeneration++; terminateSession.Enabled = false; roleAgent.Enabled = roleController.Enabled = false;
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
@@ -2632,10 +2633,7 @@ public sealed partial class MainForm : Forms.Form
             else if (oldClient != null && remoteSessionEnded)
                 await Task.WhenAll(oldClient.CloseHeartbeatChannelAsync(), oldClient.CloseInputChannelAsync(), oldClient.CloseUpdateChannelAsync());
             else if (oldClient != null)
-            {
-                await ReleaseHeldInputAsync(oldClient);
-                await oldClient.EndSessionAsync(CancellationToken.None);
-            }
+                await EndWindowsSessionAsync(oldClient, updating);
         }
         catch (Exception ex)
         {
@@ -2650,6 +2648,13 @@ public sealed partial class MainForm : Forms.Form
         SetFooterMessage(() => confirmed ? UiText.SupportEnded : UiText.Get("ConnectionEndUnconfirmed"));
         SetFooterDetail(() => confirmed ? UiText.SelectPcToRestart : UiText.TargetOfflineExpiration); RefreshFooter();
         return confirmed;
+    }
+
+    internal static async Task EndWindowsSessionAsync(RemoteClient target, bool updating)
+    {
+        // session.end releases held input. Only an updater restart needs the full reconnect window.
+        using var deadline = new CancellationTokenSource(updating ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(3));
+        await target.EndSessionAsync(deadline.Token).WaitAsync(deadline.Token);
     }
 
     private static async Task ClosePhoneControllerSessionAsync(RemoteClient target, bool remoteSessionEnded)
@@ -2777,6 +2782,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task<bool> ShutdownAsync()
     {
+        bool updating = synchronizingAgent || clientUpdateBusy;
         fullScreenToolbarTimer.Stop();
         cursorTimer.Stop();
         peerActivityTimer.Stop();
@@ -2795,7 +2801,11 @@ public sealed partial class MainForm : Forms.Form
         sessionGeneration++;
         supportSession = false;
         heartbeatHealthy = false;
-        if (oldClient != null)
+        if (oldClient != null && !oldClient.Connection.IsAndroid)
+        {
+            try { await EndWindowsSessionAsync(oldClient, updating); } catch { }
+        }
+        else if (oldClient != null)
         {
             await ReleaseHeldInputAsync(oldClient);
             try { await oldClient.EndSessionAsync(CancellationToken.None); } catch { }
