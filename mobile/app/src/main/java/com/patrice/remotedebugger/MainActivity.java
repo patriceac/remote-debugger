@@ -1465,7 +1465,7 @@ public final class MainActivity extends Activity {
         int dock = Math.min(ui.dp(308), Math.max(ui.dp(202), height * 2 / 3));
         var panel = chatPanel.getLayoutParams();
         panel.width = side ? Math.min(ui.dp(412), width / 2) : FILL;
-        panel.height = side ? FILL : Math.min(height, dock);
+        panel.height = side ? FILL : chatPanel.promptOnly() ? WRAP : Math.min(height, dock);
     }
 
     private void closeChatGpt() {

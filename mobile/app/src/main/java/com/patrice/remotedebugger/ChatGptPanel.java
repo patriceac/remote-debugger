@@ -133,8 +133,10 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         return spec;
     }
 
+    boolean promptOnly() { return scroll.getVisibility() == GONE; }
+
     @Override protected void onMeasure(int width, int height) {
-        boolean compact = MeasureSpec.getSize(height) < dp(270);
+        boolean compact = promptOnly() || MeasureSpec.getSize(height) < dp(270);
         header.getLayoutParams().height = dp(compact ? 48 : 59);
         ((LayoutParams) composer.getLayoutParams()).topMargin = dp(compact ? 6 : 26);
         ((LayoutParams) actions.getLayoutParams()).bottomMargin = dp(connected && !(compact && running) ? 0 : 10);
@@ -193,16 +195,12 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         prompt.setText("");
         messages.removeAllViews();
         actions.removeAllViews();
+        scroll.setVisibility(connected ? GONE : VISIBLE);
         actions.setVisibility(connected ? GONE : VISIBLE);
-        if (connected) {
-            var plan = ui.row();
-            plan.addView(ui.text(s(R.string.chatgpt_plan), 14, MUTED, false), new LayoutParams(0, WRAP, 1));
-            plan.addView(ui.link(R.string.chatgpt_usage, BLUE, account::usage));
-            messages.addView(plan);
-        } else {
+        if (!connected) {
+            messages.addView(ui.text(s(pending ? R.string.chatgpt_account_waiting : R.string.chatgpt_account_sharing), 15, TEXT, false));
             button(pending ? R.string.cancel : R.string.chatgpt_connect, true, pending ? account::cancel : account::connect);
         }
-        messages.addView(ui.text(s(pending ? R.string.chatgpt_account_waiting : R.string.chatgpt_account_sharing), 15, TEXT, false));
         requestLayout();
     }
 
@@ -226,6 +224,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
     void showQuestion(String text) {
         question = text;
         running = true;
+        scroll.setVisibility(VISIBLE);
         if (history.length() == 0) messages.removeAllViews();
         else {
             messages.removeView(status);

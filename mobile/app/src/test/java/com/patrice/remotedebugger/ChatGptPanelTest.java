@@ -46,8 +46,17 @@ public class ChatGptPanelTest {
         assertNotNull(find(panel, "Continue with ChatGPT"));
         panel.accountChanged(true, false);
         assertNotNull(find(panel, "Ask first"));
+        assertNull(find(panel, "Using ChatGPT plan"));
+        assertNull(find(panel, "Manage usage"));
+        assertNull(find(panel, activity.getString(R.string.chatgpt_account_sharing)));
+        assertTrue(panel.promptOnly());
+        panel.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(412), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(ui.dp(700), View.MeasureSpec.AT_MOST));
+        assertTrue(panel.getMeasuredHeight() <= ui.dp(120));
         var sent = new AtomicInteger();
         panel.showQuestion("Check my network settings");
+        assertFalse(panel.promptOnly());
+        assertNotNull(find(panel, "Check my network settings"));
         panel.step("I’ll open Network & internet.", new ChatGptAction("click", Wire.json(), "", 42, 26, -1, -1, false),
                 sent::incrementAndGet);
         assertEquals(0, sent.get());
