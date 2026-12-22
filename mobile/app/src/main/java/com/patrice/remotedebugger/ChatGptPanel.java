@@ -25,10 +25,12 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
     private final boolean canControl;
     private final LinearLayout messages, actions, composer;
     private final ScrollView scroll;
-    private final TextView connect, status;
+    private final TextView connect;
+    private LinearLayout replies;
+    private TextView status;
     private final EditText prompt;
     private final JSONArray history = new JSONArray();
-    private boolean connected, running;
+    private boolean connected, running, temporary, follow, reveal;
     private String question;
 
     ChatGptPanel(MainActivity activity, MobileUi ui, ChatGptAccount account, boolean canControl, Runnable close) {
@@ -40,14 +42,23 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         setOrientation(VERTICAL);
         setBackgroundColor(BAR);
         ui.divider(this);
-        scroll = new ScrollView(activity);
-        scroll.setVerticalScrollBarEnabled(false);
         messages = ui.column();
-        messages.setPadding(dp(17), dp(17), dp(15), dp(3));
+        messages.setPadding(dp(17), dp(17), dp(15), 0);
+        scroll = new ScrollView(activity) {
+            @Override protected void onMeasure(int width, int height) {
+                super.onMeasure(width, height);
+                // In the compact panel only this turn's replies need space. Scroll up for the prompt.
+                if (replies != null && MeasureSpec.getMode(height) != MeasureSpec.EXACTLY)
+                    setMeasuredDimension(getMeasuredWidth(), Math.min(getMeasuredHeight(), replies.getMeasuredHeight()));
+            }
+        };
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+            if (y + scroll.getHeight() >= messages.getHeight() - dp(4)) follow = true;
+            else if (y < oldY && !reveal) follow = false;
+        });
         scroll.addView(messages, new ScrollView.LayoutParams(FILL, WRAP));
         addView(scroll, new LayoutParams(FILL, 0, 1));
-        status = ui.text("", 16, TEXT, false);
-        status.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         actions = ui.row();
         addView(actions, inset(WRAP, 16, 7, 5));
 
@@ -123,6 +134,9 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         while (history.length() > 0) history.remove(0);
         prompt.setText("");
         messages.removeAllViews();
+        replies = null;
+        status = null;
+        reveal = false;
         actions.removeAllViews();
         scroll.setVisibility(connected ? GONE : VISIBLE);
         actions.setVisibility(GONE);
@@ -156,12 +170,7 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         question = text;
         running = true;
         scroll.setVisibility(VISIBLE);
-        if (history.length() == 0) messages.removeAllViews();
-        else {
-            messages.removeView(status);
-            if (!status.getText().toString().isBlank()) messages.addView(ui.text(status.getText().toString(), 16, TEXT, false));
-            ui.space(messages, 20);
-        }
+        if (messages.getChildCount() != 0) ui.space(messages, 20);
         var user = ui.text(text, 16, TEXT, false);
         user.setTextSize(15.5f);
         user.setBackground(ui.shape(0xff294563, 0, 10));
@@ -170,21 +179,26 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         bubble.leftMargin = dp(25);
         bubble.gravity = Gravity.END;
         messages.addView(user, bubble);
-        ui.space(messages, 17);
-        messages.addView(status);
+        replies = ui.column();
+        replies.setPadding(0, dp(17), 0, dp(3));
+        replies.setMinimumHeight(dp(60));
+        messages.addView(replies);
+        status = null;
+        reveal = false;
+        follow = true;
     }
 
     @Override public void step(String text, ChatGptAction action, Runnable approve) {
-        status.setTextColor(action == null ? MUTED : TEXT);
         String explanation = text.isBlank() ? s(action == null ? R.string.chatgpt_looking : R.string.chatgpt_next) : text;
         if (action != null && !action.text().isEmpty())
             explanation += "\n" + activity.getString(action.kind().equals("key") ? R.string.chatgpt_key : R.string.chatgpt_type, action.text());
-        status.setText(explanation);
+        if (approve != null) follow = true;
+        if (action != null || !text.isBlank() || status == null || temporary)
+            reply(explanation, action == null);
         actions.removeAllViews();
         actions.setVisibility(VISIBLE);
         button(R.string.chatgpt_stop, false, activity::stopChatGpt);
         if (approve != null) button(approval(action.kind()), true, approve);
-        scrollToReply();
     }
 
     @Override public void finish(String answer, int error) {
@@ -199,15 +213,33 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         } else if (error == R.string.chatgpt_sign_again || error == R.string.chatgpt_denied) {
             button(R.string.chatgpt_connect, true, account::connect);
         }
-        status.setTextColor(error == 0 ? TEXT : MUTED);
-        status.setText(error == 0 ? answer : s(error));
+        reply(error == 0 ? answer : s(error), false);
+        if (error != 0) status.setTextColor(MUTED);
         actions.setVisibility(actions.getChildCount() == 0 ? GONE : VISIBLE);
-        scrollToReply();
     }
 
-    private void scrollToReply() {
-        scroll.post(() -> scroll.scrollTo(0, Math.min(status.getTop(),
-                Math.max(0, messages.getHeight() - scroll.getHeight()))));
+    private void reply(String text, boolean placeholder) {
+        // Approval can repeat the same explanation. Only replace temporary progress text.
+        if (status != null && !temporary && status.getText().toString().equals(text)) return;
+        if (status == null || !temporary) {
+            if (status != null) ui.space(replies, 17);
+            status = ui.text("", 16, TEXT, false);
+            status.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+            replies.addView(status);
+        }
+        temporary = placeholder;
+        status.setTextColor(placeholder ? MUTED : TEXT);
+        status.setText(text);
+        reveal = follow;
+        requestLayout();
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (reveal) {
+            scroll.scrollTo(0, replies.getTop() + status.getTop() - dp(17));
+            reveal = false;
+        }
     }
 
     private void button(int label, boolean primary, Runnable click) {

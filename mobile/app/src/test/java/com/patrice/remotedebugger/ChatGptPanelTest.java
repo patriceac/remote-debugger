@@ -4,6 +4,7 @@ import android.text.InputType;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.ScrollView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -67,6 +68,39 @@ public class ChatGptPanelTest {
         assertEquals(1, sent.get());
         panel.finish("Done", 0);
         assertNull(find(panel, "Allow click"));
+    }
+
+    @Test public void explanationsStayReadableThroughScreenChecksAndTheFinalReply() {
+        var activity = Robolectric.buildActivity(MainActivity.class).get();
+        var ui = new MobileUi(activity);
+        var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        panel.accountChanged(true, false);
+        ScrollView scroll = ReflectionHelpers.getField(panel, "scroll");
+        Runnable layout = () -> {
+            panel.measure(View.MeasureSpec.makeMeasureSpec(ui.dp(320), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(ui.dp(700), View.MeasureSpec.AT_MOST));
+            panel.layout(0, 0, panel.getMeasuredWidth(), panel.getMeasuredHeight());
+        };
+        panel.showQuestion("Find the latest bill in Downloads");
+        var click = new ChatGptAction("click", Wire.json(), "", 42, 26, -1, -1, false);
+        panel.step("Opening Downloads", click, null);
+        panel.step("", null, null);
+        layout.run();
+        assertNotNull(find(panel, "Opening Downloads"));
+        assertTrue(scroll.getScrollY() >= find(panel, "Find the latest bill").getBottom());
+        scroll.scrollTo(0, 0);
+        panel.step("Reading the bill", click, null);
+        layout.run();
+        assertEquals(0, scroll.getScrollY());
+        scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
+        panel.finish("The bill is due on Monday.\n" + "More details\n".repeat(20), 0);
+        layout.run();
+        assertNotNull(find(panel, "Opening Downloads"));
+        assertNotNull(find(panel, "Reading the bill"));
+        var answer = find(panel, "The bill is due");
+        int top = ((View) answer.getParent()).getTop() + answer.getTop() - scroll.getScrollY();
+        assertTrue(top >= 0 && top <= ui.dp(17));
     }
 
     @Test public void choiceSurvivesReopeningAndViewOnlyReceiversDoNotOverwriteIt() {

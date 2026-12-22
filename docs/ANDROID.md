@@ -99,8 +99,9 @@ use your ChatGPT plan. Tap the ChatGPT logo in the message bar to open settings.
 Choose **Remote control** to change the mode or **Manage usage** to check your limits.
 
 Sending a question shares your message, recent conversation and the full remote
-display with OpenAI. Each step sends an updated screenshot. Close the panel to
-clear the conversation. Share only screens you have permission to share.
+display with OpenAI. Each step sends an updated screenshot. Scroll up to reread
+your prompt and earlier explanations. Closing the panel clears the conversation.
+Share only screens you have permission to share.
 
 - **Ask first** is the initial setting. Review the action and its target before approving.
 - **View only** allows screen questions without sending input.
