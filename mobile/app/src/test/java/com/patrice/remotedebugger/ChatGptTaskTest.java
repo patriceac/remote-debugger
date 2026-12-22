@@ -25,10 +25,10 @@ import static org.robolectric.Shadows.shadowOf;
 public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener {
     private final ArrayList<JSONObject> requests = new ArrayList<>();
     private SupportClient.Geometry geometry = new SupportClient.Geometry(0, 0, 200, 100, "one");
-    private final Bitmap screen = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888);
+    private Bitmap screen = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888);
     private Runnable approve;
     private String answer;
-    private int sent, error;
+    private int sent, error, lastClick;
 
     @Override public ChatGptTask.Frame frame() {
         return new ChatGptTask.Frame(screen, geometry, SystemClock.elapsedRealtime());
@@ -37,7 +37,7 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
     @Override public void send(JSONObject input, BooleanSupplier permitted, Consumer<Boolean> result) {
         assertTrue(permitted.getAsBoolean());
         var first = input.optJSONArray("events").optJSONObject(0);
-        if ("down".equals(first.optString("kind"))) assertEquals(40, first.optInt("x"));
+        if ("down".equals(first.optString("kind"))) lastClick = first.optInt("x");
         sent++;
         result.accept(true);
     }
@@ -84,13 +84,81 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
         var proposal = approve;
         proposal.run();
         proposal.run();
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400));
+        redraw(0xffffffff); // The app is still opening at the usual capture time.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300));
+        assertEquals(1, requests.size());
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300));
         assertEquals(1, sent);
+        assertEquals(40, lastClick);
         assertEquals("Done", answer);
         var input = requests.get(1).getJSONArray("input");
         assertEquals(1, input.getJSONObject(0).getJSONArray("content").length());
         assertEquals("function_call_output", input.getJSONObject(2).getString("type"));
         assertEquals("input_image", input.getJSONObject(3).getJSONArray("content").getJSONObject(1).getString("type"));
+    }
+
+    private void redraw(int color) {
+        screen = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888);
+        screen.eraseColor(color);
+    }
+
+    @Test public void scrollingDiscardsTheOldClickAndOnlySendsTheReassessedTarget() throws Exception {
+        start(ChatGptTask.Mode.AUTO,
+                Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", false),
+                Wire.json("kind", "click", "x", 60, "y", 12, "sensitive", false));
+        redraw(0xffffffff);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600));
+        redraw(0xff777777);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400));
+        assertEquals(0, sent);
+        assertEquals(1, requests.size());
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2));
+        assertEquals(1, sent);
+        assertEquals(120, lastClick);
+        assertEquals("Done", answer);
+        var skipped = requests.get(1).getJSONArray("input").getJSONObject(2);
+        assertEquals("step0", skipped.getString("call_id"));
+        assertTrue(skipped.getString("output").startsWith("Not sent"));
+    }
+
+    @Test public void approvalCannotCarryOverToAReplacementProposal() {
+        var click = Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", true);
+        start(ChatGptTask.Mode.AUTO, click, click);
+        var stale = approve;
+        redraw(0xffffffff);
+        stale.run();
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        stale.run();
+        assertEquals(0, sent);
+        assertNotNull(approve);
+        approve.run();
+        assertEquals(1, sent);
+    }
+
+    @Test public void continuousMotionStopsLocallyWithoutMoreRequests() {
+        start(ChatGptTask.Mode.AUTO, false);
+        redraw(0xffffffff);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        for (int i = 0; i < 13; i++) {
+            redraw(i % 2 == 0 ? 0xff000000 : 0xffffffff);
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350));
+        }
+        assertEquals(R.string.chatgpt_unstable, error);
+        assertEquals(1, requests.size());
+        assertEquals(0, sent);
+    }
+
+    @Test public void repeatedStaleProposalsHaveABoundedRecheckBudget() {
+        var click = Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", false);
+        start(ChatGptTask.Mode.AUTO, click, click, click);
+        for (int color : new int[]{0xffffffff, 0xff000000, 0xffffffff}) {
+            redraw(color);
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900));
+        }
+        assertEquals(R.string.chatgpt_unstable, error);
+        assertEquals(3, requests.size());
+        assertEquals(0, sent);
     }
 
     @Test public void viewOnlyCannotInvokeTheToolAndStopInvalidatesPendingApproval() {

@@ -26,7 +26,8 @@
     <string name="chatgpt_return">Revenez dans Remote Debugger pour terminer la connexion.</string>
     <string name="chatgpt_stopped">Tâche arrêtée.</string>
     <string name="chatgpt_no_screen">Attendez que l’écran distant soit à nouveau visible, puis réessayez.</string>
-    <string name="chatgpt_changed">L’écran a changé. Je me suis arrêtée avant d’envoyer cette action.</string>
+    <string name="chatgpt_changed">La disposition de l’écran distant a changé. Vérifiez l’écran et réessayez.</string>
+    <string name="chatgpt_unstable">L’écran changeait encore. Je me suis arrêtée. Réessayez quand l’affichage sera stable.</string>
     <string name="chatgpt_unconfirmed">L’appareil n’a pas confirmé l’action. Vérifiez l’écran avant de réessayer.</string>
     <string name="chatgpt_sign_again">Reconnectez-vous pour utiliser votre forfait ChatGPT.</string>
     <string name="chatgpt_limit">Limite d’utilisation atteinte. Vérifiez votre forfait et la limite de Remote Debugger dans les paramètres de ChatGPT.</string>
