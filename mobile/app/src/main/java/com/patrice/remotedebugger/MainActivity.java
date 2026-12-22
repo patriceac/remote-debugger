@@ -54,6 +54,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static com.patrice.remotedebugger.MobileUi.*;
@@ -162,6 +163,8 @@ public final class MainActivity extends Activity {
         }
     };
     private MobileUi ui;
+    private ChatGptAuth chatAuth;
+    private ChatGptTask chatTask;
     private ReceiveSupport receiverUi;
     private PairingUi pairing;
     private boolean loadingAccess = true;
@@ -193,6 +196,7 @@ public final class MainActivity extends Activity {
         preferences = getSharedPreferences("preferences", MODE_PRIVATE);
         economy = preferences.getBoolean("economy", true);
         access = new PhoneAccess(this);
+        chatAuth = new ChatGptAuth(this);
         ui = new MobileUi(this);
         receiverUi = new ReceiveSupport(this, ui);
         pairing = new PairingUi(this, ui, access, loaded -> activate(loaded, false), this::refresh);
@@ -244,6 +248,11 @@ public final class MainActivity extends Activity {
         if (page == 1) startViewer();
     }
 
+    @Override protected void onPause() {
+        stopChatGpt();
+        super.onPause();
+    }
+
     @Override protected void onStop() {
         foreground = false;
         pairing.visible(false);
@@ -266,6 +275,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        chatAuth.cancelSignIn();
         pairing.close();
         PhoneReceiveService.unlisten(receiverListener);
         workspace.shutdown();
@@ -1000,6 +1010,7 @@ public final class MainActivity extends Activity {
     }
 
     private void endSupport() {
+        stopChatGpt();
         var current = session;
         if (current == null || busy) return;
         boolean lock = screenLock.enabled();
@@ -1014,6 +1025,7 @@ public final class MainActivity extends Activity {
         pauseAction.removeAllViews();
         pauseAction.addView(ui.iconButton(lock ? "Pause lock" : "Pause",
                 getString(lock ? R.string.pause_lock : R.string.pause_session), () -> {
+            stopChatGpt();
             var current = session;
             if (current == null || busy) return;
             if (!screenLock.enabled()) { leaveSession(false, false); return; }
@@ -1160,6 +1172,10 @@ public final class MainActivity extends Activity {
     private void screen(LinearLayout layout) {
         var picture = new FrameLayout(this);
         desktop = new DesktopView(this, this::sendPointerInput, this::noteInteraction);
+        desktop.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) stopChatGpt();
+            return false;
+        });
         desktop.restore(viewport);
         desktop.control(false);
         desktop.touchTarget(phoneTarget());
@@ -1285,6 +1301,7 @@ public final class MainActivity extends Activity {
         if (frame == null) return;
         if (frame.task() != viewerTask || frame.task().cancelled || desktop == null) { frame.bitmap().recycle(); return; }
         lastSessionContact = SystemClock.elapsedRealtime();
+        if (chatTask != null) chatTask.displayChanged(frame.layout());
         desktop.setFrame(frame.bitmap(), frame.layout());
         video.frame(lastSessionContact);
         if (screenRoute == null) main.postDelayed(videoCheck, ViewerVideo.TIMEOUT_MS - 4000);
@@ -1306,6 +1323,7 @@ public final class MainActivity extends Activity {
     }
 
     private void resetInputQueue() {
+        stopChatGpt();
         main.removeCallbacks(interactivePulse);
         interactiveUntil = 0;
         pulseNotBefore = 0;
@@ -1325,6 +1343,7 @@ public final class MainActivity extends Activity {
     }
 
     private void sendInput(JSONObject input) {
+        stopChatGpt();
         noteInteraction();
         queueInput("move".equals(input.optString("kind")), (target, epoch) -> {
             LatencyTrace.mark("input", -1, 0);
@@ -1405,6 +1424,55 @@ public final class MainActivity extends Activity {
         if (keyboard != null && keyboard.getVisibility() == View.VISIBLE && (kind.equals("batch") || kind.equals("up") || kind.equals("touch")))
             keyboard.resetContext();
         sendInput(input);
+    }
+
+    void stopChatGpt() {
+        if (chatTask != null) chatTask.stop();
+    }
+
+    void askChatGpt(String prompt, ChatGptTask.Mode mode, JSONArray history, ChatGptTask.Listener listener) {
+        stopChatGpt();
+        chatTask = new ChatGptTask(io, new ChatGptResponses(chatAuth), chatRemote(mode != ChatGptTask.Mode.VIEW),
+                new ChatGptTask.Listener() {
+                    public void step(String text, ChatGptAction action, Runnable approve) {
+                        listener.step(text, action, approve);
+                    }
+                    public void finish(String answer, int error) {
+                        chatTask = null;
+                        listener.finish(answer, error);
+                    }
+                }, phoneTarget(), mode, history);
+        chatTask.start(prompt);
+    }
+
+    private ChatGptTask.Remote chatRemote(boolean control) {
+        var target = session;
+        var viewer = viewerTask;
+        int epoch = inputEpoch;
+        return new ChatGptTask.Remote() {
+            private boolean current() {
+                return target != null && target == session && epoch == inputEpoch && viewer == viewerTask &&
+                        target.permitted() && liveVideo();
+            }
+
+            @Override public ChatGptTask.Frame frame() {
+                if (!current() || !foreground || busy || paused || page != 1 || desktop == null ||
+                        connectionStatus != R.string.connected || control && (!remoteInput || !inputAllowed)) return null;
+                return desktop.remoteFrame(video.lastUpdate());
+            }
+
+            @Override public void send(JSONObject input, BooleanSupplier permitted, Consumer<Boolean> result) {
+                if (!control || frame() == null || !permitted.getAsBoolean()) { result.accept(false); return; }
+                noteInteraction();
+                queueInput(false, (device, generation) -> {
+                    boolean applied;
+                    try { applied = device.input.applyInput(input, () -> current() && permitted.getAsBoolean()); }
+                    catch (Exception uncertain) { applied = false; }
+                    boolean accepted = applied;
+                    main.post(() -> result.accept(accepted && frame() != null));
+                });
+            }
+        };
     }
 
     private void sendTypingInput(JSONObject input) {

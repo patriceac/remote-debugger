@@ -45,6 +45,11 @@ final class DesktopView extends View {
 
     Viewport viewport() { return new Viewport(geometry, zoom, panX, panY, typingTarget); }
 
+    // The viewer swaps in a new bitmap for each frame and leaves earlier snapshots intact.
+    ChatGptTask.Frame remoteFrame(long received) {
+        return frame == null ? null : new ChatGptTask.Frame(frame, geometry, received);
+    }
+
     void restore(Viewport previous) {
         if (previous == null) return;
         geometry = previous.geometry();

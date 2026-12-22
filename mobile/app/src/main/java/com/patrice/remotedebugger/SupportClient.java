@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 final class SupportClient {
     private static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
@@ -381,7 +382,7 @@ final class SupportClient {
 
             synchronized void prepareInput() {
                 if (channel != null && preferred == null) return;
-                try { call(opener, Wire.json(), true); }
+                try { call(opener, Wire.json(), true, null); }
                 catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
             }
 
@@ -396,9 +397,14 @@ final class SupportClient {
                 catch (Exception unavailable) { close(); }
             }
 
-            Object call(String operation, JSONObject args) throws Exception { return call(operation, args, false); }
+            Object call(String operation, JSONObject args) throws Exception { return call(operation, args, false, null); }
 
-            private synchronized Object call(String operation, JSONObject args, boolean directOnly) throws Exception {
+            boolean applyInput(JSONObject input, BooleanSupplier permitted) throws Exception {
+                var result = call("ui.input", input, false, permitted);
+                return result instanceof JSONObject data && Boolean.TRUE.equals(data.opt("applied"));
+            }
+
+            private synchronized Object call(String operation, JSONObject args, boolean directOnly, BooleanSupplier permitted) throws Exception {
                 if (preferred != null) {
                     var route = preferred;
                     preferred = null;
@@ -420,6 +426,8 @@ final class SupportClient {
                     if (directOnly) return null;
                     var active = channel;
                     if (active == null) throw new UiError.Io(R.string.support_view_paused);
+                    // Opening a route can take seconds. A cancelled proposal must not survive it.
+                    if (permitted != null && !permitted.getAsBoolean()) return null;
                     return request(active, operation, args, 10).data();
                 } catch (Exception e) { close(); throw e; }
             }

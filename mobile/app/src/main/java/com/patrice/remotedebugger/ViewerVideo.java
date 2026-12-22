@@ -11,6 +11,7 @@ final class ViewerVideo {
     void frame(long now) { until = now + TIMEOUT_MS; interrupted = false; }
     void idle(long now) { if (live(now)) frame(now); }
     boolean live(long now) { return now < until; }
+    long lastUpdate() { return until - TIMEOUT_MS; }
     long remaining(long now) { return until - now; }
 
     int status(int control, long now) {

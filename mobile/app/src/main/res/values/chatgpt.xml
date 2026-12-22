@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chatgpt_return">Return to Remote Debugger to finish signing in.</string>
+    <string name="chatgpt_stopped">Task stopped.</string>
+    <string name="chatgpt_no_screen">Wait for a live remote screen, then try again.</string>
+    <string name="chatgpt_changed">The screen changed. I stopped before sending that action.</string>
+    <string name="chatgpt_unconfirmed">The device didn’t confirm the action. Check the screen before trying again.</string>
+    <string name="chatgpt_sign_again">Sign in again to use your ChatGPT plan.</string>
+    <string name="chatgpt_limit">Usage limit reached. Check your plan and the limit for Remote Debugger in ChatGPT settings.</string>
+    <string name="chatgpt_denied">ChatGPT plan access wasn’t granted. Check your account and allow plan usage when signing in.</string>
+    <string name="chatgpt_invalid">ChatGPT returned an incomplete or unsupported action. No further input was sent.</string>
+    <string name="chatgpt_unsupported">This ChatGPT account couldn’t complete the screen request. Check model and plan availability.</string>
+    <string name="chatgpt_unavailable">Couldn’t reach ChatGPT. Check your connection and try again.</string>
+</resources>

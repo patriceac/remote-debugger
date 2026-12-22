@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chatgpt_return">Revenez dans Remote Debugger pour terminer la connexion.</string>
+    <string name="chatgpt_stopped">Tâche arrêtée.</string>
+    <string name="chatgpt_no_screen">Attendez que l’écran distant soit à nouveau visible, puis réessayez.</string>
+    <string name="chatgpt_changed">L’écran a changé. Je me suis arrêtée avant d’envoyer cette action.</string>
+    <string name="chatgpt_unconfirmed">L’appareil n’a pas confirmé l’action. Vérifiez l’écran avant de réessayer.</string>
+    <string name="chatgpt_sign_again">Reconnectez-vous pour utiliser votre forfait ChatGPT.</string>
+    <string name="chatgpt_limit">Limite d’utilisation atteinte. Vérifiez votre forfait et la limite de Remote Debugger dans les paramètres de ChatGPT.</string>
+    <string name="chatgpt_denied">L’accès au forfait ChatGPT n’a pas été accordé. Vérifiez votre compte et autorisez son utilisation à la connexion.</string>
+    <string name="chatgpt_invalid">ChatGPT a renvoyé une action incomplète ou non prise en charge. Aucune autre commande n’a été envoyée.</string>
+    <string name="chatgpt_unsupported">Impossible d’analyser l’écran avec ce compte ChatGPT. Vérifiez votre forfait et les modèles disponibles.</string>
+    <string name="chatgpt_unavailable">ChatGPT est inaccessible. Vérifiez votre connexion et réessayez.</string>
+</resources>
