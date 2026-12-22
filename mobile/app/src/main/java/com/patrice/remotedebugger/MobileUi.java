@@ -117,8 +117,7 @@ final class MobileUi {
 
     private View iconButton(String name, String description, int size, Runnable click) {
         var container = new android.widget.FrameLayout(context);
-        var icon = new Icon(name, TEXT);
-        container.addView(icon, new android.widget.FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
+        container.addView(icon(name, TEXT), new android.widget.FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER));
         container.setContentDescription(description);
         action(container, click);
         return container;
@@ -134,7 +133,14 @@ final class MobileUi {
         return bar;
     }
 
-    View icon(String name, int color) { return new Icon(name, color); }
+    View icon(String name, int color) {
+        if (!"ChatGPT".equals(name)) return new Icon(name, color);
+        var logo = new android.widget.ImageView(context);
+        logo.setImageResource(R.drawable.ic_chatgpt);
+        logo.setImageTintList(ColorStateList.valueOf(color));
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return logo;
+    }
 
     View receiveButton(PhoneReceiveService.State state, Runnable click) {
         var result = row();
@@ -201,9 +207,9 @@ final class MobileUi {
         divider(parent);
     }
 
-    View toolbar(String icon, String name, Runnable click) {
+    View toolbar(String iconName, String name, Runnable click) {
         var layout = column(); layout.setGravity(Gravity.CENTER);
-        layout.addView(new Icon(icon, TEXT), new LinearLayout.LayoutParams(dp(23), dp(23)));
+        layout.addView(icon(iconName, TEXT), new LinearLayout.LayoutParams(dp(23), dp(23)));
         TextView value = text(name, 13, TEXT, false);
         value.setGravity(Gravity.CENTER);
         value.setMaxLines(1);
@@ -220,11 +226,11 @@ final class MobileUi {
         divider(target);
     }
 
-    LinearLayout option(String icon, String label, String detail, int color, View end, Runnable click) {
+    LinearLayout option(String iconName, String label, String detail, int color, View end, Runnable click) {
         var row = row();
         row.setMinimumHeight(dp(detail == null ? 48 : 65));
         row.setPadding(dp(2), dp(8), 0, dp(8));
-        if (icon != null) row.addView(new Icon(icon, color), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        if (iconName != null) row.addView(icon(iconName, color), new LinearLayout.LayoutParams(dp(24), dp(24)));
         var words = column();
         words.addView(text(label, 16, color, false));
         if (detail != null) {
@@ -232,7 +238,7 @@ final class MobileUi {
             words.addView(text(detail, 14, MUTED, false));
         }
         var params = new LinearLayout.LayoutParams(0, WRAP, 1);
-        params.setMargins(icon == null ? 0 : dp(20), 0, dp(8), 0);
+        params.setMargins(iconName == null ? 0 : dp(20), 0, dp(8), 0);
         row.addView(words, params);
         if (end != null) row.addView(end, end instanceof Icon ? new LinearLayout.LayoutParams(dp(20), dp(20))
                 : new LinearLayout.LayoutParams(WRAP, WRAP));
@@ -345,15 +351,6 @@ final class MobileUi {
             c.save();
             c.scale(getWidth() / 24f, getHeight() / 24f);
             switch (name) {
-                case "ChatGPT" -> {
-                    var star = new Path();
-                    star.moveTo(12, 2);
-                    star.cubicTo(14, 9, 15, 10, 22, 12);
-                    star.cubicTo(15, 14, 14, 15, 12, 22);
-                    star.cubicTo(10, 15, 9, 14, 2, 12);
-                    star.cubicTo(9, 10, 10, 9, 12, 2);
-                    c.drawPath(star, p);
-                }
                 case "Send up" -> { poly(c, 5, 11, 12, 4, 19, 11); poly(c, 12, 4, 12, 20); }
                 case "Down" -> poly(c, 6, 9, 12, 15, 18, 9);
                 case "Laptop" -> {

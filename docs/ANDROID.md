@@ -92,10 +92,11 @@ for direct private connections. Removing a device from the group ends its access
 
 ## Ask ChatGPT about a remote screen
 
-On the controller phone, open **Settings → ChatGPT account and usage** or
+On the controller phone, open **Settings → ChatGPT** or
 **More → ChatGPT** in a Windows or Android session. Choose **Continue with ChatGPT**,
 allow plan usage in the browser, then return to Remote Debugger. Eligible requests
-use your ChatGPT plan. **Manage usage** opens your limits in ChatGPT settings.
+use your ChatGPT plan. Tap the ChatGPT logo in the message bar to open settings.
+Choose **Remote control** to change the mode or **Manage usage** to check your limits.
 
 Sending a question shares your message, recent conversation and the full remote
 display with OpenAI. Each step sends an updated screenshot. Close the panel to

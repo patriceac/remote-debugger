@@ -1,14 +1,18 @@
 package com.patrice.remotedebugger;
 
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 
+import static com.patrice.remotedebugger.ChatGptTask.Mode;
 import static com.patrice.remotedebugger.MobileUi.*;
 
 final class ChatGptAccount {
     private final MainActivity app;
     private final MobileUi ui;
     private final ChatGptAuth auth;
+    private final SharedPreferences preferences;
     private final Runnable changed;
     private boolean pending;
     private MobileUi.Sheet current;
@@ -17,13 +21,39 @@ final class ChatGptAccount {
         this.app = activity;
         this.ui = ui;
         this.auth = auth;
+        preferences = app.getSharedPreferences("preferences", Context.MODE_PRIVATE);
         this.changed = changed;
     }
 
     boolean pending() { return pending; }
 
-    void show() {
+    Mode mode(boolean canControl) {
+        if (!canControl) return Mode.VIEW;
+        return switch (preferences.getString("chatgpt-mode", "")) {
+            case "VIEW" -> Mode.VIEW;
+            case "AUTO" -> Mode.AUTO;
+            default -> Mode.ASK;
+        };
+    }
+
+    private String modeLabel(Mode choice) {
+        return app.getString(switch (choice) {
+            case ASK -> R.string.chatgpt_ask;
+            case AUTO -> R.string.chatgpt_auto;
+            case VIEW -> R.string.view_only;
+        });
+    }
+
+    void show() { show(true); }
+
+    void show(boolean canControl) {
         var sheet = sheet(R.string.chatgpt);
+        if (canControl) {
+            ui.item(sheet.content, "Settings", app.getString(R.string.chatgpt_modes), modeLabel(mode(true)), this::chooseMode);
+        } else {
+            sheet.content.addView(ui.option("Settings", modeLabel(Mode.VIEW),
+                    app.getString(R.string.chatgpt_view_locked), TEXT, null, null));
+        }
         if (pending) {
             detail(sheet, R.string.chatgpt_account_waiting);
             sheet.add("Close", R.string.cancel, RED, this::cancel);
@@ -45,6 +75,23 @@ final class ChatGptAccount {
             if (!account.isEmpty()) sheet.add("Close", R.string.chatgpt_account_sign_out, RED, this::signOut);
         }
         sheet.show();
+    }
+
+    private void chooseMode() {
+        var menu = sheet(R.string.chatgpt_modes);
+        option(menu, Mode.VIEW, R.string.chatgpt_view_hint);
+        option(menu, Mode.ASK, R.string.chatgpt_ask_hint);
+        option(menu, Mode.AUTO, R.string.chatgpt_auto_hint);
+        menu.show();
+    }
+
+    private void option(MobileUi.Sheet menu, Mode choice, int description) {
+        boolean selected = choice == mode(true);
+        menu.content.addView(ui.option(null, modeLabel(choice), app.getString(description), selected ? BLUE : TEXT,
+                selected ? ui.icon("Select", BLUE) : null, () -> {
+                    preferences.edit().putString("chatgpt-mode", choice.name()).apply();
+                    menu.dismiss();
+                }));
     }
 
     void connect() {

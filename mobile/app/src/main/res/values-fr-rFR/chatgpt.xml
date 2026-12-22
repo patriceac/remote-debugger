@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="chatgpt_account_settings">Compte et utilisation de ChatGPT</string>
+    <string name="chatgpt_account_settings">Paramètres de ChatGPT</string>
     <string name="chatgpt_close">Fermer ChatGPT et arrêter la tâche</string>
     <string name="chatgpt_modes">Contrôle à distance</string>
     <string name="chatgpt_ask">Demander</string>
@@ -9,7 +9,7 @@
     <string name="chatgpt_view_locked">La saisie à distance est désactivée pour cette session.</string>
     <string name="chatgpt_ask_hint">Attendre votre accord avant chaque clic, appui, balayage ou saisie.</string>
     <string name="chatgpt_auto_hint">ChatGPT navigue et saisit du texte seul. Il demande votre accord uniquement pour les actions qu’il juge sensibles, comme envoyer un message ou supprimer un fichier. Surveillez l’écran et arrêtez la tâche si nécessaire.</string>
-    <string name="chatgpt_prompt">Poser une question sur cet écran…</string>
+    <string name="chatgpt_prompt">Message à ChatGPT…</string>
     <string name="chatgpt_looking">Analyse de l’écran distant…</string>
     <string name="chatgpt_next">Prochaine action sur l’appareil distant</string>
     <string name="chatgpt_key">Appuyer sur %1$s</string>

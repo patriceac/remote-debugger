@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chatgpt" translatable="false">ChatGPT</string>
-    <string name="chatgpt_account_settings">ChatGPT account and usage</string>
+    <string name="chatgpt_account_settings">ChatGPT settings</string>
     <string name="chatgpt_close">Close ChatGPT and stop the task</string>
     <string name="chatgpt_modes">Remote control</string>
     <string name="chatgpt_ask">Ask first</string>
@@ -10,7 +10,7 @@
     <string name="chatgpt_view_locked">Remote input is off for this session.</string>
     <string name="chatgpt_ask_hint">Wait for your approval before each click, tap, swipe or keystroke.</string>
     <string name="chatgpt_auto_hint">ChatGPT navigates and types on its own. It asks only about steps it flags as sensitive, such as sending a message or deleting a file. Watch the screen and stop if needed.</string>
-    <string name="chatgpt_prompt">Ask about this screen…</string>
+    <string name="chatgpt_prompt">Ask ChatGPT…</string>
     <string name="chatgpt_looking">Checking the remote screen…</string>
     <string name="chatgpt_next">Next step on the remote device</string>
     <string name="chatgpt_key">Press %1$s</string>

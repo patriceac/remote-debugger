@@ -1457,15 +1457,14 @@ public final class MainActivity extends Activity {
     }
 
     private void sizeChat(int width, int height) {
-        boolean side = width >= ui.dp(600) && width > height;
+        boolean side = !chatPanel.promptOnly() && width >= ui.dp(600) && width > height;
         viewerArea.setOrientation(side ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         var image = viewerArea.getChildAt(0).getLayoutParams();
         image.width = side ? 0 : FILL;
         image.height = side ? FILL : 0;
-        int dock = Math.min(ui.dp(308), Math.max(ui.dp(202), height * 2 / 3));
         var panel = chatPanel.getLayoutParams();
         panel.width = side ? Math.min(ui.dp(412), width / 2) : FILL;
-        panel.height = side ? FILL : chatPanel.promptOnly() ? WRAP : Math.min(height, dock);
+        panel.height = side ? FILL : WRAP;
     }
 
     private void closeChatGpt() {
