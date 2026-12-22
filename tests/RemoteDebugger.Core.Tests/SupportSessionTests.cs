@@ -39,10 +39,20 @@ public sealed class SupportSessionTests
         for (int i = 0; i < 800; i++) { clock.Advance(SupportSession.HeartbeatInterval); session.Observe(); }
         Assert.True(session.Snapshot.Connected); Assert.False(session.ShouldExit);
     }
-    [Fact] public void MismatchedPairingIsSynchronizingUntilMatched()
+    [Fact] public void DifferentBuildsCanStartAndResumeSupport()
     {
-        var session = new SupportSession(); session.Pair(false); Assert.Equal("synchronizing", session.Snapshot.State);
-        session.SetBinaryMatched(true); Assert.Equal("connected", session.Snapshot.State); session.End(); Assert.True(session.ShouldExit);
+        var session = new SupportSession(); session.Pair(false);
+        Assert.True(session.Snapshot.Ready); Assert.False(session.Snapshot.BinaryMatched);
+        session.Disconnect(); Assert.False(session.Snapshot.Ready);
+        session.Observe(); Assert.True(session.Snapshot.Ready); Assert.Equal("connected", session.Snapshot.State);
+        session.End(); Assert.True(session.ShouldExit); Assert.False(session.Snapshot.Ready);
+    }
+    [Fact] public void AnUpdateIsNotLiveSupportEvenForMatchingBuilds()
+    {
+        bool updating = true;
+        var session = new SupportSession(updating: () => updating); session.Pair(true);
+        Assert.Equal("updating", session.Snapshot.State); Assert.False(session.Snapshot.Ready);
+        updating = false; Assert.True(session.Snapshot.Ready);
     }
     [Fact] public void CompletedSecurityMigrationCanReleaseItsSessionWithoutStoppingSupport()
     {

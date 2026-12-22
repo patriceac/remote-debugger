@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application' version '8.9.1'
 }
 
-def releaseVersion = new groovy.xml.XmlSlurper().parse(rootProject.file('../Directory.Build.props')).PropertyGroup.Version.text().trim()
+def releaseVersion = providers.gradleProperty('rdVersion').get().trim()
 def versionParts = releaseVersion.tokenize('.').collect { it.toInteger() }
 
 android {

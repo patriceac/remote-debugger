@@ -31,7 +31,7 @@ try {
     checks.push('missing_session_fails_without_setup');
   } else {
     const { targetId, machine, data } = status.structuredContent;
-    assert.ok(machine); assert.equal(data.binaryMatched, true);
+    assert.ok(machine); assert.equal(data.ready, true);
     const common = { targetId, timeoutSeconds: 30 };
     await call('remote_system', common);
     await call('remote_processes', common);

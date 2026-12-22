@@ -381,14 +381,16 @@ public sealed class InternetTransportTests
     }
 
     [Theory]
+    [InlineData("status", false)]
+    [InlineData("session.heartbeat", false)]
     [InlineData("session.end", false)]
     [InlineData("revoke", false)]
     [InlineData("update.cancel", false)]
     [InlineData("update.resume", false)]
     [InlineData("file.info", true)]
     [InlineData("ui.input", true)]
-    public void CleanupAndRecoveryBypassSynchronization(string operation, bool expected) =>
-        Assert.Equal(expected, Program.RequiresSynchronization(operation));
+    public void StatusCleanupAndRecoveryBypassReadinessCheck(string operation, bool expected) =>
+        Assert.Equal(expected, Program.RequiresReadySession(operation));
 
     [Theory]
     [InlineData("screen.lock", "{}", true)]
@@ -832,14 +834,23 @@ public sealed class InternetTransportTests
             server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false);
             server.Start();
             string code = server.Pairing.CurrentCode ?? throw new InvalidOperationException("Agent did not expose a pairing code.");
-            var paired = await PairingTransport.PairAsync(new Connection("127.0.0.1", port, server.Fingerprint, ""), code, CancellationToken.None);
-            var client = new RemoteClient(paired);
+            string controllerRoot = Vault.DefaultRoot;
+#if REMOTEDEBUGGER_UPDATE_ACCEPTANCE
+            controllerRoot = Path.Combine(root, "controller");
+            RemoteDebugger.Testing.UpdateAcceptanceAuthority.Enroll(controllerRoot);
+#endif
+            var paired = await PairingTransport.PairAsync(new Connection("127.0.0.1", port, server.Fingerprint, ""), code, CancellationToken.None, controllerRoot);
+            var client = new RemoteClient(paired, new string('A', 64)) { AdminRoot = controllerRoot, SavedRoutesOnly = true };
             try
             {
+                var heartbeat = await client.HeartbeatAsync();
+                Assert.False(heartbeat.GetProperty("binaryMatched").GetBoolean());
+                Assert.True(heartbeat.GetProperty("session").GetProperty("ready").GetBoolean());
+                Assert.True((await client.CallAsync("history")).Ok);
                 Assert.True((await client.SendUpdateAsync("update.open", seconds: 30)).Ok);
                 Assert.True((await client.SendUpdateAsync("status", seconds: 30)).Ok);
             }
-            finally { await client.CloseUpdateChannelAsync(); }
+            finally { await client.CloseHeartbeatChannelAsync(); await client.CloseUpdateChannelAsync(); }
         }
         finally
         {

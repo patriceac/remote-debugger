@@ -45,7 +45,7 @@ export const definitions = [
     description: 'Read automatically captured Remote Debugger incident reports stored on this controller for the last 30 days. Works after the remote PC disconnects; no remote connection or action. Omit reportId to list summaries, or provide an ID to read evidence. Investigate only when the user asks.',
     schema: parameters({ reportId: z.string().regex(/^[a-f0-9]{32}$/).optional(), timeoutSeconds, requestId }) },
   { name: 'remote_status', operation: 'status', readOnly: true,
-    description: 'Identify the authenticated Windows PC or Android phone and return its targetId and session. Check data.inputAllowed on Android and data.binaryMatched on Windows. Does not connect or update software.',
+    description: 'Identify the authenticated Windows PC or Android phone and return its targetId and session. Check data.inputAllowed on Android and data.ready on Windows. Does not connect or update software.',
     schema: parameters({ timeoutSeconds, requestId }) },
   { name: 'remote_system', operation: 'system', readOnly: true,
     description: 'Read CPU, memory, uptime and disks on the confirmed computer.', schema: parameters(base) },

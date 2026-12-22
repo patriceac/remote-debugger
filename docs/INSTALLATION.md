@@ -156,13 +156,11 @@ re-enrollment on receiving devices.
 
 ## Session and update order
 
-The controlling device is authoritative for the application binary. Pairing establishes
-an authenticated relationship before any update transfer. Each connection uses the
-SHA-256 of the executable actually running on the controller, not just a displayed
-version label. Live screen/input and normal support operations require matching
-agent and controller executable hashes.
+The controller opens support when the authenticated receiver reports a ready
+session. Different Windows builds can work together. A receiver running the old
+policy may need one update to accept other builds.
 
-If those hashes differ, the controller transfers its signed executable over one
+During an update, the controller transfers its signed executable over one
 authenticated resumable channel, acknowledging each 512 KiB chunk. The agent
 stages and verifies it, and the broker performs a recoverable replacement. Only an
 enrolled update administrator can install a strictly newer release. Downgrades and
@@ -172,8 +170,7 @@ A planned update creates a short-lived, protected reconnect grant tied to the
 paired session and the permitted executable identities. That grant allows the
 restarted agent to resume without another code. Ordinary launches require new
 pairing. Successful update confirmation removes the temporary grant. A failed
-update must retain or restore a usable prior executable and report failure; a
-rolled-back agent may not become live against a mismatched controller.
+update must retain or restore a usable prior executable and report failure.
 
 ## Acceptance builds
 

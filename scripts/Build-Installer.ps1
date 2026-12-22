@@ -73,7 +73,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 $suffix = if ($WithoutInternetProfile) { '-Setup.exe' } else { '-Private-Setup.exe' }
 $installer = Join-Path $outputDirectory ('RemoteDebugger-' + $version + $suffix)
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The installer compiler did not produce the expected file.' }
-if ($Sign) { & (Join-Path $PSScriptRoot 'Sign-Release.ps1') -ExecutablePath $installer }
+if ($Sign) {
+    & (Join-Path $PSScriptRoot 'Sign-Release.ps1') -ExecutablePath $installer
+    & "$PSScriptRoot\Assert-ReleaseVersion.ps1" -InstallerPath $installer
+}
 
 $signature = Get-AuthenticodeSignature -LiteralPath $installer
 [pscustomobject]@{

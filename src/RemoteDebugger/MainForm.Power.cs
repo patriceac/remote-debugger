@@ -122,8 +122,8 @@ public sealed partial class MainForm
                         return;
                     }
                     var heartbeat = await target.HeartbeatAsync(lifetime.Token);
-                    if (!heartbeat.TryGetProperty("binaryMatched", out var matched) || matched.ValueKind != JsonValueKind.True)
-                        throw new InvalidOperationException("The returning agent identity does not match.");
+                    if (!RemoteClient.WindowsSessionReady(heartbeat))
+                        throw new InvalidOperationException("The returning agent is not ready.");
                     var frame = RemoteClient.Require(await target.CallAsync("screenshot", new { monitor = MonitorValue() }, lifetime.Token, seconds: 15))
                         .Deserialize<ScreenFrame>(Json.Options) ?? throw new InvalidDataException("A fresh desktop frame is required.");
                     await target.PreferDirectAtSessionStartAsync(lifetime.Token);
@@ -131,7 +131,7 @@ public sealed partial class MainForm
                     progress.SetStage(4, UiText.RestoringSupport);
                     _ = RemoteClient.Require(await target.CallAsync("power.ready", ct: lifetime.Token, seconds: 30));
                     if (!ReferenceEquals(client, target)) return;
-                    Present(frame); inputState.Released(); heartbeatHealthy = true; clientUpToDate = true;
+                    Present(frame); inputState.Released(); heartbeatHealthy = true; clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
                     restored = true; powerBusy = false; StartHeartbeat(); _ = StartStreamAsync();
                     progress.Complete(UiText.DesktopReady);
                     diagnostics.Record("restart_desktop_ready", DiagnosticContext());
@@ -248,7 +248,6 @@ public sealed partial class MainForm
                 }
             }
             inputState.Released();
-            clientUpToDate = true;
             progress.Complete(UiText.DesktopReady);
             progress.CloseAfterOperation();
             diagnostics.Record("restart_desktop_ready", DiagnosticContext());

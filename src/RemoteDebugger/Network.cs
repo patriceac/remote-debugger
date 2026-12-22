@@ -213,7 +213,7 @@ public sealed partial class AgentServer : IDisposable
     private string controllerBinaryHash = "";
     private string? controllerMobileKey;
     private bool updateOnly;
-    private readonly SupportSession session = new();
+    private readonly SupportSession session;
     private readonly AutomaticWan automaticWan = new();
     private readonly SessionResumeStore resumeStore;
     private readonly AgentUpdateService updates;
@@ -292,6 +292,7 @@ public sealed partial class AgentServer : IDisposable
 
     public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false)
     {
+        session = new(updating: () => updateOnly || resumed != null || UpdateProgress.Stage is not ("idle" or "complete"));
         securityRoot = root;
         var settings = InternetSettings.Load(root);
         privateProfile = settings?.IsProtected == true ? settings : null;
@@ -848,7 +849,7 @@ public sealed partial class AgentServer : IDisposable
                             if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
                             _ = Task.Run(() => StartMaintenanceAsync()); Status?.Invoke(mobile == null
-                                ? "Controller paired. Synchronizing the support session." : "Phone controller paired.");
+                                ? "Controller paired." : "Phone controller paired.");
                         }
                         finally { pairingSlot.Release(); }
                         return;
@@ -1059,8 +1060,10 @@ public sealed partial class AgentServer : IDisposable
                             var wan = await RequestedWanAsync(r, grant);
                             reply = Reply.Success(r.Id, new { candidates = DirectEndpoints(), wan });
                         }
-                        else if (!Session.Ready && r.Operation is not ("status" or "maintenance.status" or "cancel"))
-                            reply = Reply.Failure(r.Id, "binary_mismatch", "Synchronize the agent with the controller executable before starting support.");
+                        else if (r.Operation == "platform.ensureCurrent" && !Session.BinaryMatched)
+                            reply = Reply.Failure(r.Id, "binary_mismatch", "Verify the installed agent update before refreshing the support service.");
+                        else if (Session.State == "updating" && r.Operation is not ("status" or "maintenance.status" or "cancel" or "platform.ensureCurrent"))
+                            reply = Reply.Failure(r.Id, "update_in_progress", "Wait for the current update to finish before starting support.");
                         else if (r.Operation.StartsWith("power.", StringComparison.Ordinal))
                         {
                             using var powerLifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
@@ -1556,10 +1559,26 @@ public sealed partial class RemoteClient
             saved = saved with { DirectHost = "", DirectPort = 0 };
         lock (SavedGrantLock) Vault.Save(path ?? DefaultPath, JsonSerializer.SerializeToUtf8Bytes(saved, Json.Options));
     }
+    internal static bool BinaryMatched(JsonElement heartbeat) =>
+        heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True;
+
+    internal static bool WindowsSessionReady(JsonElement heartbeat) => heartbeat.Str("platform") != "android" &&
+        heartbeat.TryGetProperty("session", out var session) && session.TryGetProperty("connected", out var connected) &&
+        connected.ValueKind == JsonValueKind.True && (session.TryGetProperty("ready", out var ready)
+            ? ready.ValueKind == JsonValueKind.True : session.Str("state", "connected") == "connected");
+
+    // Older receivers explicitly block ordinary RPCs until their first upgrade.
+    internal static bool RequiresLegacyUpdate(JsonElement heartbeat) =>
+        heartbeat.Str("platform") != "android" && heartbeat.TryGetProperty("session", out var session) &&
+        session.Str("state") == "synchronizing" && session.TryGetProperty("connected", out var connected) &&
+        connected.ValueKind == JsonValueKind.True && !WindowsSessionReady(heartbeat) &&
+        heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.False;
+
     internal static bool CompatibleTarget(Connection target, JsonElement heartbeat) => target.IsAndroid
         ? heartbeat.Str("platform") == "android" && heartbeat.TryGetProperty("session", out var session) &&
+          session.TryGetProperty("connected", out var connected) && connected.ValueKind == JsonValueKind.True &&
           session.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True
-        : heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True;
+        : WindowsSessionReady(heartbeat);
     public async Task PairAsync(string code, CancellationToken ct = default)
     {
         RequireController();

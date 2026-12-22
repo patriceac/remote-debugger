@@ -9,7 +9,7 @@ transfers, and provisioned administrator broker.
 Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
 Building the adapter requires Node 20+. Use the same signed Windows release for
-the viewer and the CLI. A Windows receiver also needs a matching binary.
+the viewer and the CLI. Check `data.ready` for Windows support.
 Connect through Remote Debugger before using remote action tools.
 Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
 
@@ -115,7 +115,7 @@ diagnostics are Windows-only. No USB debugging or ADB is required.
 | Tool | Purpose |
 | --- | --- |
 | `remote_reports` | Local 30-day incident summaries/details, available without a connected device |
-| `remote_status` | Device, session and Android input permission or Windows binary match |
+| `remote_status` | Device, session and Android input permission or Windows readiness and build comparison |
 | `remote_system` | CPU, RAM, uptime and storage |
 | `remote_processes` | Processes and sampled resource use |
 | `remote_process_info` | Actual executable path, hash and version for a PID |

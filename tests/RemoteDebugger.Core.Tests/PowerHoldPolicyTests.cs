@@ -12,19 +12,20 @@ public sealed class PowerHoldPolicyTests
     }
 
     [Fact]
-    public void SynchronizingAgentStaysAwakeDuringTheInitialTransfer()
+    public void UpdatingAgentStaysAwakeDuringTransfer()
     {
-        var session = new SupportSession();
+        var session = new SupportSession(updating: () => true);
         session.Pair(binaryMatched: false);
 
         Assert.True(PowerHoldPolicy.ShouldHoldForAgent(session.Snapshot));
     }
 
     [Fact]
-    public void SynchronizingAgentStartsHoldingAfterBinaryMatch()
+    public void PairedAgentStaysAwakeAcrossBuildChanges()
     {
         var session = new SupportSession();
         session.Pair(binaryMatched: false);
+        Assert.True(PowerHoldPolicy.ShouldHoldForAgent(session.Snapshot));
         session.SetBinaryMatched(true);
 
         Assert.True(PowerHoldPolicy.ShouldHoldForAgent(session.Snapshot));

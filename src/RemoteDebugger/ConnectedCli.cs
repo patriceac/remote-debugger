@@ -111,12 +111,12 @@ internal static class ConnectedCli
             machine = status.Str("machine");
             if (string.IsNullOrWhiteSpace(machine)) throw new IOException("The agent did not identify its device.");
             bool inputAllowed = android && state.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
-            bool matched = state.TryGetProperty("binaryMatched", out var match) && match.ValueKind == JsonValueKind.True;
+            bool windowsReady = !android && RemoteClient.WindowsSessionReady(state);
             if (operation == "status")
             {
                 var details = android
                     ? Json.Element(new { platform = "android", status = new { machine, platform = "android" }, session, inputAllowed })
-                    : Json.Element(new { platform = "windows", status, session, binaryMatched = matched });
+                    : Json.Element(new { platform = "windows", status, session, ready = windowsReady, binaryMatched = RemoteClient.BinaryMatched(state) });
                 return new(id, true, target, machine, details, RpcOk: true);
             }
             if (input != null)
@@ -131,8 +131,8 @@ internal static class ConnectedCli
             }
             if (android && operation != "screenshot")
                 throw new RemoteOperationException("unsupported", "This operation is available only on Windows.");
-            if (!android && !matched)
-                throw new RemoteOperationException("binary_mismatch", "The controller and agent binaries differ. Synchronize them in Remote Debugger before using MCP tools.");
+            if (!android && !windowsReady)
+                throw new RemoteOperationException("not_connected", "The Windows support session is not ready.");
 
             dispatched = true;
             if (operation is "upload" or "download")

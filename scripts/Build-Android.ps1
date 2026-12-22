@@ -9,9 +9,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $mobile = Join-Path $root 'mobile'
 $artifact = Join-Path $root 'artifacts/android'
-[xml]$buildProperties = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw
-$version = [string]$buildProperties.Project.PropertyGroup.Version
-if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does not define Version.' }
+$version = (Get-Content -LiteralPath (Join-Path $mobile 'gradle.properties') -Raw | ConvertFrom-StringData).rdVersion
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Set rdVersion to MAJOR.MINOR.PATCH in mobile/gradle.properties.' }
 $apksigner = Join-Path $SdkRoot 'build-tools/36.0.0/apksigner.bat'
 if (!(Test-Path -LiteralPath $apksigner -PathType Leaf)) { throw 'Android SDK build tools 36.0.0 are required.' }
 $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool.exe' } else { (Get-Command keytool.exe).Source }
@@ -64,7 +63,7 @@ try {
 
 & "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
 if ($Publish) {
-    & "$PSScriptRoot\Assert-ReleaseVersion.ps1" -SdkRoot $SdkRoot -ForPublication
+    & "$PSScriptRoot\Assert-ReleaseVersion.ps1" -Android -SdkRoot $SdkRoot
     $relay = Join-Path $root 'relay'
     $release = Join-Path $relay 'android-release'
     $metadata = Get-Content (Join-Path $mobile 'app/build/outputs/apk/release/output-metadata.json') -Raw | ConvertFrom-Json

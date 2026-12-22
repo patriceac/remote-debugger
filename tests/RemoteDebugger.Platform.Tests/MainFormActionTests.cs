@@ -7,15 +7,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class MainFormActionTests
 {
     [Fact]
-    public void PhoneCompatibilityRequiresTheAuthenticatedPlatformWhileWindowsStillRequiresAMatchingBuild()
+    public void SupportReadinessRequiresTheAuthenticatedPlatform()
     {
         var windows = new Connection("target", 45832, "", "");
         var phone = windows with { Platform = "android" };
-        var ready = Json.Element(new { platform = "android", session = new { ready = true } });
+        var ready = Json.Element(new { platform = "android", session = new { connected = true, ready = true } });
         Assert.True(RemoteClient.CompatibleTarget(phone, ready));
         Assert.False(RemoteClient.CompatibleTarget(windows, ready));
-        Assert.False(RemoteClient.CompatibleTarget(phone, Json.Element(new { binaryMatched = true })));
-        Assert.True(RemoteClient.CompatibleTarget(windows, Json.Element(new { binaryMatched = true })));
+        var desktop = Json.Element(new { session = new { connected = true, ready = true }, binaryMatched = false });
+        Assert.False(RemoteClient.CompatibleTarget(phone, desktop));
+        Assert.True(RemoteClient.CompatibleTarget(windows, desktop));
     }
 
     [Theory]
@@ -90,13 +91,17 @@ public sealed class MainFormActionTests
     }
 
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, true)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, true)]
-    public void AutomaticSessionResumeRequiresMatchingOrAlreadyInstalledBinary(bool binaryMatched, bool sameExecutable, bool expected)
+    [InlineData("connected", true, false, true, false)]
+    [InlineData("connected", true, true, true, false)]
+    [InlineData("reconnecting", false, true, false, false)]
+    [InlineData("updating", true, false, false, false)]
+    [InlineData("updating", true, true, false, false)]
+    [InlineData("synchronizing", true, false, false, true)]
+    public void WindowsReadinessIsIndependentOfBuildEquality(string state, bool connected, bool binaryMatched, bool ready, bool legacyUpdate)
     {
-        Assert.Equal(expected, MainForm.CanAutomaticallyResumeSavedSession(binaryMatched, new string(sameExecutable ? 'a' : 'b', 64), new string('a', 64)));
+        var heartbeat = Json.Element(new { session = new { state, connected, ready = state == "connected" }, binaryMatched });
+        Assert.Equal(ready, RemoteClient.WindowsSessionReady(heartbeat));
+        Assert.Equal(legacyUpdate, RemoteClient.RequiresLegacyUpdate(heartbeat));
     }
 
     [Fact]
@@ -108,7 +113,8 @@ public sealed class MainFormActionTests
         Assert.True(MainForm.ShouldShowConnectionNotice(session, null, false));
         Assert.False(MainForm.ShouldShowConnectionNotice(session, started, false));
         Assert.False(MainForm.ShouldShowConnectionNotice(session, null, true));
-        Assert.False(MainForm.ShouldShowConnectionNotice(session with { BinaryMatched = false }, null, false));
+        Assert.True(MainForm.ShouldShowConnectionNotice(session with { BinaryMatched = false }, null, false));
+        Assert.False(MainForm.ShouldShowConnectionNotice(session with { State = "updating" }, null, false));
         Assert.False(MainForm.ShouldShowConnectionNotice(session with { Connected = false }, null, false));
         Assert.True(MainForm.ShouldShowConnectionNotice(session with { StartedUtc = started.AddMinutes(1) }, started, false));
     }
@@ -116,17 +122,6 @@ public sealed class MainFormActionTests
     [Fact]
     public void MatchingClientBuildDisablesTheUpdateAction() =>
         Assert.False(MainForm.CanUpdateClient(true, true, false, false, false, clientUpToDate: true));
-
-    [Theory]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, true)]
-    [InlineData(false, false, false)]
-    public void FailedSynchronizationOnlyRetainsAnAlreadySynchronizedSession(bool connected, bool binaryMatched, bool expected) =>
-        Assert.Equal(expected, MainForm.CanRetainFailedSynchronization(Json.Element(new
-        {
-            session = new { connected },
-            binaryMatched
-        })));
 
     [Theory]
     [InlineData(false, false, false)]

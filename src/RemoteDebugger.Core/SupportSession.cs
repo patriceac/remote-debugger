@@ -4,11 +4,11 @@ public sealed record SupportSessionSnapshot(bool Connected, bool HasPaired, Date
     string State, bool BinaryMatched, DateTimeOffset? StartedUtc)
 {
     public bool MobileController { get; init; }
-    public bool Ready => BinaryMatched || MobileController;
+    public bool Ready => Connected && State == "connected";
 }
 
 /// <summary>One logical session across many RPC sockets and rolling screen streams.</summary>
-public sealed class SupportSession(TimeProvider? clock = null)
+public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updating = null)
 {
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(15);
@@ -77,7 +77,7 @@ public sealed class SupportSession(TimeProvider? clock = null)
             lock (sync)
             {
                 DetectDisconnect(); bool expired = IsExpired(); bool connected = paired && !ended && disconnected == null;
-                string state = ended || expired ? "ended" : !paired ? "pairing" : !connected ? "reconnecting" : matched || mobile ? "connected" : "synchronizing";
+                string state = ended || expired ? "ended" : !paired ? "pairing" : !connected ? "reconnecting" : updating?.Invoke() == true ? "updating" : "connected";
                 return new(connected, paired, restartDeadline ?? disconnectUtc + DisconnectGrace, state, matched, startedUtc) { MobileController = mobile };
             }
         }

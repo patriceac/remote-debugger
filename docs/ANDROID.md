@@ -162,17 +162,13 @@ under `%LOCALAPPDATA%\RemoteDebugger-build\android-signing` and produces the
 signed APK under `artifacts/android`. Keep that keystore to sign updates to
 the installed app.
 
-Android and Windows share the version in `Directory.Build.props`. Change it once.
-With Wrangler authenticated and relay dependencies installed, build the release
-in this order.
+Set the Android version with `rdVersion` in `mobile/gradle.properties`. To publish
+the Android release, authenticate Wrangler, install the relay dependencies and run
 
 ```powershell
-./scripts/Build.ps1 -Sign
-./scripts/Build-Android.ps1
-./scripts/Build-Installer.ps1 -Sign
 ./scripts/Build-Android.ps1 -Publish
 ```
-Publication verifies matching signed Windows and Android versions. Keep the signed 0.9.5 migration assets in `relay/android-release` until the last original Android device has migrated or been removed. Each later update requires an approved device signature.
+Publication verifies both signed Android packages independently of Windows. Keep the signed 0.9.5 migration assets in `relay/android-release` until the last original Android device has migrated or been removed. Each later update requires an approved device signature.
 
 Before installing an update, check the receiving device for a reserved session,
 even if the phone is on its home screen. Use **End** on the

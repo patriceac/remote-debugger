@@ -28,17 +28,14 @@ public sealed partial class MainForm
                 return;
             }
             // Only the current saved, authenticated target participates in this GUI launch.
-            if (!heartbeat.GetProperty("binaryMatched").GetBoolean() || !Safety.Equal(heartbeat.Str("agentBinarySha256"), ExecutableIdentity.Sha256))
-            {
-                using var sync = new CancellationTokenSource(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
-                await SynchronizeClientAsync(target, ++operationGeneration, sync.Token);
-            }
+            await PrepareSupportAsync(target, heartbeat, ++operationGeneration, default);
+            if (!ReferenceEquals(target, client)) return;
             var connection = target.Connection;
             selectedPeer = new(machine, connection.Host, connection.Port, connection.Fingerprint,
                 InternetSettings.IsSupportId(connection.Host) ? connection.Host : "");
             selectedFingerprint = connection.Fingerprint;
             host.SetText(connection.Host);
-            clientUpToDate = supportSession = heartbeatHealthy = true;
+            supportSession = heartbeatHealthy = true;
             powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(1); StartHeartbeat(); RefreshControllerControls();
             await RequestRemotePowerAsync(true);

@@ -74,6 +74,7 @@ public sealed class ConnectedCliTests
         public bool Applied { get; set; } = true;
         public int Pid { get; set; } = 123;
         public bool Connected { get; set; } = true;
+        public bool Ready { get; set; } = true;
         public bool Matched { get; set; } = true;
         public int ExitCode { get; set; }
         public bool CancelCommand { get; set; }
@@ -93,7 +94,7 @@ public sealed class ConnectedCliTests
                     session = new { connected = Connected, ready = true } },
                 "ui.input" => new { applied = Applied },
                 "screenshot" => new { data = "jpeg" },
-                "session.heartbeat" => new { session = new { connected = Connected, startedUtc = "2026-09-20T12:00:00Z" }, binaryMatched = Matched, processId = Pid },
+                "session.heartbeat" => new { session = new { connected = Connected, ready = Ready, startedUtc = "2026-09-20T12:00:00Z" }, binaryMatched = Matched, processId = Pid },
                 "status" => new { machine = "TEST-PC", processId = Pid },
                 "maintenance.session" => new { exitCode = ExitCode, stdout = "result", stderr = "" },
                 _ => new { }
@@ -150,15 +151,18 @@ public sealed class ConnectedCliTests
     }
 
     [Fact]
-    public async Task StatusIdentifiesTheSessionAndNeverSynchronizes()
+    public async Task ReadyWindowsSessionRunsAcrossBuildsWithoutSynchronizing()
     {
         var remote = new Remote { Matched = false };
         var reply = await Call(remote);
         Assert.True(reply.Ok);
         Assert.Equal("TEST-PC", reply.Machine);
         Assert.StartsWith(remote.ConnectionId + ".", reply.TargetId);
+        Assert.True(reply.Data.GetProperty("ready").GetBoolean());
         Assert.False(reply.Data.GetProperty("binaryMatched").GetBoolean());
         Assert.Equal(["session.heartbeat", "status"], remote.Calls.Select(c => c.Operation));
+        Assert.True((await Call(remote, "system", reply.TargetId)).Ok);
+        Assert.DoesNotContain(remote.Calls, c => c.Operation.StartsWith("update.", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -197,16 +201,16 @@ public sealed class ConnectedCliTests
     }
 
     [Theory]
-    [InlineData(false, true, "not_connected")]
-    [InlineData(true, false, "binary_mismatch")]
-    public async Task DisconnectedOrMismatchedSessionCannotRun(bool connected, bool matched, string error)
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task DisconnectedOrUnreadySessionCannotRun(bool connected, bool ready)
     {
         var remote = new Remote();
         string target = (await Call(remote)).TargetId!;
-        remote.Calls.Clear(); remote.Connected = connected; remote.Matched = matched;
+        remote.Calls.Clear(); remote.Connected = connected; remote.Ready = ready;
         var reply = await Call(remote, "maintenance.session", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
         Assert.False(reply.Ok);
-        Assert.Equal(error, reply.Error);
+        Assert.Equal("not_connected", reply.Error);
         Assert.DoesNotContain(remote.Calls, c => c.Operation is "maintenance.session" or "update.open");
     }
 

@@ -799,31 +799,22 @@ public sealed partial class MainForm : Forms.Form
             JsonElement heartbeat = await target.HeartbeatAsync(resumeCts.Token);
             bool connected = heartbeat.TryGetProperty("session", out var session) &&
                 session.TryGetProperty("connected", out var connectedValue) && connectedValue.GetBoolean();
-            bool matched = heartbeat.TryGetProperty("binaryMatched", out var matchedValue) && matchedValue.GetBoolean();
             if (generation != operationGeneration || !ReferenceEquals(target, client) || !connected) return;
             await target.PreferDirectAtSessionStartAsync(resumeCts.Token);
             if (generation != operationGeneration || !ReferenceEquals(target, client)) return;
-            clientUpToDate = matched;
-            if (!CanAutomaticallyResumeSavedSession(matched, heartbeat.Str("agentBinarySha256"), ExecutableIdentity.Sha256))
+            clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
+            if (!RemoteClient.CompatibleTarget(target.Connection, heartbeat))
             {
-                await TerminateControllerSessionAsync();
-                connectionState.SetText(() => UiText.UpdateAvailable);
+                if (RemoteClient.RequiresLegacyUpdate(heartbeat))
+                {
+                    await TerminateControllerSessionAsync();
+                    connectionState.SetText(() => UiText.UpdateAvailable);
+                }
                 return;
             }
-            if (!matched)
-            {
-                synchronizingAgent = true;
-                connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion);
-                ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshControllerControls(); RefreshFooter();
-                using var synchronization = CancellationTokenSource.CreateLinkedTokenSource(resumeCts.Token);
-                synchronization.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
-                try { await SynchronizeClientAsync(target, generation, synchronization.Token); }
-                catch (OperationCanceledException) when (!resumeCts.IsCancellationRequested) { throw new TimeoutException(UiText.SynchronizationTimedOut); }
-            }
-            if (generation != operationGeneration || !ReferenceEquals(target, client)) return;
-            synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = false; powerHold ??= PowerHold.Acquire();
+            updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = false; powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(1); code.SetText("");
-            connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.ActiveVersionsSynchronized); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter();
+            connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.SessionEstablished); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter();
             StartHeartbeat(); _ = LoadInitialRemoteStateAsync(generation);
         }
         catch (Exception ex)
@@ -868,9 +859,6 @@ public sealed partial class MainForm : Forms.Form
         else if (visible && ready && managedRoster && now >= nextRosterRefresh)
             _ = DiscoverAsync(false, rosterOnly: true);
     }
-
-    internal static bool CanAutomaticallyResumeSavedSession(bool binaryMatched, string agentSha256, string controllerSha256) =>
-        binaryMatched || Safety.Equal(agentSha256, controllerSha256);
 
     private void OnManagedRelaunchRequested()
     {
@@ -1176,8 +1164,8 @@ public sealed partial class MainForm : Forms.Form
         var session = agent.Session;
         var updateProgress = agent.UpdateProgress;
         if (paired && !terminating && !quitting)
-            if (session.State is "connected" or "synchronizing" or "reconnecting")
-                SetFooterMessage(() => session.State switch { "connected" => UiText.SupportActive, "synchronizing" => UiText.AgentSynchronizing, _ => UiText.WaitingForController });
+            if (session.State is "connected" or "updating" or "reconnecting")
+                SetFooterMessage(() => session.State switch { "connected" => UiText.SupportActive, "updating" => UiText.AgentSynchronizing, _ => UiText.WaitingForController });
         if (!agentIdle && IsOngoingUpdate(updateProgress))
         {
             CurrentPairingCode = null;
@@ -1579,14 +1567,14 @@ public sealed partial class MainForm : Forms.Form
                 computerStore.AllowAgain(pairedClient.Connection.Fingerprint, fleet.Values);
                 computerStore.AllowAgain(targetAddress, fleet.Values);
             }
-            pairedClient.Save(ConnectionPath); synchronizingAgent = true; connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion); ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshFooter();
-            using (var synchronization = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
-            {
-                synchronization.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
-                try { await SynchronizeClientAsync(pairedClient, generation, synchronization.Token); }
-                catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.SynchronizationTimedOut); }
-            }
-            if (generation != operationGeneration) return; synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = false; powerHold ??= PowerHold.Acquire(); StartHeartbeat(); SelectRole(1); SelectControllerPage(1); code.SetText(""); connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.ActiveVersionsSynchronized); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter(); _ = LoadInitialRemoteStateAsync(generation);
+            pairedClient.Save(ConnectionPath);
+            var heartbeat = await pairedClient.HeartbeatAsync(pairingCts.Token);
+            if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
+            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token);
+            if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
+            synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = false; powerHold ??= PowerHold.Acquire();
+            StartHeartbeat(); SelectRole(1); SelectControllerPage(1); code.SetText("");
+            connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.SessionEstablished); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter(); _ = LoadInitialRemoteStateAsync(generation);
         }
         catch (OperationCanceledException) { if (pairedClient != null) _ = EndSessionBestEffortAsync(pairedClient); if (generation == operationGeneration) { connectionState.SetText(() => UiText.ConnectionCancelledPeriod); SetFooterMessage(() => UiText.ConnectionCancelled); SetFooterDetail(() => UiText.RetryDisplayedCode); } }
         catch (Exception ex)
@@ -1614,15 +1602,24 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
+    private async Task PrepareSupportAsync(RemoteClient target, JsonElement heartbeat, int generation, CancellationToken ct)
+    {
+        clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
+        if (RemoteClient.CompatibleTarget(target.Connection, heartbeat)) return;
+        if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
+        if (!RemoteClient.RequiresLegacyUpdate(heartbeat)) throw new IOException(UiText.ConnectBeforeAction);
+        synchronizingAgent = true;
+        connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion);
+        ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshControllerControls(); RefreshFooter();
+        using var synchronization = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        synchronization.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
+        try { await SynchronizeClientAsync(target, generation, synchronization.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException(UiText.SynchronizationTimedOut); }
+        finally { synchronizingAgent = false; }
+    }
+
     private async Task SynchronizeClientAsync(RemoteClient target, int generation, CancellationToken ct)
     {
-        var heartbeat = await target.HeartbeatAsync(ct);
-        if (RemoteClient.CompatibleTarget(target.Connection, heartbeat))
-        {
-            if (generation == operationGeneration && ReferenceEquals(target, client)) clientUpToDate = true;
-            return;
-        }
-        if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
         var progress = new Progress<AgentUpdateProgress>(value =>
         {
             if (!IsDisposed && generation == operationGeneration && ReferenceEquals(target, client) && (pairingBusy || clientUpdateBusy))
@@ -1641,19 +1638,14 @@ public sealed partial class MainForm : Forms.Form
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await target.CloseHeartbeatChannelAsync();
             JsonElement heartbeat = await target.HeartbeatAsync(deadline.Token);
-            if (!CanRetainFailedSynchronization(heartbeat) || generation != operationGeneration || !ReferenceEquals(target, client)) return false;
-            clientUpToDate = heartbeat.GetProperty("binaryMatched").GetBoolean();
-            supportSession = true; heartbeatHealthy = clientUpToDate; powerHold ??= PowerHold.Acquire();
+            if (!RemoteClient.CompatibleTarget(target.Connection, heartbeat) || generation != operationGeneration || !ReferenceEquals(target, client)) return false;
+            clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
+            supportSession = heartbeatHealthy = true; powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(0); code.SetText(""); StartHeartbeat();
             return true;
         }
         catch { return false; }
     }
-
-    internal static bool CanRetainFailedSynchronization(JsonElement heartbeat) =>
-        heartbeat.TryGetProperty("session", out var session) &&
-        session.TryGetProperty("connected", out var connected) && connected.ValueKind == JsonValueKind.True &&
-        heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True;
 
     private async Task UpdateConnectedClientAsync()
     {
@@ -1766,11 +1758,7 @@ public sealed partial class MainForm : Forms.Form
     {
         try
         {
-            JsonElement heartbeat = await target.HeartbeatAsync(ct);
-            bool connected = heartbeat.TryGetProperty("session", out var session) &&
-                session.TryGetProperty("connected", out var connectedValue) && connectedValue.GetBoolean();
-            bool matched = heartbeat.TryGetProperty("binaryMatched", out var matchedValue) && matchedValue.GetBoolean();
-            return connected && matched;
+            return RemoteClient.CompatibleTarget(target.Connection, await target.HeartbeatAsync(ct));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -1846,11 +1834,9 @@ public sealed partial class MainForm : Forms.Form
             try
             {
                 var heartbeat = await target.HeartbeatAsync(heartbeatToken);
-                bool sessionConnected = heartbeat.TryGetProperty("session", out var session) && session.TryGetProperty("connected", out var connected) && connected.GetBoolean();
-                bool compatible = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
                 if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
-                heartbeatHealthy = sessionConnected && compatible;
-                clientUpToDate = compatible;
+                heartbeatHealthy = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
+                clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
                 phoneInputAllowed = !target.Connection.IsAndroid || heartbeat.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
                 if (!heartbeatHealthy)
                 {

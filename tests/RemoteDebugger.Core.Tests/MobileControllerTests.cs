@@ -113,8 +113,9 @@ public sealed class MobileControllerTests
         Assert.False(session.Snapshot.BinaryMatched);
         Assert.Equal("connected", session.Snapshot.State);
         session.ResetForPairing();
-        session.Pair(false);
         Assert.False(session.Snapshot.Ready);
-        Assert.Equal("synchronizing", session.Snapshot.State);
+        session.Pair(false);
+        Assert.False(session.Snapshot.MobileController);
+        Assert.True(session.Snapshot.Ready);
     }
 }
