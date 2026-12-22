@@ -102,7 +102,7 @@ final class PhoneReceiver implements Closeable {
     private final PhoneRelay relay;
     private volatile long lastContact, permittedUntil;
     private volatile Grant grant;
-    private volatile boolean closed, pairing, visible = true;
+    private volatile boolean closed, pairing, paused, visible = true;
 
     PhoneReceiver(String name, boolean allowTouch, ConnectivityManager networks, PhoneAccess.Relay profile,
                   AccessCheck access, Supplier<PhoneCapture> capture,
@@ -156,6 +156,9 @@ final class PhoneReceiver implements Closeable {
     String endpoint() { return listener == null ? "" : address.getHostAddress() + ":" + listener.getLocalPort(); }
     boolean relayReady() { return relay.ready(); }
     String controller() { var active = grant; return active == null ? "" : active.name(); }
+    long screenTimeLeft() {
+        return closed || grant == null || paused ? 0 : remainingMillis(lastContact, permittedUntil, SystemClock.elapsedRealtime());
+    }
     void setVisible(boolean visible) { this.visible = visible; }
 
     private synchronized void startPairing() throws Refused {
@@ -285,6 +288,10 @@ final class PhoneReceiver implements Closeable {
                     if (callbackControl && !"connection.reverse".equals(operation))
                         throw new Refused("unsupported", "This channel accepts only direct callbacks.");
                     if (!"connection.reverse".equals(operation)) lastContact = SystemClock.elapsedRealtime();
+                    if (paused && ("session.heartbeat".equals(operation) || "screen.stream".equals(operation))) {
+                        paused = false;
+                        changed.run();
+                    }
                     var args = request.optJSONObject("args");
                     if (args == null) args = Wire.json();
                     switch (operation) {
@@ -297,8 +304,9 @@ final class PhoneReceiver implements Closeable {
                         }
                         case "screen.lock", "session.end", "session.disconnect" -> {
                             var result = sessionAction(operation, args, () -> lockScreen(active, certificate));
-                            reply(output, id, result);
-                            if ("session.end".equals(operation)) { close(); ended.run(); }
+                            if ("session.disconnect".equals(operation)) { paused = true; changed.run(); }
+                            try { reply(output, id, result); }
+                            finally { if ("session.end".equals(operation)) { close(); ended.run(); } }
                             return;
                         }
                         case "connection.candidates" -> {
@@ -575,9 +583,12 @@ final class PhoneReceiver implements Closeable {
         } catch (Exception offline) { /* The last approval expires even if the relay is unreachable. */ }
     }
 
+    static long remainingMillis(long lastContact, long permittedUntil, long now) {
+        return Math.max(0, Math.min(lastContact + IDLE_MS, permittedUntil) - now);
+    }
+
     private void checkLifetime() {
-        long now = SystemClock.elapsedRealtime();
-        if (!closed && grant != null && (now - lastContact >= IDLE_MS || now >= permittedUntil)) {
+        if (!closed && grant != null && remainingMillis(lastContact, permittedUntil, SystemClock.elapsedRealtime()) == 0) {
             close();
             ended.run();
         }

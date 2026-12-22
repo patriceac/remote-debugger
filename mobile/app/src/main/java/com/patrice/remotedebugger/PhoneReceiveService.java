@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 
@@ -40,6 +41,8 @@ public final class PhoneReceiveService extends Service {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable renewScreen = this::updateScreen;
+    private PowerManager.WakeLock screen;
     private final java.util.concurrent.ExecutorService network = Executors.newSingleThreadExecutor();
     private volatile PhoneCapture capture;
     private PhoneReceiver receiver;
@@ -200,6 +203,7 @@ public final class PhoneReceiveService extends Service {
 
     private void publish() {
         if (closed) return;
+        updateScreen();
         if (consent != null && Boolean.FALSE.equals(consent.getNow(null)))
             error = getString(R.string.projection_permission_missing);
         var host = receiver;
@@ -221,9 +225,30 @@ public final class PhoneReceiveService extends Service {
         if (listener != null) listener.run();
     }
 
+    // Sharing continues in other apps, where our activity's KEEP_SCREEN_ON flag has no effect.
+    @SuppressWarnings("deprecation")
+    private void updateScreen() {
+        main.removeCallbacks(renewScreen);
+        long remaining = closed || capture == null || receiver == null ? 0 : receiver.screenTimeLeft();
+        if (remaining == 0) {
+            if (screen != null && screen.isHeld()) screen.release();
+            return;
+        }
+        var power = getSystemService(PowerManager.class);
+        if (power.isInteractive()) {
+            if (screen == null) {
+                screen = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "RemoteDebugger:PhoneSupport");
+                screen.setReferenceCounted(false);
+            }
+            screen.acquire(remaining);
+        }
+        main.postDelayed(renewScreen, Math.max(1000, remaining / 2));
+    }
+
     private void close() {
         if (closed) return;
         closed = true;
+        updateScreen();
         if (consent != null) consent.complete(false);
         if (receiver != null) receiver.close();
         if (capture != null) capture.close();

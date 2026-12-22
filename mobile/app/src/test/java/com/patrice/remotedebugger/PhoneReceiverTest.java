@@ -27,6 +27,13 @@ public class PhoneReceiverTest {
         assertFalse(new PhoneReceiveService.State(false, false, false, false, "", "", "", 0).activelySharing());
     }
 
+    @Test public void screenHoldCannotOutlastContactOrAccess() {
+        assertEquals(5_000, PhoneReceiver.remainingMillis(10_000, 15_000, 10_000));
+        assertEquals(1, PhoneReceiver.remainingMillis(10_000, 50_000, 39_999));
+        assertEquals(0, PhoneReceiver.remainingMillis(10_000, 50_000, 40_000));
+        assertEquals(0, PhoneReceiver.remainingMillis(10_000, 0, 10_001));
+    }
+
     @Test public void listenerFromPreviousWifiIsNotACellularCandidate() throws Exception {
         var bound = (Inet4Address) Inet4Address.getByName("192.168.1.5");
         assertTrue(PhoneReceiver.listenerCurrent(bound, bound));

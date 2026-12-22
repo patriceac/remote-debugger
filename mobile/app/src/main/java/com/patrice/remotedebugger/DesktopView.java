@@ -30,12 +30,13 @@ final class DesktopView extends View {
     private ChatGptAction proposal;
     private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
     private SupportClient.Geometry geometry;
-    private enum Gesture { NONE, SINGLE, TWO_FINGERS, SCROLL, PINCH }
+    private enum Gesture { NONE, SINGLE, TWO_FINGERS, SCROLL, PINCH, PAN }
     private Gesture gesture = Gesture.NONE;
     private float zoom = 1, panX, panY, focusX, focusY, span;
     private boolean controlling = true;
     private boolean keyboardVisible;
     private boolean touchTarget;
+    private boolean chatOpen;
     private final LinkedHashMap<Integer, PhoneStroke> phoneStrokes = new LinkedHashMap<>();
     private long phoneGestureStart;
     private String phoneGestureLayout = "";
@@ -54,8 +55,20 @@ final class DesktopView extends View {
 
     void proposal(ChatGptAction action) {
         proposal = action != null && action.x() >= 0 ? action : null;
-        if (proposal != null) fit();
-        else invalidate();
+        // Keep the user's scale, but bring an off-screen approval target into view.
+        if (proposal != null && frame != null && zoom > 1) {
+            RectF draw = rectangle(zoom, panX, panY);
+            float scale = draw.width() / (frame.getWidth() * ChatGptTask.imageScale(frame));
+            float x = draw.left + proposal.x() * scale, y = draw.top + proposal.y() * scale;
+            if (x < 0 || x >= getWidth() || y < 0 || y >= getHeight())
+                panBy(getWidth() / 2f - x, getHeight() / 2f - y);
+        }
+        invalidate();
+    }
+
+    void chatOpen(boolean open) {
+        if (chatOpen != open) cancelGesture();
+        chatOpen = open;
     }
 
     void restore(Viewport previous) {
@@ -100,12 +113,7 @@ final class DesktopView extends View {
                 if (gesture != Gesture.SINGLE) return false;
                 if (touchTarget || e.isFromSource(InputDevice.SOURCE_MOUSE)) {
                     if (controlling) dragMouse(start, e);
-                } else {
-                    panX -= dx;
-                    panY -= dy;
-                    clampPan();
-                    invalidate();
-                }
+                } else panBy(-dx, -dy);
                 return true;
             }
         });
@@ -181,7 +189,7 @@ final class DesktopView extends View {
     }
 
     void control(boolean enabled) {
-        if (!enabled) cancelGesture();
+        if (controlling != enabled) cancelGesture();
         controlling = enabled;
     }
 
@@ -245,7 +253,10 @@ final class DesktopView extends View {
             // Allow a little drift before a pinch. Lock scrolling only at the first wheel tick.
             if (gesture == Gesture.TWO_FINGERS) {
                 float spread = Math.abs(distance - span), travel = Math.abs(y - focusY);
-                if (spread > 2 * touchSlop && spread >= travel) gesture = Gesture.PINCH;
+                if (touchTarget || chatOpen || !controlling) {
+                    if (spread <= 2 * touchSlop && (zoom <= 1 || Math.hypot(x - focusX, travel) <= touchSlop)) return;
+                    gesture = Gesture.PINCH;
+                } else if (spread > 2 * touchSlop && spread >= travel) gesture = Gesture.PINCH;
                 else if (travel >= wheelStep && travel > spread) gesture = Gesture.SCROLL;
                 else return;
             }
@@ -272,15 +283,35 @@ final class DesktopView extends View {
 
     private boolean phoneTouch(MotionEvent event) {
         int action = event.getActionMasked(), changed = event.getActionIndex();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) phoneStrokes.clear();
-        if (action == MotionEvent.ACTION_CANCEL || !controlling || geometry == null || frame == null) return true;
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL) cancelGesture();
+        if (geometry == null || frame == null) return true;
         long time = event.getEventTime();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (point(event.getX(), event.getY()) == null) return true;
+            gesture = Gesture.SINGLE;
+            focusX = event.getX();
+            focusY = event.getY();
             phoneGestureStart = time;
             phoneGestureLayout = geometry.layout();
         }
-        if (!geometry.layout().equals(phoneGestureLayout)) { phoneStrokes.clear(); return true; }
+        if (gesture == Gesture.NONE || !geometry.layout().equals(phoneGestureLayout)) return true;
+        // Android gestures are buffered until finger-up, so a pinch can take over without touching the remote phone.
+        if (event.getPointerCount() == 2 && (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_MOVE)) {
+            twoFingers(event);
+        } else if (zoom > 1 && (gesture == Gesture.SINGLE || gesture == Gesture.PAN)) {
+            float dx = event.getX() - focusX, dy = event.getY() - focusY;
+            if (gesture == Gesture.PAN || Math.hypot(dx, dy) > touchSlop) {
+                gesture = Gesture.PAN;
+                panBy(dx, dy);
+                focusX = event.getX();
+                focusY = event.getY();
+            }
+        }
+        if (gesture == Gesture.PINCH || gesture == Gesture.PAN || gesture == Gesture.TWO_FINGERS && (chatOpen || zoom > 1)) {
+            phoneStrokes.clear();
+            if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) cancelGesture();
+            return true;
+        }
+        if (!controlling || action == MotionEvent.ACTION_DOWN && point(event.getX(), event.getY()) == null) return true;
         if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
                 (action == MotionEvent.ACTION_DOWN || !phoneStrokes.isEmpty()) && phoneStrokes.size() < PhoneGestures.MAX_STROKES)
             phoneStrokes.put(event.getPointerId(changed), new PhoneStroke(time));
@@ -395,6 +426,13 @@ final class DesktopView extends View {
         float h = Math.max(0, (centered.width() - getWidth()) / 2), v = Math.max(0, (centered.height() - getHeight()) / 2);
         panX = clamp(panX, -h, h);
         panY = clamp(panY, -v, v);
+    }
+
+    private void panBy(float dx, float dy) {
+        panX += dx;
+        panY += dy;
+        clampPan();
+        invalidate();
     }
 
     private static float clamp(float value, float low, float high) { return Math.max(low, Math.min(high, value)); }

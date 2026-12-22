@@ -35,9 +35,11 @@ final class ChatGptTask {
             For requested actions, briefly say what and where you intend to act in plain text, then call exactly
             one remote action. Use pixels of the latest image, origin top left. Verify each result on the next
             screenshot. Do not retry an uncertain input or claim success without evidence.
-            Mark consequential actions as sensitive, including sending, submitting, editing or deleting data,
-            installing, or changing settings or permissions. Never request, read out or enter secrets, approve
-            sign-in prompts, bypass security, or run shell commands. Let the user handle those steps.
+            The app handles approvals. Do not ask for permission in chat. Mark only the individual step that
+            commits a consequential action as sensitive. Routine navigation, opening settings, scrolling,
+            typing a search or editing a draft are ordinary steps even when preparing a sensitive action.
+            Never request, read out or enter secrets, approve sign-in prompts, bypass security, or run shell
+            commands. Let the user handle those steps.
             When done, blocked, or unsure of the next target, answer in text without a tool call.
             """;
 
@@ -142,7 +144,7 @@ final class ChatGptTask {
         if (!sameDisplay(remote.frame())) { finish("", R.string.chatgpt_no_screen); return; }
         if (action == null) { finish(response.text(), 0); return; }
         pendingCall = response.callId();
-        boolean ask = action.input() != null && (mode != Mode.AUTO || action.sensitive() || !action.text().isEmpty());
+        boolean ask = action.input() != null && (mode != Mode.AUTO || action.sensitive());
         Runnable apply = () -> {
             if (stopped || !response.callId().equals(pendingCall)) return;
             pendingCall = null;

@@ -1,12 +1,16 @@
 package com.patrice.remotedebugger;
 
+import android.text.InputType;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -16,6 +20,23 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34, qualifiers = "en-rUS-w412dp-h892dp-xhdpi")
 public class ChatGptPanelTest {
+    @Test public void promptAcceptsDictatedPhrasesAndKeepsTheSendKey() {
+        var activity = Robolectric.buildActivity(MainActivity.class).get();
+        var ui = new MobileUi(activity);
+        var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
+        var panel = new ChatGptPanel(activity, ui, account, true, () -> {});
+        panel.accountChanged(true, false);
+        EditText prompt = ReflectionHelpers.getField(panel, "prompt");
+        var info = new EditorInfo();
+        var ime = prompt.onCreateInputConnection(info);
+        assertEquals(0, info.imeOptions & (EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_FLAG_NO_ENTER_ACTION));
+        assertEquals(EditorInfo.IME_ACTION_SEND, info.imeOptions & EditorInfo.IME_MASK_ACTION);
+        assertTrue((info.inputType & InputType.TYPE_TEXT_FLAG_AUTO_CORRECT) != 0);
+        assertTrue(ime.setComposingText("Ouvre", 1));
+        assertTrue(ime.commitText("Ouvre les paramètres.", 1));
+        assertEquals("Ouvre les paramètres.", prompt.getText().toString());
+    }
+
     @Test public void askFirstIsDefaultAndOnlyTheApprovalButtonAuthorizesAnAction() {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);

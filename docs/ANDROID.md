@@ -103,13 +103,17 @@ clear the conversation. Share only screens you have permission to share.
 
 - **Ask first** is the initial setting. Review the action and its target before approving.
 - **View only** allows screen questions without sending input.
-- **Auto** allows automatic actions. Typing, key presses and actions ChatGPT marks
-  sensitive still require approval. Watch the remote screen while it works.
+- **Auto** navigates, types and presses keys automatically. Only steps ChatGPT
+  flags as sensitive, such as sending a message or deleting a file, require
+  approval. Watch the remote screen while it works.
 
 The phone remembers your choice. A session without input permission always uses
-**View only** and leaves your preference intact. Tap **Stop**, touch the remote
-screen yourself or leave the viewer to stop further actions. Each request allows
-up to 12 steps. Check the screen before retrying any unconfirmed action.
+**View only** and leaves your preference intact. You can dictate your message
+with your keyboard's microphone. Pinch to zoom or drag two fingers to move the
+enlarged view without interrupting ChatGPT. It still sees the entire remote screen.
+Tap **Stop**, send a manual tap or leave the viewer to stop further actions.
+Each request allows up to 12 steps. Check the screen before retrying any
+unconfirmed action.
 
 ## Receive support on a phone
 
@@ -130,8 +134,9 @@ Android controller can select the phone from **Take control** or
 The phone shows the connected controller and a notification with
 **Stop sharing**. Either Stop sharing action ends the connection. Android's
 screen-sharing indicator can also stop it. Leaving the app closes reception
-while the phone is idle. An active session can continue across apps and ends
-when the Remote Debugger task is closed.
+while the phone is idle. An active session keeps the receiving phone's screen
+on across apps. Pausing or ending the session restores normal sleep behavior.
+You can still lock the phone manually. Closing the Remote Debugger task ends the session.
 
 When you control a phone from Windows, drags follow the mouse while you
 hold the button. The phone streams up to 30 fps using hardware H.264
@@ -148,8 +153,10 @@ the direct connection fails. Screen sharing still requires Android approval.
 
 Both devices prove possession of their enrolled keys. The controller also presents its role authorization. Cloudflare issues a short-lived ticket bound to that controller and receiver, including for direct sessions.
 
-When controlling a phone from another phone, use taps and multi-finger
-gestures on the remote screen. Swipe inward from a screen edge for Back,
+When controlling a phone from another phone, spread two fingers to zoom in
+and drag one finger to move the enlarged view. Taps and long presses still
+reach the spot under your finger. Pinch back to the full view to send swipes
+to the remote phone. Swipe inward from a screen edge for Back,
 up from the bottom for Home or hold for Overview, and down from the top
 for Notifications. Two fingers from the top open Quick settings. The
 viewer toolbar also offers Back, Home and Tasks. Open **More → Input** for

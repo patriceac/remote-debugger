@@ -101,10 +101,11 @@ final class ChatGptPanel extends LinearLayout implements ChatGptTask.Listener {
         prompt.setTextSize(16);
         prompt.setSingleLine();
         prompt.setPadding(dp(21), 0, 0, 0);
-        prompt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        prompt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
         prompt.setFilters(new InputFilter[] { new InputFilter.LengthFilter(4000) });
         prompt.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI |
-                EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+                EditorInfo.IME_FLAG_NO_FULLSCREEN);
         prompt.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
         prompt.setOnEditorActionListener((v, id, key) -> {
             if (id != EditorInfo.IME_ACTION_SEND) return false;

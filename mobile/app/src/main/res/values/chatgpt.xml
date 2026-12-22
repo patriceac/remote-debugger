@@ -9,7 +9,7 @@
     <string name="chatgpt_view_hint">Answer questions about this screen without controlling the device.</string>
     <string name="chatgpt_view_locked">Remote input is off for this session.</string>
     <string name="chatgpt_ask_hint">Wait for your approval before each click, tap, swipe or keystroke.</string>
-    <string name="chatgpt_auto_hint">Let ChatGPT act on its own. It still asks before typing, pressing keys or taking actions it flags as sensitive. Watch the screen and stop if needed.</string>
+    <string name="chatgpt_auto_hint">ChatGPT navigates and types on its own. It asks only about steps it flags as sensitive, such as sending a message or deleting a file. Watch the screen and stop if needed.</string>
     <string name="chatgpt_prompt">Ask about this screen…</string>
     <string name="chatgpt_looking">Checking the remote screen…</string>
     <string name="chatgpt_next">Next step on the remote device</string>

@@ -167,7 +167,6 @@ public final class MainActivity extends Activity {
     private ChatGptAccount chatAccount;
     private ChatGptPanel chatPanel;
     private LinearLayout viewerArea, viewerTools;
-    private DesktopView.Viewport beforeChat;
     private ChatGptTask chatTask;
     private ReceiveSupport receiverUi;
     private PairingUi pairing;
@@ -194,7 +193,6 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setNavigationBarContrastEnforced(false);
         setRecentsScreenshotEnabled(false);
         preferences = getSharedPreferences("preferences", MODE_PRIVATE);
@@ -366,6 +364,7 @@ public final class MainActivity extends Activity {
                 else workspace.tools(content);
             }
         }
+        root.setKeepScreenOn(pairing.active() || session != null && !paused);
         updateBackNavigation();
         root.requestApplyInsets();
     }
@@ -1183,10 +1182,6 @@ public final class MainActivity extends Activity {
     private void screen(LinearLayout layout) {
         var picture = new FrameLayout(this);
         desktop = new DesktopView(this, this::sendPointerInput, this::noteInteraction);
-        desktop.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) stopChatGpt();
-            return false;
-        });
         desktop.restore(viewport);
         desktop.control(false);
         desktop.touchTarget(phoneTarget());
@@ -1454,8 +1449,7 @@ public final class MainActivity extends Activity {
     private void openChatGpt() {
         if (chatPanel != null || session == null || viewerTools == null || busy || paused) return;
         hideKeyboard();
-        beforeChat = desktop.viewport();
-        desktop.fit();
+        desktop.chatOpen(true);
         viewerTools.setVisibility(View.GONE);
         chatPanel = new ChatGptPanel(this, ui, chatAccount, remoteInput && inputAllowed, this::closeChatGpt);
         viewerArea.addView(chatPanel);
@@ -1483,10 +1477,7 @@ public final class MainActivity extends Activity {
         viewerArea.setOrientation(LinearLayout.VERTICAL);
         viewerArea.getChildAt(0).setLayoutParams(new LinearLayout.LayoutParams(FILL, 0, 1));
         viewerTools.setVisibility(View.VISIBLE);
-        if (beforeChat != null && beforeChat.geometry() != null && beforeChat.geometry().equals(desktop.viewport().geometry()))
-            desktop.restore(beforeChat);
-        beforeChat = null;
-        desktop.invalidate();
+        desktop.chatOpen(false);
     }
 
     void askChatGpt(String prompt, ChatGptTask.Mode mode, JSONArray history, ChatGptTask.Listener listener) {

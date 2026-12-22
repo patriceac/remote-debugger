@@ -149,16 +149,73 @@ public class DesktopViewTest {
         assertTrue(remoteInput.isEmpty());
     }
 
-    @Test public void controllingAPhoneSendsBothFingersAsOneRemoteGesture() throws Exception {
+    @Test public void phoneStillReceivesParallelSwipesAtFit() throws Exception {
         view.touchTarget(true);
         RectF original = drawBounds();
-        pinch();
+        parallelSwipe();
         assertEquals(original, drawBounds());
         assertEquals(List.of("touch"), kinds());
         var strokes = remoteInput.get(0).getJSONArray("strokes");
         assertEquals(2, strokes.length());
         assertEquals(260, strokes.getJSONObject(0).getJSONArray("points").getJSONArray(0).getInt(0));
         assertEquals(540, strokes.getJSONObject(1).getJSONArray("points").getJSONArray(0).getInt(0));
+    }
+
+    @Test public void pinchAndPanAreLocalOnPhoneButTapsAndHoldsUseTransformedCoordinates() throws Exception {
+        view.touchTarget(true);
+        pinch();
+        RectF zoomed = drawBounds();
+        assertTrue(zoomed.width() > 400);
+        touch(ACTION_DOWN, 140, 180);
+        touch(ACTION_MOVE, 80, 120);
+        touch(ACTION_UP, 80, 120);
+        RectF moved = drawBounds();
+        assertEquals(zoomed.left - 60, moved.left, .01f);
+        assertEquals(zoomed.top - 60, moved.top, .01f);
+        assertTrue(remoteInput.isEmpty());
+
+        tap(104, 170);
+        touch(ACTION_DOWN, 104, 170);
+        advance(600);
+        touch(ACTION_UP, 104, 170);
+        assertEquals(List.of("touch", "touch"), kinds());
+        for (int i = 0; i < 2; i++) {
+            var stroke = remoteInput.get(i).getJSONArray("strokes").getJSONObject(0);
+            assertEquals(i == 1, stroke.getInt("duration") >= 600);
+            var point = stroke.getJSONArray("points").getJSONArray(0);
+            assertEquals((int) ((104 - moved.left) * 800 / moved.width()), point.getInt(0));
+            assertEquals((int) ((170 - moved.top) * 600 / moved.height()), point.getInt(1));
+        }
+    }
+
+    @Test public void twoFingerChatNavigationIsLocalAndProposalsPreserveZoom() {
+        view.chatOpen(true);
+        for (boolean phone : List.of(false, true)) {
+            view.touchTarget(phone);
+            view.fit();
+            pinch();
+            var zoomed = view.viewport();
+            assertTrue(zoomed.zoom() > 1);
+            parallelSwipe();
+            var moved = view.viewport();
+            assertEquals(zoomed.panY() - 70, moved.panY(), .01f);
+            view.proposal(new ChatGptAction("tap", null, "", 400, 300, -1, -1, false));
+            assertEquals(moved, view.viewport());
+            view.proposal(new ChatGptAction("tap", null, "", 0, 0, -1, -1, false));
+            assertEquals(moved.zoom(), view.viewport().zoom(), .01f);
+            assertEquals(0, drawBounds().left, .01f);
+            assertEquals(0, drawBounds().top, .01f);
+            view.proposal(null);
+            assertTrue(remoteInput.isEmpty());
+        }
+    }
+
+    private void parallelSwipe() {
+        touch(ACTION_DOWN, 130, 150);
+        touch(ACTION_POINTER_DOWN | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 150, 270, 150);
+        touch(ACTION_MOVE, 130, 80, 270, 80);
+        touch(ACTION_POINTER_UP | (1 << ACTION_POINTER_INDEX_SHIFT), 130, 80, 270, 80);
+        touch(ACTION_UP, 130, 80);
     }
 
     @Test public void twoStationaryTapsSendTwoImmediateClicks() throws Exception {

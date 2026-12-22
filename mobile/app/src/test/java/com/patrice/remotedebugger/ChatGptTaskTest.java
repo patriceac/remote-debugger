@@ -36,7 +36,8 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
 
     @Override public void send(JSONObject input, BooleanSupplier permitted, Consumer<Boolean> result) {
         assertTrue(permitted.getAsBoolean());
-        assertEquals(40, input.optJSONArray("events").optJSONObject(0).optInt("x"));
+        var first = input.optJSONArray("events").optJSONObject(0);
+        if ("down".equals(first.optString("kind"))) assertEquals(40, first.optInt("x"));
         sent++;
         result.accept(true);
     }
@@ -45,14 +46,36 @@ public class ChatGptTaskTest implements ChatGptTask.Remote, ChatGptTask.Listener
     @Override public void finish(String text, int problem) { answer = text; error = problem; }
 
     private ChatGptTask start(ChatGptTask.Mode mode, boolean sensitive) {
-        var call = Wire.json("type", "function_call", "name", "remote_action", "namespace", "remote",
-                "call_id", "step1", "arguments", Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", sensitive).toString());
+        return start(mode, Wire.json("kind", "click", "x", 20, "y", 12, "sensitive", sensitive));
+    }
+
+    private ChatGptTask start(ChatGptTask.Mode mode, JSONObject... steps) {
+        var streams = new String[steps.length + 1];
+        for (int i = 0; i < steps.length; i++) {
+            streams[i] = completed(Wire.json("type", "function_call", "name", "remote_action", "namespace", "remote",
+                    "call_id", "step" + i, "arguments", steps[i].toString()).toString());
+        }
         var done = Wire.json("type", "message", "content", new JSONArray().put(Wire.json("type", "output_text", "text", "Done")));
-        var client = fixture(requests, completed(call.toString()), completed(done.toString()));
+        streams[steps.length] = completed(done.toString());
+        var client = fixture(requests, streams);
         var task = new ChatGptTask(Runnable::run, client, this, this, false, mode, new JSONArray());
         task.start("Open settings");
         shadowOf(Looper.getMainLooper()).idle();
         return task;
+    }
+
+    @Test public void autoTypesAndNavigatesWithoutAskingUntilTheSensitiveStep() {
+        start(ChatGptTask.Mode.AUTO,
+                Wire.json("kind", "type", "text", "Bonjour", "sensitive", false),
+                Wire.json("kind", "key", "text", "Tab", "sensitive", false),
+                Wire.json("kind", "key", "text", "Enter", "sensitive", true));
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+        assertEquals(2, sent);
+        assertNotNull(approve);
+        approve.run();
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+        assertEquals(3, sent);
+        assertEquals("Done", answer);
     }
 
     @Test public void approvalRunsOnceAndOnlyLatestImageIsSentWithTheFollowUp() throws Exception {
