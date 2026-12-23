@@ -39,6 +39,7 @@ public sealed class DirectUpdateTests
         Assert.Equal(lan.Host, restored.DirectPeer.Host);
         Assert.False(restored.NeedsDirectUpdate(hash, null));
         Assert.True(restored.NeedsDirectUpdate(new string('c', 64), null));
+        Assert.False((restored with { IndependentUpdater = true }).NeedsDirectUpdate(new string('c', 64), null));
         var relayOnly = new MainForm.FleetDevice(relay);
         Assert.False(relayOnly.NeedsDirectUpdate(hash, null));
         Assert.True(relayOnly.NeedsDirectUpdate(hash, new("wan.example", 45832)));

@@ -8,7 +8,7 @@ public sealed record SupportSessionSnapshot(bool Connected, bool HasPaired, Date
 }
 
 /// <summary>One logical session across many RPC sockets and rolling screen streams.</summary>
-public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updating = null)
+public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updating = null, Action<bool>? activity = null)
 {
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(15);
@@ -22,7 +22,7 @@ public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updat
     private DateTimeOffset? restartDeadline;
     public void Pair(bool binaryMatched, DateTimeOffset? existingStart = null, bool mobileController = false)
     {
-        lock (sync) { paired = true; ended = false; matched = binaryMatched; mobile = mobileController; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = existingStart ?? time.GetUtcNow(); }
+        lock (sync) { paired = true; ended = false; matched = binaryMatched; mobile = mobileController; lastSeen = time.GetTimestamp(); disconnected = null; disconnectUtc = null; restartDeadline = null; startedUtc = existingStart ?? time.GetUtcNow(); activity?.Invoke(true); }
     }
     public void Observe()
     {
@@ -51,12 +51,13 @@ public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updat
             // Observe() can restore a disconnected session while a local command is in flight.
             if (expected != null && (!expected.HasPaired || expected != Snapshot)) return false;
             ended = true; paired = false; matched = false; mobile = false;
+            activity?.Invoke(false);
             return true;
         }
     }
     public void ResetForPairing()
     {
-        lock (sync) { paired = false; matched = false; mobile = false; ended = false; disconnected = null; disconnectUtc = null; startedUtc = null; restartDeadline = null; }
+        lock (sync) { paired = false; matched = false; mobile = false; ended = false; disconnected = null; disconnectUtc = null; startedUtc = null; restartDeadline = null; activity?.Invoke(false); }
     }
     private void DetectDisconnect()
     {

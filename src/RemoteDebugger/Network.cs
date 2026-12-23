@@ -227,6 +227,7 @@ public sealed partial class AgentServer : IDisposable
     private string? controllerMobileKey;
     private bool updateOnly;
     private readonly SupportSession session;
+    private readonly UpdateActivity receiverActivity = new();
     private readonly AutomaticWan automaticWan = new();
     private readonly SessionResumeStore resumeStore;
     private readonly AgentUpdateService updates;
@@ -305,7 +306,8 @@ public sealed partial class AgentServer : IDisposable
 
     public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false)
     {
-        session = new(updating: () => updateOnly || resumed != null || UpdateProgress.Stage is not ("idle" or "complete"));
+        session = new(updating: () => updateOnly || resumed != null || UpdateProgress.Stage is not ("idle" or "complete"),
+            activity: loopbackOnly ? null : receiverActivity.Set);
         securityRoot = root;
         var settings = InternetSettings.Load(root);
         privateProfile = settings?.IsProtected == true ? settings : null;
@@ -1509,7 +1511,7 @@ public sealed partial class AgentServer : IDisposable
             activeListener = listener;
             activeDiscovery = discovery;
         }
-        Pairing.Close(); stop.Cancel(); Internet?.Dispose();
+        Pairing.Close(); stop.Cancel(); Internet?.Dispose(); receiverActivity.Dispose();
         if (automaticWan.Active) automaticWan.Stop().Wait(TimeSpan.FromSeconds(2));
         if (ownsMaintenance) Operations.Maintenance.Dispose(); else Operations.Maintenance.End();
         Native.ReleaseAllInput();

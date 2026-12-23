@@ -168,6 +168,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "unattended.attach" => unattended.Attach(caller, request.Args),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
+                        "updater.prepare" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, null),
+                        "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
                         "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
                         "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
                         "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),

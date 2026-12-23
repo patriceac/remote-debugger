@@ -5,7 +5,17 @@ $artifactRoot = Join-Path $projectRoot 'artifacts'
 [xml]$buildProperties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
 $Version = [string]$buildProperties.Project.PropertyGroup.Version
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must use MAJOR.MINOR.PATCH format: $Version" }
-& dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ('-p:Version=' + $Version) -o (Join-Path $artifactRoot 'release')
+$payload = @()
+if ($Sign) {
+    # The independent updater keeps its own version. Sign it before embedding it.
+    $updaterRoot = Join-Path $artifactRoot 'updater'
+    $updater = Join-Path $updaterRoot 'RemoteDebugger.Updater.exe'
+    & dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger.Updater\RemoteDebugger.Updater.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o $updaterRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Independent updater publish failed.' }
+    & "$PSScriptRoot\Sign-Release.ps1" -ExecutablePath $updater
+    $payload = @('-p:UpdaterPayload=' + $updater)
+}
+& dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ('-p:Version=' + $Version) @payload -o (Join-Path $artifactRoot 'release')
 if ($LASTEXITCODE -ne 0) { throw 'Release publish failed.' }
 if ($Sign) { & (Join-Path $PSScriptRoot 'Sign-Release.ps1') }
 $sourceCommit = & git -C $projectRoot rev-parse HEAD
@@ -14,6 +24,7 @@ $sourceChanges = & git -C $projectRoot status --porcelain
     version = $Version
     sourceCommit = $sourceCommit
     sourceDirty = [bool]$sourceChanges
+    updaterSha256 = if ($Sign) { (Get-FileHash -LiteralPath $updater -Algorithm SHA256).Hash }
     executableSha256 = (Get-FileHash -LiteralPath (Join-Path $artifactRoot 'release\RemoteDebugger.exe') -Algorithm SHA256).Hash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $artifactRoot 'release\build-info.json') -Encoding utf8
 if ($IncludeLab) {

@@ -133,7 +133,7 @@ public sealed class AgentUpdateService : IDisposable
         string? serviceVersion = File.Exists(SupportPlatformPaths.ServiceExecutable)
             ? FileVersionInfo.GetVersionInfo(SupportPlatformPaths.ServiceExecutable).FileVersion : null;
         if (versionOnly)
-            return new { agent, serviceVersion, wakeAdapters = WakeOnLan.GetAdapters() };
+            return new { agent, serviceVersion, independentUpdater = UpdaterEnrollment.Ready, wakeAdapters = WakeOnLan.GetAdapters() };
         // This authenticated update RPC also checks readiness on older brokers,
         // without invoking their general status / PowerShell firewall inventory.
         JsonElement? transaction = null;
@@ -152,7 +152,7 @@ public sealed class AgentUpdateService : IDisposable
         var platform = new SupportPlatformStatus(available ? SupportPlatformAvailability.Ready : SupportPlatformAvailability.Unavailable,
             provisioned, available, available, false, !provisioned, message,
             available ? agent.Path : null, available ? agent.SignerThumbprint : null, null);
-        return new { agent, serviceVersion, platform, transaction, signedOut = UnattendedSupport.IsWorker, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
+        return new { agent, serviceVersion, platform, transaction, independentUpdater = UpdaterEnrollment.Ready, signedOut = UnattendedSupport.IsWorker, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
     }
 
     private object NewChallenge()
@@ -164,6 +164,8 @@ public sealed class AgentUpdateService : IDisposable
 
     private async Task<object> BeginAsync(JsonElement args, CancellationToken ct)
     {
+        if (UpdaterEnrollment.Ready)
+            throw new InvalidOperationException("Updates are now delivered by the independent Windows updater.");
         if (UnattendedSupport.IsWorker || UpdateTrial.IsPending)
             throw new InvalidOperationException("Updates require a signed-in desktop with no trial in progress.");
         string transactionId = ValidateTransactionId(args.Str("transactionId"));
@@ -663,6 +665,8 @@ internal static class AgentUpdateClient
 
     internal static void RequireSafeTransition(ExecutableSnapshot controller, ExecutableSnapshot agent, JsonElement snapshot)
     {
+        if (snapshot.TryGetProperty("independentUpdater", out var managed) && managed.ValueKind == JsonValueKind.True)
+            throw new InvalidOperationException("Waiting for the independent Windows updater to install the published release.");
         UpdatePolicy.RequirePinnedPublisher(agent, controller.SignerThumbprint);
         if (UpdatePolicy.ReleaseVersion(agent.FileVersion) < new Version(0, 9, 5, 0) ||
             !snapshot.TryGetProperty("serviceVersion", out var version) ||

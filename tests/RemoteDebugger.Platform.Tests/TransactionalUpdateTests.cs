@@ -16,6 +16,8 @@ public sealed class TransactionalUpdateTests
         var old = Release with { FileVersion = "0.9.10.0", Sha256 = new('D', 64) };
         var snapshot = Json.Element(new { serviceVersion = "0.9.10" });
         AgentUpdateClient.RequireSafeTransition(Release, old, snapshot);
+        Assert.Throws<InvalidOperationException>(() => AgentUpdateClient.RequireSafeTransition(Release, old,
+            Json.Element(new { serviceVersion = "0.9.10", independentUpdater = true })));
         Assert.Throws<InvalidOperationException>(() => AgentUpdateClient.RequireSafeTransition(Release,
             old with { FileVersion = "0.6.38" }, Json.Element(new { serviceVersion = "0.6.38" })));
         Assert.Throws<InvalidOperationException>(() => AgentUpdateClient.RequireSafeTransition(Release, old,

@@ -1,0 +1,149 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.ServiceProcess;
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger.Updater;
+
+internal sealed class UpdateService : ServiceBase
+{
+    private readonly CancellationTokenSource stop = new();
+    private Task? worker;
+
+    public static void Main()
+    {
+        if (!string.Equals(Environment.ProcessPath, Path.Combine(Paths.Install, WindowsFeed.FileName), StringComparison.OrdinalIgnoreCase))
+            return;
+        Run(new UpdateService { ServiceName = WindowsFeed.ServiceName, CanShutdown = true });
+    }
+
+    protected override void OnStart(string[] args) => worker = Task.Run(() => RunAsync(stop.Token));
+    protected override void OnShutdown() => OnStop();
+    protected override void OnStop()
+    {
+        stop.Cancel();
+        while (worker is { IsCompleted: false })
+        {
+            RequestAdditionalTime(15000);
+            try { worker.Wait(TimeSpan.FromSeconds(8)); } catch (AggregateException) { break; }
+        }
+    }
+
+    private static async Task RunAsync(CancellationToken ct)
+    {
+        int failures = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            TimeSpan delay;
+            try
+            {
+                PrivilegedPathSafety.RequireUnderNonReparseRoot(Paths.Data, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+                using var publisher = new X509Certificate2(X509Certificate.CreateFromSignedFile(Environment.ProcessPath!));
+                var pin = publisher.GetCertHashString(HashAlgorithmName.SHA256);
+                var installer = new ReleaseInstaller(pin);
+                // Interrupted installations are recovered locally, even without network or sign-in.
+                bool recovered = installer.Recover();
+                using var identity = ReleaseFeed.LoadIdentity();
+                if (File.Exists(WindowsFeed.Enrolled) &&
+                    File.ReadAllText(WindowsFeed.Enrolled) == identity.GetCertHashString(HashAlgorithmName.SHA256))
+                {
+                    await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);
+                    delay = TimeSpan.FromSeconds(180 + Random.Shared.Next(30));
+                }
+                else delay = TimeSpan.FromSeconds(15);
+                failures = 0;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex)
+            {
+                delay = TimeSpan.FromSeconds(++failures < 3 ? 20 : 180);
+                try { Durable.Write(Path.Combine(Paths.Install, "error.json"), new
+                    { at = DateTimeOffset.UtcNow, error = ex.GetType().Name, code = (ex as HttpRequestException)?.StatusCode, ex.HResult }); }
+                catch (Exception writeError) { Trace.WriteLine(writeError.GetType().Name); }
+            }
+            await Task.Delay(delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private sealed record Installed(string Version, string Sha256);
+
+    private static async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
+        string pin, bool recovered, CancellationToken ct)
+    {
+        var baselinePath = Path.Combine(Paths.Data, "baseline.json");
+        var baseline = JsonSerializer.Deserialize<Installed>(File.ReadAllBytes(baselinePath), Durable.Json)
+            ?? throw new InvalidDataException();
+        if (installer.LastInstalled is { } last && UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version))
+            baseline = new(last.Version, last.Sha256);
+        var release = await feed.CheckAsync(publisher, ct);
+        string state = recovered ? "recovered" : "ready";
+        // A later supervised installer can overtake this service. A damaged
+        // installation must still be able to receive the next signed release.
+        try
+        {
+            string hash = Package.Hash(Paths.Application);
+            if (Package.Hash(Paths.Service) != hash) state = "failed";
+            else if (hash != baseline.Sha256)
+            {
+                var version = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(Paths.Application).FileVersion);
+                if (version <= UpdatePolicy.ReleaseVersion(baseline.Version)) state = "failed";
+                else
+                {
+                    Package.Verify(Paths.Application, version.ToString(3), hash, pin);
+                    baseline = new(version.ToString(3), hash);
+                    Durable.Write(baselinePath, baseline);
+                }
+            }
+        }
+        catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); state = "failed"; }
+        string staged = Path.Combine(Paths.Data, "candidate.exe");
+        // On first enrollment prove the complete download path with the installed
+        // release. Never reinstall identical bytes just to test the updater.
+        bool first = !File.Exists(WindowsFeed.Receipt);
+        bool newer = release.IsNewer(baseline.Version, installer.FailedSha256);
+        if (first && !newer && (release.Version != baseline.Version || release.Sha256 != baseline.Sha256))
+            throw new InvalidDataException("Waiting for the enrolled release.");
+        try
+        {
+            if (first || newer)
+            {
+                if (!File.Exists(staged) || Package.Hash(staged) != release.Sha256)
+                    await feed.StageAsync(release, staged, pin, ct);
+                else Package.Verify(staged, release.Version, release.Sha256, pin);
+            }
+            if (first)
+            {
+                if (state == "failed" && !newer) throw new InvalidDataException("Bootstrap files no longer match.");
+                await ReportAsync("ready");
+                if (!newer) File.Delete(staged);
+                return;
+            }
+            if (newer)
+            {
+                await feed.ReportAsync("installing", release.Version, release.Sha256, ct);
+                ct.ThrowIfCancellationRequested();
+                state = installer.Apply(staged, release.Version, release.Sha256);
+                if (state == "installed") baseline = new(release.Version, release.Sha256);
+                if (state != "deferred") File.Delete(staged);
+            }
+            else if (release.Sha256 == installer.FailedSha256) state = recovered ? "recovered" : "failed";
+            await ReportAsync(state);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            try { await feed.ReportAsync("failed", release.Version, release.Sha256, ct); }
+            catch (Exception reportError) { Trace.WriteLine(reportError.GetType().Name); }
+            throw;
+        }
+
+        async Task ReportAsync(string outcome)
+        {
+            await feed.ReportAsync(outcome, baseline.Version, baseline.Sha256, ct);
+            Durable.Write(WindowsFeed.Receipt, new { version = baseline.Version, sha256 = baseline.Sha256, state = outcome,
+                updaterVersion = typeof(UpdateService).Assembly.GetName().Version!.ToString(3), at = DateTimeOffset.UtcNow });
+            File.Delete(Path.Combine(Paths.Install, "error.json"));
+        }
+    }
+}

@@ -212,7 +212,7 @@ public static class SupportPlatform
     // ordinary Startup shortcut must not publish that release or migrate data.
     internal static async Task<bool> ReplacementPendingAsync()
     {
-        if (UpdateTrial.IsPending) return true;
+        if (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending)) return true;
         if (!File.Exists(SupportPlatformPaths.ServiceExecutable) ||
             FileVersionInfo.GetVersionInfo(SupportPlatformPaths.ServiceExecutable).FileVersion ==
             FileVersionInfo.GetVersionInfo(SupportPlatformPaths.ApplicationExecutable).FileVersion) return false;

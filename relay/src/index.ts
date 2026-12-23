@@ -30,6 +30,8 @@ const validKey = (s: string) => /^[a-fA-F0-9]{64}$/.test(s);
 type Device = { fingerprint: string; name: string; platform: "android" | "windows" };
 type RosterChange = { remove?: string; approve?: Device };
 type MobileGrant = { key: string; expires: number };
+type WindowsReport = { version: string; updaterVersion: string; state: string; sha256: string };
+const releaseVersion = (s: unknown) => typeof s === "string" && /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(s);
 const grantLifetime = 90 * 86400;
 function device(fingerprint: unknown, name: unknown, platform: unknown): Device | null {
   if (!validFingerprint(fingerprint) ||
@@ -130,7 +132,7 @@ export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
     if (request.method === "GET" && path === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1, controllerPairing: 1, windowsUpdateTrial: 1 });
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1, controllerPairing: 1, windowsUpdateTrial: 1, windowsUpdater: 1 });
     const scope = env.RD_DIRECTORY_ID;
     if (!scope || !/^[0-9a-f]{64}$/.test(scope) || !validFingerprint(env.RD_GROUP_ID)) return reply(503);
     const directory = env.DIRECTORY.getByName("private-clients-" + scope);
@@ -144,6 +146,44 @@ export default {
       return directory.authorizeDevice(actor, proof.nonce, proof.expires, !!start);
     }
     const controller = () => authorizeController(request, env, scope, actor);
+    if (path.startsWith("/v1/windows/")) {
+      const key = path.slice("/v1/windows/".length);
+      if (url.search) return reply(400);
+      if (delegated) return reply(403);
+      const post = key === "enroll" || key === "report";
+      if (request.method !== (post ? "POST" : "GET")) return reply(405);
+      if (!post && key !== "status" && key !== "latest.json" && !/^[A-F0-9]{64}\/(?:[0-9]|[12][0-9]|3[01])\.bin$/.test(key))
+        return reply(404);
+      const raw = post ? await readBody(request, 512) : "";
+      if (raw === null) return reply(413);
+      let body;
+      if (post) {
+        try { body = JSON.parse(raw); } catch { return reply(400); }
+        if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400);
+      }
+      if (key === "enroll" || key === "status") {
+        const status = await authenticate(raw);
+        if (status !== 204) return reply(status);
+        if (key === "enroll") {
+          if (!validFingerprint(body.updater) || Object.keys(body).length !== 1) return reply(400);
+          return reply(await directory.enrollUpdater(actor, body.updater));
+        }
+        if (await controller() !== 204) return reply(403);
+        const result = await directory.updaterReports(actor);
+        return typeof result === "number" ? reply(result) : Response.json(result, { headers });
+      }
+      // Service certificates can read release assets and report their own status only.
+      const proof = await deviceProof(request, raw);
+      if (!proof) return reply(401);
+      if (post && (!releaseVersion(body.version) || !releaseVersion(body.updaterVersion) ||
+          !validFingerprint(body.sha256) || Object.keys(body).length !== 4 ||
+          !["ready", "installing", "installed", "failed", "deferred", "recovered"].includes(body.state))) return reply(400);
+      const status = await directory.authorizeUpdater(proof.fingerprint, proof.nonce, proof.expires, body);
+      if (status !== 204 || post) return reply(status);
+      const file = await env.ANDROID_RELEASE.fetch(new Request(new URL("/windows/" + key, url), { redirect: "manual" }));
+      if (file.status !== 200 || !file.body) return reply(404);
+      return new Response(file.body, { headers: { ...headers, "Content-Type": key === "latest.json" ? "application/json" : "application/octet-stream" } });
+    }
     if (path === "/install" || path.startsWith("/v1/pair/"))
       return pairingRequest(request, env, scope, {
         hash, controllerKey, actor: () => actor,
@@ -332,6 +372,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS mobile_cutoffs (fingerprint TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
     this.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed", Math.floor(Date.now() / 1000) + grantLifetime);
     this.sql.exec("CREATE TABLE IF NOT EXISTS device_grants (ticket TEXT PRIMARY KEY, controller TEXT, receiver TEXT, mobile INTEGER, expires INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS windows_updaters (fingerprint TEXT PRIMARY KEY, updater TEXT UNIQUE NOT NULL, version TEXT, updaterVersion TEXT, state TEXT, sha256 TEXT, reportedUtc TEXT) WITHOUT ROWID");
     for (const row of this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM migration_pending")) this.pending.add(row.fingerprint);
     this.ready = true;
     return true;
@@ -435,6 +476,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
   }
 
   private approve(item: Device) {
+    this.sql.exec("DELETE FROM windows_updaters WHERE updater=?", item.fingerprint);
     this.sql.exec("DELETE FROM roster_removed WHERE fingerprint=?", item.fingerprint);
     this.sql.exec("INSERT OR IGNORE INTO members VALUES (?, ?, ?, ?)", item.fingerprint, item.name, item.platform, Date.now());
     this.cache = undefined; this.revision++;
@@ -442,6 +484,31 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
 
   private windowsAdmin(actor: string, delegated: boolean) {
     return !delegated && this.sql.exec("SELECT 1 FROM members WHERE fingerprint=? AND platform='windows'", actor).toArray().length > 0;
+  }
+
+  enrollUpdater(actor: string, updater: string) {
+    if (this.access(actor) !== 204 || !this.windowsAdmin(actor, false) || this.membership(updater) !== 403) return 403;
+    const owner = this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM windows_updaters WHERE updater=?", updater).toArray()[0];
+    if (owner) return owner.fingerprint === actor ? 204 : 409;
+    // Rotation invalidates the old certificate and its report together.
+    this.sql.exec("INSERT OR REPLACE INTO windows_updaters (fingerprint,updater) VALUES (?,?)", actor, updater);
+    return 204;
+  }
+
+  authorizeUpdater(updater: string, nonce: string, expires: number, report?: WindowsReport) {
+    if (!this.initialize()) return 503;
+    const row = this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM windows_updaters WHERE updater=?", updater).toArray()[0];
+    if (!row || this.membership(row.fingerprint) !== 204 || !this.windowsAdmin(row.fingerprint, false) ||
+        !this.consume("device:" + nonce, expires)) return 403;
+    if (report) this.sql.exec("UPDATE windows_updaters SET version=?,updaterVersion=?,state=?,sha256=?,reportedUtc=? WHERE updater=?",
+      report.version, report.updaterVersion, report.state, report.sha256, new Date().toISOString(), updater);
+    return 204;
+  }
+
+  updaterReports(actor: string) {
+    if (this.access(actor) !== 204 || !this.windowsAdmin(actor, false)) return 403;
+    return this.sql.exec<WindowsReport & { fingerprint: string; updater: string; reportedUtc: string }>(
+      "SELECT * FROM windows_updaters WHERE reportedUtc IS NOT NULL ORDER BY fingerprint").toArray();
   }
 
   // Serialize invitation issuance and approval with issuer or receiver removal.
@@ -497,6 +564,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
         await this.env.PAIRING.getByName(scope).revoke(removed);
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("DELETE FROM members WHERE fingerprint=?", removed);
+          this.sql.exec("DELETE FROM windows_updaters WHERE fingerprint=? OR updater=?", removed, removed);
           this.upgrades.retire(removed, false);
           this.migrated(removed);
           this.sql.exec("INSERT OR IGNORE INTO roster_removed VALUES (?)", removed);

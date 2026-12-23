@@ -193,7 +193,14 @@ public sealed partial class MainForm : Forms.Form
     private Task? heartbeatTask;
     private PowerHold? powerHold;
     private bool heartbeatHealthy;
-    private bool supportSession;
+    private readonly CancellationTokenSource enrollmentLifetime = new();
+    private readonly UpdateActivity controllerActivity = new();
+    private bool sessionActive;
+    private bool supportSession
+    {
+        get => sessionActive;
+        set { sessionActive = value; controllerActivity.Set(value); }
+    }
     private bool pairingBusy;
     private bool clientUpdateBusy;
     private bool clientUpToDate;
@@ -786,6 +793,7 @@ public sealed partial class MainForm : Forms.Form
             if (client != null) _ = ResumeSavedSupportAsync();
         }
         shown = true;
+        if (!loopbackOnly) _ = Task.Run(() => UpdaterEnrollment.StartAsync(root, enrollmentLifetime.Token));
         ScheduleDirectUpdates();
         RefreshDiscoveryIfDue();
         await Task.Yield();
@@ -2836,6 +2844,8 @@ public sealed partial class MainForm : Forms.Form
 
     private void DisposeResources()
     {
+        enrollmentLifetime.Cancel();
+        controllerActivity.Dispose();
         CloseChat();
         fullScreenChat.Dispose();
         settingsDialog.Dispose();

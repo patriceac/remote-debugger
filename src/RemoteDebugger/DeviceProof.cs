@@ -1,8 +1,4 @@
-using System.Globalization;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
-using System.Text;
 
 namespace RemoteDebugger;
 
@@ -13,19 +9,7 @@ internal static class DeviceProof
         byte[] body, string? sessionKey = null)
     {
         using var cert = AgentServer.LoadIdentity(root);
-        using var key = cert.GetRSAPrivateKey() ?? throw new CryptographicException("Missing device key.");
-        string time = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        string message = string.Join("\n", "RD.Device.1", method, path, Convert.ToHexString(SHA256.HashData(body)),
-            time, nonce, sessionKey ?? "");
-        byte[] proof = key.SignData(Encoding.UTF8.GetBytes(message), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return new()
-        {
-            ["X-Device-Certificate"] = Convert.ToBase64String(cert.RawData),
-            ["X-Device-Time"] = time,
-            ["X-Device-Nonce"] = nonce,
-            ["X-Device-Signature"] = Convert.ToBase64String(proof)
-        };
+        return WindowsFeed.Headers(cert, method, path, body, sessionKey);
     }
 
     internal static void Authorize(HttpRequestMessage request, byte[] body, string root, InternetSettings? controller = null)

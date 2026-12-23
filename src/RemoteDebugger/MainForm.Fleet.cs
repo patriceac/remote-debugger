@@ -12,6 +12,7 @@ public sealed partial class MainForm
     {
         public DirectEndpoint? DirectAddress { get; init; }
         public string VerifiedUpdateSha256 { get; init; } = "";
+        public bool IndependentUpdater { get; init; }
         public DateTimeOffset? LastSeenUtc { get; init; }
         public DateTimeOffset? LastConnectionUtc { get; init; }
         public string LastRoute { get; init; } = "";
@@ -28,7 +29,7 @@ public sealed partial class MainForm
             LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
             LastRoute = route.Length > 0 ? route : LastRoute
         };
-        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint)
+        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => !IndependentUpdater && Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint)
             && (KnownDirectAddress != null || wan != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
     }
@@ -260,6 +261,7 @@ public sealed partial class MainForm
                     bool serviceCurrent = IsFleetServiceCurrent(snapshot, remote);
                     string state = comparison > 0 ? "newer" : reclaimable ? (Safety.Equal(remote.Sha256, controller.Sha256) ? "failed" : "available") : busy ? "busy" : Safety.Equal(remote.Sha256, controller.Sha256) ? (serviceCurrent ? "current" : "failed") : comparison < 0 ? "available" : "conflict";
                     RecordDevice(device with { Version = remote.FileVersion ?? "", Sha256 = remote.Sha256, State = state, Online = true,
+                        IndependentUpdater = snapshot.TryGetProperty("independentUpdater", out var managed) && managed.ValueKind == JsonValueKind.True,
                         VerifiedUpdateSha256 = state == "current" ? remote.Sha256 : "" });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -282,9 +284,11 @@ public sealed partial class MainForm
         if (UpdateTrial.IsPending || !PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing || pairingBusy || clientUpdateBusy || terminating || action != null) return;
         if (directTargets == null && NewerDeviceKnown)
         { discoveryState.SetText(() => UiText.UpdateControllerFirst); return; }
-        var targets = directTargets == null ? fleet.Values.Where(d => d.Online && d.State is "available" or "legacy" or "failed").ToArray()
-            : directTargets.Where(d => d.Online && d.State == "available" && !IsActiveDevice(d.Peer)).ToArray();
+        var targets = directTargets == null ? fleet.Values.Where(d => !d.IndependentUpdater && d.Online && d.State is "available" or "legacy" or "failed").ToArray()
+            : directTargets.Where(d => !d.IndependentUpdater && d.Online && d.State == "available" && !IsActiveDevice(d.Peer)).ToArray();
         if (targets.Length == 0) return;
+        using var updating = new UpdateActivity();
+        updating.Set(true);
         if (directTargets == null && !supportSession && (selectedPeer == null || !targets.Any(d => DeviceKey(d.Peer) == DeviceKey(selectedPeer))))
         {
             var first = peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && DeviceKey(peer) == DeviceKey(targets[0].Peer));

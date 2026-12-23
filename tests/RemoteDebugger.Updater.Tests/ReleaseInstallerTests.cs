@@ -1,0 +1,89 @@
+using System.Security.AccessControl;
+using Xunit;
+
+namespace RemoteDebugger.Updater.Tests;
+
+public sealed class ReleaseInstallerTests : IDisposable
+{
+    private readonly string root = Directory.CreateTempSubdirectory("rd-journal-").FullName;
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void RestartBeforeCommitRestoresAllFilesAndKeepsPreviousDecision(int interruptedAfter)
+    {
+        string[] paths = ["desktop", "service", "platform", "build"];
+        paths = paths.Select(name => Path.Combine(root, name)).ToArray();
+        ReleaseJournal Open() => new(root, root, paths);
+        Open().Begin("0.9.14", "good", true, true);
+        foreach (var path in paths) File.WriteAllText(path, "old");
+        Open().Commit();
+        File.Delete(paths[1]); // Forward repair must tolerate a missing service image.
+        Open().Begin("0.9.15", "bad", false, true);
+        foreach (var path in paths.Take(interruptedAfter)) File.WriteAllText(path, "candidate");
+        var afterCrash = Open();
+        afterCrash.Restore(Assert.IsType<ReleaseJournal.Entry>(afterCrash.Current));
+        Assert.Null(Open().Current);
+        Assert.Equal("good", Open().Previous?.Sha256);
+        Assert.Equal("bad", Open().FailedSha256);
+        Assert.False(File.Exists(paths[1]));
+        foreach (var path in paths.Where(p => p != paths[1])) Assert.Equal("old", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void StaleStagingAndDamagedHistoryDoNotBlockForwardRepair()
+    {
+        string path = Path.Combine(root, "legacy.json");
+        using var owner = System.Diagnostics.Process.GetCurrentProcess();
+        long start = owner.StartTime.ToUniversalTime().Ticks;
+        void Stage(long ticks) => Durable.Write(path, new { state = 1, clientProcessId = owner.Id, clientStartTicks = ticks });
+        Stage(start);
+        Assert.True(ReleaseInstaller.LegacyBusy(path));
+        Stage(start - 1);
+        Assert.False(ReleaseInstaller.LegacyBusy(path));
+        File.WriteAllText(path, "{");
+        Assert.True(ReleaseInstaller.LegacyBusy(path));
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+        Assert.False(ReleaseInstaller.LegacyBusy(path));
+    }
+
+    [Fact]
+    public void ProtectedConfigurationKeepsItsAccessRulesAfterInstallAndRollback()
+    {
+        string path = Path.Combine(root, "platform.json");
+        File.WriteAllText(path, "old");
+        var acl = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+        acl.SetAccessRuleProtection(true, true);
+        new FileInfo(path).SetAccessControl(acl);
+        string Rules() => new FileInfo(path).GetAccessControl(AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        string before = Rules();
+        var journal = new ReleaseJournal(root, root, path);
+        journal.Begin("1.0.0", "new", true, true);
+        File.WriteAllText(path + ".upgrade", "new");
+        ReleaseJournal.ReplaceTarget(path + ".upgrade", path);
+        Assert.Equal(before, Rules());
+        journal.Restore(journal.Current!);
+        Assert.Equal(before, Rules());
+    }
+
+    [Fact]
+    public void ACorruptedBackupLeavesTheJournalPendingAndLiveFilesUntouched()
+    {
+        string app = Path.Combine(root, "desktop"), service = Path.Combine(root, "service");
+        File.WriteAllText(app, "old");
+        File.WriteAllText(service, "old");
+        var journal = new ReleaseJournal(root, root, app, service);
+        journal.Begin("1.0.0", "new", true, true);
+        File.WriteAllText(app, "candidate");
+        File.WriteAllText(Path.Combine(root, "rollback-0-1"), "corrupt");
+        Assert.Throws<InvalidDataException>(() => journal.Restore(journal.Current!));
+        Assert.Equal("candidate", File.ReadAllText(app));
+        Assert.NotNull(journal.Current);
+    }
+
+    public void Dispose() => Directory.Delete(root, true);
+}

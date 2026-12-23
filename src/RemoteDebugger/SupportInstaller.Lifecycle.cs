@@ -73,6 +73,7 @@ internal static partial class SupportInstaller
                 RequireNoActiveUpdate();
                 var configuration = File.Exists(SupportPlatformPaths.ConfigurationPath)
                     ? JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options) : null;
+                RemoveUpdater();
                 StopKnownApplicationProcesses();
                 StopExistingService();
                 var removed = RunSc(false, "delete", SupportPlatformPaths.ServiceName);
@@ -92,6 +93,7 @@ internal static partial class SupportInstaller
 
     private static void RequireNoActiveUpdate()
     {
+        if (File.Exists(WindowsFeed.Pending)) throw new InvalidOperationException("Finish the independent update before changing the installation.");
         if (!Directory.Exists(SupportPlatformPaths.TransactionsDirectory)) return;
         foreach (string path in Directory.EnumerateFiles(SupportPlatformPaths.TransactionsDirectory, "*.json"))
         {

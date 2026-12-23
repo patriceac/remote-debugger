@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>1.0.0</Version>
+    <AssemblyName>RemoteDebugger.Updater</AssemblyName>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+    <!-- Compile these checks into the updater. It must not load the product or its dependencies. -->
+    <Compile Include="../RemoteDebugger.Core/UpdatePolicy.cs" Link="UpdatePolicy.cs" />
+    <Compile Include="../RemoteDebugger/PrivilegedPathSafety.cs" Link="PrivilegedPathSafety.cs" />
+    <Compile Include="../RemoteDebugger/AuthenticodeVerifier.cs" Link="AuthenticodeVerifier.cs" />
+    <Compile Include="../RemoteDebugger/WindowsFeed.cs" Link="WindowsFeed.cs" />
+    <InternalsVisibleTo Include="RemoteDebugger.Updater.Tests" />
+  </ItemGroup>
+</Project>

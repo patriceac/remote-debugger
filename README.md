@@ -14,7 +14,9 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place on Windows and update the enrolled Android app without uninstalling it. Version 0.9.5 reuses the existing device certificates. See [device enrollment and migration](docs/SECURITY_SETUP.md). On your Windows controller, choose **Take control**, select the device and click **Connect**.
 
-The controller automatically updates known Windows devices over direct LAN/WAN to its own installed signed release. It checks at startup and retries pending devices every five minutes, waiting for active support sessions or updates to finish. Verified devices stop being polled, including across controller restarts; a newer controller release or newly known direct device starts checks again. Automatic updates never fall back to relay. Relay-only devices retain the existing connection/manual update workflow.
+Windows 0.9.13 installs Remote Debugger Updater after the existing upgrade commits. Each approved PC keeps its direct update path until the separate service downloads and verifies a signed release and reports back. The service then checks the private feed every few minutes, including before sign-in, and defers installation during support sessions. Removing a PC from the roster revokes its feed access.
+
+After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
 
 Build with .NET SDK 8 on Windows:
 

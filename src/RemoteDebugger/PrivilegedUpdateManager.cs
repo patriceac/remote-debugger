@@ -55,12 +55,14 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         _ = Task.Run(RecoverInterruptedTransactionsAsync);
     }
 
-    public bool HasActiveWork => !workers.IsEmpty || UpdateTrial.IsPending;
+    public bool HasActiveWork => !workers.IsEmpty || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending);
 
     public async Task<object> StageAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
     {
         using var installationLock = SupportPlatformPaths.AcquireUpdateLock();
         if (UpdateTrial.IsPending) throw new InvalidOperationException("Finish the current update before staging another.");
+        if (UpdaterEnrollment.Ready || File.Exists(WindowsFeed.Pending))
+            throw new InvalidOperationException("Updates are now delivered by the independent Windows updater.");
         string transactionId = args.Str("transactionId");
         if (!Guid.TryParseExact(transactionId, "N", out _)) throw new ArgumentException("Transaction id must be a UUID in N format.");
         string sourcePath = Path.GetFullPath(args.Str("sourcePath"));

@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.ServiceProcess;
+using Microsoft.Win32;
+using RemoteDebugger.Core;
+using static RemoteDebugger.SupportPlatformPaths;
+
+namespace RemoteDebugger;
+
+internal static partial class SupportInstaller
+{
+    // Called only by the authenticated, installed desktop after its own update
+    // has committed. An offline or failed enrollment leaves legacy delivery intact.
+    internal static object PrepareUpdater(SupportConfiguration config, string? approved)
+    {
+        using var held = AcquireUpdateLock(TimeSpan.FromSeconds(5));
+        if (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending))
+            throw new InvalidOperationException("Finish the current update first.");
+        RequireNoActiveUpdate();
+        var directory = WindowsFeed.Install;
+        var executable = Path.Combine(directory, WindowsFeed.FileName);
+        var command = $"\"{executable}\"";
+        foreach (var target in new[] { WindowsFeed.Data, executable, WindowsFeed.Identity, WindowsFeed.Enrolled })
+            PrivilegedPathSafety.RequireUnderNonReparseRoot(target, ProductDirectory);
+        if (File.Exists(Path.Combine(directory, "removing"))) throw new InvalidOperationException("Uninstall in progress.");
+        if (approved != null)
+        {
+            UpdatePolicy.ValidateSha256(approved, "updater identity");
+            if (File.ReadAllText(WindowsFeed.Identity) != approved) throw new InvalidDataException("Updater identity changed.");
+            File.WriteAllText(WindowsFeed.Enrolled + ".new", approved);
+            UpdateTrial.Replace(WindowsFeed.Enrolled + ".new", WindowsFeed.Enrolled);
+            return new { enrolled = true };
+        }
+
+        SecureDirectory(directory, config.RegisteredUserSid, allowUserRead: true);
+        SecureDirectory(WindowsFeed.Data, config.RegisteredUserSid, allowUserRead: false);
+        if (!File.Exists(executable))
+        {
+            string next = executable + ".new";
+            using var resource = typeof(SupportInstaller).Assembly.GetManifestResourceStream(WindowsFeed.FileName)
+                ?? throw new InvalidOperationException("This build does not carry a signed updater.");
+            using (var output = File.Create(next)) { resource.CopyTo(output); output.Flush(true); }
+            Verify(next);
+            UpdateTrial.Replace(next, executable);
+        }
+        // Never replace an installed updater as part of a desktop release.
+        Verify(executable);
+        string baseline = Path.Combine(WindowsFeed.Data, "baseline.json");
+        if (!File.Exists(baseline) || !File.Exists(WindowsFeed.Receipt))
+        {
+            AuthenticodeVerifier.VerifyPinnedTrusted(ApplicationExecutable, config.PublisherThumbprint);
+            using var app = File.OpenRead(ApplicationExecutable);
+            using var service = File.OpenRead(ServiceExecutable);
+            var sha256 = Convert.ToHexString(SHA256.HashData(app));
+            if (sha256 != Convert.ToHexString(SHA256.HashData(service)))
+                throw new InvalidOperationException("Bootstrap requires a matching app and service.");
+            UpdateTrial.Write(Path.Combine(WindowsFeed.Data, "platform.json"), config);
+            UpdateTrial.Write(baseline, new { version = UpdatePolicy.ReleaseVersion(config.ServiceVersion).ToString(3), sha256 });
+        }
+
+        const string name = WindowsFeed.ServiceName;
+        using var existing = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
+        if (existing == null)
+        {
+            RunSc(true, "create", name, "binPath=", command, "start=", "auto", "obj=", "LocalSystem",
+                "DisplayName=", "Remote Debugger Updater");
+            RunSc(true, "description", name, "Checks for signed Remote Debugger releases and maintains the app and support service.");
+            RunSc(true, "failure", name, "reset=", "86400", "actions=", "restart/10000/restart/60000/restart/180000");
+        }
+        else if (!string.Equals(existing.GetValue("ImagePath") as string, command, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected updater service registration.");
+        using var controller = new ServiceController(name);
+        if (controller.Status == ServiceControllerStatus.Stopped) controller.Start();
+        controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+        return new { running = true };
+
+        void Verify(string path)
+        {
+            AuthenticodeVerifier.VerifyPinnedTrusted(path, config.PublisherThumbprint);
+            if (FileVersionInfo.GetVersionInfo(path).OriginalFilename != "RemoteDebugger.Updater.dll")
+                throw new InvalidDataException("Wrong updater product.");
+        }
+    }
+
+    private static void RemoveUpdater()
+    {
+        if (!Directory.Exists(WindowsFeed.Install)) return;
+        PrivilegedPathSafety.RequireUnderNonReparseRoot(WindowsFeed.Install, ProductDirectory);
+        File.WriteAllText(Path.Combine(WindowsFeed.Install, "removing"), "");
+        const string name = WindowsFeed.ServiceName;
+        var query = RunSc(false, "query", name);
+        if (query.ExitCode == 0)
+        {
+            using var service = new ServiceController(name);
+            if (service.Status != ServiceControllerStatus.Stopped)
+            {
+                if (service.Status != ServiceControllerStatus.StopPending) service.Stop(false);
+                service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));
+            }
+            RunSc(true, "delete", name);
+        }
+        else if (query.ExitCode != 1060) throw new InvalidOperationException("Could not verify the updater service.");
+        DeleteOwnedDirectory(WindowsFeed.Install, ProductDirectory);
+    }
+}

@@ -36,7 +36,7 @@ const directory = env.DIRECTORY.getByName("private-clients-" + scope);
 beforeEach(async () => {
   await runInDurableObject(directory, (_, state) => {
     const sql = state.storage.sql;
-    sql.exec("DROP TABLE IF EXISTS windows_upgrade; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
+    sql.exec("DROP TABLE IF EXISTS windows_upgrade; DROP TABLE IF EXISTS windows_updaters; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
       "DROP TABLE IF EXISTS mobile_selection; DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
     sql.exec("CREATE TABLE roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
     for (const row of seed) sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
@@ -228,6 +228,52 @@ describe("phone setup", () => {
 });
 
 describe("certificate-bound private relay", () => {
+  it("binds a separate Windows updater to its approved PC, with private assets, reports and immediate revocation", async () => {
+    const root = "https://relay/v1/windows/", sha = secret();
+    const enroll = (updater = outsider.fingerprint, actor = pc) => post("windows/enroll", { updater }, actor);
+    const report = { version: "0.9.13", updaterVersion: "1.0.0", state: "ready", sha256: sha };
+    const request = async (path: string, signer = outsider, admin = false) => {
+      const url = root + path;
+      return new Request(url, { headers: { ...await deviceHeaders(signer, url), ...admin && await signedHeaders(url) } });
+    };
+    const feed = { ...env, ANDROID_RELEASE: { fetch: async (req: Request) =>
+      new Response(new URL(req.url).pathname) } as Fetcher };
+    const get = async (path: string, signer = outsider, admin = false) => relay.fetch(await request(path, signer, admin), feed);
+    expect((await SELF.fetch(root + "latest.json")).status).toBe(401);
+    expect((await SELF.fetch("https://relay/windows/latest.json")).status).toBe(401);
+    expect((await get("latest.json")).status).toBe(403);
+    expect((await enroll(pc.fingerprint)).status).toBe(403);
+    expect((await enroll(outsider.fingerprint, phone)).status).toBe(403);
+    expect((await enroll()).status).toBe(204);
+    expect((await access(outsider)).status).toBe(403);
+    expect((await get("latest.json", pc)).status).toBe(403);
+    const first = await request("latest.json");
+    const latest = await relay.fetch(first.clone(), feed);
+    expect(latest.headers.get("Cache-Control")).toBe("no-store");
+    expect(await latest.text()).toBe("/windows/latest.json");
+    await evictDurableObject(directory);
+    expect((await relay.fetch(first, feed)).status).toBe(403);
+    const chunk = await get(sha + "/0.bin");
+    expect(new TextDecoder().decode(await chunk.arrayBuffer())).toBe("/windows/" + sha + "/0.bin");
+    expect((await get(sha + "/32.bin")).status).toBe(404);
+    expect((await get("latest.json?extra")).status).toBe(400);
+    expect((await post("windows/report", { ...report, fingerprint: pc.fingerprint }, outsider)).status).toBe(400);
+    expect((await post("windows/report", report, outsider)).status).toBe(204);
+    expect((await enroll()).status).toBe(204);
+    expect((await get("status", pc)).status).toBe(403);
+    expect((await get("status", phone, true)).status).toBe(403);
+    expect(await (await get("status", pc, true)).json()).toEqual([{
+      ...report, fingerprint: pc.fingerprint, updater: outsider.fingerprint, reportedUtc: expect.any(String)
+    }]);
+    expect((await enroll(secret())).status).toBe(204);
+    expect((await get("latest.json")).status).toBe(403);
+    expect(await (await get("status", pc, true)).json()).toEqual([]);
+    expect((await enroll()).status).toBe(204);
+    await devices({ remove: pc.fingerprint });
+    expect((await get("latest.json")).status).toBe(403);
+    expect((await post("windows/report", report, outsider)).status).toBe(403);
+  });
+
   it("promotes exactly the pinned eight-device snapshot once with no discovery auto-enrollment", async () => {
     const row = { name: "Unapproved", fingerprint: outsider.fingerprint, platform: "android" };
     await runInDurableObject(directory, (_, state) => {

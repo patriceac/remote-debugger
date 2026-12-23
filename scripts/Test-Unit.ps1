@@ -6,3 +6,5 @@ $projectRoot = Split-Path $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
 & dotnet test (Join-Path $projectRoot 'tests\RemoteDebugger.Platform.Tests\RemoteDebugger.Platform.Tests.csproj') -c Release --logger 'trx;LogFileName=platform.trx'
 if ($LASTEXITCODE -ne 0) { throw 'Platform unit tests failed.' }
+& dotnet test (Join-Path $projectRoot 'tests\RemoteDebugger.Updater.Tests\RemoteDebugger.Updater.Tests.csproj') -c Release
+if ($LASTEXITCODE -ne 0) { throw 'Updater unit tests failed.' }
