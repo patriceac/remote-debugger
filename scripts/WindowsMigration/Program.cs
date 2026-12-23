@@ -30,7 +30,7 @@ internal static class WindowsMigration
         _ => e.GetType().Name
     };
 
-    private static ExecutableSnapshot VerifyPayload(string path, string expectedHash)
+    internal static ExecutableSnapshot VerifyPayload(string path, string expectedHash, Version? expectedVersion = null)
     {
         using var file = File.OpenRead(path);
         var digest = Convert.ToHexString(SHA256.HashData(file));
@@ -38,7 +38,7 @@ internal static class WindowsMigration
         var publisher = AuthenticodeVerifier.InspectForEnrollment(Environment.ProcessPath!).SignerThumbprint;
         var signature = AuthenticodeVerifier.VerifyPinnedTrusted(path, publisher);
         var version = FileVersionInfo.GetVersionInfo(path).FileVersion;
-        if (UpdatePolicy.ReleaseVersion(version) != typeof(WindowsMigration).Assembly.GetName().Version)
+        if (UpdatePolicy.ReleaseVersion(version) != (expectedVersion ?? typeof(WindowsMigration).Assembly.GetName().Version))
             throw new InvalidDataException("Release version mismatch.");
         return new(path, file.Length, digest, version, signature.SignerThumbprint);
     }
@@ -101,7 +101,8 @@ internal static class WindowsMigration
             return;
         }
         using var release = !inspect && pending.Any(t => t.Signed || t.SessionId != null) ? File.OpenRead(plan.Payload.Path) : null;
-        var payload = release == null ? plan.Payload : VerifyPayload(release.Name, plan.Payload.Sha256);
+        var payload = release == null ? plan.Payload : VerifyPayload(release.Name, plan.Payload.Sha256,
+            UpdatePolicy.ReleaseVersion(plan.Payload.FileVersion));
         var results = await Task.WhenAll(pending.Select(async t =>
         {
             string name = plan.Targets.Single(a => a.Fingerprint == t.Fingerprint).Name;

@@ -41,12 +41,36 @@ internal sealed class MigrationUpdate(InternetSettings settings, MigrationRelay 
         }
     }
 
+    private static void RequireFinished(JsonElement snapshot, ExecutableSnapshot expected)
+    {
+        var agent = Agent(snapshot);
+        UpdatePolicy.RequireExactControllerBinary(expected, agent);
+        UpdatePolicy.RequirePinnedPublisher(agent, expected.SignerThumbprint);
+        if (!snapshot.GetProperty("platform").GetProperty("available").GetBoolean() ||
+            snapshot.GetProperty("transaction").GetProperty("active").GetBoolean() ||
+            UpdatePolicy.ReleaseVersion(snapshot.Str("serviceVersion")) != UpdatePolicy.ReleaseVersion(expected.FileVersion))
+            throw new InvalidOperationException("Waiting for the desktop service refresh.");
+    }
+
     private async Task FinishAsync(Peer peer, CancellationToken ct)
     {
-        // The replacement rejects the unbound old session. Start a new signed admin session
-        // on its new, device-authenticated invitation, then prove the original broker ticket.
         var client = new RemoteClient(new Connection(peer.SupportId, 443, target.Fingerprint, "", settings.RelayUrl),
             payload.Sha256) { SavedRoutesOnly = true };
+        // A local repair or direct update may have overtaken the migration. Never take
+        // an update session on a different build, even if it is still starting up.
+        if (target.Signed)
+        {
+            var snapshot = (await client.AdminRequestAsync("admin.inspect", ct)).GetProperty("snapshot");
+            var agent = Agent(snapshot);
+            if (!UpdatePolicy.FixedHexEquals(agent.Sha256, payload.Sha256))
+            {
+                UpdatePolicy.RequireNewerRelease(agent, payload);
+                var installed = WindowsMigration.VerifyPayload(SupportPlatformPaths.ApplicationExecutable,
+                    agent.Sha256, UpdatePolicy.ReleaseVersion(agent.FileVersion));
+                RequireFinished(snapshot, installed);
+                return;
+            }
+        }
         await client.AdminRequestAsync("admin.connect", ct);
         bool confirmed = false;
         try
@@ -81,20 +105,13 @@ internal sealed class MigrationUpdate(InternetSettings settings, MigrationRelay 
             confirmed = true;
             RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct,
                 seconds: SupportOperationTimeouts.ServiceRefreshSeconds));
-            var final = await SnapshotAsync(client, ct);
-            AgentUpdateClient.RequireUpdatePlatform(final);
-            UpdatePolicy.RequireExactControllerBinary(payload, Agent(final));
-            if (final.GetProperty("transaction").GetProperty("active").GetBoolean() ||
-                UpdatePolicy.ReleaseVersion(final.Str("serviceVersion")) != UpdatePolicy.ReleaseVersion(payload.FileVersion))
-                throw new InvalidOperationException("Waiting for the desktop service refresh.");
+            RequireFinished(await SnapshotAsync(client, ct), payload);
         }
         finally
         {
             if (confirmed) await client.ReleaseUpdateAsync(ct);
             else await client.CloseHeartbeatChannelAsync();
         }
-        await relay.CompleteAsync(target.Fingerprint, ct);
-        File.Delete(Journal);
     }
 
     internal async Task<bool> RunAsync(CancellationToken ct)
@@ -108,7 +125,13 @@ internal sealed class MigrationUpdate(InternetSettings settings, MigrationRelay 
         do
         {
             var peer = (await settings.FindAsync(ct)).SingleOrDefault(p => p.Fingerprint == target.Fingerprint && !p.IsAndroid);
-            if (peer != null) { await FinishAsync(peer, ct); return true; }
+            if (peer != null)
+            {
+                await FinishAsync(peer, ct);
+                await relay.CompleteAsync(target.Fingerprint, ct);
+                File.Delete(Journal);
+                return true;
+            }
             if (target.Signed) return false;
             await Task.Delay(2000, ct);
         } while (DateTimeOffset.UtcNow < waitUntil);
