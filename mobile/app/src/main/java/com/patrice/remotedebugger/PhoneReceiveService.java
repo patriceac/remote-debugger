@@ -29,11 +29,10 @@ public final class PhoneReceiveService extends Service {
     static final String VIEW_SESSION = "com.patrice.remotedebugger.VIEW_PHONE_SUPPORT";
     private static final String LISTEN = "listen", START = "start-sharing", STOP = "stop-sharing", PROJECTION = "projection";
     private static final String SHARING = "phone-sharing", CONTROLLER = "phone-controller";
-    private static final int SHARING_NOTIFICATION = 401, CONTROLLER_NOTIFICATION = 402;
+    private static final int SHARING_NOTIFICATION = 401, CONTROLLER_NOTIFICATION = 402, REQUEST_NOTIFICATION = 403;
     private static volatile State state = new State(false, false, false, false, "", "", "", 0);
     private static Runnable listener;
     private static PhoneReceiveService running;
-    private static boolean visible;
 
     record State(boolean listening, boolean sharing, boolean pendingCapture, boolean relay, String address, String controller,
                  String error, long connectedAt) {
@@ -55,7 +54,11 @@ public final class PhoneReceiveService extends Service {
     static boolean canReceive(Context context) {
         return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     }
-    static void listen(Runnable callback) { listener = callback; }
+    static void listen(Runnable callback) {
+        listener = callback;
+        if (running != null && state.pendingCapture())
+            running.getSystemService(NotificationManager.class).cancel(REQUEST_NOTIFICATION);
+    }
     static void unlisten(Runnable callback) { if (listener == callback) listener = null; }
     static String deviceName(Context context) {
         String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
@@ -67,17 +70,9 @@ public final class PhoneReceiveService extends Service {
         return name.substring(0, Character.isHighSurrogate(name.charAt(63)) ? 63 : 64);
     }
 
-    static void setVisible(boolean value) {
-        visible = value;
-        var host = running;
-        if (host == null) return;
-        if (host.receiver != null) host.receiver.setVisible(value);
-        if (!value && host.capture == null && host.consent == null) host.finish();
-    }
-
     static void arm(Context context) {
-        if (visible && running == null)
-            context.startService(new Intent(context, PhoneReceiveService.class).setAction(LISTEN));
+        if (listener != null && running == null)
+            context.startForegroundService(new Intent(context, PhoneReceiveService.class).setAction(LISTEN));
     }
 
     static void captureResult(Context context, Intent projection) {
@@ -97,28 +92,37 @@ public final class PhoneReceiveService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || STOP.equals(intent.getAction())) finish();
         else if (LISTEN.equals(intent.getAction()) && !listening) {
-            if (!visible || !canReceive(this)) {
+            if (!canReceive(this)) {
                 finish();
             } else {
-                running = this;
-                listening = true;
-                network.execute(this::prepare);
-                publish();
+                try {
+                    startWaiting();
+                    network.execute(this::prepare);
+                } catch (RuntimeException problem) { failed(problem); }
             }
         } else if (START.equals(intent.getAction())) startCapture(intent);
         return START_NOT_STICKY;
     }
 
-    private void startCapture(Intent intent) {
+    void startWaiting() {
         var notices = getSystemService(NotificationManager.class);
         notices.createNotificationChannel(new NotificationChannel(SHARING, getString(R.string.phone_screen_sharing_channel), NotificationManager.IMPORTANCE_LOW));
         notices.createNotificationChannel(new NotificationChannel(CONTROLLER, getString(R.string.remote_control_connected_channel), NotificationManager.IMPORTANCE_HIGH));
+        startForeground(SHARING_NOTIFICATION, notice(SHARING, getString(R.string.waiting_for_controller),
+                getString(R.string.receive_approval_hint), R.string.receive_stop_waiting), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        running = this;
+        listening = true;
+        publish();
+    }
+
+    private void startCapture(Intent intent) {
         try {
-            startForeground(SHARING_NOTIFICATION, notice(SHARING, getString(R.string.sharing_this_phone), getString(R.string.waiting_for_enrolled_controller)),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             if (consent == null || consent.isDone()) { finish(); return; }
             Intent consent = intent.getParcelableExtra(PROJECTION, Intent.class);
             if (consent == null) throw new IllegalStateException(getString(R.string.projection_permission_missing));
+            startForeground(SHARING_NOTIFICATION, notice(SHARING, getString(R.string.sharing_this_phone),
+                    getString(R.string.waiting_for_enrolled_controller), R.string.stop_sharing),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             var projection = getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK, consent);
             if (projection == null) throw new IllegalStateException(getString(R.string.projection_unavailable));
             capture = new PhoneCapture(this, projection, () -> main.post(this::finish));
@@ -137,7 +141,7 @@ public final class PhoneReceiveService extends Service {
                     (mobileKey, controller, discovery) -> access.requireAccess(enrolled, mobileKey, null, controller, discovery), () -> capture,
                     this::authorizeCapture, () -> main.post(this::publish), () -> main.post(this::finish));
             main.post(() -> {
-                if (closed || !visible) { result.close(); return; }
+                if (closed) { result.close(); return; }
                 receiver = result;
                 result.start();
                 publish();
@@ -145,14 +149,20 @@ public final class PhoneReceiveService extends Service {
         } catch (Exception problem) { main.post(() -> { if (!closed) failed(problem); }); }
     }
 
-    private boolean authorizeCapture() {
+    void requestCapture(String controller, CompletableFuture<Boolean> approval) {
+        if (closed || approval.isDone()) { approval.complete(false); return; }
+        consent = approval;
+        error = "";
+        // Only a visible activity can launch Android's screen-sharing prompt.
+        if (listener == null)
+            getSystemService(NotificationManager.class).notify(REQUEST_NOTIFICATION,
+                    notice(CONTROLLER, getString(R.string.receive_request), getString(R.string.receive_request_hint, controller), R.string.cancel));
+        publish();
+    }
+
+    private boolean authorizeCapture(String controller) {
         var approval = new CompletableFuture<Boolean>();
-        main.post(() -> {
-            if (closed || !visible || approval.isDone()) { approval.complete(false); return; }
-            consent = approval;
-            error = "";
-            publish();
-        });
+        main.post(() -> requestCapture(controller, approval));
         try { return approval.get(45, TimeUnit.SECONDS); }
         catch (InterruptedException stopped) { approval.complete(false); Thread.currentThread().interrupt(); }
         catch (Exception expired) { approval.complete(false); }
@@ -189,16 +199,18 @@ public final class PhoneReceiveService extends Service {
         return false;
     }
 
-    private Notification notice(String channel, String title, String detail) {
+    private Notification notice(String channel, String title, String detail, int stopLabel) {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         var view = PendingIntent.getActivity(this, 1, new Intent(this, MainActivity.class).setAction(VIEW_SESSION)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), flags);
         var stop = PendingIntent.getService(this, 2, new Intent(this, PhoneReceiveService.class).setAction(STOP), flags);
-        return new Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(detail)
+        var notice = new Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(detail)
                 .setStyle(new Notification.BigTextStyle().bigText(detail)).setContentIntent(view).setOngoing(true)
-                .setCategory(Notification.CATEGORY_STATUS).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .addAction(new Notification.Action.Builder(null, getString(R.string.view_session), view).build())
-                .addAction(new Notification.Action.Builder(null, getString(R.string.stop_sharing), stop).build()).build();
+                .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                .setCategory(Notification.CATEGORY_STATUS).setVisibility(Notification.VISIBILITY_PRIVATE);
+        if (stopLabel == R.string.stop_sharing)
+            notice.addAction(new Notification.Action.Builder(null, getString(R.string.view_session), view).build());
+        return notice.addAction(new Notification.Action.Builder(null, getString(stopLabel), stop).build()).build();
     }
 
     private void publish() {
@@ -217,10 +229,10 @@ public final class PhoneReceiveService extends Service {
         state = snapshot;
         if (newlyConnected && canReceive(this)) {
             getSystemService(NotificationManager.class).notify(SHARING_NOTIFICATION,
-                    notice(SHARING, getString(R.string.sharing_this_phone), description(this, snapshot)));
+                    notice(SHARING, getString(R.string.sharing_this_phone), description(this, snapshot), R.string.stop_sharing));
             getSystemService(NotificationManager.class).notify(CONTROLLER_NOTIFICATION,
                     notice(CONTROLLER, getString(PhoneTouch.ready() ? R.string.remote_control_active : R.string.phone_screen_shared),
-                            description(this, snapshot)));
+                            description(this, snapshot), R.string.stop_sharing));
         }
         if (listener != null) listener.run();
     }
@@ -253,6 +265,7 @@ public final class PhoneReceiveService extends Service {
         if (receiver != null) receiver.close();
         if (capture != null) capture.close();
         network.shutdownNow();
+        getSystemService(NotificationManager.class).cancel(REQUEST_NOTIFICATION);
         getSystemService(NotificationManager.class).cancel(CONTROLLER_NOTIFICATION);
         stopForeground(STOP_FOREGROUND_REMOVE);
         if (running == this) running = null;

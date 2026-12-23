@@ -194,7 +194,7 @@
     <string name="relay_send_timeout">Le délai d’attente d’envoi via le relais privé est dépassé.</string>
     <string name="relay_session_unavailable">La session via le relais privé est indisponible.</string>
     <string name="remote_control_active">Contrôle à distance actif</string>
-    <string name="remote_control_connected_channel">Contrôle à distance connecté</string>
+    <string name="remote_control_connected_channel">Demandes d’aide et connexions</string>
     <string name="remote_identity_unverified">L’appareil distant n’a pas pu prouver son identité.</string>
     <string name="remove">Retirer</string>
     <string name="remove_device">Retirer l’appareil…</string>

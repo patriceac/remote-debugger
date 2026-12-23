@@ -74,6 +74,15 @@ public class PhoneReceiverTest {
             assertThrows(PhoneReceiver.Refused.class, () -> PhoneReceiver.Callback.request(grant, peer, null, invalid));
     }
 
+    @Test public void waitingReceiverAcceptsVerifiedControllersButSharingPinsThePairedKey() {
+        var grant = new PhoneReceiver.Grant("AB".repeat(32), "paired", "12".repeat(32), "PC", "F1".repeat(32));
+        assertTrue(PhoneReceiver.acceptsController(false, null, "other"));
+        assertTrue(PhoneReceiver.acceptsController(false, grant, "paired"));
+        assertFalse(PhoneReceiver.acceptsController(false, grant, "other"));
+        assertFalse(PhoneReceiver.acceptsController(true, null, "other"));
+        assertFalse(PhoneReceiver.acceptsController(true, grant, "paired"));
+    }
+
     @Test public void phoneGrantRequiresItsPairedKeyTokenAndBuild() {
         String token = "AB".repeat(32), binary = "12".repeat(32);
         var grant = new PhoneReceiver.Grant(token, "enrolled controller", binary, "PC-PATRICE", "F1".repeat(32));

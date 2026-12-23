@@ -36,6 +36,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import javax.net.ssl.KeyManager;
@@ -88,7 +89,7 @@ final class PhoneReceiver implements Closeable {
     private final boolean allowTouch;
     private final AccessCheck access;
     private final Supplier<PhoneCapture> capture;
-    private final BooleanSupplier authorizeCapture;
+    private final Predicate<String> authorizeCapture;
     private final Runnable changed, ended;
     private final SSLContext tls;
     private final ScheduledExecutorService workers = Executors.newScheduledThreadPool(10);
@@ -102,11 +103,11 @@ final class PhoneReceiver implements Closeable {
     private final PhoneRelay relay;
     private volatile long lastContact, permittedUntil;
     private volatile Grant grant;
-    private volatile boolean closed, pairing, paused, visible = true;
+    private volatile boolean closed, pairing, paused;
 
     PhoneReceiver(String name, boolean allowTouch, ConnectivityManager networks, PhoneAccess.Relay profile,
                   AccessCheck access, Supplier<PhoneCapture> capture,
-                  BooleanSupplier authorizeCapture, Runnable changed, Runnable ended) throws Exception {
+                  Predicate<String> authorizeCapture, Runnable changed, Runnable ended) throws Exception {
         this.name = name;
         this.allowTouch = allowTouch;
         this.access = access;
@@ -159,10 +160,9 @@ final class PhoneReceiver implements Closeable {
     long screenTimeLeft() {
         return closed || grant == null || paused ? 0 : remainingMillis(lastContact, permittedUntil, SystemClock.elapsedRealtime());
     }
-    void setVisible(boolean visible) { this.visible = visible; }
 
     private synchronized void startPairing() throws Refused {
-        if (!visible || closed) throw new Refused(SESSION_ENDED, "Open Remote Debugger on the phone to connect.");
+        if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
         if (grant != null || pairing) throw new Refused("session_busy", "This phone already has a support request.");
         pairing = true;
     }
@@ -193,14 +193,14 @@ final class PhoneReceiver implements Closeable {
                 if (!exchange.verifies(proof.optString("proof"), "controller", ""))
                     throw new Refused("pairing_failed", "The controller is enrolled in a different private network.");
                 requireAccess(key, controller, false);
+                String label = controllerName(args.optString("controllerName"));
                 LatencyTrace.mark("requestCapture", -1, 0);
-                if (!authorizeCapture.getAsBoolean())
+                if (!authorizeCapture.test(label))
                     throw new Refused(CAPTURE_DENIED, "Android screen sharing was not approved. Open Remote Debugger on the phone and try again.");
                 // The user can spend up to 45 seconds in Android's sharing dialog.
                 requireAccess(key, controller, true);
                 LatencyTrace.mark("captureApproved", -1, 0);
 
-                String label = controllerName(args.optString("controllerName"));
                 String token = DesktopTransport.nonce();
                 synchronized (this) {
                     if (closed) throw new Refused(SESSION_ENDED, SHARING_STOPPED);
@@ -230,7 +230,7 @@ final class PhoneReceiver implements Closeable {
     }
 
     private boolean serve(Socket raw, Closeable bridge, PhoneRelay.Observed peer, Callback callback) {
-        if (closed || (!visible && grant == null) || !slots.tryAcquire()) {
+        if (closed || !slots.tryAcquire()) {
             DesktopTransport.close(raw); DesktopTransport.close(bridge); return false;
         }
         sockets.add(raw);
@@ -489,7 +489,7 @@ final class PhoneReceiver implements Closeable {
             while (!closed) {
                 var packet = new DatagramPacket(buffer, buffer.length);
                 discovery.receive(packet);
-                if (packet.getLength() > 2048 || !visible || grant != null || pairing) continue;
+                if (packet.getLength() > 2048 || closed || grant != null || pairing) continue;
                 var sender = (InetSocketAddress) packet.getSocketAddress();
                 if (!sameSubnet(sender.getAddress(), address)) continue;
                 long now = SystemClock.elapsedRealtime();
@@ -510,7 +510,7 @@ final class PhoneReceiver implements Closeable {
                         String key = PhoneAccess.discoveryKey(claim, challenge.nonce(), target, relayBinding);
                         if (key == null) continue;
                         access.require(PhoneAccess.mobileKeyHash(key), null, ticket);
-                        if (closed || !visible || grant != null || pairing || SystemClock.elapsedRealtime() >= challenge.expires()) continue;
+                        if (closed || grant != null || pairing || SystemClock.elapsedRealtime() >= challenge.expires()) continue;
                         sendDiscovery(sender, Wire.json("nonce", challenge.nonce(), "peer", Wire.json("name", name,
                                 "host", address.getHostAddress(), "port", listener.getLocalPort(), "fingerprint", fingerprint,
                                 "supportId", invitation, "platform", PLATFORM)));
@@ -631,14 +631,17 @@ final class PhoneReceiver implements Closeable {
         @Override public PrivateKey getPrivateKey(String alias) { return identity.key(); }
     }
 
+    static boolean acceptsController(boolean closed, Grant active, String verifiedKey) {
+        return !closed && (active == null || active.publicKey().equals(verifiedKey));
+    }
+
     private final class ControllerTrust implements X509TrustManager {
         @Override public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
             if (chain == null || chain.length == 0) throw new CertificateException("Missing controller certificate.");
             String key;
             try { key = PhoneAccess.controllerKey(chain[0], relayBinding); }
             catch (Exception error) { throw new CertificateException("Unenrolled controller.", error); }
-            var active = grant;
-            if (closed || (!visible && (active == null || !active.publicKey().equals(key))))
+            if (!acceptsController(closed, grant, key))
                 throw new CertificateException("The phone is unavailable for new connections.");
         }
         @Override public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {

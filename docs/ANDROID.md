@@ -138,11 +138,13 @@ and the controller name appear at the bottom of **Devices**.
 
 After setup, open Remote Debugger on the phone. An enrolled Windows or
 Android controller can select the phone from **Take control** or
-**Devices**. Approve Android's screen-sharing prompt when it appears.
+**Devices**. From 0.9.16, you can switch apps while waiting. Tap the
+**Screen sharing request** notification to review the request, then approve
+Android's screen-sharing prompt. **Stop waiting** or swiping Remote Debugger
+away from Recents stops incoming requests.
 The phone shows the connected controller and a notification with
 **Stop sharing**. Either Stop sharing action ends the connection. Android's
-screen-sharing indicator can also stop it. Leaving the app closes reception
-while the phone is idle. An active session keeps the receiving phone's screen
+screen-sharing indicator can also stop it. An active session keeps the receiving phone's screen
 on across apps. Pausing or ending the session restores normal sleep behavior.
 You can still lock the phone manually. Closing the Remote Debugger task ends the session.
 

@@ -245,7 +245,6 @@ public final class MainActivity extends Activity {
         lastSessionContact = SystemClock.elapsedRealtime();
         touchSetup.startVisit();
         PhoneReceiveService.listen(receiverListener);
-        PhoneReceiveService.setVisible(true);
         armReceiver();
         checkForUpdate();
         receiverChanged();
@@ -269,7 +268,6 @@ public final class MainActivity extends Activity {
         readyLans.clear();
         updateBackNavigation();
         if (!capturePrompt) PhoneReceiveService.unlisten(receiverListener);
-        PhoneReceiveService.setVisible(false);
         receiverUi.stopShowingNotice();
         touchSetup.dismiss();
         hideKeyboard();

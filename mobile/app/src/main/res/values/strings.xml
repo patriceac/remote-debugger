@@ -195,7 +195,7 @@
     <string name="relay_send_timeout">Private relay send queue timed out.</string>
     <string name="relay_session_unavailable">Private relay session is unavailable.</string>
     <string name="remote_control_active">Remote control active</string>
-    <string name="remote_control_connected_channel">Remote control connected</string>
+    <string name="remote_control_connected_channel">Support requests and connections</string>
     <string name="remote_identity_unverified">The remote device could not verify its identity.</string>
     <string name="remove">Remove</string>
     <string name="remove_device">Remove device…</string>
