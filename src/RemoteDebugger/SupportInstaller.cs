@@ -36,7 +36,7 @@ internal static partial class SupportInstaller
         return Path.GetFullPath(value);
     }
 
-    public static int LaunchServiceRefresh(string signalPath)
+    public static int LaunchServiceRefresh(string signalPath, string? transactionId = null)
     {
         if (!Native.IsElevated()) return 3;
         try
@@ -62,6 +62,7 @@ internal static partial class SupportInstaller
             };
             start.ArgumentList.Add("--support-refresh-worker");
             start.ArgumentList.Add(signalPath);
+            if (transactionId != null) start.ArgumentList.Add(transactionId);
             using var worker = Process.Start(start) ?? throw new IOException("Windows did not start the support refresh worker.");
             return 0;
         }
@@ -79,7 +80,7 @@ internal static partial class SupportInstaller
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetHandleInformation(nint handle, uint mask, uint flags);
 
-    public static int RefreshServiceAfterSignal(string signalPath)
+    public static int RefreshServiceAfterSignal(string signalPath, string? transactionId = null)
     {
         if (!Native.IsElevated()) return 3;
         string? resultPath = null;
@@ -98,7 +99,8 @@ internal static partial class SupportInstaller
                 Thread.Sleep(100);
             }
             try { File.Delete(signalPath); } catch (IOException) { }
-            result = RefreshService(out error);
+            if (transactionId != null) UpdateGuard.ArmRemote(transactionId);
+            result = RefreshService(out error, transactionId);
         }
         catch (Exception ex)
         {
@@ -144,7 +146,7 @@ internal static partial class SupportInstaller
 
     public static int RefreshService() => RefreshService(out _);
 
-    private static int RefreshService(out string? error)
+    private static int RefreshService(out string? error, string? transactionId = null)
     {
         error = null;
         if (!Native.IsElevated()) return 3;
@@ -163,7 +165,8 @@ internal static partial class SupportInstaller
             _ = AuthenticodeVerifier.VerifyPinnedTrusted(source, configuration.PublisherThumbprint);
 
             using var installationLock = AcquireUpdateLock(TimeSpan.FromSeconds(30));
-            RequireNoActiveUpdate();
+            if (transactionId == null) RequireNoActiveUpdate();
+            else if (!UpdateGuard.Owns(transactionId)) throw new InvalidOperationException("Recovery was not armed.");
             Directory.CreateDirectory(SupportPlatformPaths.InstallDirectory);
             string serviceTemp = SupportPlatformPaths.ServiceExecutable + ".installer.new";
             string serviceBackup = SupportPlatformPaths.ServiceExecutable + "." + Guid.NewGuid().ToString("N") + ".backup";
@@ -175,7 +178,7 @@ internal static partial class SupportInstaller
             bool restoredOrUpdated = false;
             try
             {
-                File.Copy(source, serviceTemp, true);
+                UpdateGuard.CopyDurable(source, serviceTemp);
                 _ = AuthenticodeVerifier.VerifyPinnedTrusted(serviceTemp, configuration.PublisherThumbprint);
                 StopExistingService();
                 MoveServiceBinary(serviceTemp);
@@ -195,6 +198,14 @@ internal static partial class SupportInstaller
             }
             catch (Exception updateError)
             {
+                if (transactionId != null)
+                {
+                    // The old broker cannot interpret this trial. Only restart it
+                    // after the recovery worker has restored both binaries.
+                    UpdateGuard.AbortRemote(transactionId);
+                    restoredOrUpdated = true;
+                    throw;
+                }
                 try
                 {
                     StopExistingService();
@@ -242,7 +253,7 @@ internal static partial class SupportInstaller
         var deadline = Stopwatch.StartNew();
         while (true)
         {
-            try { File.Move(source, SupportPlatformPaths.ServiceExecutable, true); return; }
+            try { UpdateTrial.Replace(source, SupportPlatformPaths.ServiceExecutable); return; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException &&
                 deadline.Elapsed < TimeSpan.FromSeconds(30)) { Thread.Sleep(100); }
         }
@@ -250,6 +261,15 @@ internal static partial class SupportInstaller
 
     private static void VerifyServicePipe()
     {
+        // An alternate administrator approving Setup has no desktop pipe grant.
+        // In that case the installer always probes the service as the original user.
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!identity.IsSystem && UpdateTrial.IsPending &&
+            identity.User?.Value != JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options)?.RegisteredUserSid)
+        {
+            WaitForServiceReady();
+            return;
+        }
         using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", SupportPlatformPaths.PipeName,
             System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
         pipe.Connect(30000);
@@ -542,21 +562,19 @@ internal static partial class SupportInstaller
     private static void WriteConfiguration(SupportConfiguration configuration)
     {
         string temp = SupportPlatformPaths.ConfigurationPath + ".new";
-        File.WriteAllText(temp, JsonSerializer.Serialize(configuration, Json.Options));
+        UpdateTrial.Write(temp, configuration);
         var security = new FileSecurity();
         security.SetAccessRuleProtection(true, false);
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(configuration.RegisteredUserSid), FileSystemRights.Read, AccessControlType.Allow));
         new FileInfo(temp).SetAccessControl(security);
-        File.Move(temp, SupportPlatformPaths.ConfigurationPath, true);
+        UpdateTrial.Replace(temp, SupportPlatformPaths.ConfigurationPath);
     }
 
     private static void WriteReceipt(SupportProvisioningReceipt receipt)
     {
-        string temp = SupportPlatformPaths.ProvisioningReceiptPath + ".new";
-        File.WriteAllText(temp, JsonSerializer.Serialize(receipt, Json.Options));
-        File.Move(temp, SupportPlatformPaths.ProvisioningReceiptPath, true);
+        UpdateTrial.Write(SupportPlatformPaths.ProvisioningReceiptPath, receipt);
     }
 
     private static void SecureDirectory(string path, string userSid, bool allowUserRead)

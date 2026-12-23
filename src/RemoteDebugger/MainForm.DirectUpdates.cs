@@ -15,7 +15,7 @@ public sealed partial class MainForm
     {
         if (IsDisposed) return;
         directUpdateTimer.Stop();
-        if (AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
+        if (UpdateTrial.IsPending || AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
             RosterBusy || fleetRefreshing || FleetBusy) return;
         directUpdateSchedule.Refresh(PendingDirectUpdates().Select(device => DeviceKey(device.Peer) + ":" + ExecutableIdentity.Sha256), DateTimeOffset.UtcNow);
         if (directUpdateSchedule.DueUtc is not { } due) return;

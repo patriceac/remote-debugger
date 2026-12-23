@@ -69,6 +69,7 @@ internal static partial class SupportInstaller
             if (!Native.IsElevated() || !PathsEqual(Environment.ProcessPath!, SupportPlatformPaths.ApplicationExecutable)) return 3;
             using (var installationLock = SupportPlatformPaths.AcquireUpdateLock())
             {
+                if (UpdateTrial.IsPending) throw new InvalidOperationException("Finish update recovery before uninstalling.");
                 RequireNoActiveUpdate();
                 var configuration = File.Exists(SupportPlatformPaths.ConfigurationPath)
                     ? JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options) : null;

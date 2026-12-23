@@ -61,8 +61,29 @@ internal static class UnattendedSupport
     internal static async Task ReleaseDesktopAsync(CancellationToken ct = default) =>
         await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { }, ct);
 
-    internal static async Task ConfigureAsync(string root, bool enabled, CancellationToken ct = default)
-        => await SupportPlatform.BrokerCallAsync("unattended.configure", CreateProfile(root, enabled), ct);
+    private static readonly SemaphoreSlim configurationGate = new(1, 1);
+    private static (string Root, bool Enabled)? pendingConfiguration;
+
+    internal static Task ConfigureAsync(string root, bool enabled, CancellationToken ct = default) =>
+        ApplyConfigurationAsync((root, enabled), ct);
+
+    internal static Task ReplayConfigurationAsync(CancellationToken ct = default) =>
+        ApplyConfigurationAsync(null, ct);
+
+    private static async Task ApplyConfigurationAsync((string Root, bool Enabled)? request, CancellationToken ct)
+    {
+        await configurationGate.WaitAsync(ct);
+        try
+        {
+            // Defer enabling even when the previous broker is still running. A disable
+            // supersedes any queued enable immediately. Recheck removal on replay.
+            if (request != null) pendingConfiguration = request;
+            if (pendingConfiguration is not { } next || next.Enabled && UpdateTrial.IsPending) return;
+            await SupportPlatform.BrokerCallAsync("unattended.configure", CreateProfile(next.Root, next.Enabled), ct);
+            pendingConfiguration = null;
+        }
+        finally { configurationGate.Release(); }
+    }
 
     internal static UnattendedProfile CreateProfile(string root, bool enabled)
     {
@@ -102,6 +123,9 @@ internal static class UnattendedSupport
 
     internal static async Task<int> RunAsync()
     {
+        // An older broker owns this process and will stop it during service replacement.
+        // Exit before signalling startup so that it automatically restores the old agent.
+        if (Environment.GetCommandLineArgs().Contains("--update-transaction")) return 2;
         using var identity = WindowsIdentity.GetCurrent();
         if (!identity.IsSystem || Process.GetCurrentProcess().SessionId <= 0 ||
             !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
@@ -119,10 +143,6 @@ internal static class UnattendedSupport
             agent = new AgentServer(Root, reuseInvitation: true);
             agent.TerminationRequested += _ => lifetime.Cancel();
             agent.Start();
-            string[] args = Environment.GetCommandLineArgs();
-            int transaction = Array.IndexOf(args, "--update-transaction"), ticket = Array.IndexOf(args, "--resume-update");
-            if (transaction >= 0 && transaction + 1 < args.Length && ticket >= 0 && ticket + 1 < args.Length)
-                await SupportPlatform.ReportStartupHealthyAsync(args[transaction + 1], args[ticket + 1], lifetime.Token);
             while (!lifetime.IsCancellationRequested)
             {
                 await Task.Delay(1000, lifetime.Token);
@@ -168,6 +188,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private Process? worker;
     private VerifiedProcessIdentity? workerIdentity;
     private UnattendedProfile? profile;
+    private bool profileNeedsMigration;
     private int disposed;
     private int stopping;
     private DesktopHandoff? handoff;
@@ -189,13 +210,21 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 profile = saved?.WithoutSecrets();
                 profile?.Validate();
                 if (profile?.RegisteredUserSid != configuration.RegisteredUserSid) profile = null;
-                if (profile != null && profile != saved)
-                {
-                    profile.Internet!.Save(UnattendedSupport.Root);
-                    Vault.Save(UnattendedSupport.ProfilePath, JsonSerializer.SerializeToUtf8Bytes(profile, Json.Options));
-                }
+                profileNeedsMigration = profile != null && profile != saved;
             }
             catch (Exception ex) { profile = null; Trace.WriteLine("Unattended setup unavailable: " + ex.GetType().Name); }
+        }
+    }
+
+    internal void CommitMigration()
+    {
+        lock (sync)
+        {
+            if (profile == null || UpdateTrial.IsPending) return;
+            InternetSettings.CommitMigration(UnattendedSupport.Root);
+            if (!profileNeedsMigration) return;
+            Vault.Save(UnattendedSupport.ProfilePath, JsonSerializer.SerializeToUtf8Bytes(profile, Json.Options));
+            profileNeedsMigration = false;
         }
     }
 
@@ -240,6 +269,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 PrivateAccess.AcceptReplacement(UnattendedSupport.Root, updated.Internet);
             }
             profile = updated;
+            profileNeedsMigration = false;
             return new { enabled = updated.Enabled };
         }
     }

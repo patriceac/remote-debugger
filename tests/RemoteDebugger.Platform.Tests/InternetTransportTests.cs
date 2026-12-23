@@ -16,7 +16,7 @@ using Xunit;
 public sealed class InternetTransportTests
 {
     [Fact]
-    public void ExistingDeviceKeepsItsKeyAndDropsBothSecretsOnFirstLoad()
+    public void TrialReadsCleanSettingsButOnlyCommitChangesTheSavedProfileAndGrant()
     {
         string directory = Path.Combine(Path.GetTempPath(), "RemoteDebugger-ImportTest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -28,9 +28,18 @@ public sealed class InternetTransportTests
             AgentServer.CreateIdentity(settingsRoot);
             string original = AgentServer.StoredFingerprint(settingsRoot)!;
             Vault.Save(settingsPath, JsonSerializer.SerializeToUtf8Bytes(old, Json.Options));
+            string grantPath = Path.Combine(settingsRoot, "controller.connection");
+            new RemoteClient(new Connection("PC", 443, original, "old-grant", old.RelayUrl)).Save(grantPath);
+            byte[] previous = File.ReadAllBytes(settingsPath);
             var expected = InternetSettings.Load(settingsRoot)!;
             Assert.Equal(Safety.Hash(new string('A', 64)), expected.GroupId);
             Assert.Equal(old.SecurityId, expected.SecurityId);
+            Assert.Null(expected.AccessKey);
+            Assert.Null(expected.PairingKey);
+            Assert.Equal(previous, File.ReadAllBytes(settingsPath));
+            Assert.True(File.Exists(grantPath));
+            InternetSettings.CommitMigration(settingsRoot);
+            Assert.False(File.Exists(grantPath));
             var saved = Encoding.UTF8.GetString(Vault.Read(settingsPath));
             Assert.DoesNotContain("accessKey", saved);
             Assert.DoesNotContain("pairingKey", saved);
@@ -154,6 +163,23 @@ public sealed class InternetTransportTests
         var payloadFrames = clientSocket.Sent.Skip(payloadFrameStart).ToArray();
         Assert.Equal(2, payloadFrames.Length);
         Assert.All(payloadFrames, frame => Assert.InRange(frame.Length, 1, 65536));
+    }
+
+    [Fact]
+    public void ResumedAgentKeepsOriginalInvitationBytesForRollback()
+    {
+        var root = Directory.CreateTempSubdirectory("RD-invitation-");
+        try
+        {
+            var settings = new InternetSettings("https://relay.example");
+            using var original = new InternetAgent(root.FullName, settings, false, _ => Task.CompletedTask);
+            string path = Path.Combine(root.FullName, "internet-invitation.dpapi");
+            byte[] saved = File.ReadAllBytes(path);
+            using var resumed = new InternetAgent(root.FullName, settings, true, _ => Task.CompletedTask);
+            Assert.Equal(original.SupportId, resumed.SupportId);
+            Assert.Equal(saved, File.ReadAllBytes(path));
+        }
+        finally { root.Delete(true); }
     }
 
     [Fact]

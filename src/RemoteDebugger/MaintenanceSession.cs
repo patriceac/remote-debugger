@@ -166,7 +166,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
         finally { gate.Release(); }
     }
 
-    internal async Task<string> QueueSupportRefreshAsync(CancellationToken ct)
+    internal async Task<string> QueueSupportRefreshAsync(CancellationToken ct, string? transactionId = null)
     {
         string signals = Path.Combine(dataRoot, "support-refresh");
         Directory.CreateDirectory(signals);
@@ -181,7 +181,8 @@ public sealed class MaintenanceSession(string root) : IDisposable
         var command = new Request(commandId, "", "maintenance.command", Json.Element(new
         {
             file = SupportPlatformPaths.ApplicationExecutable,
-            arguments = new[] { "--support-refresh-launch", signalPath }
+            arguments = transactionId == null ? new[] { "--support-refresh-launch", signalPath }
+                : new[] { "--support-refresh-launch", signalPath, transactionId }
         }), 30);
         MaintenanceLease.ValidateCommand(command);
         await Wire.WriteAsync(refreshPipe, command, timeout.Token);

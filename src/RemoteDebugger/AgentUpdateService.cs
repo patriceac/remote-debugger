@@ -34,6 +34,7 @@ public sealed class AgentUpdateService : IDisposable
     private int controllerSynchronized;
     private int disposed;
     private string? activeTransactionId;
+    private string? verifiedTransactionId;
     private UpdateExitPlan? pendingExitPlan;
     private AgentUpdateProgress progress = new("idle", 0, 0);
     private readonly Func<string> targetFingerprint;
@@ -50,7 +51,7 @@ public sealed class AgentUpdateService : IDisposable
 
     internal AgentUpdateService(string root, UpdateReconnectGrantFactory reconnectGrantFactory, Func<string>? targetFingerprint,
         Func<CancellationToken, Task<ExecutableSnapshot>> currentVersion,
-        Func<string, object, CancellationToken, Task<JsonElement>> callBroker)
+        Func<string, object, CancellationToken, Task<JsonElement>> callBroker, string[]? launch = null)
     {
         this.currentVersion = currentVersion;
         this.callBroker = callBroker;
@@ -58,7 +59,7 @@ public sealed class AgentUpdateService : IDisposable
         transferRoot = Path.Combine(Path.GetFullPath(root), "updates");
         this.reconnectGrantFactory = reconnectGrantFactory ?? throw new ArgumentNullException(nameof(reconnectGrantFactory));
         Directory.CreateDirectory(transferRoot);
-        string[] launch = Environment.GetCommandLineArgs();
+        launch ??= Environment.GetCommandLineArgs();
         int transactionIndex = Array.IndexOf(launch, "--update-transaction");
         if (transactionIndex >= 0 && transactionIndex + 1 < launch.Length && Guid.TryParseExact(launch[transactionIndex + 1], "N", out _))
         {
@@ -142,11 +143,16 @@ public sealed class AgentUpdateService : IDisposable
                                        System.ComponentModel.Win32Exception or TimeoutException)
         { message = ex.Message; }
         bool available = transaction.HasValue;
+        if (Volatile.Read(ref activeTransactionId) is { } pending && transaction is { } decision &&
+            decision.Str("transactionId") == pending && decision.Str("state") == nameof(UpdateTransactionState.Completed) &&
+            !File.Exists(UpdateTrial.Marker) && decision.TryGetProperty("candidate", out var candidate) &&
+            UpdatePolicy.FixedHexEquals(candidate.Str("sha256"), agent.Sha256))
+            await FinishTrialAsync(pending, agent.Size, ct);
         bool provisioned = available || File.Exists(SupportPlatformPaths.ConfigurationPath);
         var platform = new SupportPlatformStatus(available ? SupportPlatformAvailability.Ready : SupportPlatformAvailability.Unavailable,
             provisioned, available, available, false, !provisioned, message,
             available ? agent.Path : null, available ? agent.SignerThumbprint : null, null);
-        return new { agent, serviceVersion, platform, transaction, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
+        return new { agent, serviceVersion, platform, transaction, signedOut = UnattendedSupport.IsWorker, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
     }
 
     private object NewChallenge()
@@ -158,6 +164,8 @@ public sealed class AgentUpdateService : IDisposable
 
     private async Task<object> BeginAsync(JsonElement args, CancellationToken ct)
     {
+        if (UnattendedSupport.IsWorker || UpdateTrial.IsPending)
+            throw new InvalidOperationException("Updates require a signed-in desktop with no trial in progress.");
         string transactionId = ValidateTransactionId(args.Str("transactionId"));
         var candidate = args.GetProperty("candidate").Deserialize<ExecutableSnapshot>(Json.Options) ?? throw new InvalidDataException("Missing controller executable snapshot.");
         candidate.Validate();
@@ -302,11 +310,13 @@ public sealed class AgentUpdateService : IDisposable
     {
         string transactionId = ValidateTransactionId(args.Str("transactionId"));
         string ticket = args.Str("ticket");
-        var status = await SupportPlatform.BrokerCallAsync("update.status", new { transactionId }, ct, 15);
+        var status = await callBroker("update.status", new { transactionId }, ct);
         if (ClassifyRemoteHealthReadiness(status) == UpdateRemoteHealthReadiness.PendingStartupHealth)
             return new { transactionId, ready = false, state = status.Str("state") };
-        var broker = await SupportPlatform.BrokerCallAsync("update.remoteHealthy", new { transactionId, ticket }, ct, 30);
-        var running = await SupportPlatform.CaptureCurrentExecutableAsync(ct);
+        // A probe is evidence for the controller, never a commit decision.
+        var broker = await callBroker("update.probe", new { transactionId, ticket }, ct);
+        var running = await currentVersion(ct);
+        Volatile.Write(ref verifiedTransactionId, transactionId);
         return new { transactionId, ready = true, ticketAccepted = true, actualRunningSha256 = running.Sha256, running, transaction = broker };
     }
 
@@ -325,20 +335,45 @@ public sealed class AgentUpdateService : IDisposable
     {
         string expected = args.Str("sha256", args.Str("controllerBinarySha256"));
         UpdatePolicy.ValidateSha256(expected, "controller executable SHA-256");
-        var running = await SupportPlatform.CaptureCurrentExecutableAsync(ct);
+        var running = await currentVersion(ct);
         if (!UpdatePolicy.FixedHexEquals(expected, running.Sha256))
             throw new InvalidOperationException("Agent running executable still differs from the authenticated controller executable.");
+        string transactionId = args.Str("transactionId");
+        if (Volatile.Read(ref activeTransactionId) != null || UpdateTrial.IsPending)
+        {
+            if (!Guid.TryParseExact(transactionId, "N", out _) || transactionId != Volatile.Read(ref activeTransactionId) ||
+                transactionId != Volatile.Read(ref verifiedTransactionId) || string.IsNullOrEmpty(args.Str("ticket")))
+                throw new InvalidOperationException("The update must pass remote health verification before confirmation.");
+            JsonElement decision;
+            try { decision = await callBroker("update.remoteHealthy", new { transactionId, ticket = args.Str("ticket") }, ct); }
+            catch (Exception ex) when (ex is IOException or TimeoutException or InvalidOperationException)
+            {
+                decision = await callBroker("update.status", new { transactionId }, ct);
+            }
+            if (decision.Str("state") != nameof(UpdateTransactionState.Completed) || decision.Str("transactionId") != transactionId ||
+                File.Exists(UpdateTrial.Marker))
+                throw new InvalidOperationException("The update was not committed.");
+            await FinishTrialAsync(transactionId, running.Size, ct);
+        }
         Volatile.Write(ref controllerSynchronized, 1);
         SetProgress("complete", running.Size, running.Size);
-        string transactionId = args.Str("transactionId");
-        if (Guid.TryParseExact(transactionId, "N", out _))
-        {
-            DeleteIfExists(PartialPath(transactionId));
-            DeleteIfExists(MetaPath(transactionId));
-            Volatile.Write(ref activeTransactionId, null);
-            Volatile.Write(ref pendingExitPlan, null);
-        }
         return new { confirmed = true, actualRunningSha256 = running.Sha256, running };
+    }
+
+    private async Task FinishTrialAsync(string transactionId, long size, CancellationToken ct)
+    {
+        var active = Volatile.Read(ref activeTransactionId);
+        if (active != transactionId || !ReferenceEquals(Interlocked.CompareExchange(ref activeTransactionId, null, active), active)) return;
+        Volatile.Write(ref pendingExitPlan, null);
+        Volatile.Write(ref controllerSynchronized, 1);
+        SetProgress("complete", size, size);
+        UpdateTrial.Committed();
+        try { DeleteIfExists(PartialPath(transactionId)); DeleteIfExists(MetaPath(transactionId)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Trace.WriteLine("Update staging cleanup deferred."); }
+        UpdateTrial.FinalizeProfile(Path.GetDirectoryName(transferRoot)!);
+        try { await UnattendedSupport.ReplayConfigurationAsync(ct); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Unattended configuration deferred: " + ex.GetType().Name); }
     }
 
     private async Task<object> CancelAsync(JsonElement args, CancellationToken ct)
@@ -455,8 +490,24 @@ internal static class AgentUpdateClient
             var agent = ValidatedAgent(controller, snapshot);
             UpdatePolicy.RequireNewerRelease(controller, agent);
             RequireUpdatePlatform(snapshot);
+            RequireSafeTransition(controller, agent, snapshot);
             if (!new UpdateAdminStore(client.AdminRoot).IsAdmin)
                 throw new UnauthorizedAccessException("Authorize this device as an update administrator in the installer before updating clients.");
+
+            if (!snapshot.TryGetProperty("signedOut", out _))
+            {
+                // Old brokers terminate their signed-out child when the service
+                // restarts. Only a desktop can complete an interactive input probe.
+                var until = DateTimeOffset.UtcNow.AddSeconds(SupportOperationTimeouts.PlatformStatusRoundTripSeconds);
+                while (true)
+                {
+                    var heartbeat = RemoteClient.Require(await client.CallAsync("session.heartbeat", ct: ct, seconds: 8));
+                    if (DesktopReady(heartbeat, agent)) break;
+                    if (DateTimeOffset.UtcNow >= until)
+                        throw new InvalidOperationException("Waiting for a signed-in Windows desktop and administrator support.");
+                    await Task.Delay(1500, ct);
+                }
+            }
 
             string transactionId = controller.Sha256[..32].ToLowerInvariant();
             string authorization = "";
@@ -575,8 +626,17 @@ internal static class AgentUpdateClient
             var finalSnapshot = RemoteClient.Require(await client.CallAsync("update.snapshot", ct: ct, seconds: 30));
             agent = finalSnapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options) ?? throw new InvalidDataException("Updated agent did not return an executable snapshot.");
             UpdatePolicy.RequireExactControllerBinary(controller, agent);
-            RemoteClient.Require(await client.CallAsync("update.confirm", new { sha256 = controller.Sha256, transactionId, ticket }, ct, seconds: 30));
-            RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct, seconds: SupportOperationTimeouts.ServiceRefreshSeconds));
+            RequireMatchingService(controller, finalSnapshot);
+            try
+            {
+                RemoteClient.Require(await client.CallAsync("update.confirm", new { sha256 = controller.Sha256, transactionId, ticket }, ct, seconds: 45));
+            }
+            catch (Exception ex) when (IsTransientReconnectFailure(ex, ct))
+            {
+                // A lost acknowledgement does not authorize either another install or a rollback.
+                var observed = RemoteClient.Require(await client.CallAsync("update.snapshot", ct: ct, seconds: 30));
+                RequireCommittedSnapshot(controller, transactionId, observed);
+            }
             await client.CloseHeartbeatChannelAsync().ConfigureAwait(false);
             client.RestoringLanAfterUpdate = !client.DirectOnly && client.Connection.RelayUrl.Length > 0;
             progress?.Report(new("complete", controller.Size, controller.Size));
@@ -590,6 +650,46 @@ internal static class AgentUpdateClient
 
     private static bool IsExact(ExecutableSnapshot left, ExecutableSnapshot right) =>
         left.Size == right.Size && UpdatePolicy.FixedHexEquals(left.Sha256, right.Sha256);
+
+    internal static bool DesktopReady(JsonElement heartbeat, ExecutableSnapshot agent) =>
+        UpdatePolicy.FixedHexEquals(heartbeat.Str("agentBinarySha256"), agent.Sha256) &&
+        heartbeat.TryGetProperty("maintenance", out var maintenance) && maintenance.ValueKind == JsonValueKind.Object &&
+        maintenance.TryGetProperty("inputReady", out var ready) && ready.ValueKind == JsonValueKind.True;
+
+    internal static bool AlreadyRolledBack(JsonElement snapshot, ExecutableSnapshot controller) =>
+        snapshot.TryGetProperty("transaction", out var previous) && previous.ValueKind == JsonValueKind.Object &&
+        previous.Str("state") == nameof(UpdateTransactionState.RolledBack) &&
+        previous.TryGetProperty("candidate", out var candidate) && UpdatePolicy.FixedHexEquals(candidate.Str("sha256"), controller.Sha256);
+
+    internal static void RequireSafeTransition(ExecutableSnapshot controller, ExecutableSnapshot agent, JsonElement snapshot)
+    {
+        UpdatePolicy.RequirePinnedPublisher(agent, controller.SignerThumbprint);
+        if (UpdatePolicy.ReleaseVersion(agent.FileVersion) < new Version(0, 9, 5, 0) ||
+            !snapshot.TryGetProperty("serviceVersion", out var version) ||
+            UpdatePolicy.ReleaseVersion(version.GetString()) != UpdatePolicy.ReleaseVersion(agent.FileVersion))
+            throw new InvalidOperationException("Use the signed installer on this PC first. Its previous application and service must both support device authentication for automatic rollback.");
+        if (snapshot.TryGetProperty("signedOut", out var signedOut) && signedOut.ValueKind == JsonValueKind.True)
+            throw new InvalidOperationException("Sign in to Windows before updating this computer.");
+    }
+
+    private static void RequireMatchingService(ExecutableSnapshot controller, JsonElement snapshot)
+    {
+        if (!snapshot.GetProperty("platform").GetProperty("available").GetBoolean() ||
+            UpdatePolicy.ReleaseVersion(snapshot.Str("serviceVersion")) != UpdatePolicy.ReleaseVersion(controller.FileVersion))
+            throw new InvalidOperationException("The replacement service did not pass verification.");
+    }
+
+    internal static void RequireCommittedSnapshot(ExecutableSnapshot controller, string transactionId, JsonElement snapshot)
+    {
+        var agent = ValidatedAgent(controller, snapshot);
+        UpdatePolicy.RequireExactControllerBinary(controller, agent);
+        UpdatePolicy.RequirePinnedPublisher(agent, controller.SignerThumbprint);
+        RequireMatchingService(controller, snapshot);
+        var transaction = snapshot.GetProperty("transaction");
+        if (transaction.Str("transactionId") != transactionId || transaction.Str("state") != nameof(UpdateTransactionState.Completed) ||
+            transaction.GetProperty("active").GetBoolean())
+            throw new InvalidOperationException("The committed update could not be verified.");
+    }
 
     internal static bool IsTransientReconnectFailure(Exception error, CancellationToken caller) =>
         error is IOException or System.Net.Sockets.SocketException or System.Security.Authentication.AuthenticationException ||

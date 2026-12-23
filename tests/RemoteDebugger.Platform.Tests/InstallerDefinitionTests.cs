@@ -77,13 +77,46 @@ public sealed class InstallerDefinitionTests
         Assert.Contains("--installer-ensure-support", definition, StringComparison.Ordinal);
         Assert.Contains("ewWaitUntilTerminated, ResultCode", definition, StringComparison.Ordinal);
         Assert.Contains("CustomMessage('SupportSetupFailed')", definition, StringComparison.Ordinal);
-        Assert.Contains("cli admin-status", definition, StringComparison.Ordinal);
-        Assert.Contains("WizardSelectTasks('adminpc')", definition, StringComparison.Ordinal);
-        Assert.Contains("CurPageID = wpSelectTasks", definition, StringComparison.Ordinal);
-        Assert.Contains("cli admin-disable", definition, StringComparison.Ordinal);
-        Assert.Contains("AdminPcInitiallySelected and not WizardIsTaskSelected('adminpc')", definition, StringComparison.Ordinal);
+        Assert.DoesNotContain("cli admin-disable", definition, StringComparison.Ordinal);
+        Assert.DoesNotContain("cli admin-import", definition, StringComparison.Ordinal);
         Assert.Contains("PostInstallIncomplete := True", definition, StringComparison.Ordinal);
         Assert.Contains("if PostInstallIncomplete then Result := 9", definition, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ManagedUpgradeArmsRecoveryBeforeShutdownAndCommitsOnlyAfterOriginalUserCheck()
+    {
+        string definition = File.ReadAllText(ProjectFile("installer", "RemoteDebugger.iss"));
+        Assert.Contains("CloseApplications=no", definition);
+        Assert.Contains("Flags: ignoreversion; Check: FreshInstall", definition);
+        Assert.Contains("procedure DeinitializeSetup()", definition);
+        Assert.Contains("RunInstallerHelper('--installer-abort-upgrade ' + IntToStr(GetCurrentProcessId()))", definition);
+        int cursor = 0;
+        foreach (var step in new[] { "Result := CheckInstalledVersion()", "--installer-begin-upgrade ", "--installer-shutdown",
+            "if CurStep = ssPostInstall then", "if UpgradePending then", "--support-refresh", "--installer-check-upgrade",
+            "ExecAsOriginalUser", "if ResultCode <> 0 then", "--installer-commit-upgrade ", "UpgradePending := False", "Exit;",
+            "--installer-user-cleanup", "cli internet-import" })
+        {
+            cursor = definition.IndexOf(step, cursor, StringComparison.Ordinal);
+            Assert.True(cursor >= 0, $"Missing or out-of-order installer step {step}");
+        }
+    }
+
+    [Fact]
+    public async Task UpgradeCheckExercisesTheExistingTlsIdentityWithoutEnrollingOrPublishingIt()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-upgrade-");
+        try
+        {
+            AgentServer.CreateIdentity(root.FullName);
+            using var identity = AgentServer.LoadIdentity(root.FullName, forTls: true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await SupportInstaller.CheckUpgradeListenerAsync(identity, 0, 0, deadline.Token);
+            Assert.Single(root.GetFiles());
+            Assert.Equal(identity.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
+                AgentServer.StoredFingerprint(root.FullName));
+        }
+        finally { root.Delete(true); }
     }
 
     private static string ProjectFile(params string[] segments)

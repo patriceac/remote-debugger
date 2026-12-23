@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -13,16 +12,14 @@ internal sealed record NetworkProfile(string Format, string RelayUrl, string Sec
 
     internal static NetworkProfile Create(string root)
     {
-        // Packaging must not migrate the running client's settings before cutover.
-        var saved = JsonSerializer.Deserialize<InternetSettings>(Vault.Read(Path.Combine(root, "internet.dpapi")), Json.Options);
-        var settings = saved?.WithoutSecrets() ?? throw new InvalidDataException("A private profile is required.");
+        var settings = InternetSettings.Load(root) ?? throw new InvalidDataException("A private profile is required.");
         if (PrivateAccess.IsRemoved(root, settings)) throw new UnauthorizedAccessException();
         string proof = new UpdateAdminStore(root).Sign(Safety.Hash(settings.SecurityId), settings.GroupId,
             Operation, Safety.Hash(settings.RelayUrl));
         return new(Kind, settings.RelayUrl, settings.SecurityId, settings.GroupId, proof);
     }
 
-    internal void Import(string root, string authority = UpdateAdminProof.TrustedPublicKey)
+    private InternetSettings Verify(string root, string authority, out bool enrolled)
     {
         if (Format != Kind) throw new InvalidDataException("Invalid network profile.");
         var incoming = new InternetSettings(RelayUrl, SecurityId: SecurityId, GroupId: GroupId);
@@ -31,7 +28,21 @@ internal sealed record NetworkProfile(string Format, string RelayUrl, string Sec
         var existing = InternetSettings.Load(root);
         if (existing != null && existing != incoming)
             throw new InvalidOperationException("The installer belongs to a different private network.");
-        if (existing == null) incoming.Save(root);
+        enrolled = existing != null;
+        return incoming;
+    }
+
+    internal void ValidateUpgrade(string root, string authority = UpdateAdminProof.TrustedPublicKey)
+    {
+        _ = Verify(root, authority, out bool enrolled);
+        if (enrolled && AgentServer.StoredFingerprint(root) == null)
+            throw new CryptographicException("Cannot read the existing device identity.");
+    }
+
+    internal void Import(string root, string authority = UpdateAdminProof.TrustedPublicKey)
+    {
+        var incoming = Verify(root, authority, out bool enrolled);
+        if (!enrolled) incoming.Save(root);
         AgentServer.EnsureIdentity(root);
         if (AgentServer.StoredFingerprint(root) == null)
             throw new CryptographicException("Cannot read the existing device identity.");

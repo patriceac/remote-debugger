@@ -9,6 +9,15 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--recover-update"]) return SupportInstaller.UpdateGuard.Recover();
+        if (args is ["--installer-begin-upgrade" or "--installer-commit-upgrade" or "--installer-abort-upgrade", var owner] &&
+            int.TryParse(owner, out int pid)) return SupportInstaller.UpdateGuard.Installer(args[0], pid);
+        if (args.Length is 1 or 2 && args[0] == "--installer-check-upgrade")
+            return SupportInstaller.CheckUpgradeAsync(args.Length == 2 ? args[1] : null).GetAwaiter().GetResult();
+        if (args is ["--support-refresh-launch", var signal, var transaction])
+            return SupportInstaller.LaunchServiceRefresh(signal, transaction);
+        if (args is ["--support-refresh-worker", var path, var update])
+            return SupportInstaller.RefreshServiceAfterSignal(path, update);
         if (args.Length == 1 && args[0] == "--platform-service") return SupportService.Run();
         if (args.Contains("--unattended-agent")) return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--input-helper") return InteractiveInputBroker.RunHelperAsync(args[1]).GetAwaiter().GetResult();
@@ -77,8 +86,26 @@ public static class Program
         bool controllerOnly = args.Contains("--controller");
         if (!loopbackOnly)
         {
-            try { UnattendedSupport.ClaimDesktopAsync(dataRoot ?? Vault.DefaultRoot).GetAwaiter().GetResult(); }
-            catch (Exception ex) { startupPreparationError = ex.Message; }
+            int trial = Array.IndexOf(args, "--update-transaction");
+            if (trial >= 0)
+            {
+                try
+                {
+                    if (trial + 1 >= args.Length || !args.Contains("--resume-update")) return 2;
+                    SupportPlatform.PrepareUpdateTrialAsync(args[trial + 1]).GetAwaiter().GetResult();
+                }
+                catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Update trial failed: " + ex.GetType().Name); return 2; }
+            }
+            else
+            {
+                if (string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (SupportPlatform.ReplacementPendingAsync().GetAwaiter().GetResult()) return 2;
+                    UpdateTrial.FinalizeProfile(dataRoot ?? Vault.DefaultRoot);
+                }
+                try { UnattendedSupport.ClaimDesktopAsync(dataRoot ?? Vault.DefaultRoot).GetAwaiter().GetResult(); }
+                catch (Exception ex) { startupPreparationError = ex.Message; }
+            }
         }
         var form = new MainForm(!controllerOnly, dataRoot, loopbackOnly, startupPreparationError, languageOverride,
             enableSupport: args.Contains("--enable-support") || args.Contains("--resume-update") || args.Contains("--resume-restart"), startInTray: startInTray);

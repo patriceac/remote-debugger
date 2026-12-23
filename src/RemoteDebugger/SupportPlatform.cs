@@ -198,7 +198,60 @@ public static class SupportPlatform
         if (!status.Available)
             throw new InvalidOperationException("The protected support service cannot be refreshed automatically: " + status.Message);
 
-        string signalPath = await maintenance.QueueSupportRefreshAsync(ct);
+        await RefreshAsync(maintenance, ct);
+        status = await GetStatusAsync(ct);
+        if (RequiresServiceRefresh(status, currentVersion))
+            throw new InvalidOperationException("The protected support service refresh did not enable the current elevated-input broker: " + status.Message);
+        // A service restart invalidates both cached maintenance and input pipes.
+        maintenance.ResetBroker();
+        await maintenance.PrepareAsync(ct);
+        return status;
+    }
+
+    // On reboot a legacy service can still be launching its replacement. An
+    // ordinary Startup shortcut must not publish that release or migrate data.
+    internal static async Task<bool> ReplacementPendingAsync()
+    {
+        if (UpdateTrial.IsPending) return true;
+        if (!File.Exists(SupportPlatformPaths.ServiceExecutable) ||
+            FileVersionInfo.GetVersionInfo(SupportPlatformPaths.ServiceExecutable).FileVersion ==
+            FileVersionInfo.GetVersionInfo(SupportPlatformPaths.ApplicationExecutable).FileVersion) return false;
+        try
+        {
+            var status = await BrokerCallAsync("update.status", new { }, CancellationToken.None, 8);
+            return status.Str("state") is "Replacing" or "AwaitingStartupHealth" or "RunningPendingRemoteHealth";
+        }
+        catch (Exception) { return true; }
+    }
+
+    // Both the first upgrade and later ones use the existing signed service
+    // refresh channel. The old broker still owns rollback until recovery is armed.
+    internal static async Task PrepareUpdateTrialAsync(string transactionId)
+    {
+        if (!Guid.TryParseExact(transactionId, "N", out _) ||
+            !PathsEqual(Environment.ProcessPath!, SupportPlatformPaths.ApplicationExecutable))
+            throw new InvalidOperationException("Unexpected update launch.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(SupportOperationTimeouts.ServiceRefreshSeconds));
+        var ct = timeout.Token;
+        var status = await BrokerCallAsync("update.status", new { transactionId }, ct);
+        for (int attempt = 0; attempt < 30 && status.Str("state") == nameof(UpdateTransactionState.Replacing); attempt++)
+        {
+            await Task.Delay(150, ct);
+            status = await BrokerCallAsync("update.status", new { transactionId }, ct);
+        }
+        if (status.Int("newProcessId") != Environment.ProcessId ||
+            status.Str("state") != nameof(UpdateTransactionState.AwaitingStartupHealth))
+            throw new InvalidOperationException("The broker did not launch this update.");
+        using var maintenance = new MaintenanceSession(Vault.DefaultRoot);
+        await RefreshAsync(maintenance, ct, transactionId);
+        var service = await GetStatusAsync(ct);
+        if (!File.Exists(UpdateTrial.Marker) || RequiresServiceRefresh(service, typeof(Program).Assembly.GetName().Version!.ToString()))
+            throw new InvalidOperationException("The protected update trial failed its service check.");
+    }
+
+    private static async Task RefreshAsync(MaintenanceSession maintenance, CancellationToken ct, string? transactionId = null)
+    {
+        string signalPath = await maintenance.QueueSupportRefreshAsync(ct, transactionId);
         maintenance.End();
         await brokerConnections.ClearAsync();
         await File.WriteAllTextAsync(signalPath, "ready", CancellationToken.None);
@@ -219,13 +272,6 @@ public static class SupportPlatform
                 (string.IsNullOrWhiteSpace(refresh.Error) ? "." : ": " + refresh.Error));
 
         await brokerConnections.ClearAsync();
-        status = await GetStatusAsync(ct);
-        if (RequiresServiceRefresh(status, currentVersion))
-            throw new InvalidOperationException("The protected support service refresh did not enable the current elevated-input broker: " + status.Message);
-        // A service restart invalidates both cached maintenance and input pipes.
-        maintenance.ResetBroker();
-        await maintenance.PrepareAsync(ct);
-        return status;
     }
 
     internal static SupportRefreshResult ParseServiceRefreshResult(string value)

@@ -22,9 +22,19 @@ public sealed class ProtectedSetupImportTests
             Assert.Null(clean.AccessKey);
             Assert.Null(clean.PairingKey);
             Assert.Equal(Safety.Hash(old.AccessKey!.ToUpperInvariant()), clean.GroupId);
+            Assert.True(File.Exists(Path.Combine(root, "security-migration.dpapi")));
+            InternetSettings.CommitMigration(root);
             Assert.Equal(clean, JsonSerializer.Deserialize<InternetSettings>(Vault.Read(Path.Combine(root, "internet.dpapi")), Json.Options));
             Assert.False(File.Exists(Path.Combine(root, "security-migration.dpapi")));
             Assert.False(File.Exists(Path.Combine(root, "security-relay-prepared.dpapi")));
+            // Replay after the profile was replaced but cleanup was interrupted.
+            byte[] committed = File.ReadAllBytes(Path.Combine(root, "internet.dpapi"));
+            Vault.Save(Path.Combine(root, "security-migration.dpapi"), [1]);
+            PrivateAccess.MarkRemoved(root, clean, fingerprint!);
+            InternetSettings.CommitMigration(root);
+            Assert.True(PrivateAccess.IsRemoved(root, clean));
+            Assert.False(File.Exists(Path.Combine(root, "security-migration.dpapi")));
+            Assert.Equal(committed, File.ReadAllBytes(Path.Combine(root, "internet.dpapi")));
             Assert.Equal(fingerprint, AgentServer.StoredFingerprint(root));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

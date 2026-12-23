@@ -72,6 +72,7 @@ internal sealed class SupportBrokerHost : IDisposable
             throw new UnauthorizedAccessException("Support service executable is not running from its protected provisioned path.");
         unattended = new UnattendedSupportHost(configuration, lifetime);
         unattended.Initialize();
+        FinalizeUnattendedProfile();
         updates = new PrivilegedUpdateManager(configuration, lifetime, unattended.LaunchReplacement);
         unattended.UpdateActive = () => updates.HasActiveWork;
         power = new PrivilegedPowerManager(configuration, lifetime, () => unattended.Enabled);
@@ -171,7 +172,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
                         "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),
                         "update.startupHealthy" => await updates.ReportStartupHealthyAsync(caller, request.Args, requestTimeout.Token),
-                        "update.remoteHealthy" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token),
+                        "update.probe" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token, commit: false),
+                        "update.remoteHealthy" => await CommitAsync(caller, request.Args, requestTimeout.Token),
                         "update.status" => updates.Status(request.Args),
                         "update.cancel" => await updates.CancelAsync(request.Args, requestTimeout.Token),
                         "power.abandonRestart" when unattended.Owns(caller) => power.Dispatch(caller, request.Operation, request.Args),
@@ -203,6 +205,19 @@ internal sealed class SupportBrokerHost : IDisposable
                 clients.Release();
             }
         }
+    }
+
+    private async Task<object> CommitAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
+    {
+        var decision = await updates.ReportRemoteHealthyAsync(caller, args, ct, commit: true);
+        FinalizeUnattendedProfile();
+        return decision;
+    }
+
+    private void FinalizeUnattendedProfile()
+    {
+        try { unattended.CommitMigration(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Unattended cleanup deferred: " + ex.GetType().Name); }
     }
 
     private async Task<object> GetStatusAsync(VerifiedProcessIdentity caller, CancellationToken ct) => new

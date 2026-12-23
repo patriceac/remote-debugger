@@ -279,7 +279,7 @@ public sealed partial class MainForm
 
     private async Task UpdateAllDevicesAsync(FleetDevice[]? directTargets = null)
     {
-        if (!PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing || pairingBusy || clientUpdateBusy || terminating || action != null) return;
+        if (UpdateTrial.IsPending || !PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing || pairingBusy || clientUpdateBusy || terminating || action != null) return;
         if (directTargets == null && NewerDeviceKnown)
         { discoveryState.SetText(() => UiText.UpdateControllerFirst); return; }
         var targets = directTargets == null ? fleet.Values.Where(d => d.Online && d.State is "available" or "legacy" or "failed").ToArray()
@@ -323,6 +323,11 @@ public sealed partial class MainForm
                     var snapshot = RemoteClient.Require(await target.CallAsync("update.snapshot", ct: timeout.Token, seconds: 30));
                     var installed = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options)!;
                     device = device with { Version = installed.FileVersion ?? "", Sha256 = installed.Sha256, LastSeenUtc = DateTimeOffset.UtcNow }; RecordDevice(device);
+                    if (directTargets != null && AgentUpdateClient.AlreadyRolledBack(snapshot, controller))
+                    {
+                        RecordDevice(device with { State = "failed", Detail = "This release was rolled back. Retry manually or wait for the next release." });
+                        return;
+                    }
                     if (UpdatePolicy.ReleaseVersion(installed.FileVersion) > UpdatePolicy.ReleaseVersion(controller.FileVersion))
                     { RecordDevice(device with { State = "newer" }); return; }
                     bool receiving = true;

@@ -80,11 +80,13 @@ internal sealed class MigrationUpdate(InternetSettings settings, MigrationRelay 
             UpdatePolicy.RequireExactControllerBinary(payload, Agent(snapshot));
             UpdatePolicy.RequirePinnedPublisher(Agent(snapshot), payload.SignerThumbprint);
             var transaction = snapshot.GetProperty("transaction");
+            string ticket = "";
             if (transaction.GetProperty("active").GetBoolean())
             {
                 if (transaction.Str("transactionId") != Transaction || !File.Exists(Journal))
                     throw new InvalidOperationException("No matching migration transaction.");
                 var grant = JsonSerializer.Deserialize<UpdateReconnectGrant>(Vault.Read(Journal), Json.Options)!;
+                ticket = grant.Ticket;
                 while (true)
                 {
                     if (grant.ExpiresUtc <= DateTimeOffset.UtcNow) throw new TimeoutException();
@@ -101,7 +103,7 @@ internal sealed class MigrationUpdate(InternetSettings settings, MigrationRelay 
                 }
             }
             RemoteClient.Require(await client.CallAsync("update.confirm",
-                new { sha256 = payload.Sha256, transactionId = Transaction }, ct, seconds: 30));
+                new { sha256 = payload.Sha256, transactionId = Transaction, ticket }, ct, seconds: 45));
             confirmed = true;
             RemoteClient.Require(await client.CallAsync("platform.ensureCurrent", ct: ct,
                 seconds: SupportOperationTimeouts.ServiceRefreshSeconds));

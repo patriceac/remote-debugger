@@ -9,6 +9,7 @@
 [Setup]
 AppId={{B12489BE-DF12-4DD2-AFD4-FB82B032BE05}
 AppName={#AppName}
+SetupMutex=Global\RemoteDebugger.Setup.B12489BE-DF12-4DD2-AFD4-FB82B032BE05
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
 DefaultGroupName=Remote Debugger
@@ -30,7 +31,8 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+; The rollback guard must be armed before the first process is stopped.
+CloseApplications=no
 RestartApplications=no
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
@@ -51,7 +53,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 ; A signed relay address and public identifiers only. No enrollment credentials.
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
-Source: "..\artifacts\release\RemoteDebugger.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\artifacts\release\RemoteDebugger.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: FreshInstall
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "..\artifacts\release\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\artifacts\release\build-info.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -62,8 +64,8 @@ Source: "..\docs\*.md"; DestDir: "{app}\docs"; Excludes: "VALIDATION*.md"; Flags
 Name: "{commonprograms}\Remote Debugger"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-Filename: "{app}\{#AppExeName}"; Parameters: "--startup"; Flags: nowait postinstall skipifnotsilent runasoriginaluser
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunch
+Filename: "{app}\{#AppExeName}"; Parameters: "--startup"; Flags: nowait postinstall skipifnotsilent runasoriginaluser; Check: CanLaunch
 
 [CustomMessages]
 english.InstallerShutdownFailed=The running Remote Debugger application could not be closed before installation.
@@ -84,11 +86,50 @@ spanish.InternetSetupFailed=No se pudo guardar la configuración de Internet. Ej
 [Code]
 var
   PostInstallIncomplete: Boolean;
+  UpgradePending: Boolean;
+
+function GetCurrentProcessId(): Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+function FreshInstall(): Boolean;
+begin
+  { Protected upgrades swap the verified executable under the recovery lock.
+    Inno must never overwrite that decision if Setup resumes after timeout. }
+  Result := not UpgradePending and not FileExists(ExpandConstant('{app}\{#AppExeName}'));
+end;
+
+function CanLaunch(): Boolean;
+begin
+  Result := not PostInstallIncomplete and not UpgradePending;
+end;
 
 function InstallerHelperPath(): String;
 begin
   Result := ExpandConstant('{tmp}\RemoteDebugger-InstallerHelper.exe');
   if not FileExists(Result) then ExtractTemporaryFile('RemoteDebugger-InstallerHelper.exe');
+end;
+
+function RunInstallerHelper(Arguments: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(InstallerHelperPath(), Arguments, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if Result then Result := ResultCode = 0;
+end;
+
+procedure AbortUpgrade();
+begin
+  if UpgradePending then
+  begin
+    if RunInstallerHelper('--installer-abort-upgrade ' + IntToStr(GetCurrentProcessId())) then UpgradePending := False
+    else Log('Upgrade rollback is pending protected recovery.');
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  { Inno has finished any file restoration before the guard restores the release. }
+  AbortUpgrade();
 end;
 
 function CheckInstalledVersion(): String;
@@ -121,9 +162,6 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  HelperPath: String;
-  ResultCode: Integer;
 begin
   Result := CheckInstalledVersion();
   if Result <> '' then Exit;
@@ -132,33 +170,56 @@ begin
     Result := 'Remote Debugger requires its protected Program Files directory. Remove the /DIR override.';
     Exit;
   end;
-  HelperPath := InstallerHelperPath();
-  try
-    if not Exec(HelperPath, '--installer-shutdown', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if FileExists(ExpandConstant('{app}\{#AppExeName}')) or
+     FileExists(ExpandConstant('{commonappdata}\RemoteDebugger\Support\platform.json')) then
+  begin
+    if UpgradePending or not RunInstallerHelper('--installer-begin-upgrade ' + IntToStr(GetCurrentProcessId())) then
     begin
-      Result := CustomMessage('InstallerShutdownFailed');
+      Result := CustomMessage('SupportSetupFailed');
       Exit;
     end;
-    if ResultCode <> 0 then
-    begin
-      Result := CustomMessage('InstallerShutdownFailed');
-      Exit;
-    end;
-  finally
-    DeleteFile(HelperPath);
+    UpgradePending := True;
+    Exit;
   end;
-
+  if not RunInstallerHelper('--installer-shutdown') then
+  begin
+    AbortUpgrade();
+    Result := CustomMessage('InstallerShutdownFailed');
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ProfilePath: String;
   RequestPipe: String;
+  Probe: String;
   ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
     PostInstallIncomplete := True;
+    if UpgradePending then
+    begin
+      { Existing enrollment and shortcuts stay untouched throughout the trial. }
+      if not Exec(ExpandConstant('{app}\{#AppExeName}'),
+        '--support-refresh', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+        RaiseException(CustomMessage('SupportSetupFailed'));
+      if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
+      Probe := '--installer-check-upgrade';
+#ifdef RelayProfilePath
+      Probe := Probe + ' "' + ExpandConstant('{app}\RemoteDebugger-Internet.rdrelay') + '"';
+#endif
+      if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
+        Probe, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+        RaiseException(CustomMessage('SupportSetupFailed'));
+      if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
+      if not RunInstallerHelper('--installer-commit-upgrade ' + IntToStr(GetCurrentProcessId())) then
+        RaiseException(CustomMessage('SupportSetupFailed'));
+      UpgradePending := False;
+      PostInstallIncomplete := False;
+      Log('Verified the candidate under the original user and committed the protected upgrade.');
+      Exit;
+    end;
     if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
       '--installer-user-cleanup', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       RaiseException(CustomMessage('LegacyUninstallFailed'));
@@ -181,26 +242,16 @@ begin
       '--installer-user-startup', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       RaiseException('Unable to create the original user startup shortcut.');
     if ResultCode <> 0 then RaiseException('Unable to create the original user startup shortcut.');
-    if FileExists(ExpandConstant('{commonappdata}\RemoteDebugger\Support\platform.json')) then
-    begin
-      if not Exec(ExpandConstant('{app}\{#AppExeName}'),
-        '--support-refresh', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-        RaiseException(CustomMessage('SupportSetupFailed'));
-      if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
-    end
-    else
-    begin
-      RequestPipe := 'RemoteDebugger-Setup-' + ExtractFileName(ExpandConstant('{tmp}'));
-      if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
-        '--installer-provision-request "' + RequestPipe + '"', ExpandConstant('{app}'),
-        SW_HIDE, ewNoWait, ResultCode) then
-        RaiseException(CustomMessage('SupportSetupFailed'));
-      if not Exec(ExpandConstant('{app}\{#AppExeName}'),
-        '--installer-ensure-support "' + RequestPipe + '"',
-        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-        RaiseException(CustomMessage('SupportSetupFailed'));
-      if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
-    end;
+    RequestPipe := 'RemoteDebugger-Setup-' + ExtractFileName(ExpandConstant('{tmp}'));
+    if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
+      '--installer-provision-request "' + RequestPipe + '"', ExpandConstant('{app}'),
+      SW_HIDE, ewNoWait, ResultCode) then
+      RaiseException(CustomMessage('SupportSetupFailed'));
+    if not Exec(ExpandConstant('{app}\{#AppExeName}'),
+      '--installer-ensure-support "' + RequestPipe + '"',
+      ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      RaiseException(CustomMessage('SupportSetupFailed'));
+    if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
     Log('Program Files installation and protected support service setup completed.');
     PostInstallIncomplete := False;
   end;

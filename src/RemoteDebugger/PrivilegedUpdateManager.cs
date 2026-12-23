@@ -25,7 +25,8 @@ internal sealed record PrivilegedUpdateTransaction(
     DateTimeOffset PlannedDisconnectDeadlineUtc,
     int? NewProcessId,
     string? LastError,
-    DateTimeOffset UpdatedUtc);
+    DateTimeOffset UpdatedUtc,
+    long? NewProcessStartTicks = null);
 
 internal sealed class PrivilegedUpdateManager : IDisposable
 {
@@ -54,11 +55,12 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         _ = Task.Run(RecoverInterruptedTransactionsAsync);
     }
 
-    public bool HasActiveWork => !workers.IsEmpty;
+    public bool HasActiveWork => !workers.IsEmpty || UpdateTrial.IsPending;
 
     public async Task<object> StageAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
     {
         using var installationLock = SupportPlatformPaths.AcquireUpdateLock();
+        if (UpdateTrial.IsPending) throw new InvalidOperationException("Finish the current update before staging another.");
         string transactionId = args.Str("transactionId");
         if (!Guid.TryParseExact(transactionId, "N", out _)) throw new ArgumentException("Transaction id must be a UUID in N format.");
         string sourcePath = Path.GetFullPath(args.Str("sourcePath"));
@@ -114,7 +116,7 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         RequireCandidate(protectedStage, candidate);
         var previous = await SnapshotAsync(configuration.RegisteredApplicationPath, ct);
         UpdatePolicy.RequireNewerRelease(protectedStage, previous);
-        File.Move(stageTemp, stagePath, true);
+        UpdateTrial.Replace(stageTemp, stagePath);
 
         var transaction = new PrivilegedUpdateTransaction(transactionId, UpdateTransactionState.Staged,
             protectedStage with { Path = configuration.RegisteredApplicationPath }, previous, stagePath,
@@ -128,6 +130,9 @@ internal sealed class PrivilegedUpdateManager : IDisposable
     public async Task<object> ArmAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
     {
         using var installationLock = SupportPlatformPaths.AcquireUpdateLock();
+        if (UpdateTrial.IsPending) throw new InvalidOperationException("Another release is being validated.");
+        if (workers.Keys.Any(id => id != args.Str("transactionId")))
+            throw new InvalidOperationException("A previous upgrade is still being processed.");
         string transactionId = args.Str("transactionId");
         var transaction = Load(transactionId);
         if (caller.ProcessId != transaction.ClientProcessId || caller.StartTicks != transaction.ClientStartTicks)
@@ -172,6 +177,8 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         string ticket = args.Str("ticket");
         var transaction = Load(transactionId);
         ValidateTicket(transaction, ticket);
+        if (!SupportInstaller.UpdateGuard.Owns(transactionId))
+            throw new InvalidOperationException("The update recovery worker is not armed.");
         if (transaction.State == UpdateTransactionState.RunningPendingRemoteHealth) return Describe(transaction);
         if (transaction.State != UpdateTransactionState.AwaitingStartupHealth)
             throw new InvalidOperationException("This update is not awaiting startup health.");
@@ -187,13 +194,17 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         return Describe(transaction);
     }
 
-    public async Task<object> ReportRemoteHealthyAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
+    public async Task<object> ReportRemoteHealthyAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct, bool commit)
     {
         using var installationLock = SupportPlatformPaths.AcquireUpdateLock();
         string transactionId = args.Str("transactionId");
         var transaction = Load(transactionId);
+        if (transaction.State == UpdateTransactionState.Completed)
+        {
+            SupportInstaller.UpdateGuard.CompleteRemote(transactionId);
+            return Describe(transaction);
+        }
         ValidateTicket(transaction, args.Str("ticket"));
-        if (transaction.State == UpdateTransactionState.Completed) return Describe(transaction);
         if (transaction.State != UpdateTransactionState.RunningPendingRemoteHealth)
             throw new InvalidOperationException("The replacement has not reported startup health.");
         if (transaction.NewProcessId != caller.ProcessId || caller.SessionId != transaction.SessionId ||
@@ -201,9 +212,12 @@ internal sealed class PrivilegedUpdateManager : IDisposable
             throw new UnauthorizedAccessException("Remote health came from a different process or interactive session.");
         var running = await SnapshotAsync(caller.ExecutablePath, ct);
         RequireCandidate(running, transaction.Candidate);
+        SupportInstaller.UpdateGuard.CheckCandidate(transactionId);
+        if (!commit) return Describe(transaction);
         UpdatePolicy.RequireTransition(transaction.State, UpdateTransactionState.Completed);
         transaction = transaction with { State = UpdateTransactionState.Completed, UpdatedUtc = DateTimeOffset.UtcNow };
         Save(transaction);
+        SupportInstaller.UpdateGuard.CompleteRemote(transactionId);
         DeleteIfExists(transaction.ProtectedBackupPath);
         DeleteIfExists(transaction.StagePath);
         return Describe(transaction);
@@ -226,6 +240,12 @@ internal sealed class PrivilegedUpdateManager : IDisposable
     {
         using var installationLock = SupportPlatformPaths.AcquireUpdateLock();
         string transactionId = args.Str("transactionId");
+        if (SupportInstaller.UpdateGuard.Owns(transactionId))
+        {
+            var guarded = Load(transactionId);
+            if (guarded.State != UpdateTransactionState.Completed) SupportInstaller.UpdateGuard.AbortRemote(transactionId);
+            return Describe(guarded);
+        }
         bool relaunchPrevious = !args.TryGetProperty("relaunchPrevious", out var relaunch) || relaunch.GetBoolean();
         cancellationRelaunch[transactionId] = relaunchPrevious;
         if (workerCancellations.TryGetValue(transactionId, out var cancellation)) cancellation.Cancel();
@@ -267,21 +287,22 @@ internal sealed class PrivilegedUpdateManager : IDisposable
             transaction = Transition(transactionId, UpdateTransactionState.Replacing);
             _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(configuration.RegisteredApplicationPath, SupportPlatformPaths.ProductDirectory);
             _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(transaction.ProtectedBackupPath, SupportPlatformPaths.StateDirectory, includeLeaf: false);
-            File.Copy(configuration.RegisteredApplicationPath, transaction.ProtectedBackupPath, true);
+            SupportInstaller.UpdateGuard.CopyDurable(configuration.RegisteredApplicationPath, transaction.ProtectedBackupPath);
             var backup = await SnapshotAsync(transaction.ProtectedBackupPath, transactionCancellation);
             UpdatePolicy.RequireExactControllerBinary(transaction.Previous, backup);
 
             string replacement = configuration.RegisteredApplicationPath + "." + transactionId + ".new";
             _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(replacement, SupportPlatformPaths.ProductDirectory, includeLeaf: false);
-            File.Copy(transaction.StagePath, replacement, true);
+            SupportInstaller.UpdateGuard.CopyDurable(transaction.StagePath, replacement);
             RequireCandidate(await SnapshotAsync(replacement, transactionCancellation), transaction.Candidate);
-            File.Replace(replacement, configuration.RegisteredApplicationPath, null, true);
+            UpdateTrial.Replace(replacement, configuration.RegisteredApplicationPath);
             RequireCandidate(await SnapshotAsync(configuration.RegisteredApplicationPath, transactionCancellation), transaction.Candidate);
 
             int pid = LaunchReplacement(transaction);
             transaction = Load(transactionId);
             UpdatePolicy.RequireTransition(transaction.State, UpdateTransactionState.AwaitingStartupHealth);
-            transaction = transaction with { State = UpdateTransactionState.AwaitingStartupHealth, NewProcessId = pid, UpdatedUtc = DateTimeOffset.UtcNow };
+            transaction = transaction with { State = UpdateTransactionState.AwaitingStartupHealth, NewProcessId = pid,
+                NewProcessStartTicks = ProcessIdentity.Capture(pid).StartTicks, UpdatedUtc = DateTimeOffset.UtcNow };
             Save(transaction);
             await AwaitStartupHealthOrRollbackAsync(transaction, transactionCancellation);
         }
@@ -333,17 +354,29 @@ internal sealed class PrivilegedUpdateManager : IDisposable
 
     private async Task RollbackAsync(PrivilegedUpdateTransaction transaction, string reason, bool relaunchPrevious = true)
     {
-        if (transaction.NewProcessId is int pid)
+        if (transaction.State == UpdateTransactionState.Completed) return;
+        if (SupportInstaller.UpdateGuard.Owns(transaction.TransactionId))
         {
-            try { using var process = Process.GetProcessById(pid); process.Kill(true); await process.WaitForExitAsync(CancellationToken.None); }
+            SupportInstaller.UpdateGuard.AbortRemote(transaction.TransactionId);
+            return;
+        }
+        if (transaction.NewProcessId is int pid && IsReplacementRunning(transaction))
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                if (process.StartTime.ToUniversalTime().Ticks == transaction.NewProcessStartTicks)
+                {
+                    process.Kill();
+                    await process.WaitForExitAsync(CancellationToken.None);
+                }
+            }
             catch (ArgumentException) { }
         }
         var current = await SnapshotAsync(configuration.RegisteredApplicationPath, CancellationToken.None);
         if (UpdatePolicy.FixedHexEquals(current.Sha256, transaction.Previous.Sha256) && current.Size == transaction.Previous.Size)
         {
-            if (relaunchPrevious && !IsOriginalProcessRunning(transaction))
-                _ = LaunchAgent(transaction, RollbackArguments(transaction.OriginalArguments, Unprotect(transaction.ProtectedReconnectTicket)));
-            ForceState(transaction.TransactionId, UpdateTransactionState.RolledBack, reason);
+            FinishRollback();
             return;
         }
         if (!File.Exists(transaction.ProtectedBackupPath))
@@ -351,13 +384,19 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         string restored = configuration.RegisteredApplicationPath + "." + transaction.TransactionId + ".rollback";
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(restored, SupportPlatformPaths.ProductDirectory, includeLeaf: false);
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(transaction.ProtectedBackupPath, SupportPlatformPaths.StateDirectory);
-        File.Copy(transaction.ProtectedBackupPath, restored, true);
+        SupportInstaller.UpdateGuard.CopyDurable(transaction.ProtectedBackupPath, restored);
         UpdatePolicy.RequireExactControllerBinary(transaction.Previous, await SnapshotAsync(restored, CancellationToken.None));
-        File.Replace(restored, configuration.RegisteredApplicationPath, null, true);
+        UpdateTrial.Replace(restored, configuration.RegisteredApplicationPath);
         UpdatePolicy.RequireExactControllerBinary(transaction.Previous, await SnapshotAsync(configuration.RegisteredApplicationPath, CancellationToken.None));
-        if (relaunchPrevious && !IsOriginalProcessRunning(transaction))
-            _ = LaunchAgent(transaction, RollbackArguments(transaction.OriginalArguments, Unprotect(transaction.ProtectedReconnectTicket)));
-        ForceState(transaction.TransactionId, UpdateTransactionState.RolledBack, reason);
+        FinishRollback();
+
+        void FinishRollback()
+        {
+            ForceState(transaction.TransactionId, UpdateTransactionState.RolledBack, reason);
+            if (!relaunchPrevious || IsOriginalProcessRunning(transaction)) return;
+            try { _ = LaunchAgent(transaction, RollbackArguments(transaction.OriginalArguments, Unprotect(transaction.ProtectedReconnectTicket))); }
+            catch (Exception ex) { Trace.WriteLine("Rollback restored. Relaunch deferred to sign-in: " + ex.GetType().Name); }
+        }
     }
 
     private int LaunchReplacement(PrivilegedUpdateTransaction transaction)
@@ -384,9 +423,10 @@ internal sealed class PrivilegedUpdateManager : IDisposable
             foreach (string path in Directory.EnumerateFiles(SupportPlatformPaths.TransactionsDirectory, "*.json"))
             {
                 var transaction = Load(Path.GetFileNameWithoutExtension(path));
+                if (SupportInstaller.UpdateGuard.Owns(transaction.TransactionId)) continue;
                 if (transaction.State == UpdateTransactionState.Armed)
                     StartWorker(transaction.TransactionId, token => RunTransactionAsync(transaction.TransactionId, token));
-                else if (transaction.State is UpdateTransactionState.Replacing or UpdateTransactionState.AwaitingStartupHealth)
+                else if (transaction.State is UpdateTransactionState.Replacing or UpdateTransactionState.AwaitingStartupHealth or UpdateTransactionState.RunningPendingRemoteHealth)
                     StartWorker(transaction.TransactionId, token => RecoverReplacementAsync(transaction, token));
             }
         }
@@ -402,10 +442,10 @@ internal sealed class PrivilegedUpdateManager : IDisposable
             var target = await SnapshotAsync(configuration.RegisteredApplicationPath, transactionCancellation);
             if (UpdatePolicy.FixedHexEquals(target.Sha256, transaction.Candidate.Sha256) && target.Size == transaction.Candidate.Size)
             {
-                if (transaction.NewProcessId is not int pid || !IsProcessRunning(pid))
+                if (!IsReplacementRunning(transaction))
                 {
-                    pid = LaunchReplacement(transaction);
-                    transaction = transaction with { NewProcessId = pid };
+                    await RollbackAsync(transaction, "The update was interrupted before the recovery worker was armed.");
+                    return;
                 }
                 ForceState(transaction.TransactionId, UpdateTransactionState.AwaitingStartupHealth, "Service resumed an interrupted update health check.", transaction.NewProcessId);
                 await AwaitStartupHealthOrRollbackAsync(Load(transaction.TransactionId), transactionCancellation);
@@ -439,10 +479,16 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         catch (ArgumentException) { return false; }
     }
 
-    private static bool IsProcessRunning(int pid)
+    private static bool IsReplacementRunning(PrivilegedUpdateTransaction transaction)
     {
-        try { using var process = Process.GetProcessById(pid); return !process.HasExited; }
-        catch (ArgumentException) { return false; }
+        if (transaction.NewProcessId is not int pid || transaction.NewProcessStartTicks == null) return false;
+        try
+        {
+            var actual = ProcessIdentity.Capture(pid);
+            return actual.StartTicks == transaction.NewProcessStartTicks && actual.SessionId == transaction.SessionId &&
+                actual.UserSid == transaction.UserSid && string.Equals(actual.ExecutablePath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
     private async Task<ExecutableSnapshot> SnapshotAsync(string path, CancellationToken ct)
@@ -543,12 +589,15 @@ internal sealed class PrivilegedUpdateManager : IDisposable
 
     private void Save(PrivilegedUpdateTransaction transaction) { lock (stateLock) SaveUnsafe(transaction); }
 
-    private static void SaveUnsafe(PrivilegedUpdateTransaction transaction)
-    {
-        string path = TransactionPath(transaction.TransactionId), temp = path + ".new";
-        File.WriteAllText(temp, JsonSerializer.Serialize(transaction, Json.Options));
-        File.Move(temp, path, true);
-    }
+    internal static PrivilegedUpdateTransaction ReadTransaction(string id) =>
+        Guid.TryParseExact(id, "N", out _) ? LoadUnsafe(id) : throw new InvalidDataException("Invalid update identifier.");
+
+    internal static void RecordRollback(PrivilegedUpdateTransaction transaction) =>
+        SaveUnsafe(transaction with { State = UpdateTransactionState.RolledBack, UpdatedUtc = DateTimeOffset.UtcNow,
+            LastError = "Update interrupted or unconfirmed. Restored the previous application and service." });
+
+    private static void SaveUnsafe(PrivilegedUpdateTransaction transaction) =>
+        UpdateTrial.Write(TransactionPath(transaction.TransactionId), transaction);
 
     private static string TransactionPath(string transactionId) => Path.Combine(SupportPlatformPaths.TransactionsDirectory, transactionId + ".json");
     private static object Describe(PrivilegedUpdateTransaction transaction) => new

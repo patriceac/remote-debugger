@@ -17,7 +17,7 @@ public sealed record InternetSettings(string RelayUrl,
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsProtected => Guid.TryParseExact(SecurityId, "N", out _) && PairingExchange.ValidHash(GroupId);
 
-    // Read the old envelope once. Its group identifier is public and grants no access.
+    // The group identifier is public and grants no access.
     public InternetSettings WithoutSecrets()
     {
         var clean = this;
@@ -56,20 +56,29 @@ public sealed record InternetSettings(string RelayUrl,
         }).ToList();
     }
 
-    public static InternetSettings? Load(string root)
+    private static InternetSettings? ReadStored(string root)
     {
         string path = Path.Combine(root, "internet.dpapi");
         if (!File.Exists(path)) return null;
-        var settings = JsonSerializer.Deserialize<InternetSettings>(Vault.Read(path), Json.Options)
+        return JsonSerializer.Deserialize<InternetSettings>(Vault.Read(path), Json.Options)
             ?? throw new IOException("Invalid internet settings.");
+    }
+
+    // The previous executable must still be able to read its own profile during a trial.
+    public static InternetSettings? Load(string root) => ReadStored(root)?.WithoutSecrets();
+
+    internal static void CommitMigration(string root)
+    {
+        if (UpdateTrial.IsPending || ReadStored(root) is not { } settings) return;
         var current = settings.WithoutSecrets();
         if (current != settings)
         {
             // Legacy grants do not identify their controller and may carry the retired bearer.
-            RemoteClient.ForgetGrant(root, saved => saved.RelayUrl.Length != 0);
+            RemoteClient.ForgetGrant(root, saved => !string.IsNullOrEmpty(saved.RelayUrl));
             current.Save(root);
         }
-        return current;
+        // A crash after the atomic profile replacement may have interrupted cleanup.
+        else SecurityMigrationStore.RetireLegacyMigration(root);
     }
 
     public void Validate()
@@ -347,6 +356,7 @@ public sealed class InternetAgent : IDisposable
     private ClientWebSocket? control;
     private volatile bool enabled = true;
     private volatile bool automaticWan;
+    private volatile bool trialRegistration;
     public string SupportId => InternetSettings.DisplayId(invitation.Id);
     public bool Connected { get; private set; }
     internal event Action? Removed;
@@ -357,10 +367,13 @@ public sealed class InternetAgent : IDisposable
         this.root = root; this.settings = settings; this.accept = accept; this.fingerprint = fingerprint;
         automaticWan = AutomaticWan.Enabled(root) && !UnattendedSupport.IsWorker;
         string path = Path.Combine(root, "internet-invitation.dpapi");
-        invitation = resume && File.Exists(path)
-            ? JsonSerializer.Deserialize<Invitation>(Vault.Read(path), Json.Options) ?? throw new IOException("Invalid saved internet invitation.")
-            : new(Convert.ToHexString(RandomNumberGenerator.GetBytes(8)), Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
-        Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(invitation, Json.Options));
+        if ((resume || UpdateTrial.IsPending) && File.Exists(path))
+            invitation = JsonSerializer.Deserialize<Invitation>(Vault.Read(path), Json.Options) ?? throw new IOException("Invalid saved internet invitation.");
+        else
+        {
+            invitation = new(Convert.ToHexString(RandomNumberGenerator.GetBytes(8)), Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+            Vault.Save(path, JsonSerializer.SerializeToUtf8Bytes(invitation, Json.Options));
+        }
     }
     public void Start() => _ = RunAsync();
     internal void SetAutomaticWan(bool value)
@@ -388,7 +401,8 @@ public sealed class InternetAgent : IDisposable
             long connectedAt = 0;
             try
             {
-                var address = settings.Address(invitation.Id, "agent");
+                trialRegistration = UpdateTrial.IsPending;
+                var address = settings.Address(invitation.Id, trialRegistration ? "trial-agent" : "agent");
                 using var socket = settings.Socket(address, root, invitation.Key); control = socket;
                 socket.Options.CollectHttpResponseDetails = settings.SecurityId.Length > 0;
                 socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
@@ -410,6 +424,7 @@ public sealed class InternetAgent : IDisposable
                         using var idle = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); idle.CancelAfter(TimeSpan.FromSeconds(50));
                         string text = await WebSocketStream.ReadTextAsync(socket, idle.Token).ConfigureAwait(false);
                         if (text == "pong") continue;
+                        if (text == "trial-committed") { trialRegistration = false; continue; }
                         using var message = JsonDocument.Parse(text); var data = message.RootElement;
                         if (data.Str("type") == "registered") { PublicIp = data.Str("publicIp"); Connected = true; Error = ""; connectedAt = Environment.TickCount64; }
                         else if (data.Str("type") == "open" && channels.Wait(0)) _ = OpenChannelAsync(data.Str("channel"), data.Str("controllerIp"));
@@ -427,9 +442,16 @@ public sealed class InternetAgent : IDisposable
     }
     internal static TimeSpan RetryDelay(int failures, double jitter) =>
         TimeSpan.FromSeconds(Math.Min(300, Math.Pow(2, Math.Clamp((long)failures - 1, 0, 9))) * (0.8 + 0.2 * Math.Clamp(jitter, 0, 1)));
-    private static async Task PulseAsync(ClientWebSocket socket, CancellationToken ct)
+    private async Task PulseAsync(ClientWebSocket socket, CancellationToken ct)
     {
-        while (true) { await Task.Delay(20000, ct).ConfigureAwait(false); await socket.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false); }
+        while (true)
+        {
+            await Task.Delay(20000, ct).ConfigureAwait(false);
+            await socket.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            // Repeat until acknowledged. A reconnect after commit registers normally.
+            if (trialRegistration && !UpdateTrial.IsPending)
+                await socket.SendAsync("commit-trial"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+        }
     }
     private async Task OpenChannelAsync(string channel, string controllerIp)
     {

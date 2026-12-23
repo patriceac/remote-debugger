@@ -57,14 +57,20 @@ public sealed class PrivateAccessTests
                 settings.GroupId, UpdateAdminProof.Sign(signer, Safety.Hash(settings.SecurityId), settings.GroupId,
                 "setup.network", Safety.Hash(settings.RelayUrl)));
             Assert.Throws<UnauthorizedAccessException>(() => (profile with { RelayUrl = "https://other.example" }).Import(root, admin));
+            profile.ValidateUpgrade(root, admin);
+            Assert.Null(AgentServer.StoredFingerprint(root));
             Assert.Null(InternetSettings.Load(root));
             profile.Import(root, admin);
             var original = AgentServer.StoredFingerprint(root);
             Assert.NotNull(original);
+            profile.ValidateUpgrade(root, admin);
             profile.Import(root, admin);
             Assert.Equal(original, AgentServer.StoredFingerprint(root));
             Assert.Equal(settings, InternetSettings.Load(root));
             Assert.False(new UpdateAdminStore(root).CanControl);
+            File.Delete(Path.Combine(root, "identity.pfx.dpapi"));
+            Assert.Throws<CryptographicException>(() => profile.ValidateUpgrade(root, admin));
+            Assert.Null(AgentServer.StoredFingerprint(root));
         }
         finally { Directory.Delete(root, true); }
     }

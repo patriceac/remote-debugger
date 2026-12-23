@@ -21,8 +21,21 @@ public static class Vault
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N");
-        File.WriteAllBytes(temp, ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
-        File.Move(temp, path, true);
+        var encrypted = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);
+        if (Path.GetFileName(path) is "internet.dpapi" or "profile.dpapi")
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(encrypted);
+                stream.Flush(true);
+            }
+            UpdateTrial.Replace(temp, path);
+        }
+        else
+        {
+            File.WriteAllBytes(temp, encrypted);
+            File.Move(temp, path, true);
+        }
     }
     public static byte[] Read(string path) => ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
 }
