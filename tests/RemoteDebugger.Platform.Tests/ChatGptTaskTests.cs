@@ -9,15 +9,18 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ChatGptTaskTests
 {
     [Fact]
-    public async Task AutoIsOptInAndRememberedForOrdinaryNavigation()
+    public async Task AutoIsDefaultForOrdinaryNavigationAndSavedChoicesTakePrecedence()
     {
         var root = Directory.CreateTempSubdirectory("rd-chat-");
         try
         {
-            Assert.Equal(ChatGptMode.Ask, ChatGptSettings.Load(root.FullName));
-            ChatGptSettings.Save(root.FullName, ChatGptMode.Auto);
             var mode = ChatGptSettings.Load(root.FullName);
             Assert.Equal(ChatGptMode.Auto, mode);
+            foreach (var choice in Enum.GetValues<ChatGptMode>())
+            {
+                ChatGptSettings.Save(root.FullName, choice);
+                Assert.Equal(choice, ChatGptSettings.Load(root.FullName));
+            }
             using var http = new HttpClient(new FakeApi(sensitive: false));
             int sends = 0;
             var task = new ChatGptTask(new ChatGptResponses(Token, http), false, mode, () => Snapshot(false),

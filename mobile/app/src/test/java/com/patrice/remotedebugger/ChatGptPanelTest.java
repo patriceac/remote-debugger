@@ -39,7 +39,7 @@ public class ChatGptPanelTest {
         assertEquals("Ouvre les paramètres.", prompt.getText().toString());
     }
 
-    @Test public void askFirstIsDefaultAndOnlyTheApprovalButtonAuthorizesAnAction() {
+    @Test public void autoIsDefaultAndOnlyTheApprovalButtonAuthorizesAPendingAction() {
         var activity = Robolectric.buildActivity(MainActivity.class).get();
         var ui = new MobileUi(activity);
         var account = new ChatGptAccount(activity, ui, new ChatGptAuth(activity), () -> {});
@@ -47,7 +47,7 @@ public class ChatGptPanelTest {
         panel.accountChanged(false, false);
         assertNotNull(find(panel, "Continue with ChatGPT"));
         panel.accountChanged(true, false);
-        assertEquals(ChatGptTask.Mode.ASK, account.mode(true));
+        assertEquals(ChatGptTask.Mode.AUTO, account.mode(true));
         assertNull(find(panel, "Ask first"));
         assertNull(find(panel, "Using ChatGPT plan"));
         assertNull(find(panel, "Manage usage"));
@@ -65,7 +65,7 @@ public class ChatGptPanelTest {
         assertEquals(activity.getString(R.string.chatgpt_stop), send.getContentDescription());
         assertFalse(panel.promptOnly());
         assertNotNull(find(panel, "Check my network settings"));
-        panel.step("I’ll open Network & internet.", new ChatGptAction("click", Wire.json(), "", 42, 26, -1, -1, false),
+        panel.step("I’ll confirm the change.", new ChatGptAction("click", Wire.json(), "", 42, 26, -1, -1, true),
                 sent::incrementAndGet);
         assertEquals(0, sent.get());
         var stops = new ArrayList<View>();

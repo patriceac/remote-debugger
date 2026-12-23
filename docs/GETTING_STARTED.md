@@ -42,7 +42,7 @@ The mouse and keyboard checkbox is your preference. Temporary input errors do no
 
 On **Remote screen**, click **ChatGPT** and choose **Continue with ChatGPT**. Sign in through your browser and approve plan access. Sending a request shares your message and the remote screen with OpenAI. ChatGPT checks a fresh screenshot after each action. Eligible requests use your ChatGPT allowance or available credits.
 
-Click the ChatGPT logo beside the prompt for account settings, usage and control modes. **Ask first** is the default. **Auto** asks only for steps ChatGPT flags as sensitive. **View only** disables actions. Windows remembers your choice on this PC and enforces view-only access when remote input is off.
+Click the ChatGPT logo beside the prompt for account settings, usage and control modes. **Auto** is the default and asks only for steps ChatGPT flags as sensitive. **Ask first** requires approval for each action. **View only** disables actions. Windows remembers your choice on this PC and enforces view-only access when remote input is off.
 
 The square stops the task and keeps the conversation. Manual remote input also stops the task. Press **Esc** or click **ChatGPT** again to close and clear the chat while staying connected.
 

@@ -29,7 +29,7 @@ final class ChatGptAccount {
 
     Mode mode(boolean canControl) {
         if (!canControl) return Mode.VIEW;
-        return switch (preferences.getString("chatgpt-mode", "")) {
+        return switch (preferences.getString("chatgpt-mode", Mode.AUTO.name())) {
             case "VIEW" -> Mode.VIEW;
             case "AUTO" -> Mode.AUTO;
             default -> Mode.ASK;

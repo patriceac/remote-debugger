@@ -22,6 +22,7 @@ internal static class ChatGptSettings
                 _ => ChatGptMode.Ask
             };
         }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return ChatGptMode.Auto; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ChatGptMode.Ask; }
     }
 

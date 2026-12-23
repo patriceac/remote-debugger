@@ -104,9 +104,9 @@ your prompt and earlier explanations. Use Android **Back** to close the panel
 and clear the conversation while keeping the remote session connected.
 Share only screens you have permission to share.
 
-- **Ask first** is the initial setting. Review the action and its target before approving.
+- **Ask first** lets you review each action and its target before approving.
 - **View only** allows screen questions without sending input.
-- **Auto** navigates, types and presses keys automatically. Only steps ChatGPT
+- **Auto** is the default. It navigates, types and presses keys automatically. Only steps ChatGPT
   flags as sensitive, such as sending a message or deleting a file, require
   approval. Watch the remote screen while it works.
 
