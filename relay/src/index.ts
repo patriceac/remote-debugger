@@ -20,6 +20,7 @@ type SocketState = {
   principal: string;
   mobile?: boolean;
   automaticWan?: boolean;
+  trial?: boolean;
   scope?: string;
   id?: string;
 };
@@ -129,7 +130,7 @@ export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
     if (request.method === "GET" && path === "/health")
-      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1, controllerPairing: 1 });
+      return Response.json({ ok: true, protocol: env.PROTOCOL, securityMigration: 1, mobileController: 2, deviceProof: 1, controllerPairing: 1, windowsUpdateTrial: 1 });
     const scope = env.RD_DIRECTORY_ID;
     if (!scope || !/^[0-9a-f]{64}$/.test(scope) || !validFingerprint(env.RD_GROUP_ID)) return reply(503);
     const directory = env.DIRECTORY.getByName("private-clients-" + scope);
@@ -266,7 +267,7 @@ export default {
     const parts = path.split("/");
     if (parts.length < 5 || parts[1] !== "v1" || parts[2] !== "sessions" || !validId(parts[3])) return unavailable();
     const action = parts.slice(4).join("/");
-    if (action !== "agent" && action !== "connect" && !/^channels\/[a-f0-9]{32}$/.test(action)) return unavailable();
+    if (action !== "agent" && action !== "trial-agent" && action !== "connect" && !/^channels\/[a-f0-9]{32}$/.test(action)) return unavailable();
     const forwarded = new Request(request);
     for (const name of ["Authorization", "X-Controller-Delegation", "X-Device-Certificate", "X-Device-Signature"]) forwarded.headers.delete(name);
     forwarded.headers.set("X-Access-Scope", scope);
@@ -512,10 +513,11 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     return this.sql.exec<Device>("SELECT fingerprint, name, platform FROM members ORDER BY seen DESC, rowid").toArray();
   }
 
-  register(id: string, generation: string, item: Device): number {
+  register(id: string, generation: string, item: Device, trial = false): number {
     const status = this.access(item.fingerprint);
     if (status !== 204) return status;
-    this.upgrades.retire(item.fingerprint, true);
+    if (trial && (item.platform !== "windows" || !this.windowsAdmin(item.fingerprint, false))) return 403;
+    if (!trial) this.upgrades.retire(item.fingerprint, true);
     this.cache = undefined; this.revision++;
     const now = Date.now();
     this.sql.exec("INSERT OR REPLACE INTO clients VALUES (?, ?, ?)", id, now, generation);
@@ -524,6 +526,12 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     for (const old of retired) this.ctx.waitUntil(this.env.SESSIONS.getByName(old.id).retire(old.generation));
     this.sql.exec("UPDATE members SET name=?, seen=? WHERE fingerprint=?", item.name, now, item.fingerprint);
     return 204;
+  }
+
+  commitTrial(id: string, generation: string, fingerprint: string): number {
+    const status = this.access(fingerprint, false, undefined, { id, generation });
+    if (status === 204) this.upgrades.retire(fingerprint, true);
+    return status;
   }
 
   unregister(id: string, generation: string): void {
@@ -591,7 +599,10 @@ export class SupportSession extends DurableObject<RelayEnv> {
     const principal = request.headers.get("X-Verified-Device");
     if (!scope || scope !== this.env.RD_DIRECTORY_ID || !validFingerprint(principal)) return unavailable();
     const directory = this.env.DIRECTORY.getByName("private-clients-" + scope);
-    if (action === "agent") {
+    // The path is covered by the device proof. An older relay rejects this
+    // distinct path instead of treating a trial as a permanent registration.
+    const trial = action === "trial-agent";
+    if (action === "agent" || trial) {
       let name = "";
       try { name = decodeURIComponent(request.headers.get("X-Computer-Name") ?? "").trim(); }
       catch { return reply(400); }
@@ -606,7 +617,7 @@ export class SupportSession extends DurableObject<RelayEnv> {
         const previous = await this.ctx.storage.get<string>("principal");
         if (previous && (previous !== principal || await this.ctx.storage.get<string>("owner") !== owner ||
             await this.ctx.storage.get<string>("scope") !== scope)) return 404;
-        const status = await directory.register(id, generation, item);
+        const status = await directory.register(id, generation, item, trial);
         if (status !== 204) return status;
         if (!previous) await this.ctx.storage.put({ owner, scope, principal });
         return 101;
@@ -614,7 +625,7 @@ export class SupportSession extends DurableObject<RelayEnv> {
       if (accepted !== 101) return reply(accepted);
       for (const socket of this.ctx.getWebSockets()) this.close(socket, "Agent reconnected");
       const [client, server] = Object.values(new WebSocketPair());
-      this.accept(server, "agent", "", generation, scope, { name, principal, id, automaticWan: request.headers.get("X-Automatic-WAN") === "1" });
+      this.accept(server, "agent", "", generation, scope, { name, principal, id, trial, automaticWan: request.headers.get("X-Automatic-WAN") === "1" });
       server.send(JSON.stringify({ type: "registered", publicIp: request.headers.get("CF-Connecting-IP") ?? "" }));
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -665,14 +676,21 @@ export class SupportSession extends DurableObject<RelayEnv> {
   }
 
   private accept(socket: WebSocket, role: SocketState["role"], channel: string, generation: string, scope: string,
-    details: Pick<SocketState, "name" | "principal" | "id" | "automaticWan" | "mobile">): void {
+    details: Pick<SocketState, "name" | "principal" | "id" | "automaticWan" | "mobile" | "trial">): void {
     this.ctx.acceptWebSocket(socket, [role, `channel:${channel}`]);
     socket.serializeAttachment({ role, channel, created: Date.now(), window: Date.now(), bytes: 0, generation, scope, ...details } satisfies SocketState);
   }
 
-  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
+  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void | Promise<void> {
     const state = socket.deserializeAttachment() as SocketState;
     if (!state.principal || state.scope !== this.env.RD_DIRECTORY_ID) { this.closePair(socket, "Access retired"); return; }
+    if (state.role === "agent" && state.trial && state.id && message === "commit-trial") {
+      const directory = this.env.DIRECTORY.getByName("private-clients-" + state.scope);
+      return directory.commitTrial(state.id, state.generation, state.principal).then(status => {
+        if (status !== 204) this.closePair(socket, "Registration expired");
+        else if (socket.readyState === WebSocket.OPEN) socket.send("trial-committed");
+      });
+    }
     if (state.role === "agent" || typeof message === "string" || message.byteLength > 65536) {
       this.closePair(socket, "Invalid relay frame"); return;
     }

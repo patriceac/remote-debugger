@@ -71,7 +71,8 @@ export class WindowsMigration {
     return 204;
   }
 
-  // A signed registration is irreversible, but stays visible until verified.
+  // Only a committed registration closes the upgrade route. Neither a trial
+  // nor a rollback can reopen a closed route or restore a removed member.
   retire(fp: string, signed: boolean) {
     const rows = this.sql.exec<{ fingerprint: string }>(signed
       ? "UPDATE windows_upgrade SET signed=1 WHERE fingerprint=? AND signed=0 AND retired=0 RETURNING fingerprint"

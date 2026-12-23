@@ -557,6 +557,44 @@ describe("certificate-bound private relay", () => {
 });
 
 describe("isolated Windows upgrade", () => {
+  it("preserves the rollback route across trial restarts and commits once without disconnecting the controller", async () => {
+    const fingerprint = outsider.fingerprint, room = id();
+    await devices({ controllerFingerprint: pc.fingerprint, approve: { name: "Desktop", fingerprint, platform: "windows" } });
+    const targets = [fingerprint, ...seed.slice(3, 6).map(r => r.fingerprint)].map((fingerprint, i) => ({ fingerprint, accessGate: i === 0 }));
+    expect((await post("windows-migration", { action: "arm", targets }, pc, true)).status).toBe(204);
+    const signed = async () => {
+      const state = await directory.upgradeAdmin(pc.fingerprint, "");
+      return Array.isArray(state) && state.find(r => r.fingerprint === fingerprint)?.signed;
+    };
+    expect((await socketRequest(id(), "trial-agent", phone)).status).toBe(403);
+    const failed = accept(await socketRequest(room, "trial-agent", outsider));
+    await receive(failed);
+    expect(await list()).toContainEqual({ id: room, name: "PC", fingerprint });
+    failed.close();
+    await expect.poll(list).toEqual([]);
+    expect(await signed()).toBe(false);
+
+    const trial = accept(await socketRequest(room, "trial-agent", outsider));
+    await receive(trial);
+    const open = receive(trial), controller = await connect(room, "connect");
+    const ready = receive(controller), channel = "channels/" + JSON.parse(await open as string).channel;
+    const stream = accept(await socketRequest(room, channel, outsider));
+    await ready;
+    await evictDurableObject(env.SESSIONS.getByName(room));
+    expect(await signed()).toBe(false);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = receive(trial);
+      trial.send("commit-trial");
+      expect(await reply).toBe("trial-committed");
+      expect(await signed()).toBe(true);
+    }
+    const data = receive(stream);
+    controller.send(new Uint8Array([42]));
+    expect([...new Uint8Array(await data as ArrayBuffer)]).toEqual([42]);
+    await devices({ remove: fingerprint });
+    expect((await socketRequest(room, "trial-agent", outsider)).status).toBe(410);
+  });
+
   it("only bridges the armed targets to their Windows issuer and retires each legacy path permanently", async () => {
     const room = id(), fingerprint = outsider.fingerprint, ip = "203.0.113.87";
     const targets = [fingerprint, ...seed.slice(3, 6).map(r => r.fingerprint)].map((fingerprint, i) => ({ fingerprint, accessGate: i === 0 }));
