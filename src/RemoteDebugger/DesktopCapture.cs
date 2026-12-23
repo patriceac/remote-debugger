@@ -115,7 +115,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
             // The outgoing relay stream may still own this output during the first
             // direct capture. Keep delivering GDI frames while it releases duplication.
             gpu?.Dispose(); gpu = null;
-            if (jpegWidth > 0 && gpuRetries < 2)
+            if (gpuRetries < 2)
                 nextGpuAttempt = Environment.TickCount64 + 2000 * ++gpuRetries;
             return null;
         }

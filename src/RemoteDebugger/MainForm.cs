@@ -1969,7 +1969,7 @@ public sealed partial class MainForm : Forms.Form
                         }
                         else frame.Dispose();
                         return Task.CompletedTask;
-                    }, (codec, reason) => SetStreamCodec(codec, reason), StreamPolicy.MaximumFps, MonitorValue(), 300, lifetime.Token, economyPreferred,
+                    }, (codec, reason) => SetStreamCodec(codec, reason), StreamPolicy.MaximumFps, MonitorValue(), StreamPolicy.LiveStreamSeconds, lifetime.Token, economyPreferred,
                         desktopSwitching: () => PostUi(() =>
                         {
                             if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
@@ -1983,8 +1983,7 @@ public sealed partial class MainForm : Forms.Form
                 catch (Exception ex) when (!lifetime.IsCancellationRequested && IsRecoverableStreamFailure(ex))
                 {
                     if (ex is not OperationCanceledException) RecordIncident("stream_interrupted", ex);
-                    // The five-minute transport boundary and transient link loss
-                    // renew the stream inside the same authenticated session.
+                    // Renew expired or interrupted streams inside the same authenticated session.
                     liveFrameFresh = false; liveBadge.Visible = false;
                     DelayReconnectWarning(() => UiText.ReconnectingStream);
                     streamStatus.SetText(() => UiText.WaitingFreshFrame); RefreshInputStatus();
@@ -2104,7 +2103,7 @@ public sealed partial class MainForm : Forms.Form
     {
         if (client?.Connection.IsAndroid == true && Environment.TickCount64 < nextPhoneInputKeepAlive &&
             (phoneInteractionUntil != 0 || client.ScreenRoute != "Direct WAN" || client.ActiveRoute != "Direct WAN")) return;
-        if (client?.Connection.IsAndroid != true) screen.Invalidate();
+        if (client?.Connection.IsAndroid != true) screen.RefreshCursor();
         if (!CanSendFocusedInput() || liveStream == null || geometry == null || inputState.Suspended)
         { screen.UpdateCursor(null, null); return; }
         if (cursorPolling || client is not { } target) return;

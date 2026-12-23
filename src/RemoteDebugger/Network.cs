@@ -1118,9 +1118,11 @@ public sealed partial class AgentServer : IDisposable
                         else if (r.Operation == "screen.stream")
                         {
                             bool mobileWan = mobile != null && directSource != null && AutomaticWan.IsPublic(directSource);
-                            // Keep the screen on the same grant as input. A second five-minute timer used to force a reconnect.
+                            // Long-running viewers acknowledge idle notices even when the desktop is static.
+                            bool liveDesktop = mobile == null && (directSource != null || localDesktop) && r.Args.Str("codec") == "auto" &&
+                                r.Args.TryGetProperty("streamIdle", out var notices) && notices.ValueKind == JsonValueKind.True;
                             timeout.CancelAfter(UnattendedSupport.IsWorker ? TimeSpan.FromHours(1)
-                                : TimeSpan.FromSeconds(StreamPolicy.StreamSeconds(r.TimeoutSeconds, mobileWan)));
+                                : TimeSpan.FromSeconds(StreamPolicy.StreamSeconds(r.TimeoutSeconds, mobileWan || liveDesktop)));
                             using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             await StreamAsync(tls, r, streamGrant.Token, mobileWan);
                             return;
@@ -1222,7 +1224,7 @@ public sealed partial class AgentServer : IDisposable
         int repaintRetries = 0;
         void ResumeOnInput()
         {
-            // A previous radio stall can leave pacing at 1 fps. The first DXGI frame
+            // A previous stall can leave pacing at 1 fps. The first DXGI frame
             // after input may still predate the repaint, so resume at the requested cap.
             if (pacing.FramesPerSecond < fps) pacing = new(fps);
             repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
@@ -1334,7 +1336,7 @@ public sealed partial class AgentServer : IDisposable
                     else
                     {
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
-                        if (mobileWan && unchanged == 0) ResumeOnInput();
+                        if (unchanged == 0) ResumeOnInput();
                     }
                     continue;
                 }
@@ -1342,7 +1344,7 @@ public sealed partial class AgentServer : IDisposable
                 sequence++;
                 pacing.Observe(started.Elapsed);
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed);
-                if (mobileWan && pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
+                if (pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
                 {
                     if (!await captureWake.WaitAsync(wait, ct)) continue;
                     ResumeOnInput();
@@ -2046,7 +2048,8 @@ public sealed partial class RemoteClient
     }
 
     internal static bool AcknowledgeOnReceipt(bool android, string route, StreamPacket packet) =>
-        android && route == "Direct WAN" && packet is { Kind: StreamPacketKind.H264, Sequence: >= 0, Payload.Length: > 0 };
+        packet is { Kind: StreamPacketKind.H264 or StreamPacketKind.Jpeg, Sequence: >= 0, Payload.Length: > 0 } &&
+        (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : route is "Direct LAN" or "Direct WAN");
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
@@ -2057,6 +2060,7 @@ public sealed partial class RemoteClient
         ct.ThrowIfCancellationRequested();
         ScreenRoute = openedRoute;
         bool economy = relayEconomy && openedRoute == "Relay";
+        bool liveDesktop = !Connection.IsAndroid && openedRoute is "Direct LAN" or "Direct WAN";
         var settings = StreamPolicy.ViewingSettings(economy);
         string transportId = Guid.NewGuid().ToString("N");
         ScreenSwitchingDesktop = false;
@@ -2064,12 +2068,14 @@ public sealed partial class RemoteClient
         {
             codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
             interactiveFps = Connection.IsAndroid && openedRoute == "Direct WAN" && fps >= 30 ? 60 : 0,
-            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy
-        }), seconds, controllerBinarySha256), ct);
+            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop
+        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
         StreamNegotiation = start.Data.Clone();
+        bool idleNotices = liveDesktop && start.Data.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
+        using var videoDeadline = idleNotices ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         bool signedOut = start.Data.TryGetProperty("signedOut", out var signedOutValue) && signedOutValue.ValueKind == JsonValueKind.True;
         if (signedOut) SignInDesktopInput = true;
         string codec = start.Data.Str("codec", "jpeg");
@@ -2082,11 +2088,18 @@ public sealed partial class RemoteClient
         {
             while (!ct.IsCancellationRequested)
             {
-                var packet = await Wire.ReadStreamPacketAsync(tls, ct);
+                // Idle senders check in every two seconds, except during Windows sign-in and handoff.
+                videoDeadline?.CancelAfter(signedOut ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(8));
+                var packet = await Wire.ReadStreamPacketAsync(tls, videoDeadline?.Token ?? ct);
                 if (packet.Kind == StreamPacketKind.Control)
                 {
                     var control = JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options);
                     string type = control.Str("type");
+                    if (type == "stream_idle" && idleNotices)
+                    {
+                        await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
+                        continue;
+                    }
                     if (type == "desktop_switching")
                     {
                         ScreenSwitchingDesktop = true;
@@ -2112,10 +2125,18 @@ public sealed partial class RemoteClient
                     throw new InvalidDataException("Unknown adaptive stream control packet.");
                 }
 
-                bool acknowledged = false;
+                if (packet.Sequence < 0 || packet.Payload.Length == 0)
+                    throw new InvalidDataException("Invalid adaptive stream frame.");
+                if (packet.Kind == StreamPacketKind.H264 && decoder == null)
+                    throw new InvalidDataException("H.264 packet received without a decoder.");
+                WanLatency.Frame("receive", packet.Sequence, packet.CapturedUtc);
+                // Free a send slot before conversion. The next read still waits for decode.
+                bool acknowledged = AcknowledgeOnReceipt(Connection.IsAndroid, openedRoute, packet);
+                if (acknowledged) await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
                 Bitmap? image = null;
                 try
                 {
+                    WanLatency.Frame("decodeStart", packet.Sequence, packet.CapturedUtc);
                     if (packet.Kind == StreamPacketKind.Jpeg)
                     {
                         using var imageStream = new MemoryStream(packet.Payload, writable: false);
@@ -2124,22 +2145,9 @@ public sealed partial class RemoteClient
                         using var graphics = Graphics.FromImage(image);
                         graphics.DrawImageUnscaled(source, 0, 0);
                     }
-                    else if (packet.Kind == StreamPacketKind.H264)
-                    {
-                        if (decoder == null) throw new InvalidDataException("H.264 packet received without a decoder.");
-                        WanLatency.Frame("receive", packet.Sequence, packet.CapturedUtc);
-                        // Release a slot as soon as the authenticated phone frame is complete.
-                        // The next read still waits for decode, so receiver memory stays bounded.
-                        if (AcknowledgeOnReceipt(Connection.IsAndroid, openedRoute, packet))
-                        {
-                            await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
-                            acknowledged = true;
-                        }
-                        WanLatency.Frame("decodeStart", packet.Sequence, packet.CapturedUtc);
-                        image = decoder.Decode(packet.Payload);
-                        WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
-                    }
+                    else if (packet.Kind == StreamPacketKind.H264) image = decoder!.Decode(packet.Payload);
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
+                    WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
                     if (image != null)
                     {
                         publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs,

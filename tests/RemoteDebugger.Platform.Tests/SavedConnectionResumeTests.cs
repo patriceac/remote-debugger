@@ -198,13 +198,15 @@ public sealed class SavedConnectionResumeTests
         await client.PreferDirectAtSessionStartAsync(CancellationToken.None);
         Assert.Equal(lanRecovers ? endpoint.Host : "", client.Connection.DirectHost);
         await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null,
-            relayEconomy: economyEnabled));
+            seconds: StreamPolicy.LiveStreamSeconds, relayEconomy: economyEnabled));
         Assert.Equal(lanRecovers ? "Direct LAN" : "Relay", client.ScreenRoute);
         Assert.Equal(lanRecovers ? 3 : 2, directAttempts);
         var screen = Assert.Single(requests, item => item.Request.Operation == "screen.stream");
         Assert.Equal(client.ScreenRoute, screen.Route);
         Assert.Equal(target.Token, screen.Request.Token);
         bool economy = economyEnabled && !lanRecovers;
+        Assert.Equal(lanRecovers, screen.Request.Args.GetProperty("streamIdle").GetBoolean());
+        Assert.Equal(lanRecovers ? StreamPolicy.LiveStreamSeconds : 300, screen.Request.TimeoutSeconds);
         Assert.Equal(economy, screen.Request.Args.GetProperty("relayEconomy").GetBoolean());
         Assert.Equal(economy ? 3 : 30, screen.Request.Args.Int("fps"));
         Assert.Equal(economy ? 1280 : 1920, screen.Request.Args.Int("maxWidth"));

@@ -916,9 +916,12 @@ public sealed class InternetTransportTests
                 using var tcp = await listener.AcceptTcpClientAsync(ct);
                 using var stream = tcp.GetStream();
                 var request = await Wire.ReadAsync<Request>(stream, ct);
-                await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true }), ct);
+                Assert.True(request.Args.GetProperty("streamIdle").GetBoolean());
+                Assert.Equal(StreamPolicy.LiveStreamSeconds, request.TimeoutSeconds);
+                await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true, streamIdle = true }), ct);
                 await FrameAsync(signIn);
                 await signInPresented.Task.WaitAsync(ct);
+                await ControlAsync(new { type = "stream_idle" });
                 await ControlAsync(new { type = "desktop_switching" });
                 await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
                 await FrameAsync(desktop);
@@ -971,7 +974,7 @@ public sealed class InternetTransportTests
                     }
                 }
                 return Task.CompletedTask;
-            }, null, ct: ct, desktopSwitching: () => switching = true));
+            }, null, seconds: StreamPolicy.LiveStreamSeconds, ct: ct, desktopSwitching: () => switching = true));
             await server;
             Assert.Equal(1, opens);
         }

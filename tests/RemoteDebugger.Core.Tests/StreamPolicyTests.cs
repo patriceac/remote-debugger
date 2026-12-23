@@ -4,7 +4,7 @@ using Xunit;
 public sealed class StreamPolicyTests
 {
     [Fact]
-    public void LiveMobileDesktopCanOutlastFiveMinutesWithoutExtendingOtherRequests()
+    public void LiveViewersCanOutlastFiveMinutesWithoutExtendingOtherRequests()
     {
         Assert.Equal(43200, StreamPolicy.StreamSeconds(43200, true));
         Assert.Equal(300, StreamPolicy.StreamSeconds(43200, false));
@@ -40,7 +40,8 @@ public sealed class StreamPolicyTests
         var pacing = new AdaptiveFrameRate(30);
         pacing.Observe(TimeSpan.FromMilliseconds(100));
         Assert.InRange(pacing.FramesPerSecond, 1, 10);
-        for (int i = 0; i < 900; i++) pacing.Observe(TimeSpan.FromMilliseconds(10));
+        // A single slow send must not cost hundreds of frames of reduced cadence.
+        for (int i = 0; i < 20; i++) pacing.Observe(TimeSpan.FromMilliseconds(10));
         Assert.Equal(30, pacing.FramesPerSecond);
         Assert.True(pacing.DelayAfter(TimeSpan.FromMilliseconds(10)) > TimeSpan.Zero);
         Assert.Equal(TimeSpan.Zero, pacing.DelayAfter(TimeSpan.FromSeconds(1)));

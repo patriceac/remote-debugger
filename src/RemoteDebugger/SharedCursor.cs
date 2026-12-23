@@ -11,6 +11,7 @@ internal sealed class SharedCursor
 {
     internal static readonly Color Blue = Color.FromArgb(37, 99, 235);
     private CursorPosition? position;
+    private (CursorPosition? Position, float Pulse) lastVisual;
     private long received, clicked = long.MinValue / 2;
     internal CursorPosition? Position => position;
     internal bool LabelVisible(long now) => Visible(now) && position!.Name.Length > 0;
@@ -27,6 +28,14 @@ internal sealed class SharedCursor
     }
 
     internal bool Visible(long now) => position is { Visible: true } && now - received < 3000;
+
+    internal bool VisualChanged(long now)
+    {
+        var visual = Visible(now) ? (position, Pulse(now)) : default;
+        if (visual == lastVisual) return false;
+        lastVisual = visual;
+        return true;
+    }
 
     internal void Paint(Graphics graphics, PointF tip, float scale, Rectangle clip, long now)
     {

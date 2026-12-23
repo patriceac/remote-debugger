@@ -17,6 +17,7 @@ internal sealed class SharedMouse
     private readonly HashSet<string> localButtons = [], remoteButtons = [], suppressedButtons = [];
     private IntPtr hook;
     private Point local, remote;
+    private int overlayDpi;
     private string name = "";
     private long activity, click, remoteActivity, remoteClick, contact;
     private bool visible;
@@ -133,6 +134,7 @@ internal sealed class SharedMouse
         if (hook == IntPtr.Zero) return;
         if (Environment.TickCount64 - contact > 3000) { End(); return; }
         overlay.Tip = remote;
+        var previousLocalTip = overlay.LocalTip;
         overlay.LocalTip = remoteButtons.Count > 0 ? local : null;
         if (visible || overlay.LocalTip != null)
         {
@@ -142,9 +144,12 @@ internal sealed class SharedMouse
             area.X = Math.Clamp(area.X, bounds.Left, Math.Max(bounds.Left, bounds.Right - area.Width));
             area.Y = Math.Clamp(area.Y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - area.Height));
             if (overlay.LocalTip is { } own) area = Rectangle.Union(area, new Rectangle(own, new Size(40, 40)));
+            if (!overlay.Pointer.VisualChanged(Environment.TickCount64) && previousLocalTip == overlay.LocalTip &&
+                overlay.Visible && overlay.Bounds == area && overlay.DeviceDpi == overlayDpi) return;
             overlay.Bounds = area;
             if (!overlay.Visible) overlay.Show();
             overlay.Redraw();
+            overlayDpi = overlay.DeviceDpi;
         }
         else overlay.Hide();
     }

@@ -15,8 +15,15 @@ internal sealed class RemoteScreenView : PictureBox
 
     internal void UpdateCursor(CursorPosition? cursor, DesktopGeometry? geometry)
     {
+        bool geometryChanged = cursorGeometry != geometry;
         cursorGeometry = geometry;
-        peerCursor.Update(cursor, Environment.TickCount64); Invalidate();
+        peerCursor.Update(cursor, Environment.TickCount64);
+        RefreshCursor(geometryChanged);
+    }
+
+    internal void RefreshCursor(bool geometryChanged = false)
+    {
+        if (peerCursor.VisualChanged(Environment.TickCount64) || geometryChanged) Invalidate();
     }
 
     internal static PointF? MapCursor(DesktopGeometry geometry, Size size, Point point)

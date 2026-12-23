@@ -53,7 +53,7 @@ internal sealed class DxgiCapture : IDisposable
     }
 
     // Some drivers return a transparent first surface. Release it and acquire
-    // one fresh frame before falling back to GDI for the rest of the stream.
+    // one fresh frame before falling back to GDI.
     public string Capture(Bitmap target, Bitmap? half, uint waitMs)
     {
         if (Acquire(target, half, waitMs) is { } frame) return frame;

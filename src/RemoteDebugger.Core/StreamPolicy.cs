@@ -3,11 +3,12 @@ namespace RemoteDebugger.Core;
 public static class StreamPolicy
 {
     public const int MaximumFps = 30;
+    public const int LiveStreamSeconds = 12 * 3600;
     public const int H264SlowFrameCount = 3;
     public const double H264EncodeBudgetRatio = 0.75;
     public const double H264MinimumEncodeBudgetMs = 50;
     public static int ClampFps(int requested) => Math.Clamp(requested, 1, MaximumFps);
-    public static int StreamSeconds(int requested, bool mobileWan) => Math.Clamp(requested, 1, mobileWan ? 12 * 3600 : 300);
+    public static int StreamSeconds(int requested, bool liveViewer) => Math.Clamp(requested, 1, liveViewer ? LiveStreamSeconds : 300);
     public static int IdleDelayMs(int unchangedFrames, int fps) =>
         Math.Min(1000, (1000 / ClampFps(fps)) * (1 << Math.Min(5, Math.Max(0, unchangedFrames) / 3)));
     public static async Task<int> WaitForChangeAsync(SemaphoreSlim wake, int unchanged, int requestedFps, int pacedFps, CancellationToken ct)
@@ -45,9 +46,10 @@ public sealed class AdaptiveFrameRate(int maximumFps)
             FramesPerSecond = sustainable;
             recoveryFrames = 0;
         }
-        else if (sustainable > FramesPerSecond && ++recoveryFrames >= Math.Max(3, FramesPerSecond))
+        else if (sustainable > FramesPerSecond && ++recoveryFrames >= 3)
         {
-            FramesPerSecond++;
+            // Close half the gap after three healthy frames. One slow send shouldn't cost seconds per step.
+            FramesPerSecond += (sustainable - FramesPerSecond + 1) / 2;
             recoveryFrames = 0;
         }
         else if (sustainable == FramesPerSecond) recoveryFrames = 0;

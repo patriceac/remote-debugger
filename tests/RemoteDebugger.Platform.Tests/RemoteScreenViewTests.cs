@@ -17,6 +17,24 @@ public sealed class RemoteScreenViewTests
         => Assert.Equal(expected, CursorUserName.FirstName(fullName, login));
 
     [Fact]
+    public void StationaryPollsKeepTheCursorAliveWithoutRepaintingExceptForPulseAndExpiry()
+    {
+        var cursor = new SharedCursor();
+        var state = new CursorPosition(120, 80, "Remote PC", true, 1, 0);
+        cursor.Update(state, 0);
+        Assert.True(cursor.VisualChanged(0));
+        cursor.Update(state, 2000);
+        Assert.False(cursor.VisualChanged(3100));
+        cursor.Update(state with { Click = 1 }, 3200);
+        Assert.True(cursor.VisualChanged(3200));
+        Assert.True(cursor.VisualChanged(3400));
+        Assert.True(cursor.VisualChanged(3650));
+        Assert.False(cursor.VisualChanged(3700));
+        Assert.True(cursor.VisualChanged(6200));
+        Assert.False(cursor.VisualChanged(6300));
+    }
+
+    [Fact]
     public void PeerLabelStaysVisibleWhileStationaryAndClicksAnimateOnce()
     {
         var cursor = new SharedCursor();
