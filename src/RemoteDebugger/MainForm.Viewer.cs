@@ -173,7 +173,7 @@ public sealed partial class MainForm
         foreach (var (label, action) in new[] { ("Back", "back"), ("Home", "home"), ("Overview", "overview"),
                      ("Notifications", "notifications"), ("Quick settings", "quick_settings") })
             menu.Items.Add(label, null, (_, _) => { if (CanSendFocusedInput()) QueueInput(new { kind = "system", action }); });
-        menu.Closed += (_, _) => menu.Dispose();
+        menu.Closed += (_, _) => PostUi(menu.Dispose);
         menu.Show(secureAttention, 0, secureAttention.Height);
     }
 

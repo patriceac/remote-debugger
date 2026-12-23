@@ -293,7 +293,7 @@ public sealed partial class MainForm
                 if (chatOpen) chatPanel.Reply(UiText.Get(ChatAuth.SignedIn ? "ChatUnavailable" : "ChatAccountRevokeFailed"));
             }
         });
-        menu.Closed += (_, _) => menu.Dispose();
+        menu.Closed += (_, _) => PostUi(menu.Dispose);
         menu.Show(anchor, new Point(0, 0), Forms.ToolStripDropDownDirection.AboveRight);
     }
 
