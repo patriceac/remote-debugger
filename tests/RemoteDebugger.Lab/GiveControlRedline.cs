@@ -50,6 +50,8 @@ internal sealed partial class LabForm
             form.ActivateExistingWindow(); await Task.Delay(150, stop.Token);
             Require(form.Visible && Find("agentHeading").Text == UiText.GiveReady && !Find("enableSupport").Visible &&
                 !Find("roleController").Enabled && Get<AgentServer?>("agent") == null, "give.alternate_user_opens_existing_receiver");
+            Require(!Find("adminMaintenanceToggle").Visible && Find("agentMaintenanceHelp").Visible &&
+                Find("agentMaintenanceHelp").Text == UiText.Get("WindowsMaintenanceHelp"), "give.maintenance_status_without_switch");
             Require(Find("allWindowsUsers") is Forms.CheckBox { Visible: true, Enabled: true, Checked: false, AutoCheck: false },
                 "give.sharing_requires_administrator_choice");
             form.ClientSize = new(1584 * form.DeviceDpi / 96, 960 * form.DeviceDpi / 96);

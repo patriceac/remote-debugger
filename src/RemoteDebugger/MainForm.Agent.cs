@@ -97,6 +97,7 @@ public sealed partial class MainForm
         var networkRule = new Forms.Panel { BackColor = Divider }; var sleepRule = new Forms.Panel { BackColor = Divider }; var adminRule = new Forms.Panel { BackColor = Divider };
         foreach (var label in new[] { agentNetworkState, agentSleepState }) { label.Font = new Font("Segoe UI", 13.5f); label.ForeColor = PrimaryText; }
         agentMaintenanceState.Font = new Font("Segoe UI", 11.5f);
+        adminMaintenanceToggle.Visible = !presenceView;
         adminMaintenanceToggle.Font = new Font("Segoe UI", 13.5f); adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
         right.Controls.AddRange([settingsHeading, networkRule, networkIcon, networkLabel, networkDot, agentNetworkState, internetState,
             sleepRule, sleepIcon, sleepLabel, agentSleepState, sleepHelp, adminRule, adminIcon, adminLabel, adminMaintenanceToggle, adminHelp, agentMaintenanceState]);
@@ -189,7 +190,7 @@ public sealed partial class MainForm
                 y = TextAt(sleepHelp, labelX, y + HeaderPixels(70), Math.Min(rw - labelX, HeaderPixels(280))) + HeaderPixels(19);
                 y = Math.Max(y, HeaderPixels(289)); adminRule.SetBounds(0, y, rw, HeaderPixels(1));
                 adminIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(23), HeaderPixels(38), HeaderPixels(38));
-                int adminLabelBottom = TextAt(adminLabel, labelX, y + HeaderPixels(33), valueX - labelX - HeaderPixels(12));
+                int adminLabelBottom = TextAt(adminLabel, labelX, y + HeaderPixels(33), presenceView ? rw - labelX : valueX - labelX - HeaderPixels(12));
                 adminMaintenanceToggle.SetBounds(valueX, y + HeaderPixels(26), rw - valueX, HeaderPixels(36));
                 y = TextAt(adminHelp, labelX, Math.Max(y + HeaderPixels(75), adminLabelBottom + HeaderPixels(14)), rw - labelX);
                 if (agentMaintenanceState.Visible) y = TextAt(agentMaintenanceState, labelX, y + HeaderPixels(8), rw - labelX);
