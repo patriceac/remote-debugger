@@ -10,13 +10,13 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class InputBatchTests
 {
     [Fact]
-    public void PhoneTapsUseTheOrderedInputWindowWhileReleaseAndDesktopClicksStillWait()
+    public void PointerEventsUseTheOrderedInputWindowButRecoveryAndKeysWait()
     {
-        Assert.True(MainForm.CanPipelineInput("down", true));
-        Assert.True(MainForm.CanPipelineInput("up", true));
-        Assert.False(MainForm.CanPipelineInput("release", true));
-        Assert.False(MainForm.CanPipelineInput("down", false));
-        Assert.False(MainForm.CanPipelineInput("up", false));
+        Assert.True(MainForm.CanPipelineInput("move"));
+        Assert.True(MainForm.CanPipelineInput("down"));
+        Assert.True(MainForm.CanPipelineInput("up"));
+        Assert.False(MainForm.CanPipelineInput("release"));
+        Assert.False(MainForm.CanPipelineInput("keyDown"));
     }
 
     [Fact]
@@ -31,9 +31,9 @@ public sealed class InputBatchTests
         });
         var client = NewClient(stream);
 
-        Task<Reply> first = client.SendInputAsync(new { kind = "move", x = 1, y = 1 });
+        Task<Reply> first = client.SendInputAsync(new { kind = "down", x = 1, y = 1 });
         await stream.FirstInputWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        Task<Reply> second = client.SendInputAsync(new { kind = "move", x = 2, y = 2 });
+        Task<Reply> second = client.SendInputAsync(new { kind = "up", x = 2, y = 2 });
         await stream.SecondInputWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.False(first.IsCompleted);

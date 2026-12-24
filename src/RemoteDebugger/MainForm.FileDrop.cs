@@ -12,7 +12,7 @@ public sealed partial class MainForm
     private bool copyPump, draggingFiles, preparingDrag;
     private TransferQueueForm? transferWindow;
     private Point? viewerDragOrigin;
-    private Task<TransferEntry[]>? viewerDragCandidate;
+    private Lazy<Task<TransferEntry[]>>? viewerDragCandidate;
 
     private bool CanDropFiles => supportSession && heartbeatHealthy && !terminating && !powerBusy && !clientUpdateBusy && client is { Connection.IsAndroid: false };
 
@@ -70,7 +70,7 @@ public sealed partial class MainForm
         var point = geometry.MapLetterbox(screen.Width, screen.Height, e.X, e.Y);
         if (point == null) return;
         viewerDragOrigin = e.Location;
-        viewerDragCandidate = ReadViewerSelectionAsync(target, point.Value.X, point.Value.Y, downApplied);
+        viewerDragCandidate = new(() => ReadViewerSelectionAsync(target, point.Value.X, point.Value.Y, downApplied));
     }
     private async Task<TransferEntry[]> ReadViewerSelectionAsync(RemoteClient target, int x, int y, Task<bool> downApplied)
     {
@@ -87,8 +87,11 @@ public sealed partial class MainForm
     {
         if (draggingFiles || preparingDrag) return true;
         if (viewerDragOrigin == null || viewerDragCandidate == null || e.Button != Forms.MouseButtons.Left ||
-            screen.ClientRectangle.Contains(e.Location) || client is not { } target) return false;
-        var candidate = viewerDragCandidate; viewerDragOrigin = null; viewerDragCandidate = null;
+            e.Location == viewerDragOrigin || client is not { } target) return false;
+        // Start the Explorer lookup on the first drag movement, never on a stationary click.
+        var candidate = viewerDragCandidate.Value;
+        if (screen.ClientRectangle.Contains(e.Location)) return false;
+        viewerDragOrigin = null; viewerDragCandidate = null;
         preparingDrag = true;
         try
         {

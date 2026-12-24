@@ -2295,9 +2295,8 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    // Android completes a tap on "up". Send it on the ordered stream without waiting for the "down" reply.
-    internal static bool CanPipelineInput(string kind, bool android) =>
-        kind == "move" || android && kind is ("down" or "up");
+    // The input stream preserves order. Waiting for the press reply stretches short clicks into holds.
+    internal static bool CanPipelineInput(string kind) => kind is "move" or "down" or "up";
 
     private async Task PumpInputAsync()
     {
@@ -2309,7 +2308,7 @@ public sealed partial class MainForm : Forms.Form
             if (kind is not ("release" or "secureAttention"))
                 batch.AddRange(inputQueue.TakePending(15, next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
                     ReferenceEquals(next.Client, item.Client)));
-            bool pipeline = batch.All(value => CanPipelineInput(Json.Element(value.Payload).Str("kind"), item.Client.Connection.IsAndroid));
+            bool pipeline = batch.All(value => CanPipelineInput(Json.Element(value.Payload).Str("kind")));
             if (!pipeline) { await Task.WhenAll(inFlight); inFlight.Clear(); }
             while (inFlight.TryPeek(out var completed) && completed.IsCompleted) { await inFlight.Dequeue(); }
             var sent = SendAsync(batch);
