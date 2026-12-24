@@ -21,6 +21,7 @@ internal sealed class SharedMouse
     private int overlayDpi;
     private string name = "";
     private long activity, click, remoteActivity, remoteClick, contact;
+    private long showDragAt;
     private bool visible;
     private int dragging;
     internal static bool Dragging => instance.IsValueCreated && Volatile.Read(ref instance.Value.dragging) != 0;
@@ -85,14 +86,19 @@ internal sealed class SharedMouse
                     Native.InjectPointer(remote, kind, button, 0);
                     Native.InjectPointer(local, "move", "left", 0);
                 }
-                else if (kind == "down") { Native.InjectPointer(remote, kind, button, 0); remoteButtons.Add(button); }
+                else if (kind == "down")
+                {
+                    Native.InjectPointer(remote, kind, button, 0);
+                    if (remoteButtons.Count == 0) showDragAt = Environment.TickCount64 + 80;
+                    remoteButtons.Add(button);
+                }
                 else if (kind == "up" && remoteButtons.Contains(button))
                 {
                     Native.InjectPointer(remote, kind, button, 0);
                     remoteButtons.Remove(button);
                     if (remoteButtons.Count == 0) Native.InjectPointer(local, "move", "left", 0);
                 }
-                else if (kind == "move" && remoteButtons.Count > 0) Native.InjectPointer(remote, kind, button, 0);
+                else if (kind == "move" && remoteButtons.Count > 0) { showDragAt = 0; Native.InjectPointer(remote, kind, button, 0); }
                 else if (kind == "wheel" && remoteButtons.Count == 0)
                 {
                     Native.InjectPointer(remote, kind, button, args.Int("delta"));
@@ -112,7 +118,7 @@ internal sealed class SharedMouse
         }
         // The click is already injected. Let the overlay timer draw its pulse so
         // the capture loop can wake without waiting for a composition present.
-        if (kind != "click" && (overlay.HasSurface || !visible)) Refresh();
+        if (kind is not ("click" or "down" or "up") && (overlay.HasSurface || !visible)) Refresh();
         return new(true, applied, new(local.X, local.Y, CursorUserName.Current, true, activity, click));
     }
 
@@ -148,6 +154,8 @@ internal sealed class SharedMouse
     {
         if (hook == IntPtr.Zero) return;
         if (Environment.TickCount64 - contact > 3000) { End(); return; }
+        // Avoid resizing the shared cursor surface between quick button edges.
+        if (remoteButtons.Count != 0 && Environment.TickCount64 < showDragAt) return;
         overlay.Tip = remote;
         var previousLocalTip = overlay.LocalTip;
         overlay.LocalTip = remoteButtons.Count > 0 ? local : null;

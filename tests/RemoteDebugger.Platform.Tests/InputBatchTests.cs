@@ -10,6 +10,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class InputBatchTests
 {
     [Fact]
+    public void OnlyNegotiatedLanViewersSkipWaitingForMouseUpOnWindows()
+    {
+        var stream = Json.Element(new { immediatePress = true });
+        Assert.False(MainForm.ShouldPairClicks(false, false, "Direct LAN", stream));
+        Assert.True(MainForm.ShouldPairClicks(false, false, "Direct LAN", default));
+        Assert.True(MainForm.ShouldPairClicks(false, false, "Direct WAN", stream));
+        Assert.True(MainForm.ShouldPairClicks(false, false, "Relay", stream));
+    }
+
+    [Fact]
     public void OnlyMatchingSharedPointerEventsBecomeOneClick()
     {
         var down = new { kind = "down", button = "left", x = 10, y = 20, layoutId = "screen", sharedPointer = true };

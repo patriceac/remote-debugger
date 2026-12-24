@@ -1225,15 +1225,15 @@ public sealed partial class AgentServer : IDisposable
         bool interactive = idleNotices && !mobileWan && !UnattendedSupport.IsWorker && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, interactive && controllerCanH264);
-        long interactiveUntil = 0;
         int repaintRetries = 0;
         void ResumeOnInput()
         {
             // A previous stall can leave pacing at 1 fps. The first DXGI frame
             // after input may still predate the repaint, so resume at the requested cap.
-            if (pacing.FramesPerSecond < fps) pacing = new(fps);
+            // Full-frame encoding cost does not predict the cost of the next small patch.
+            if (pacing.FramesPerSecond < fps || state.RegionsEnabled && interactive) pacing = new(fps);
             repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
-            if (interactive && state.Encoder != null) interactiveUntil = Environment.TickCount64 + 150;
+            if (interactive && state.Encoder != null) state.InteractiveUntil = Environment.TickCount64 + 150;
         }
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
@@ -1285,7 +1285,7 @@ public sealed partial class AgentServer : IDisposable
                 }
                 var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
                     capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker,
-                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices });
+                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices, immediatePress = interactive });
                 await Wire.WriteAsync(tls, start, ct);
                 Status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
                 if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
@@ -1317,7 +1317,7 @@ public sealed partial class AgentServer : IDisposable
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
-                captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.Method == "WGC" && Environment.TickCount64 < interactiveUntil;
+                captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.Method == "WGC" && Environment.TickCount64 < state.InteractiveUntil;
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -1357,7 +1357,7 @@ public sealed partial class AgentServer : IDisposable
                 // Input can arrive while a moving desktop is already at 30 fps.
                 // Interrupt that wait and sample the next few repaints at display cadence.
                 bool canBurst = interactive && state.Encoder != null;
-                TimeSpan wait = pacing.DelayAfter(started.Elapsed, canBurst && Environment.TickCount64 < interactiveUntil);
+                TimeSpan wait = pacing.DelayAfter(started.Elapsed, canBurst && Environment.TickCount64 < state.InteractiveUntil);
                 if ((canBurst || pacing.FramesPerSecond < fps) && wait > TimeSpan.Zero)
                 {
                     if (!await captureWake.WaitAsync(wait, ct)) continue;
@@ -1391,6 +1391,7 @@ public sealed partial class AgentServer : IDisposable
         public int SlowFrames;
         public DesktopGeometry? Geometry;
         public bool RegionsEnabled;
+        public long InteractiveUntil;
         public long LastSend;
         public JpegRegions? Regions;
     }
@@ -1413,8 +1414,12 @@ public sealed partial class AgentServer : IDisposable
         {
             region = (state.Regions ??= new JpegRegions()).Update(capture.Bitmap, capture.Geometry.LayoutId);
             if (region is { IsEmpty: true }) return false;
-            if (state.Codec == "h264" && region is { } dirty && dirty.Width * dirty.Height > capture.Bitmap.Width * capture.Bitmap.Height / 4)
-                region = null;
+            if (state.Codec == "h264" && region is { } dirty)
+            {
+                // Sustained motion compresses better as video. Only spend extra bandwidth on the first repaints.
+                int divisor = Environment.TickCount64 < state.InteractiveUntil ? 4 : 64;
+                if (dirty.Width * dirty.Height > capture.Bitmap.Width * capture.Bitmap.Height / divisor) region = null;
+            }
         }
         else state.Regions = null;
         if (region is { } rect)
