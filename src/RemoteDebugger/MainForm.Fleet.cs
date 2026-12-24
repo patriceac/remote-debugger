@@ -131,17 +131,57 @@ public sealed partial class MainForm
         computerStore.Save(fleet.Values);
     }
 
-    private async Task<(List<Peer> Peers, bool UsedLanFallback, Roster? Members)> FindDevicesAsync(int milliseconds, CancellationToken ct)
+    private async Task<List<Peer>> CheckSavedRoutesAsync(IEnumerable<string> keys, Dictionary<string, JsonElement> inspections, CancellationToken ct)
     {
-        var result = await PeerDiscovery.FindAsync(PrivateInternet, deadline => Discovery.FindAsync(milliseconds, ct, root, deadline),
-            token => InternetSettings.Load(root)!.FindAsync(token, root), ct);
+        var live = new List<Peer>();
+        var devices = keys.Select(key => fleet.GetValueOrDefault(key)).OfType<FleetDevice>().ToArray();
+        await RunFleetOperationsAsync(devices, async device =>
+        {
+            var peer = device.DirectPeer;
+            if (!peer.HasEndpoint || (device.KnownDirectAddress == null && DeviceWanAddress.Load(root, peer.Fingerprint) == null)) return;
+            try
+            {
+                var target = RemoteClient.ForDiscoveredPeer(peer, root, directOnly: true);
+                if (peer.IsAndroid)
+                {
+                    await using var stream = await target.OpenTransportAsync(ct);
+                }
+                else
+                    inspections[peer.Fingerprint] = await target.AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
+                live.Add(peer);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or OperationCanceledException or
+                UnauthorizedAccessException or InvalidOperationException or System.Net.Http.HttpRequestException) { }
+        }, ct);
+        return live;
+    }
+
+    private async Task<(List<Peer> Peers, bool UsedLanFallback, Roster? Members)> FindDevicesAsync(int milliseconds, CancellationToken ct,
+        Dictionary<string, JsonElement>? inspections = null)
+    {
+        Task<List<Peer>> Lan(CancellationToken deadline) => Discovery.FindAsync(milliseconds, ct, root, deadline);
+        Task<List<Peer>> Relay(CancellationToken token) => InternetSettings.Load(root)!.FindAsync(token, root);
+        int revision = rosterRevision;
+        Roster? members = null;
+        PeerDiscoveryResult result;
+        if (inspections != null)
+        {
+            members = await ExchangeRosterAsync(ct);
+            // A missing roster is not an empty roster. Every saved route still requires live authorization.
+            var keys = (members?.Keys.AsEnumerable() ?? fleet.Keys).ToArray();
+            var direct = await CheckSavedRoutesAsync(keys, inspections, ct);
+            result = await PeerDiscovery.FindKnownAsync(keys, direct, Lan, Relay, ct);
+        }
+        else
+        {
+            result = await PeerDiscovery.FindAsync(PrivateInternet, Lan, Relay, ct);
+            if (managedRoster) members = await ExchangeRosterAsync(ct);
+        }
         var live = result.Peers.Where(p =>
             !PeerDiscovery.IsLocalPeer(p, PrivateInternet ? agent?.Internet?.SupportId : null, localReceiverFingerprint) &&
             (InternetSettings.IsSupportId(p.Host) || IsRemotePeer(p))).ToList();
         if (!managedRoster)
             return (live.Where(p => !computerStore.IsRemoved(DeviceKey(p))).ToList(), result.UsedLanFallback, null);
-        int revision = rosterRevision;
-        var members = await ExchangeRosterAsync(ct);
         // A local command can complete after the UI has already applied a removal.
         if (revision != rosterRevision) members = null;
         return (ControllerRoster.Members(live, members, fleet), result.UsedLanFallback, members);
@@ -231,7 +271,8 @@ public sealed partial class MainForm
         inspected.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.False &&
         inspected.TryGetProperty("updating", out var updating) && updating.ValueKind == JsonValueKind.False;
 
-    private async Task RefreshFleetVersionsAsync(CancellationToken ct, FleetDevice[]? directTargets = null)
+    private async Task RefreshFleetVersionsAsync(CancellationToken ct, FleetDevice[]? directTargets = null,
+        Dictionary<string, JsonElement>? inspections = null)
     {
         if (!PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing) return;
         var targets = (directTargets ?? fleet.Values.Where(device => device.Online).ToArray()).Where(device => !device.Peer.IsAndroid).ToArray();
@@ -258,8 +299,9 @@ public sealed partial class MainForm
                     else
                     {
                         // Older clients ignore this optional flag and return their full snapshot.
-                        var inspected = await RemoteClient.ForDiscoveredPeer(directTargets != null ? device.DirectPeer : device.Peer, root,
-                            directOnly: directTargets != null).AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
+                        if (inspections == null || !inspections.TryGetValue(device.Peer.Fingerprint, out var inspected))
+                            inspected = await RemoteClient.ForDiscoveredPeer(directTargets != null ? device.DirectPeer : device.Peer, root,
+                                directOnly: directTargets != null).AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
                         snapshot = inspected.GetProperty("snapshot"); busy = inspected.GetProperty("busy").GetBoolean();
                         device = device with { SignInReady = IsSignInReady(device.Peer.Fingerprint, inspected) };
                         canCheckNow = inspected.TryGetProperty("canCheckNow", out var check) && check.ValueKind == JsonValueKind.True;

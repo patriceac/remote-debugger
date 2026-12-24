@@ -180,6 +180,32 @@ internal static class PeerDiscovery
         return result;
     }
 
+    internal static async Task<PeerDiscoveryResult> FindKnownAsync(IEnumerable<string> fingerprints, List<Peer> direct,
+        Func<CancellationToken, Task<List<Peer>>> lanDiscovery, Func<CancellationToken, Task<List<Peer>>> relayDiscovery, CancellationToken ct)
+    {
+        var missing = fingerprints.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        missing.ExceptWith(direct.Select(p => p.Fingerprint));
+        foreach (bool relay in new[] { false, true })
+        {
+            ct.ThrowIfCancellationRequested();
+            if (missing.Count == 0) break;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                var discover = relay ? relayDiscovery : lanDiscovery;
+                foreach (var peer in await discover(timeout.Token).ConfigureAwait(false))
+                    if (missing.Remove(peer.Fingerprint)) direct.Add(peer);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                if (relay) return new(DistinctPeers(direct), true);
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        return new(DistinctPeers(direct), false);
+    }
+
     public static async Task<PeerDiscoveryResult> FindAsync(
         bool privateInternet,
         Func<CancellationToken, Task<List<Peer>>> lanDiscovery,

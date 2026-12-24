@@ -188,7 +188,6 @@ public sealed partial class MainForm : Forms.Form
     private bool discoveryBusy;
     private bool removingComputer;
     private bool RosterBusy => discoveryBusy || removingComputer;
-    private long nextRosterRefresh;
     private CancellationTokenSource? pairingLifetime;
     private CancellationTokenSource? clientUpdateLifetime;
     private Task? heartbeatTask;
@@ -710,7 +709,7 @@ public sealed partial class MainForm : Forms.Form
         mouseEnabled.CheckedChanged += (_, _) => { SaveViewerPreferences(); inputState.Enabled = mouseEnabled.Checked; if (!mouseEnabled.Checked) ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         restartAgent.Click += (_, _) => { agent?.Dispose(); agent = null; agentIdle = false; StartAgent(); _ = PrepareAgentAsync(); };
         Deactivate += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
-        Activated += (_, _) => { RefreshInputStatus(); nextRosterRefresh = 0; };
+        Activated += (_, _) => RefreshInputStatus();
         inputRecoveryTimer.Tick += (_, _) => RetryInputRecovery();
         cursorTimer.Tick += async (_, _) => await RefreshSharedCursorAsync();
         screen.MouseDown += (_, e) => { screen.Focus(); RefreshInputStatus(); var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); QueueMouse("down", e, applied); BeginViewerFileGesture(e, applied.Task); };
@@ -899,9 +898,7 @@ public sealed partial class MainForm : Forms.Form
         long now = Environment.TickCount64;
         bool ready = isUpdateAdmin && discoverButton.Enabled && !quitting && !RosterBusy;
         if (discoveryRefreshGate.ShouldRefresh(visible, ready, now))
-            _ = DiscoverAsync(true);
-        else if (visible && ready && managedRoster && now >= nextRosterRefresh)
-            _ = DiscoverAsync(false, rosterOnly: true);
+            _ = DiscoverAsync(true, automatic: true);
     }
 
     private void OnManagedRelaunchRequested()
@@ -1484,25 +1481,18 @@ public sealed partial class MainForm : Forms.Form
         if (index == 3 && fileRows.Count == 0 && supportSession && heartbeatHealthy) _ = BrowseFilesAsync();
     }
 
-    private async Task DiscoverAsync(bool explicitRefresh, bool rosterOnly = false)
+    private async Task DiscoverAsync(bool explicitRefresh, bool automatic = false)
     {
         if (!new UpdateAdminStore(root).CanControl) return;
         if (RosterBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
         discoveryBusy = true;
-        nextRosterRefresh = Environment.TickCount64 + 20_000;
         discoveryLifetime?.Dispose(); discoveryLifetime = new CancellationTokenSource();
         try
         {
-            if (rosterOnly)
-            {
-                var members = await ExchangeRosterAsync(discoveryLifetime.Token);
-                if (members != null && !pairingBusy && !supportSession && !FleetBusy && !fleetRefreshing &&
-                    !quitting && !IsDisposed && isUpdateAdmin) ApplyRoster(members);
-                return;
-            }
             discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
             discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
-            var result = await FindDevicesAsync(2500, discoveryLifetime.Token);
+            var inspections = automatic && managedRoster ? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase) : null;
+            var result = await FindDevicesAsync(2500, discoveryLifetime.Token, inspections);
             if (pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting || IsDisposed || !isUpdateAdmin) return;
             if (result.Members != null) ApplyRoster(result.Members, save: false);
             if (PrivateInternet && fleet.Values.Any(d => d.Online && !d.Peer.IsAndroid && PeerDiscovery.Rebind(d.Peer, result.Peers) == null))
@@ -1530,12 +1520,12 @@ public sealed partial class MainForm : Forms.Form
             if (discoveredPeers.Count == 1 && selectedPeer == null &&
                 peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && peer == discoveredPeers[0]) is { } only)
                 only.Selected = true;
-            await RefreshFleetVersionsAsync(discoveryLifetime.Token);
+            await RefreshFleetVersionsAsync(discoveryLifetime.Token, inspections: inspections);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (PrivateInternet && !rosterOnly)
+            if (PrivateInternet)
             {
                 foreach (var key in fleet.Keys.ToArray()) fleet[key] = fleet[key] with { Online = false, State = "offline", Detail = "" };
                 RenderPeers();

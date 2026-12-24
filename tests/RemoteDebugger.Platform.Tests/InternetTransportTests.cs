@@ -232,6 +232,35 @@ public sealed class InternetTransportTests
         Assert.Equal("", target.RelayUrl);
     }
 
+    [Theory]
+    [InlineData(0, "")]
+    [InlineData(1, "lan")]
+    [InlineData(2, "lan,relay")]
+    public async Task IdleDiscoveryStopsWhenAllApprovedDevicesAreFound(int missing, string expected)
+    {
+        var pc = new Peer("PC", "192.168.1.20", 45832, new string('A', 64));
+        var phone = new Peer("Phone", "192.168.1.21", 45832, new string('B', 64));
+        var calls = new List<string>();
+        var result = await PeerDiscovery.FindKnownAsync([pc.Fingerprint, phone.Fingerprint],
+            new[] { pc, phone }.Take(2 - missing).ToList(),
+            _ => { calls.Add("lan"); return Task.FromResult(new List<Peer> { phone }); },
+            _ => { calls.Add("relay"); return Task.FromResult(new List<Peer> { pc, phone with { Host = "relay" } }); }, default);
+        Assert.Equal(expected, string.Join(",", calls));
+        Assert.Equal(2, result.Peers.Count);
+        Assert.Contains(phone, result.Peers);
+    }
+
+    [Fact]
+    public async Task CancelledIdleDiscoveryDoesNotTryRelay()
+    {
+        using var stop = new CancellationTokenSource();
+        bool relay = false;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PeerDiscovery.FindKnownAsync([new string('A', 64)], [],
+            _ => { stop.Cancel(); return Task.FromResult(new List<Peer>()); },
+            _ => { relay = true; return Task.FromResult(new List<Peer>()); }, stop.Token));
+        Assert.False(relay);
+    }
+
     [Fact]
     public async Task PrivateDiscoveryFallsBackToLanWhenTheRelayFails()
     {
