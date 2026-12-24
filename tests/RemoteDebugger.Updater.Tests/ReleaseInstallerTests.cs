@@ -7,6 +7,14 @@ public sealed class ReleaseInstallerTests : IDisposable
 {
     private readonly string root = Directory.CreateTempSubdirectory("rd-journal-").FullName;
 
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(4, 6)]
+    [InlineData(10, 0)]
+    [InlineData(120, 0)]
+    public void DueChecksWaitOnlyUntilTenMinutesAfterStartup(int minutesUp, int minutesLeft) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutesLeft), WindowsFeed.StartupDelay(TimeSpan.FromMinutes(minutesUp)));
+
     [Fact]
     public void RestartKeepsTheOriginalTwelveHourDeadline()
     {

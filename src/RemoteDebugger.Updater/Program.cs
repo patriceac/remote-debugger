@@ -36,6 +36,7 @@ internal sealed class UpdateService : ServiceBase
     private async Task RunAsync(CancellationToken ct)
     {
         string schedule = Path.Combine(Paths.Install, "next-check.json");
+        var uptime = Stopwatch.StartNew();
         int failures = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -55,6 +56,8 @@ internal sealed class UpdateService : ServiceBase
                     delay = recovered ? TimeSpan.Zero : RemainingDelay(schedule, DateTimeOffset.UtcNow);
                     if (delay == TimeSpan.Zero)
                     {
+                        // Only the network check waits. Recovery and local enrollment stay available.
+                        await Task.Delay(WindowsFeed.StartupDelay(uptime.Elapsed), ct);
                         // Persist before network I/O so a reboot or an offline PC cannot cause rapid polling.
                         Durable.Write(schedule, DateTimeOffset.UtcNow + WindowsFeed.CheckInterval);
                         await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);

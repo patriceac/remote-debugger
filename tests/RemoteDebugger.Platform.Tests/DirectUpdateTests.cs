@@ -11,9 +11,12 @@ public sealed class DirectUpdateTests
     public void PendingDevicesRetryEveryTwelveHoursAndCurrentFleetSleepsUntilNewWork()
     {
         var now = DateTimeOffset.UtcNow;
-        var schedule = new DirectUpdateSchedule();
+        var schedule = new DirectUpdateSchedule(now);
         schedule.Refresh(["pc:release1"], now);
-        Assert.Equal(now, schedule.DueUtc);
+        Assert.Equal(now.AddMinutes(10), schedule.DueUtc);
+        schedule.Refresh(["pc:release1", "pc2:release1"], now.AddMinutes(4));
+        Assert.Equal(now.AddMinutes(10), schedule.DueUtc);
+        now = now.AddMinutes(10);
         schedule.Defer(now); // Offline, busy, or failed: leave it pending.
         schedule.Refresh(["pc:release1"], now.AddMinutes(1));
         Assert.Equal(now.AddHours(12), schedule.DueUtc);

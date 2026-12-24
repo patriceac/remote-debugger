@@ -5,7 +5,7 @@ namespace RemoteDebugger;
 public sealed partial class MainForm
 {
     private readonly Forms.Timer directUpdateTimer = new();
-    private readonly DirectUpdateSchedule directUpdateSchedule = new();
+    private readonly DirectUpdateSchedule directUpdateSchedule = new(DateTimeOffset.UtcNow);
     private CancellationTokenSource? directUpdateLifetime;
 
     private FleetDevice[] PendingDirectUpdates() => fleet.Values.Where(device => device.CanUseDirectUpdates &&

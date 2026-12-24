@@ -1,6 +1,6 @@
 namespace RemoteDebugger;
 
-internal sealed class DirectUpdateSchedule
+internal sealed class DirectUpdateSchedule(DateTimeOffset started)
 {
     internal static readonly TimeSpan RetryInterval = WindowsFeed.CheckInterval;
     private HashSet<string> pending = new(StringComparer.OrdinalIgnoreCase);
@@ -10,7 +10,8 @@ internal sealed class DirectUpdateSchedule
     {
         var next = keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (next.Count == 0) DueUtc = null;
-        else if (DueUtc == null || next.Except(pending, StringComparer.OrdinalIgnoreCase).Any()) DueUtc = now;
+        else if (DueUtc == null || next.Except(pending, StringComparer.OrdinalIgnoreCase).Any())
+            DueUtc = now + WindowsFeed.StartupDelay(now - started);
         pending = next;
     }
 
