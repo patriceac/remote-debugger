@@ -44,7 +44,7 @@ public sealed partial class MainForm
                     throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
                 object? data = null;
                 if (request.Operation is "local.devices" or "local.connect")
-                    data = await LocalPhonesAsync(request.DeviceId, ct);
+                    data = await LocalDevicesAsync(request.DeviceId, ct);
                 else if (request.Operation == "local.view")
                 {
                     if (request.View == "tray") { if (!trayVisible) HideToTray(); }
@@ -78,14 +78,22 @@ public sealed partial class MainForm
         return result.Task;
     }
 
-    // A name or address can be reused. Bind the choice to this desktop, phone and sharing invitation.
-    internal static string PhoneChoice(string desktop, Peer phone) =>
-        Safety.Hash($"{desktop}:android:{phone.Fingerprint.ToUpperInvariant()}:{phone.SupportId}");
+    // LAN discovery leaves the platform empty on Windows. Names and routes can change between calls.
+    internal static IEnumerable<(Peer Peer, string Platform, string DeviceId)> LocalDevices(string desktop, IEnumerable<Peer> peers)
+    {
+        foreach (var peer in peers)
+        {
+            if (!peer.HasEndpoint || peer.Platform is not ("" or "windows" or "android") ||
+                !PairingExchange.ValidHash(peer.Fingerprint) || !InternetSettings.IsSupportId(peer.SupportId)) continue;
+            string platform = peer.IsAndroid ? "android" : "windows";
+            yield return (peer, platform, Safety.Hash($"{desktop}:{platform}:{peer.Fingerprint.ToUpperInvariant()}:{peer.SupportId}"));
+        }
+    }
 
-    private async Task<object?> LocalPhonesAsync(string deviceId, CancellationToken ct)
+    private async Task<object?> LocalDevicesAsync(string deviceId, CancellationToken ct)
     {
         if (!PrivateInternet || !new UpdateAdminStore(root).CanControl)
-            throw new RemoteOperationException("access_denied", "Phone control requires an enrolled private controller.");
+            throw new RemoteOperationException("access_denied", "Connecting requires an enrolled private controller.");
         if (deviceId.Length > 0 && supportSession)
             throw new RemoteOperationException("local_busy", "A controller session is already active.");
         int generation = sessionGeneration;
@@ -94,22 +102,22 @@ public sealed partial class MainForm
         if (removingComputer || quitting) throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
         if (found.Members != null && !RosterBusy && !LocalBusy && !supportSession && !fleetRefreshing)
             ApplyRoster(found.Members);
-        var phones = found.Peers.Where(p => p.IsAndroid && PairingExchange.ValidHash(p.Fingerprint) &&
-            InternetSettings.IsSupportId(p.SupportId));
+        var devices = LocalDevices(localTargetId, found.Peers);
         if (deviceId.Length == 0)
-            return new { devices = phones.Select(p => new { deviceId = PhoneChoice(localTargetId, p),
-                name = DeviceDisplayName(p), p.Platform, lan = !InternetSettings.IsSupportId(p.Host) }).ToArray() };
+            return new { devices = devices.Select(d => new { d.DeviceId,
+                name = DeviceDisplayName(d.Peer), d.Platform, lan = !InternetSettings.IsSupportId(d.Peer.Host) }).ToArray() };
 
-        var phone = phones.SingleOrDefault(p => PhoneChoice(localTargetId, p) == deviceId)
-            ?? throw new RemoteOperationException("device_unavailable", "That phone is no longer waiting. Check local_devices again.");
+        var peer = devices.SingleOrDefault(d => d.DeviceId == deviceId).Peer
+            ?? throw new RemoteOperationException("device_unavailable", "That device is no longer available. Check local_devices again.");
         if (!PrivateInternet || LocalBusy || fleetRefreshing || supportSession || generation != sessionGeneration)
             throw new RemoteOperationException("local_busy", "The desktop changed during discovery. Check local_status again.");
         SelectRole(1);
         ShowWorkspace();
-        SelectPeer(phone);
-        await PairSelectedAsync(phone, ct);
-        if (!supportSession || client?.Connection.IsAndroid != true || selectedPeer != phone)
-            throw new RemoteOperationException("connection_failed", "The phone connection was not established. Check local_status and the phone.");
+        SelectPeer(peer);
+        await PairSelectedAsync(peer, ct);
+        if (!supportSession || selectedPeer != peer || client?.Connection is not { } connection ||
+            connection.IsAndroid != peer.IsAndroid || !string.Equals(connection.Fingerprint, peer.Fingerprint, StringComparison.OrdinalIgnoreCase))
+            throw new RemoteOperationException("connection_failed", "The requested connection was not established. Check local_status.");
         return null;
     }
 

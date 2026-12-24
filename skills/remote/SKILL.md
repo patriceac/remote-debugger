@@ -1,22 +1,22 @@
 ---
 name: remote
-description: "Use Remote Debugger's local MCP tools or authenticated CLI to support the Windows PC or Android phone already connected to the current session."
+description: "Use Remote Debugger MCP to connect to a requested Windows PC or Android phone and support the authorized session."
 ---
 
 # Remote
 
-Use this skill for an existing, authorized Remote Debugger support session over a direct connection or the relay.
+Use the signed Release Windows client for authorized support over a direct connection or the relay.
 
-## Use the connected machine
+## Connect when requested
 
-- Apply the request only to the connected Windows PC or Android phone. If no device is connected, report that and stop. Do not discover, establish, or select a session.
-- Use the signed Release `RemoteDebugger.exe` on the controlling PC. Do not use a development build for an actual support session.
-- Use the CLI's current authenticated connection. Do not discover, establish, synchronize, or switch sessions from this skill.
+- Call `local_status` first. Use its local `targetId` for local tools. Keep an existing session with the requested device. Never switch or end another session to connect.
+- If the controller is idle and the user explicitly requested a connection or reconnection, call `local_devices`. Match exactly one device by name and platform (`windows` or `android`). Pass its opaque `deviceId` and the local `targetId` to `local_connect` once. Windows connections require controller 0.9.14 or later. Android requires the owner's screen-sharing approval.
+- Check the returned controller state and device. After any interruption recheck `local_status` without replaying the action. If no device is connected and no connection was requested, report that and stop.
 
 ## Identify the device
 
-Prefer the `remote-debugger` MCP tools when available. Start with `remote_status`,
-confirm the device and platform, and pass the returned `targetId` to subsequent tools.
+Prefer the `remote-debugger` MCP tools when available. Before remote actions call `remote_status`,
+confirm the device and platform, and pass the returned remote `targetId` to subsequent remote tools.
 Inspect the session again after a target change.
 
 ## Android
@@ -31,8 +31,9 @@ Inspect the session again after a target change.
 Use the typed diagnostics, `remote_run`, `remote_screenshot`, and file-transfer
 tools within the authorized task. Preserve the returned request `id`; reuse it as
 `requestId` only for an uncertain command retry in the same session. A target change
-requires fresh inspection. A binary mismatch requires operator synchronization in
-the app; do not bypass it with an ordinary CLI call that might auto-update.
+requires fresh inspection. Check `data.ready` before proceeding. Compatible Windows
+versions can differ. If the receiver requires synchronization, leave that to the operator
+in the app and avoid CLI operations that could trigger an update.
 
 For these operations without MCP, prefer `cli connected --request` with the same
 `targetId` workflow. Use the ordinary CLI below for capabilities MCP does not expose.
@@ -51,6 +52,6 @@ Send structured operations through `cli call --request <file>` (or `--request -`
 
 ## Retry and finish deliberately
 
-For a dropped Windows connection or timeout, do not repeat a consequential operation with a new UUID or establish a replacement session. If the same authenticated session reconnects, inspect the state and retry the same request ID while the same agent process remains alive. Otherwise report that no machine is connected and stop. Preserve remote errors and messages for the operator.
+For a dropped Windows connection or timeout, inspect the session. Retry an uncertain operation only with the same request ID in the same authenticated session while the same agent process remains alive. If the user requests a new connection, follow the connection steps above and verify the new target. Never replay an uncertain operation across sessions. Preserve remote errors and messages for the operator.
 
 Leave the session available when further support is expected. Send `session.disconnect` only when the user asks to disconnect the current session; send `session.end` only when the user asks to end assistance, because it revokes access and stops maintenance. Disconnection or termination must leave the Remote Debugger application running and available for a new connection; there is no automatic-exit countdown.

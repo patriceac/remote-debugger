@@ -36,9 +36,10 @@ public sealed class ConnectedCliTests
         var list = new LocalCommand(Guid.NewGuid().ToString(), "local.devices", "local-" + Guid.NewGuid().ToString("N"), "", "", "", 60);
         list.Validate();
         var phone = new Peer("Pixel", "192.168.1.16", 45832, Safety.Hash("test"), "RD-1234-5678-90AB-CDEF", "android");
-        var connect = list with { Operation = "local.connect", DeviceId = MainForm.PhoneChoice(list.TargetId, phone) };
-        Assert.NotEqual(connect.DeviceId, MainForm.PhoneChoice(list.TargetId, phone with { Fingerprint = Safety.Hash("other") }));
-        Assert.NotEqual(connect.DeviceId, MainForm.PhoneChoice(list.TargetId, phone with { SupportId = "RD-0000-0000-0000-0000" }));
+        string Choice(Peer peer) => Assert.Single(MainForm.LocalDevices(list.TargetId, [peer])).DeviceId;
+        var connect = list with { Operation = "local.connect", DeviceId = Choice(phone) };
+        Assert.NotEqual(connect.DeviceId, Choice(phone with { Fingerprint = Safety.Hash("other") }));
+        Assert.NotEqual(connect.DeviceId, Choice(phone with { SupportId = "RD-0000-0000-0000-0000" }));
         connect.Validate();
         Assert.Throws<ArgumentException>(() => (list with { TargetId = "" }).Validate());
         Assert.Throws<ArgumentException>(() => (list with { DeviceId = connect.DeviceId }).Validate());
@@ -47,6 +48,20 @@ public sealed class ConnectedCliTests
         var request = Json.Element(new { connect.Operation, connect.TargetId, args = new { connect.DeviceId, host = "unexpected" } });
         var reply = await ConnectedCli.ExecuteAsync(request, () => throw new Exception("Loaded a remote profile"), default);
         Assert.Equal("invalid_request", reply.Error);
+    }
+
+    [Fact]
+    public void WindowsChoiceSurvivesRouteChangesButNotANewInvitationOrDesktop()
+    {
+        var pc = new Peer("Desktop", "192.168.1.15", 45832, Safety.Hash("pc"), "RD-1234-5678-90AB-CDEF");
+        var lan = Assert.Single(MainForm.LocalDevices("desktop", [pc]));
+        Assert.Equal("windows", lan.Platform);
+        string Choice(Peer peer) => Assert.Single(MainForm.LocalDevices("desktop", [peer])).DeviceId;
+        Assert.Equal(lan.DeviceId, Choice(pc with { Host = pc.SupportId, Port = 443, Platform = "windows" }));
+        Assert.NotEqual(lan.DeviceId, Choice(pc with { Platform = "android" }));
+        Assert.NotEqual(lan.DeviceId, Choice(pc with { SupportId = "RD-0000-0000-0000-0000" }));
+        Assert.NotEqual(lan.DeviceId, Assert.Single(MainForm.LocalDevices("restarted", [pc])).DeviceId);
+        Assert.Empty(MainForm.LocalDevices("desktop", [pc with { Host = "" }, pc with { Fingerprint = "" }, pc with { SupportId = "" }]));
     }
 
     [Fact]

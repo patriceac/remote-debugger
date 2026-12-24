@@ -22,8 +22,13 @@ test('real SDK handshake discovers typed tools and propagates no-session failure
     assert.equal(tools.length, 20);
     assert.equal(tools.find(t => t.name === 'local_status').annotations.readOnlyHint, true);
     assert.equal(tools.find(t => t.name === 'local_view').annotations.destructiveHint, false);
-    assert.equal(tools.find(t => t.name === 'local_devices').annotations.readOnlyHint, true);
+    const devices = tools.find(t => t.name === 'local_devices');
+    assert.equal(devices.annotations.readOnlyHint, true);
     const connect = tools.find(t => t.name === 'local_connect');
+    for (const tool of [devices, connect]) {
+      assert.match(tool.description, /Windows PC/);
+      assert.match(tool.description, /Android/);
+    }
     assert.equal(connect.annotations.idempotentHint, false);
     assert.deepEqual(connect.inputSchema.required.sort(), ['deviceId', 'targetId']);
     const end = tools.find(t => t.name === 'local_end_support');
@@ -64,7 +69,7 @@ test('local and remote IDs cannot cross boundaries and local tools reject unscop
   const end = { targetId: localId, role: 'controller', sessionId };
   for (const [name, input] of [['local_status', { targetId: localId }], ['remote_system', { targetId: localId }],
     ['local_devices', { targetId }], ['local_connect', { targetId, deviceId }],
-    ['local_connect', { targetId: localId, deviceId: deviceId.toLowerCase() }], ['local_connect', { targetId: localId, host: 'phone' }],
+    ['local_connect', { targetId: localId, deviceId: deviceId.toLowerCase() }], ['local_connect', { targetId: localId, deviceId, host: 'TEST-PC' }],
     ['local_view', { targetId, view: 'tray' }], ['local_view', { targetId: localId, view: 'pair' }],
     ['local_end_support', { ...end, sessionId: undefined }], ['local_end_support', { ...end, role: 'all' }],
     ['local_end_support', { ...end, force: true }]]) assert.equal(definition(name).schema.safeParse(input).success, false);

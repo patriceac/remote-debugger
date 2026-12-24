@@ -58,20 +58,29 @@ prompt is present there. Verify the two Drive checksums after publishing.
 
 ### Local Windows client
 
-With desktop 0.8.4 and adapter 0.4.0 or later, the following tools work even
-when RD is in the tray or has no connected device. Only `local_connect`
-starts a support session. Android still requires the owner's screen-sharing approval.
+These tools work even when Remote Debugger is in the tray or has no connected
+device. Windows PC connections require desktop 0.9.14 or later on the enrolled
+private controller. Android still requires the owner's screen-sharing approval.
 
 | Tool | Purpose |
 | --- | --- |
 | `local_status` | Read the running client's view, receiver and controller state, and current controller route. |
 | `local_view` | Pass the local `targetId` and a `view` of `restore`, `tray`, `give_control` or `take_control`. |
-| `local_devices` | Pass the local `targetId` to list waiting Android devices, their opaque `deviceId` and LAN availability. |
-| `local_connect` | When asked to connect, pass that `targetId` and the selected `deviceId`. The desktop rechecks the invitation and opens the viewer after approval. It refuses to replace an active controller session. |
+| `local_devices` | Pass the local `targetId` to list available Windows PCs and Android phones. Each entry has a `name`, `platform`, opaque `deviceId` and `lan` indicator. |
+| `local_connect` | Pass the local `targetId` and the selected `deviceId`. The desktop rechecks availability before connecting. It refuses to replace an active controller session or synchronize software. |
 | `local_end_support` | End one authorized session using the local `targetId`, `role` (`receiver` or `controller`) and that role's `sessionId`. |
 
-After connecting, call `remote_status` for the remote target. If approval expires
-or the call is interrupted, check `local_status` again before taking any action.
+When the user explicitly asks to connect or reconnect to a named PC, follow these steps.
+
+1. Call `local_status`. If the controller is already connected to the requested PC,
+   skip to step 4. Leave any other active session in place.
+2. With the controller idle, call `local_devices` using the local `targetId`.
+   Select exactly one entry matching the requested name and `platform = "windows"`.
+3. Call `local_connect` once with that local `targetId` and the listed `deviceId`.
+   Check the returned controller state and device. If interrupted, inspect
+   `local_status` again before taking any action.
+4. Call `remote_status`. Confirm the machine, `data.platform = "windows"` and
+   `data.ready = true`. Use its new remote `targetId` for remote actions.
 
 To clear an interrupted incoming session, first check that `data.receiver.state`
 is `reconnecting`. Use `data.receiver.sessionId` and role `receiver`. The client
@@ -149,7 +158,8 @@ in the existing CLI workflow.
 
 `cli connected --request FILE` accepts the usual UTF-8 JSON request envelope,
 plus `targetId` for every operation except `status`, `local.status` and `reports`. Use `--request -` for stdin.
-The three local operations are `local.status`, `local.view` and `local.end_support`.
+The local operations are `local.status`, `local.view`, `local.devices`,
+`local.connect` and `local.end_support`.
 The adapter sends one JSON line per request to `cli connected --worker`.
 Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
 Text and key use `android.text` and `android.key`. Windows commands use

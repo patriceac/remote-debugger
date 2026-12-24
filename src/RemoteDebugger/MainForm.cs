@@ -1531,15 +1531,15 @@ public sealed partial class MainForm : Forms.Form
     internal static string OfflineHint(Peer peer) =>
         UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
-    private async Task PairSelectedAsync(Peer? freshPhone = null, CancellationToken ct = default)
+    private async Task PairSelectedAsync(Peer? freshPeer = null, CancellationToken ct = default)
     {
         if (!new UpdateAdminStore(root).CanControl) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
         if (selectedPeer is { HasEndpoint: false }) { connectionState.SetText(SelectedConnectionHint); return; }
         if (removingComputer || pairingBusy || FleetBusy || fleetRefreshing || string.IsNullOrWhiteSpace(host.Text)) { connectionState.SetText(() => PrivateInternet ? UiText.SelectComputer : UiText.ChoosePcPeriod); return; }
         if (!PrivateInternet && (code.Text.Length != 6 || !code.Text.All(char.IsAsciiDigit))) { connectionState.SetText(() => UiText.CodeMustBeSixDigits); code.Focus(); return; }
-        if (freshPhone != null && (!PrivateInternet || !freshPhone.IsAndroid || selectedPeer != freshPhone)) return;
-        if (PrivateInternet && freshPhone == null && !SaveWanAddress()) return;
+        if (freshPeer != null && (!PrivateInternet || selectedPeer != freshPeer)) return;
+        if (PrivateInternet && freshPeer == null && !SaveWanAddress()) return;
         pairingBusy = true; synchronizingAgent = false; pairButton.Enabled = false; discoverButton.Enabled = false; code.Enabled = false; host.Enabled = false; operationGeneration++; int generation = operationGeneration; sessionGeneration++; liveFrameFresh = false; var pairingCts = CancellationTokenSource.CreateLinkedTokenSource(ct); pairingLifetime = pairingCts;
         RemoteClient? pairedClient = null;
         updateProgressArea.Visible = false;
@@ -1547,7 +1547,7 @@ public sealed partial class MainForm : Forms.Form
         {
             // Ending support rotates the private invitation, including for a LAN peer.
             // Rebind before pairing so its authentication secret is never stale.
-            if (freshPhone == null && PrivateInternet && selectedPeer is { } previous)
+            if (freshPeer == null && PrivateInternet && selectedPeer is { } previous)
             {
                 var fresh = await FindDevicesAsync(1500, pairingCts.Token);
                 if (fresh.Members != null && !RosterBusy && !quitting && !IsDisposed) ApplyRoster(fresh.Members);
@@ -1588,9 +1588,9 @@ public sealed partial class MainForm : Forms.Form
             pairedClient.Save(ConnectionPath);
             var heartbeat = await pairedClient.HeartbeatAsync(pairingCts.Token);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
-            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token);
+            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token, allowSynchronization: freshPeer == null);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
-            synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = false; powerHold ??= PowerHold.Acquire();
+            synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = RemoteClient.CompatibleTarget(pairedClient.Connection, heartbeat); powerHold ??= PowerHold.Acquire();
             StartHeartbeat(); SelectRole(1); SelectControllerPage(1); code.SetText("");
             connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.SessionEstablished); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter(); _ = LoadInitialRemoteStateAsync(generation);
         }
@@ -1600,7 +1600,7 @@ public sealed partial class MainForm : Forms.Form
             bool retained = pairedClient != null && await TryRetainFailedSynchronizationAsync(pairedClient, generation);
             if (pairedClient != null && !retained) _ = EndSessionBestEffortAsync(pairedClient);
             if (generation == operationGeneration) { ShowSynchronizationFailure(ConnectionFailureText(ex), ex); RefreshFooter(); }
-            if (freshPhone != null) throw new RemoteOperationException("connection_failed", ConnectionFailureText(ex));
+            if (freshPeer != null) throw new RemoteOperationException("connection_failed", ConnectionFailureText(ex));
         }
         finally
         {
@@ -1620,12 +1620,13 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    private async Task PrepareSupportAsync(RemoteClient target, JsonElement heartbeat, int generation, CancellationToken ct)
+    private async Task PrepareSupportAsync(RemoteClient target, JsonElement heartbeat, int generation, CancellationToken ct, bool allowSynchronization = true)
     {
         clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
         if (RemoteClient.CompatibleTarget(target.Connection, heartbeat)) return;
         if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
         if (!RemoteClient.RequiresLegacyUpdate(heartbeat)) throw new IOException(UiText.ConnectBeforeAction);
+        if (!allowSynchronization) throw new IOException("This PC requires an update. Connect in the Windows app to synchronize it.");
         synchronizingAgent = true;
         connectionState.SetText(() => UiText.AgentSynchronizing); SetFooterMessage(() => UiText.AgentSynchronizing); SetFooterDetail(() => UiText.TransferValidateVersion);
         ShowUpdateProgress(new AgentUpdateProgress("idle", 0, 0)); UpdateHeader(); RefreshControllerControls(); RefreshFooter();
