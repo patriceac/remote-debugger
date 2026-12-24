@@ -208,7 +208,7 @@ public sealed class SavedConnectionResumeTests
         Assert.True(screen.Request.Args.GetProperty("streamIdle").GetBoolean());
         Assert.Equal(economy ? 0 : 60, screen.Request.Args.Int("interactiveFps"));
         Assert.Equal(!economy, screen.Request.Args.GetProperty("jpegRegions").GetBoolean());
-        Assert.Equal(lanRecovers ? StreamPolicy.LiveStreamSeconds : 300, screen.Request.TimeoutSeconds);
+        Assert.Equal(StreamPolicy.LiveStreamSeconds, screen.Request.TimeoutSeconds);
         Assert.Equal(economy, screen.Request.Args.GetProperty("relayEconomy").GetBoolean());
         Assert.Equal(economy ? 3 : 30, screen.Request.Args.Int("fps"));
         Assert.Equal(economy ? 1280 : 1920, screen.Request.Args.Int("maxWidth"));

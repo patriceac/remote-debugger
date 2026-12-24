@@ -1123,7 +1123,7 @@ public sealed partial class AgentServer : IDisposable
                             if (WanLatency.Enabled && transport is WebSocketStream relayStream && Internet is { } internet)
                                 WanLatency.Frame("relaySamePublicIp", relayStream.ControllerIp.Length > 0 && relayStream.ControllerIp == internet.PublicIp ? 1 : 0, DateTimeOffset.UnixEpoch);
                             // Long-running viewers acknowledge idle notices even when the desktop is static.
-                            bool liveDesktop = mobile == null && (directSource != null || localDesktop) && r.Args.Str("codec") == "auto" &&
+                            bool liveDesktop = mobile == null && r.Args.Str("codec") == "auto" &&
                                 r.Args.TryGetProperty("streamIdle", out var notices) && notices.ValueKind == JsonValueKind.True;
                             timeout.CancelAfter(UnattendedSupport.IsWorker ? TimeSpan.FromHours(1)
                                 : TimeSpan.FromSeconds(StreamPolicy.StreamSeconds(r.TimeoutSeconds, mobileWan || liveDesktop)));
@@ -2111,7 +2111,7 @@ public sealed partial class RemoteClient
             interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
             maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
             jpegRegions = liveDesktop && interactive
-        }), StreamPolicy.StreamSeconds(seconds, liveDesktop && openedRoute != "Relay"), controllerBinarySha256), ct);
+        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
