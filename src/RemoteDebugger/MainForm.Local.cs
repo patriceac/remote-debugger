@@ -130,6 +130,9 @@ public sealed partial class MainForm
     private object LocalState()
     {
         var incoming = agent?.Session;
+        // A saved session can resume in the tray before a row is selected.
+        var peer = supportSession && client != null
+            ? fleet.GetValueOrDefault(client.Connection.Fingerprint)?.Peer ?? selectedPeer : null;
         return new
         {
             version = typeof(MainForm).Assembly.GetName().Version?.ToString(3),
@@ -143,7 +146,7 @@ public sealed partial class MainForm
             controller = new
             {
                 state = pairingBusy ? "connecting" : !supportSession ? "idle" : heartbeatHealthy ? "connected" : "reconnecting",
-                sessionId = ControllerId(), device = supportSession ? selectedPeer?.Name : null,
+                sessionId = ControllerId(), device = peer == null ? null : DeviceDisplayName(peer),
                 route = supportSession ? liveStream != null && liveFrameFresh ? client?.ScreenRoute : client?.HeartbeatRouteName : null
             }
         };
