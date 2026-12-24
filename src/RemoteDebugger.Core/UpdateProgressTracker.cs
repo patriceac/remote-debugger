@@ -23,6 +23,9 @@ public sealed class UpdateProgressTracker(IDictionary<string, double> timings, T
         if (stage != Stage)
         {
             double elapsed = Elapsed.TotalSeconds;
+            // The independent updater reports installing only after staging and verifying the package.
+            if (Stage == "checking" && stage == "restarting")
+                completed.AddRange(["transferring", "verifying"]);
             if (CompletedStep(Stage, stage) && !completed.Contains(Stage)) completed.Add(Stage);
             if (IsEstimatedStage(Stage) && CompletedStep(Stage, stage) && elapsed >= .25 && elapsed < 3600)
                 timings[TimingKey(Stage)] = timings.TryGetValue(TimingKey(Stage), out double previous) && Valid(previous)

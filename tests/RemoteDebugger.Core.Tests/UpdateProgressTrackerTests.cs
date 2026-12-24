@@ -39,6 +39,18 @@ public sealed class UpdateProgressTrackerTests
     }
 
     [Fact]
+    public void IndependentUpdaterConfirmsStagingAndVerificationAtInstall()
+    {
+        var tracker = new UpdateProgressTracker(new Dictionary<string, double>());
+        foreach (var stage in new[] { "hashing", "queued", "preparing", "checking" }) tracker.Report(stage);
+        Assert.DoesNotContain("verifying", tracker.CompletedStages);
+        tracker.Report("restarting");
+        Assert.Contains("transferring", tracker.CompletedStages);
+        Assert.Contains("verifying", tracker.CompletedStages);
+        Assert.DoesNotContain("restarting", tracker.CompletedStages);
+    }
+
+    [Fact]
     public void RestartAndReconnectLearnSeparateEtasWithoutReusingOldCombinedTimings()
     {
         var clock = new Clock();
