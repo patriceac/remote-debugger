@@ -26,17 +26,17 @@ public sealed class PhoneWanTests
     }
 
     [Fact]
-    public void DirectDesktopFramesAndCellularPhoneVideoReleaseTheirSendSlotBeforeDecode()
+    public void DesktopFramesAndCellularPhoneVideoReleaseTheirSendSlotBeforeDecode()
     {
         var frame = new StreamPacket(StreamPacketKind.H264, 0, DateTimeOffset.UtcNow, 0, [0, 0, 0, 1, 0x65]);
         var jpeg = frame with { Kind = StreamPacketKind.Jpeg };
-        foreach (var route in new[] { "Direct LAN", "Direct WAN" })
+        foreach (var route in new[] { "Direct LAN", "Direct WAN", "Relay" })
         {
             Assert.True(RemoteClient.AcknowledgeOnReceipt(false, route, frame));
             Assert.True(RemoteClient.AcknowledgeOnReceipt(false, route, jpeg));
         }
-        Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Relay", frame));
-        Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Relay", jpeg));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Relay", jpeg with { Kind = StreamPacketKind.JpegRegion }));
+        Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "", frame));
         Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Direct LAN", frame with { Kind = StreamPacketKind.Control }));
         Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Direct LAN", frame with { Sequence = -1 }));
         Assert.False(RemoteClient.AcknowledgeOnReceipt(false, "Direct LAN", jpeg with { Payload = [] }));

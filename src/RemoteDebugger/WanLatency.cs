@@ -13,6 +13,18 @@ internal static class WanLatency
     private static volatile bool stopped;
     public static bool Enabled => Samples != null && !stopped;
 
+    // Measure a real relay path between nearby PCs without changing saved routes.
+    public static bool MeasureRelay(string fingerprint)
+    {
+        if (!Enabled || fingerprint.Length != 64) return false;
+        try
+        {
+            return File.GetLastWriteTimeUtc(Marker) > DateTime.UtcNow.AddMinutes(-20) &&
+                File.ReadAllText(Marker).Trim() == $"Relay {fingerprint}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     [DllImport("kernel32.dll")]
     private static extern void GetSystemTimePreciseAsFileTime(out long time);
 

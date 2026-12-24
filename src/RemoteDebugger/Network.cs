@@ -1120,6 +1120,8 @@ public sealed partial class AgentServer : IDisposable
                         else if (r.Operation == "screen.stream")
                         {
                             bool mobileWan = mobile != null && directSource != null && AutomaticWan.IsPublic(directSource);
+                            if (WanLatency.Enabled && transport is WebSocketStream relayStream && Internet is { } internet)
+                                WanLatency.Frame("relaySamePublicIp", relayStream.ControllerIp.Length > 0 && relayStream.ControllerIp == internet.PublicIp ? 1 : 0, DateTimeOffset.UnixEpoch);
                             // Long-running viewers acknowledge idle notices even when the desktop is static.
                             bool liveDesktop = mobile == null && (directSource != null || localDesktop) && r.Args.Str("codec") == "auto" &&
                                 r.Args.TryGetProperty("streamIdle", out var notices) && notices.ValueKind == JsonValueKind.True;
@@ -1222,9 +1224,10 @@ public sealed partial class AgentServer : IDisposable
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
-        bool interactive = idleNotices && !mobileWan && !UnattendedSupport.IsWorker && fps == StreamPolicy.MaximumFps &&
+        bool liveDesktop = idleNotices && !mobileWan && !UnattendedSupport.IsWorker;
+        bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
-        using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, interactive && controllerCanH264);
+        using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, liveDesktop && controllerCanH264);
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1844,7 +1847,7 @@ public sealed partial class RemoteClient
                 channel = inputChannel;
                 if (channel == null)
                 {
-                    Stream transport = await OpenTransportAsync(timeout.Token).ConfigureAwait(false);
+                    Stream transport = await OpenViewerTransportAsync(timeout.Token).ConfigureAwait(false);
                     channel = new PersistentChannel(transport, Connection.Token, controllerBinarySha256, "ui.input.open");
                     await channel.OpenAsync(timeout.Token, inputSeconds).ConfigureAwait(false);
                     inputChannel = channel;
@@ -2081,31 +2084,34 @@ public sealed partial class RemoteClient
             (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
     }
 
+    private static bool WindowsStreamRoute(string route) => route is "Direct LAN" or "Direct WAN" or "Relay";
+
     internal static bool AcknowledgeOnReceipt(bool android, string route, StreamPacket packet) =>
         packet is { Kind: StreamPacketKind.H264 or StreamPacketKind.Jpeg, Sequence: >= 0, Payload.Length: > 0 } &&
-        (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : route is "Direct LAN" or "Direct WAN");
+        (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : WindowsStreamRoute(route));
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         string openedRoute = "";
-        await using var tls = await OpenTransportAsync(connecting.Token, route => openedRoute = route);
+        await using var tls = await OpenViewerTransportAsync(connecting.Token, route => openedRoute = route);
         ct.ThrowIfCancellationRequested();
         ScreenRoute = openedRoute;
         bool economy = relayEconomy && openedRoute == "Relay";
-        bool liveDesktop = !Connection.IsAndroid && openedRoute is "Direct LAN" or "Direct WAN";
+        bool liveDesktop = !Connection.IsAndroid && WindowsStreamRoute(openedRoute);
         var settings = StreamPolicy.ViewingSettings(economy);
+        int requestedFps = Math.Min(fps, settings.Fps);
+        bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
         string transportId = Guid.NewGuid().ToString("N");
         ScreenSwitchingDesktop = false;
         await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
         {
-            codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
-            interactiveFps = fps >= StreamPolicy.MaximumFps && (Connection.IsAndroid ? openedRoute == "Direct WAN" : openedRoute == "Direct LAN")
-                ? StreamPolicy.InteractiveFps : 0,
+            codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor,
+            interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
             maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
-            jpegRegions = liveDesktop && openedRoute == "Direct LAN"
-        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
+            jpegRegions = liveDesktop && interactive
+        }), StreamPolicy.StreamSeconds(seconds, liveDesktop && openedRoute != "Relay"), controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
@@ -2119,7 +2125,7 @@ public sealed partial class RemoteClient
         if (geometry == null) throw new InvalidDataException("Missing stream geometry.");
         codecChanged?.Invoke(codec, start.Data.Str("reason"));
         using var bitmapPool = new BitmapPool();
-        bool regions = liveDesktop && openedRoute == "Direct LAN" && start.Data.TryGetProperty("jpegRegions", out var regional) && regional.ValueKind == JsonValueKind.True;
+        bool regions = liveDesktop && interactive && start.Data.TryGetProperty("jpegRegions", out var regional) && regional.ValueKind == JsonValueKind.True;
         Bitmap? canvas = null;
         H264Decoder? decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
         try

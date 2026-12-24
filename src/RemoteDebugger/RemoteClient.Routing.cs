@@ -137,6 +137,20 @@ public sealed partial class RemoteClient
 
     internal Task<Stream> OpenTransportAsync(CancellationToken ct) => OpenTransportAsync(ct, null);
 
+    private async Task<Stream> OpenViewerTransportAsync(CancellationToken ct, Action<string>? screen = null)
+    {
+        var target = Connection;
+        if (DirectOnly || target.IsAndroid || target.RelayUrl.Length == 0 || !WanLatency.MeasureRelay(target.Fingerprint))
+            return await OpenTransportAsync(ct, screen).ConfigureAwait(false);
+
+        RequireController();
+        var stream = await transportFactory(target with { DirectHost = "", DirectPort = 0 }, ct).ConfigureAwait(false);
+        ActiveRoute = "Relay";
+        screen?.Invoke("Relay");
+        WanLatency.Frame(screen == null ? "inputRelay" : "screenRelay", -1, DateTimeOffset.UnixEpoch);
+        return stream;
+    }
+
     private async Task<Stream> OpenTransportAsync(CancellationToken ct, Action<string>? selectedRoute)
     {
         RequireController();

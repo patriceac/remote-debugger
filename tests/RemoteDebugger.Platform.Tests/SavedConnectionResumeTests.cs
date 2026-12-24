@@ -205,14 +205,31 @@ public sealed class SavedConnectionResumeTests
         Assert.Equal(client.ScreenRoute, screen.Route);
         Assert.Equal(target.Token, screen.Request.Token);
         bool economy = economyEnabled && !lanRecovers;
-        Assert.Equal(lanRecovers, screen.Request.Args.GetProperty("streamIdle").GetBoolean());
-        Assert.Equal(lanRecovers ? 60 : 0, screen.Request.Args.Int("interactiveFps"));
+        Assert.True(screen.Request.Args.GetProperty("streamIdle").GetBoolean());
+        Assert.Equal(economy ? 0 : 60, screen.Request.Args.Int("interactiveFps"));
+        Assert.Equal(!economy, screen.Request.Args.GetProperty("jpegRegions").GetBoolean());
         Assert.Equal(lanRecovers ? StreamPolicy.LiveStreamSeconds : 300, screen.Request.TimeoutSeconds);
         Assert.Equal(economy, screen.Request.Args.GetProperty("relayEconomy").GetBoolean());
         Assert.Equal(economy ? 3 : 30, screen.Request.Args.Int("fps"));
         Assert.Equal(economy ? 1280 : 1920, screen.Request.Args.Int("maxWidth"));
         Assert.Equal(economy ? 55 : 65, screen.Request.Args.Int("quality"));
         if (lanRecovers) Assert.Equal(target.Token, Assert.Single(requests, item => item.Request.Operation == "status").Request.Token);
+    }
+
+    [Fact]
+    public async Task DirectWanDesktopRequestsInteractiveVideoEvenWithRelayEconomyEnabled()
+    {
+        var target = Target(new('a', 64), new('b', 64)) with { WanEndpoint = new("203.0.113.1", 45832) };
+        var client = new RemoteClient(target, (route, _) => Task.FromResult<Stream>(new ReplyStream(request =>
+        {
+            Assert.Equal(target.WanEndpoint.Host, route.DirectHost);
+            Assert.Equal(60, request.Args.Int("interactiveFps"));
+            Assert.True(request.Args.GetProperty("jpegRegions").GetBoolean());
+            Assert.True(request.Args.GetProperty("streamIdle").GetBoolean());
+            return Reply.Failure(request.Id, "test_stream_finished", "Route selected.");
+        })));
+        await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(_ => Task.CompletedTask, null, relayEconomy: true));
+        Assert.Equal("Direct WAN", client.ScreenRoute);
     }
 
     [Fact]
