@@ -7,6 +7,65 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
+    private async Task<bool> FollowConsoleAsync(RemoteClient old, Peer peer, WindowsConsolePosition previous, CancellationToken ct)
+    {
+        heartbeatHealthy = false;
+        StopStream(() => UiText.Reconnecting);
+        InvalidateInputSession();
+        ClearDisplayedFrame();
+        inputRecoveryTimer.Stop();
+        action?.Cancel();
+        fileTransferLifetime?.Cancel();
+        int generation = ++operationGeneration;
+        UpdateHeader(); RefreshControllerControls(); RefreshFooter();
+        bool Current() => !ct.IsCancellationRequested && !quitting && !terminating && !IsDisposed && supportSession &&
+            isUpdateAdmin && PrivateInternet && ReferenceEquals(client, old) && selectedPeer?.Fingerprint == peer.Fingerprint &&
+            generation == operationGeneration;
+        RemoteClient? paired = null;
+        try
+        {
+            var change = await previous.WaitForChangeAsync(peer.Fingerprint, async token =>
+            {
+                var fresh = await FindDevicesAsync(900, token);
+                peer = PeerDiscovery.Rebind(peer, fresh.Peers) ?? throw new IOException("Windows receiver is restarting.");
+                if (!Current() || peer.IsAndroid) throw new UnauthorizedAccessException();
+                return await RemoteClient.ForDiscoveredPeer(peer, root).AdminRequestAsync("admin.inspect", token, new { versionOnly = true });
+            }, ct);
+            if (change == null || !Current()) return false;
+            var next = RemoteClient.ForDiscoveredPeer(peer, root);
+            next.SetPairedConnection(await PairingTransport.PairAsync(next.Connection, "", ct, root, consoleChangeId: change));
+            paired = next;
+            var heartbeat = await next.HeartbeatAsync(ct);
+            if (!Current() || !RemoteClient.CompatibleTarget(next.Connection, heartbeat)) return false;
+            next.ScreenShareOnly = heartbeat.GetProperty("screenShareOnly").GetBoolean();
+            next.SignInDesktopInput = WindowsConsolePosition.Read(heartbeat)?.SignedOut == true;
+            next.RouteFailed = RecordRouteFailure;
+            next.Save(ConnectionPath);
+            selectedPeer = peer;
+            host.SetText(peer.Host);
+            ReplaceControllerClient(next);
+            heartbeatHealthy = true;
+            clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
+            diagnostics.Record(previous.SignedOut ? "windows_sign_in" : "windows_sign_out", DiagnosticContext());
+            StartHeartbeat();
+            UpdateHeader(); RefreshControllerControls(); RefreshFooter();
+            if (controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
+            _ = LoadMonitorsAsync(generation);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (Current()) RecordIncident("console_transition_failed", ex);
+            return false;
+        }
+        finally
+        {
+            if (paired != null && !ReferenceEquals(client, paired)) _ = EndSessionBestEffortAsync(paired);
+            if (ReferenceEquals(client, paired) && paired != null)
+                _ = Task.WhenAll(old.CloseHeartbeatChannelAsync(), old.CloseInputChannelAsync(), old.CloseUpdateChannelAsync());
+        }
+    }
+
     private int receiverSession;
     private bool consolePaused, consoleBusy;
     private long nextConsoleRetry;

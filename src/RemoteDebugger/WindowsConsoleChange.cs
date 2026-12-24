@@ -9,6 +9,30 @@ internal sealed record WindowsConsolePosition(int SessionId, long Tick, long Boo
         data.TryGetProperty("console", out var item) && item.ValueKind == JsonValueKind.Object
             ? item.Deserialize<WindowsConsolePosition>(Json.Options) : null;
 
+    // The old listener can close several seconds before WTS reports logoff.
+    // Only poll authenticated status. Pairing is attempted once, after a match.
+    internal async Task<string?> WaitForChangeAsync(string fingerprint,
+        Func<CancellationToken, Task<JsonElement>> inspect, CancellationToken ct)
+    {
+        using var window = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        window.CancelAfter(TimeSpan.FromSeconds(18));
+        while (!window.IsCancellationRequested)
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(window.Token);
+            attempt.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                var state = await inspect(attempt.Token);
+                if (state.Str("fingerprint") != fingerprint || state.GetProperty("busy").GetBoolean() ||
+                    state.GetProperty("updating").GetBoolean()) return null;
+                if (NextChange(fingerprint, state) is { } id) return id;
+            }
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException) { }
+            await Task.Delay(750, window.Token);
+        }
+        return null;
+    }
+
     internal string? NextChange(string fingerprint, JsonElement inspection)
     {
         if (!AgentServer.ValidPrivateIdentity(fingerprint) || inspection.Str("fingerprint") != fingerprint ||

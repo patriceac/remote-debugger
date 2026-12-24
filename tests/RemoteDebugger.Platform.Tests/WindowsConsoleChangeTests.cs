@@ -6,6 +6,21 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class WindowsConsoleChangeTests
 {
     [Fact]
+    public async Task DesktopClosingBeforeWindowsReportsLogoffOnlyRetriesStatus()
+    {
+        string id = new('D', 64);
+        var old = new WindowsConsolePosition(4, 8000, 100000, false);
+        var logoff = new WindowsConsoleChange(4, 14000, true, Guid.NewGuid().ToString("N"));
+        int checks = 0;
+        var result = await old.WaitForChangeAsync(id, _ => ++checks == 1
+            ? throw new IOException("Previous receiver closed")
+            : Task.FromResult(Json.Element(new { fingerprint = id, receiverMode = "signedOut", busy = false, updating = false,
+                console = new WindowsConsolePosition(5, 16000, 100000, true), consoleChange = logoff })), default);
+        Assert.Equal(2, checks);
+        Assert.Equal(logoff.Id, result);
+    }
+
+    [Fact]
     public void ReconnectRequiresTheSameDeviceAndBootAndAnIdleMatchingReceiver()
     {
         var old = new WindowsConsolePosition(3, 4000, 100000, false);

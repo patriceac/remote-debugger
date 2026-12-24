@@ -1597,7 +1597,7 @@ public sealed partial class MainForm : Forms.Form
     internal static string OfflineHint(Peer peer) =>
         UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
-    private async Task PairSelectedAsync(Peer? freshPeer = null, CancellationToken ct = default, string? consoleChangeId = null)
+    private async Task PairSelectedAsync(Peer? freshPeer = null, CancellationToken ct = default)
     {
         if (!new UpdateAdminStore(root).CanControl) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
@@ -1645,16 +1645,7 @@ public sealed partial class MainForm : Forms.Form
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PairingHandshakeSeconds));
-                try
-                {
-                    if (consoleChangeId == null) await pairedClient.PairAsync(PrivateInternet ? "" : code.Text, handshake.Token);
-                    else
-                    {
-                        // Always redeem a fresh private ticket. Never reuse the previous desktop's grant.
-                        pairedClient.SetPairedConnection(await PairingTransport.PairAsync(pairedClient.Connection,
-                            "", handshake.Token, root, consoleChangeId: consoleChangeId));
-                    }
-                }
+                try { await pairedClient.PairAsync(PrivateInternet ? "" : code.Text, handshake.Token); }
                 catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.PairingTimedOut); }
             }
             await pairedClient.PreferDirectAtSessionStartAsync(pairingCts.Token);
@@ -1666,7 +1657,7 @@ public sealed partial class MainForm : Forms.Form
             pairedClient.Save(ConnectionPath);
             var heartbeat = await pairedClient.HeartbeatAsync(pairingCts.Token);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
-            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token, allowSynchronization: freshPeer == null && consoleChangeId == null);
+            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token, allowSynchronization: freshPeer == null);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
             synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = RemoteClient.CompatibleTarget(pairedClient.Connection, heartbeat); powerHold ??= PowerHold.Acquire();
             StartHeartbeat(); SelectRole(1); SelectControllerPage(1); code.SetText("");
@@ -1971,30 +1962,15 @@ public sealed partial class MainForm : Forms.Form
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
                 {
                     var context = DiagnosticContext();
-                    string? transition = null;
                     if (ex.Code == "access_denied" && previous != null && !powerBusy && !clientUpdateBusy &&
-                        PrivateInternet && isUpdateAdmin && selectedPeer?.Fingerprint == target.Connection.Fingerprint)
+                        PrivateInternet && isUpdateAdmin && selectedPeer is { } peer && peer.Fingerprint == target.Connection.Fingerprint)
                     {
-                        heartbeatHealthy = liveFrameFresh = false;
-                        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        probe.CancelAfter(TimeSpan.FromSeconds(6));
-                        try
-                        {
-                            var inspected = await target.AdminRequestAsync("admin.inspect", probe.Token, new { versionOnly = true });
-                            transition = previous.NextChange(target.Connection.Fingerprint, inspected);
-                        }
-                        catch (Exception error) { System.Diagnostics.Trace.WriteLine("Console check failed: " + error.GetType().Name); }
-                        if (ct.IsCancellationRequested || !ReferenceEquals(client, target)) break;
+                        if (await FollowConsoleAsync(target, peer, previous, ct) || ct.IsCancellationRequested ||
+                            !ReferenceEquals(client, target)) break;
                     }
                     if (await TerminateControllerSessionAsync(remoteSessionEnded: true) && PrivateInternet &&
                         !target.Connection.IsAndroid && selectedPeer?.Fingerprint == target.Connection.Fingerprint)
                     {
-                        if (transition != null && !quitting && !IsDisposed && !supportSession && !pairingBusy && isUpdateAdmin)
-                        {
-                            diagnostics.Record(previous!.SignedOut ? "windows_sign_in" : "windows_sign_out", context);
-                            await PairSelectedAsync(consoleChangeId: transition);
-                            if (supportSession) break;
-                        }
                         await DiscoverAsync(false);
                         if (fleet.GetValueOrDefault(target.Connection.Fingerprint) is { Online: true, SignInReady: true })
                         {
@@ -2801,7 +2777,9 @@ public sealed partial class MainForm : Forms.Form
         finally { target.ClosePhoneWan(); }
     }
 
-    private void ClearControllerSession()
+    private void ClearControllerSession() => ReplaceControllerClient(null);
+
+    private void ReplaceControllerClient(RemoteClient? replacement)
     {
         SaveSupportHistory();
         ClearFileCopyQueue();
@@ -2812,7 +2790,7 @@ public sealed partial class MainForm : Forms.Form
         clientUpdateBusy = false; clientUpToDate = false;
         updateProgressArea.Visible = false;
         // Retain the selected PC identity so reconnect refreshes its invitation.
-        client = null;
+        client = replacement;
         selectedPeerName.SetText(() => selectedPeer == null ? UiText.NewConnection : DeviceDisplayName(selectedPeer)); selectedPeerAddress.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.EnterRemoteCode);
         geometry = null; inputState.Released(); inputRecoveryTimer.Stop(); code.SetText("");
         processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
@@ -2821,8 +2799,8 @@ public sealed partial class MainForm : Forms.Form
         lastMeasurementUtc = null; powerHold?.Dispose(); powerHold = null;
         resourceState.SetText(() => ConnectToContinue); fileState.SetText(() => ConnectToContinue); diagnosticState.SetText(() => ConnectToContinue);
         volumeSummary.SetText(() => UiText.NoMeasurementsAvailable); output.SetText(""); remoteText.SetText(""); pid.Value = 0;
-        streamStatus.SetText(() => UiText.NoActiveConnection);
-        connectionState.SetText(() => PrivateInternet ? UiText.SupportEnded : UiText.SupportEndedNewCode);
+        streamStatus.SetText(() => replacement != null ? UiText.Reconnecting : UiText.NoActiveConnection);
+        connectionState.SetText(() => replacement != null ? UiText.SessionEstablished : PrivateInternet ? UiText.SupportEnded : UiText.SupportEndedNewCode);
         RefreshControllerControls(); RefreshPowerHold();
     }
 
