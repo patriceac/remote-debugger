@@ -11,6 +11,7 @@ public sealed class WindowLifetimeTests
     {
         Assert.False(WindowLifetime.StartInTray([]));
         Assert.True(WindowLifetime.StartInTray(["--startup"]));
+        Assert.True(WindowLifetime.StartInTray(["--machine-startup"]));
         Assert.True(WindowLifetime.StartInTray(["--resume-update"]));
         Assert.False(WindowLifetime.StartInTray(["--controller"]));
         Assert.False(WindowLifetime.StartInTray(["--security"]));

@@ -5,6 +5,27 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConsoleReceiverTests
 {
     [Fact]
+    public void EnrolledLoginWithoutAUsableProfileStartsTheAppWithoutDuplicatingTheMachineTray()
+    {
+        Assert.True(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Registered, true, true));
+        Assert.True(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Disabled, true, false));
+        Assert.False(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Disabled, true, true)); // Owner opted out.
+        Assert.False(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Disabled, false, false));
+        Assert.False(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Presence, true, false));
+        Assert.False(UnattendedSupportHost.NeedsDesktop(ReceiverMode.LockScreen, true, false));
+    }
+
+    [Fact]
+    public void AutomaticDesktopLaunchRequiresNoPersonalShortcutAndRespectsWindowsOptOut()
+    {
+        Assert.True(UnattendedSupportHost.StartupAllowed(null));
+        Assert.True(UnattendedSupportHost.StartupAllowed(new byte[] { 2, 0, 0, 0 }));
+        Assert.False(UnattendedSupportHost.StartupAllowed(new byte[] { 3, 0, 0, 0 }));
+        Assert.False(UnattendedSupportHost.StartupAllowed(new byte[] { 7, 0, 0, 0 }));
+        Assert.False(UnattendedSupportHost.StartupAllowed(Array.Empty<byte>()));
+    }
+
+    [Fact]
     public void AlternateLoginShowsReadinessOnlyForAnIdleListeningReceiver()
     {
         Assert.True(UnattendedSupport.ShowIdleTray(true, true, true, false));

@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text.Json;
+using Microsoft.Win32;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -224,8 +225,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private int stopping;
     private DesktopHandoff? handoff;
     private DesktopTransport? desktopTransport;
-    // The owner's startup shortcut handles the initial login. Once a worker
-    // takes over, keep the return launch pending across transient console loss.
+    // Keep an attempted startup tied to the active login, even after an explicit Quit.
+    private (int Id, string? UserSid) lastConsole;
     private bool desktopStarted = true;
     internal Func<bool> UpdateActive { get; set; } = () => false;
     internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
@@ -341,6 +342,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             var console = InteractiveProcessLauncher.ConsoleSession();
             if (console.Id != caller.SessionId || console.UserSid != configuration.RegisteredUserSid)
                 return new { released = false };
+            lastConsole = console;
             desktopStarted = true;
             var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
             if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
@@ -447,7 +449,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                         if (disposed != 0) return;
                         // A transient read failure at boot must not require the installer account to log in again.
                         if (profile == null && Environment.TickCount64 >= nextProfileRead && !UpdateActive()) LoadProfile();
-                        if ((profile is { Enabled: true } || worker != null) && !UpdateActive())
+                        if (!UpdateActive())
                         {
                             var console = InteractiveProcessLauncher.ConsoleSession();
                             var mode = ReceiverFor(console);
@@ -462,12 +464,16 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                             if (worker == null && (run || presence))
                                 LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"], locked);
                             if (presence) SyncTray(console.Id, console.UserSid!);
-                            if (returning && !desktopStarted)
+                            if (console.Id > 0 && lastConsole != console)
                             {
-                                InteractiveProcessLauncher.Start(console.Id, configuration.RegisteredUserSid,
-                                    configuration.RegisteredApplicationPath, ["--startup", "--data-root", profile!.DesktopRoot], SupportPlatformPaths.ProductDirectory);
-                                desktopStarted = true;
+                                lastConsole = console;
+                                // Enrolled PCs start at login even without the installer's per-user shortcut.
+                                if (UpdaterEnrollment.Ready) desktopStarted = false;
                             }
+                            if (!desktopStarted && console.UserSid is { Length: > 0 } sid &&
+                                NeedsDesktop(mode, UpdaterEnrollment.Ready, profile != null && sid == configuration.RegisteredUserSid) &&
+                                InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, sid))
+                                StartDesktop(console.Id, sid, returning);
                         }
                     }
                 }
@@ -476,6 +482,38 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    // A healthy alternate login already has a service-owned receiver and status tray.
+    // A disabled or revoked owner's profile must stay disabled.
+    internal static bool NeedsDesktop(ReceiverMode mode, bool enrolled, bool hasOwnerProfile) =>
+        mode == ReceiverMode.Registered || mode == ReceiverMode.Disabled && enrolled && !hasOwnerProfile;
+
+    private void StartDesktop(int session, string sid, bool registered)
+    {
+        if (StartupEnabled(sid))
+        {
+            using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint);
+            if (UpdateActive()) return;
+            InteractiveProcessLauncher.Start(session, sid, image.Name,
+                registered ? ["--startup", "--data-root", profile!.DesktopRoot] : ["--machine-startup"],
+                SupportPlatformPaths.ProductDirectory);
+        }
+        else if (registered) StopWorker(); // Do not leave a sign-in worker waiting for a disabled desktop.
+        desktopStarted = true;
+    }
+
+    internal static bool StartupAllowed(object? approval) =>
+        approval == null || approval is byte[] bytes && bytes is [2 or 6, 0, 0, 0, ..];
+
+    private static bool StartupEnabled(string sid)
+    {
+        const string link = "Remote Debugger.lnk";
+        const string approval = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+        using var user = Registry.Users.OpenSubKey(sid) ?? throw new IOException("Windows profile is still loading.");
+        using var status = user.OpenSubKey(approval);
+        using var machine = Registry.LocalMachine.OpenSubKey(approval);
+        return StartupAllowed(status?.GetValue(link)) && StartupAllowed(machine?.GetValue(link));
     }
 
     private void SyncTray(int session, string sid)

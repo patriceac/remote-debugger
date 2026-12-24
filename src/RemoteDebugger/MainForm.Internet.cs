@@ -12,6 +12,7 @@ public sealed partial class MainForm
     private bool PrivateInternet => internetConfigured;
     private bool managedRoster;
     private bool privateSupportEnabled;
+    private bool serviceSetupRequired;
     private readonly Forms.Button enableSupport = Button(() => UiText.EnableOnThisPc, "enableSupport", 200, primary: true);
 
     private bool HasConfiguredPrivateSupport()
@@ -24,13 +25,14 @@ public sealed partial class MainForm
     private async Task EnablePrivateSupportAsync()
     {
         if (new SecurityMigrationStore(root).CanUnlock) { ShowSecuritySetup(); return; }
-        if (machineReceiver) return;
+        if (machineReceiver || agent?.Session.HasPaired == true || InstallingUpdate) return;
         enableSupport.Enabled = false;
         try
         {
             var status = await SupportPlatform.GetStatusAsync();
+            if (quitting || agent?.Session.HasPaired == true || InstallingUpdate) return;
             if (!status.Available) status = await SupportPlatform.ProvisionAsync(enableSupport: true);
-            if (quitting) return;
+            if (quitting || agent?.Session.HasPaired == true || InstallingUpdate) return;
             if (!status.Available) throw new IOException(status.Message);
             privateSupportEnabled = true; internetSetupError = null;
             agent?.Dispose(); agent = null; agentIdle = false;
@@ -54,16 +56,18 @@ public sealed partial class MainForm
         CurrentPairingCode = null;
         bool active = agent != null && !agentIdle;
         bool relayUnavailable = agent?.Internet?.Error.Length > 0;
-        bool lanFallbackNeedsSetup = active && !agentNetworkPrepared && relayUnavailable;
-        enableSupport.Visible = ((agent == null || agentIdle) && !privateSupportEnabled) || lanFallbackNeedsSetup;
+        bool needsSetup = active && !agentNetworkPrepared && (relayUnavailable || serviceSetupRequired);
         restartAgent.Visible = false; copyAgentCode.Visible = false;
         bool updateOngoing = agent != null && !agentIdle && MainForm.IsOngoingUpdate(agent.UpdateProgress);
+        enableSupport.Visible = !updateOngoing && agent?.Session.HasPaired != true &&
+            ((!active && !privateSupportEnabled) || needsSetup);
         pairingCountdownText.Visible = agentIdle || updateOngoing || agent?.Session.Connected == true && agent.Operations.FileTransfer != null;
         if (agent?.Session.HasPaired == true || updateOngoing) return;
         bool ready = IsAgentReadyForSupport(active, agent?.Internet?.Connected == true, agentNetworkPrepared);
         agentHeading.SetText(() => agentIdle ? UiText.SupportEnded : ready ? UiText.Get("GiveReady") : active ? UiText.Preparing : UiText.EnableOnThisPc);
         agentEyebrow.SetText(() => UiText.GiveControl);
-        agentSubtitle.SetText(() => ready ? UiText.Get("GiveWaiting") : active ? UiText.Get("GivePreparing") : UiText.PrivateEnableInstructions);
+        agentSubtitle.SetText(() => needsSetup && serviceSetupRequired ? UiText.WindowsPermissionOnce :
+            ready ? UiText.Get("GiveWaiting") : active ? UiText.Get("GivePreparing") : UiText.PrivateEnableInstructions);
         agentState.SetText(() => active ? UiText.WaitingForConnection : UiText.NoActiveConnection);
         agentSessionNote.SetText(() => active ? UiText.Get("GiveAuthorizedOnly") : UiText.PcNoLongerAccessible);
         bool relayConnected = agent?.Internet?.Connected == true;

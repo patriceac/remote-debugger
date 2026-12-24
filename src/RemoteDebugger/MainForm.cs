@@ -1028,6 +1028,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void ApplyPlatformStatus(SupportPlatformStatus status)
     {
+        serviceSetupRequired = status.RequiresAdministratorConsent && SupportPlatform.RequiresAdministratorProvisioning(status);
         agentNetworkState.SetText(() => status.FirewallReady ? UiText.Ready : status.RequiresAdministratorConsent ? UiText.ActivationRequired : UiText.Unavailable);
         agentNetworkState.ForeColor = status.FirewallReady ? ConnectedText : WarningText;
         agentSleepState.SetText(() => powerHold != null ? UiText.Suspended : UiText.Get("GiveSleepAllowed"));

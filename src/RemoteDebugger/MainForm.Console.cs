@@ -16,13 +16,15 @@ public sealed partial class MainForm
     {
         if (loopbackOnly || !startAgentOnLaunch || !string.Equals(root, Vault.DefaultRoot, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
-            !File.Exists(SupportPlatformPaths.ConfigurationPath) || InternetSettings.Load(root) is not { IsProtected: true } profile ||
+            InternetSettings.Load(root) is not { IsProtected: true } profile ||
             PrivateAccess.IsRemoved(root, profile)) return 0;
+        using var process = Process.GetCurrentProcess();
+        // A private desktop awaiting local repair must also release its listener when switched away.
+        if (!File.Exists(SupportPlatformPaths.ConfigurationPath)) return SupportInstaller.HasMachineUpdater ? process.SessionId : 0;
         using var identity = WindowsIdentity.GetCurrent();
         var config = JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options);
         if (config == null || config.RegisteredUserSid != identity.User?.Value ||
             !string.Equals(config.RegisteredApplicationPath, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return 0;
-        using var process = Process.GetCurrentProcess();
         return process.SessionId;
     }
 
@@ -33,6 +35,13 @@ public sealed partial class MainForm
 
     private async Task SyncConsoleReceiverAsync()
     {
+        // Release the inactive tray so a repaired machine can show its ready tray on return.
+        if (machineReceiver && startInTray && !isUpdateAdmin && !quitting && !Visible)
+        {
+            using var self = Process.GetCurrentProcess();
+            if (ConsoleReceiverChangeDue(self.SessionId, InteractiveProcessLauncher.ActiveConsoleSessionId, true, false)) RequestQuit();
+            return;
+        }
         if (receiverSession == 0 || consoleBusy || quitting || shutdownStarted || terminating || suppressTerminationEvent ||
             changingAdminMaintenance || Environment.TickCount64 < nextConsoleRetry ||
             !ConsoleReceiverChangeDue(receiverSession, InteractiveProcessLauncher.ActiveConsoleSessionId, agent != null, consolePaused) ||

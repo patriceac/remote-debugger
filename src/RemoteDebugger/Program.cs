@@ -50,7 +50,8 @@ public static class Program
             using var attended = new MainForm(startAgent: false) { AttendedRestartTarget = args[1] };
             Forms.Application.Run(attended); return 0;
         }
-        if (args.Contains("--admin-setup") || !args.Contains("--startup") && !args.Contains("--resume-update") &&
+        bool startInTray = WindowLifetime.StartInTray(args);
+        if (args.Contains("--admin-setup") || !startInTray &&
             File.Exists(new UpdateAdminStore(dataRoot ?? Vault.DefaultRoot).PendingPath))
         {
             var admin = new UpdateAdminStore(dataRoot ?? Vault.DefaultRoot);
@@ -74,8 +75,10 @@ public static class Program
             catch (Exception ex) { startupPreparationError = ex.Message; }
         }
         bool loopbackOnly = args.Contains("--loopback-only");
-        bool silentStartup = args.Contains("--startup") || args.Contains("--resume-update") || args.Contains("--resume-restart");
-        bool startInTray = WindowLifetime.StartInTray(args);
+        bool silentStartup = startInTray || args.Contains("--resume-restart");
+        // A personal shortcut must yield before taking the status tray's instance lock.
+        if (!loopbackOnly && args.Contains("--startup") && UnattendedSupport.UsesMachineReceiver(dataRoot ?? Vault.DefaultRoot))
+            return 0;
         using var instance = SingleInstance.ForCurrentSession(loopbackOnly, dataRoot);
         if (!instance.TryAcquire())
         {
@@ -86,10 +89,6 @@ public static class Program
             if (!instance.TryAcquire()) return 1;
         }
         bool controllerOnly = args.Contains("--controller");
-        // The service starts the status tray for an unenrolled login. A stale
-        // Startup link must not take its instance lock or open a LAN receiver.
-        if (!loopbackOnly && args.Contains("--startup") && UnattendedSupport.UsesMachineReceiver(dataRoot ?? Vault.DefaultRoot))
-            return 0;
         if (!loopbackOnly)
         {
             int trial = Array.IndexOf(args, "--update-transaction");
