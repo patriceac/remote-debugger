@@ -19,6 +19,8 @@ internal static class InteractiveProcessLauncher
     internal static int StartInputHelper(int sessionId, string expectedUserSid, string pipeName) =>
         StartCore(sessionId, expectedUserSid, SupportPlatformPaths.ServiceExecutable, ["--input-helper", pipeName], SupportPlatformPaths.InstallDirectory, true);
 
+    internal static uint ActiveConsoleSessionId => WTSGetActiveConsoleSessionId();
+
     internal static (int Id, string? UserSid) ConsoleSession()
     {
         uint session = WTSGetActiveConsoleSessionId();

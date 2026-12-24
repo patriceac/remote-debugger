@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.Principal;
+using System.Text.Json;
+using RemoteDebugger.Core;
+using Forms = System.Windows.Forms;
+
+namespace RemoteDebugger;
+
+// Runs as the person at the keyboard. It gets neither the machine's enrollment
+// nor a controller token, and has no network listener or maintenance channel.
+internal static class ConsoleShare
+{
+    internal static bool IsDesktopOperation(string operation) =>
+        operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";
+
+    internal static int Run(string name)
+    {
+        const string prefix = ConsoleShareBroker.Prefix;
+        if (!name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name[prefix.Length..], "N", out _) ||
+            !Environment.UserInteractive || Native.IsElevated()) return 3;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+        try
+        {
+            UiCulture.Initialize();
+            ApplicationConfiguration.Initialize();
+            using var self = Process.GetCurrentProcess();
+            bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId &&
+                InteractiveProcessLauncher.SessionLocked(self.SessionId) == false && DesktopCapture.UserDesktopIsActive;
+            var ct = lifetime.Token;
+            var transport = BootstrapAsync(name, ct).GetAwaiter().GetResult();
+            if (transport.DesktopProcess.ProcessId != self.Id || !Active()) return 3;
+            using var control = AgentServer.CreateDesktopPipe(transport);
+            control.WaitForConnectionAsync(ct).GetAwaiter().GetResult();
+            AgentServer.VerifyDesktopClientAsync(control, transport, ct).GetAwaiter().GetResult();
+            var closed = control.ReadAsync(new byte[1], ct).AsTask();
+            var yes = Forms.TaskDialogButton.Yes;
+            var no = Forms.TaskDialogButton.No;
+            var prompt = new Forms.TaskDialogPage
+            {
+                Caption = "Remote Debugger", Text = UiText.Get("ConsoleShareApproval"),
+                Buttons = { yes, no }, DefaultButton = no, AllowCancel = true
+            };
+            using var notice = new SupportConnectionNotice(stayOpen: true);
+            using var timer = new Forms.Timer { Interval = 250 };
+            timer.Tick += (_, _) =>
+            {
+                if (!ct.IsCancellationRequested && !closed.IsCompleted && Active()) return;
+                lifetime.Cancel();
+                if (prompt.BoundDialog != null) prompt.BoundDialog.Close();
+                else notice.Close();
+            };
+            timer.Start();
+            if (Forms.TaskDialog.ShowDialog(prompt) != yes || !Active() || closed.IsCompleted) return 0;
+            ct.ThrowIfCancellationRequested();
+            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+            notice.Shown += (_, _) => _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Wire.WriteAsync(control, true, ct);
+                    await ServeAsync(transport, ct);
+                }
+                catch (Exception) when (ct.IsCancellationRequested) { }
+                catch (Exception) { lifetime.Cancel(); }
+            });
+            notice.FormClosing += (_, _) => lifetime.Cancel();
+            Forms.Application.Run(notice);
+            return 0;
+        }
+        catch (Exception ex) { Trace.WriteLine("Desktop share closed: " + ex.GetType().Name); return 2; }
+        finally { lifetime.Cancel(); Native.ReleaseAllInput(); }
+    }
+
+    private static async Task<DesktopTransport> BootstrapAsync(string name, CancellationToken ct)
+    {
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        await pipe.ConnectAsync(ct);
+        SupportPipeIdentity.VerifyServer(pipe);
+        return await Wire.ReadAsync<DesktopTransport>(pipe, ct);
+    }
+
+    private static async Task ServeAsync(DesktopTransport transport, CancellationToken ct)
+    {
+        var sender = new DesktopStreamSender();
+        while (!ct.IsCancellationRequested)
+        {
+            var pipe = AgentServer.CreateDesktopPipe(transport);
+            try { await pipe.WaitForConnectionAsync(ct); }
+            catch { pipe.Dispose(); throw; }
+            _ = ServeOneAsync(pipe, transport, sender, ct);
+        }
+    }
+
+    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
+    {
+        using (pipe)
+        try
+        {
+            await AgentServer.VerifyDesktopClientAsync(pipe, transport, ct);
+            var r = await Wire.ReadAsync<Request>(pipe, ct);
+            if (!Guid.TryParse(r.Id, out _) || !IsDesktopOperation(r.Operation) || !DesktopCapture.UserDesktopIsActive ||
+                InteractiveProcessLauncher.ActiveConsoleSessionId != transport.DesktopProcess.SessionId) return;
+            if (r.Operation == "screen.stream")
+            {
+                try { await sender.StreamAsync(pipe, r, ct, false); }
+                finally { Native.ReleaseAllInput(); }
+                return;
+            }
+            object result;
+            if (r.Operation == "monitors") result = DesktopCapture.Monitors();
+            else if (r.Operation == "screenshot")
+            {
+                using var buffer = new CaptureBuffer(allowPrivileged: false);
+                result = DesktopCapture.CaptureStream(r.Args.Int("monitor"), r.Args.Int("maxWidth"), r.Args.Int("quality", 85), 0, null, buffer).Frame!;
+            }
+            else if (r.Operation == "ui.input")
+            {
+                InteractiveInputBroker.ValidateRequest(r);
+                ct.ThrowIfCancellationRequested();
+                result = Input(r.Args);
+                sender.WakeCapture(false);
+            }
+            else { sender.WakeCapture(); result = new { requested = true }; }
+            await Wire.WriteAsync(pipe, Reply.Success(r.Id, result), ct);
+        }
+        catch (Exception ex) { Trace.WriteLine("Desktop share request closed: " + ex.GetType().Name); }
+    }
+
+    private static object Input(JsonElement args)
+    {
+        if (args.Str("kind") == "batch")
+        {
+            var events = args.GetProperty("events");
+            if (events.GetArrayLength() is < 1 or > 16 || events.EnumerateArray().Any(e => e.Str("kind") is "batch" or "release"))
+                throw new ArgumentException("Invalid input batch.");
+            foreach (var item in events.EnumerateArray()) Input(item);
+            return new { sent = true, applied = true };
+        }
+        if (args.Str("kind") is not ("move" or "down" or "up" or "click" or "wheel" or "pointer" or "pointerLeave" or
+            "keyDown" or "keyUp" or "text" or "keepAlive" or "release") || args.TryGetProperty("focusedPasswordField", out _))
+            throw new UnauthorizedAccessException("Only desktop input is available.");
+        return Native.HandleSharedInput(args);
+    }
+}

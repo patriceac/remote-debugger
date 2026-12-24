@@ -1,0 +1,82 @@
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+public sealed partial class AgentServer
+{
+    private volatile DesktopTransport? consentedDesktop;
+
+    internal static bool AllowsPresenceRequest(string operation) => ConsoleShare.IsDesktopOperation(operation) ||
+        operation is "admin.inspect" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
+            "revoke" or "status" or "connection.candidates" or "ui.input.open";
+
+    // Called after the private ticket, controller certificate and pairing proof have been verified.
+    private async Task<bool> RequestShareAsync(CancellationToken ct)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(TimeSpan.FromSeconds(24));
+        try
+        {
+            var result = await SupportPlatform.BrokerCallAsync("console.share", new { }, wait.Token);
+            var transport = result.Deserialize<DesktopTransport>(Json.Options) ?? throw new InvalidDataException();
+            var control = await OpenDesktopAsync(transport, wait.Token);
+            bool accepted = false;
+            try
+            {
+                if (!await Wire.ReadAsync<bool>(control, wait.Token) ||
+                    !InteractiveProcessLauncher.IsConsoleUnlocked(transport.DesktopProcess.SessionId, transport.DesktopProcess.UserSid))
+                    return false;
+                accepted = true;
+                consentedDesktop = transport;
+                _ = WatchConsentAsync(control);
+                return true;
+            }
+            finally { if (!accepted) control.Dispose(); }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Status?.Invoke("Desktop share unavailable: " + ex.GetType().Name);
+            return false;
+        }
+    }
+
+    private async Task WatchConsentAsync(Stream control)
+    {
+        using (control)
+        {
+            try { await control.ReadAsync(new byte[1], stop.Token); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
+            finally
+            {
+                consentedDesktop = null;
+                if (!stop.IsCancellationRequested) await TerminateAsync();
+            }
+        }
+    }
+
+    // The local helper receives just one display request per pipe, never the network grant.
+    private async Task<Stream> OpenShareAsync(Request r, CancellationToken ct)
+    {
+        var target = consentedDesktop ?? throw new UnauthorizedAccessException("Screen sharing ended.");
+        var pipe = await OpenDesktopAsync(target, ct);
+        try
+        {
+            await Wire.WriteAsync(pipe, new Request(r.Id, "", r.Operation, r.Args, r.TimeoutSeconds), ct);
+            return pipe;
+        }
+        catch { pipe.Dispose(); throw; }
+    }
+
+    private async Task<Reply> CallSharedDesktopAsync(Request r, CancellationToken ct)
+    {
+        await using var pipe = await OpenShareAsync(r, ct);
+        return await Wire.ReadAsync<Reply>(pipe, ct);
+    }
+
+    private async Task StreamSharedDesktopAsync(Stream network, Request r, CancellationToken ct)
+    {
+        await using var pipe = await OpenShareAsync(r, ct);
+        await RelayDesktopAsync(network, pipe, ct);
+    }
+}

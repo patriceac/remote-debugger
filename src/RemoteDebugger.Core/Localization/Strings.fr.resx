@@ -639,6 +639,9 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Assistance active</value>
   </data>
+  <data name="ConsoleShareApproval" xml:space="preserve">
+    <value>Autoriser un appareil approuvé dans Remote Debugger à voir vos écrans et à utiliser votre souris et votre clavier ? Vous pouvez arrêter le partage à tout moment.</value>
+  </data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>Un contrôleur autorisé peut voir et piloter cet appareil.</value>
   </data>

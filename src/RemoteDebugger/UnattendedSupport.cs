@@ -40,6 +40,7 @@ internal static class UnattendedSupport
     internal static string Root => Path.Combine(SupportPlatformPaths.StateDirectory, "Unattended");
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
+    internal static bool IsPresence { get; private set; }
     internal static DesktopHandoff? PendingHandoff { get; private set; }
     private static DesktopTransport? pendingTransport;
     private static DesktopTransport? desktop;
@@ -127,7 +128,9 @@ internal static class UnattendedSupport
         // Exit before signalling startup so that it automatically restores the old agent.
         if (Environment.GetCommandLineArgs().Contains("--update-transaction")) return 2;
         using var identity = WindowsIdentity.GetCurrent();
-        if (!identity.IsSystem || Process.GetCurrentProcess().SessionId <= 0 ||
+        using var self = Process.GetCurrentProcess();
+        IsPresence = self.SessionId == 0;
+        if (!identity.IsSystem || IsPresence != Environment.GetCommandLineArgs().Contains("--console-presence") ||
             !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
         using var lifetime = new CancellationTokenSource();
         AgentServer? agent = null;
@@ -173,7 +176,7 @@ internal static class UnattendedSupport
 
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
     {
-        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = agent.DesktopHandoff() }, ct);
+        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = IsPresence ? null : agent.DesktopHandoff() }, ct);
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
@@ -233,8 +236,11 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal static bool ShouldRun(bool enabled, int consoleSession, string? consoleUserSid) =>
         enabled && consoleSession > 0 && consoleUserSid == null;
 
+    internal static bool NeedsPresence(bool enabled, int session, string? user, string registeredUser) =>
+        enabled && session > 0 && !string.IsNullOrEmpty(user) && user != registeredUser;
+
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
-        expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId > 0;
+        expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
 
     internal bool Owns(VerifiedProcessIdentity identity)
     {
@@ -282,12 +288,14 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         {
             if (UpdateActive()) throw new InvalidOperationException("An unattended update is still finishing. Retry when it completes.");
             var cancelled = PrivilegedPowerManager.ReadCancelledRestart();
-            var saved = handoff;
-            if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
             var console = InteractiveProcessLauncher.ConsoleSession();
+            if (console.Id != caller.SessionId || console.UserSid != configuration.RegisteredUserSid)
+                return new { released = false };
+            var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
+            if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
             if (saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow &&
                 workerIdentity is { } owner && worker is { HasExited: false } &&
-                console.UserSid == configuration.RegisteredUserSid && console.Id == caller.SessionId && console.Id == owner.SessionId)
+                console.Id == owner.SessionId)
             {
                 if (desktopTransport is { } claimed && claimed.DesktopProcess != caller)
                     throw new UnauthorizedAccessException("A different desktop process owns this handoff.");
@@ -319,10 +327,13 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal object Attach(VerifiedProcessIdentity caller, JsonElement args)
     {
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
+        var console = InteractiveProcessLauncher.ConsoleSession();
+        if (caller.SessionId == 0)
+            return new { active = Volatile.Read(ref stopping) == 0 && NeedsPresence(Enabled && profile?.Internet?.IsProtected == true,
+                console.Id, console.UserSid, configuration.RegisteredUserSid) };
         bool publishing = args.TryGetProperty("handoff", out var value);
         if (publishing)
             Volatile.Write(ref handoff, value.ValueKind == JsonValueKind.Object ? value.Deserialize<DesktopHandoff>(Json.Options) : null);
-        var console = InteractiveProcessLauncher.ConsoleSession();
         bool signedOut = ShouldRun(Enabled, console.Id, console.UserSid);
         bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid;
         bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
@@ -348,10 +359,14 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         Volatile.Write(ref stopping, 0);
         handoff = null;
         desktopStarted = false;
-        int pid = InteractiveProcessLauncher.StartUnattendedAgent(sessionId, arguments);
-        worker = Process.GetProcessById(pid);
-        workerIdentity = ProcessIdentity.Capture(pid);
-        return pid;
+        // The machine advertises in the service session, outside every user's desktop.
+        worker = sessionId == 0
+            ? Process.Start(new ProcessStartInfo(configuration.RegisteredApplicationPath, "--unattended-agent --console-presence")
+                { UseShellExecute = false, WorkingDirectory = SupportPlatformPaths.ProductDirectory })
+                ?? throw new InvalidOperationException("Could not start machine presence.")
+            : Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(sessionId, arguments));
+        workerIdentity = ProcessIdentity.Capture(worker.Id);
+        return worker.Id;
     }
 
     private async Task WatchAsync()
@@ -368,13 +383,18 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                         if ((profile is { Enabled: true } || worker != null) && !UpdateActive())
                         {
                             var console = InteractiveProcessLauncher.ConsoleSession();
-                            bool run = ShouldRun(Enabled, console.Id, console.UserSid);
-                            bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid &&
-                                workerIdentity?.SessionId == console.Id;
-                            if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||
-                                !run && !returning || run && desktopStarted || !DesktopIsAlive())) StopWorker();
-                            if (run && worker == null) LaunchWorker(console.Id, ["--unattended-agent"]);
-                            if (returning && !desktopStarted)
+                            bool enabled = Enabled;
+                            bool run = ShouldRun(enabled, console.Id, console.UserSid);
+                            bool presence = NeedsPresence(enabled && profile?.Internet?.IsProtected == true,
+                                console.Id, console.UserSid, configuration.RegisteredUserSid);
+                            bool returning = enabled && console.UserSid == configuration.RegisteredUserSid;
+                            bool resumeTray = returning && workerIdentity?.SessionId == 0;
+                            if (worker != null && (worker.HasExited || workerIdentity?.SessionId != (presence ? 0 : console.Id) ||
+                                !run && !returning && !presence ||
+                                run && desktopStarted || !DesktopIsAlive())) StopWorker();
+                            if (worker == null && (run || presence))
+                                LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"]);
+                            if (resumeTray || returning && worker != null && !desktopStarted)
                             {
                                 desktopStarted = true;
                                 InteractiveProcessLauncher.Start(console.Id, configuration.RegisteredUserSid,

@@ -14,6 +14,8 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place on Windows and update the enrolled Android app without uninstalling it. Version 0.9.5 reuses the existing device certificates. See [device enrollment and migration](docs/SECURITY_SETUP.md). On your Windows controller, choose **Take control**, select the device and click **Connect**.
 
+Windows 0.9.37 keeps an approved private receiver visible under the same device identity when Windows users switch. Switching ends the previous desktop session. Another user can approve screen, keyboard and mouse sharing for their own unlocked desktop and end it from the support notice. Locking that desktop ends sharing. Files, clipboard, commands and administrator access stay unavailable during this session.
+
 Each approved Windows PC keeps its direct update path until the separate updater service downloads and verifies a signed release and reports back. The service checks the private feed every 12 hours, including before sign-in. The next check time survives restarts. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.

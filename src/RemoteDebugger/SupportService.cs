@@ -141,6 +141,8 @@ internal sealed class SupportBrokerHost : IDisposable
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
+                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "console.share"))
+                        throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
                     if (request.Operation == "firewall.wan.open")
                     {
                         if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
@@ -177,6 +179,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "unattended.claim" => unattended.Claim(caller),
                         "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller),
                         "unattended.attach" => unattended.Attach(caller, request.Args),
+                        "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
+                            await ConsoleShareBroker.PrepareAsync(caller, configuration, requestTimeout.Token),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
                         "updater.prepare" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, null),

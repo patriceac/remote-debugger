@@ -115,7 +115,7 @@ public sealed partial class AgentServer
             if (privateRemoved != 0 || tokenHash.Length == 0 || grant.IsCancellationRequested || mobile != (controllerMobileKey != null)) return;
             BindController(null);
             grantLifetime.Cancel();
-            if (mobile)
+            if (mobile && !UnattendedSupport.IsPresence)
             {
                 Revoke();
                 session.ResetForPairing();

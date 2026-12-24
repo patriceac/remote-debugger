@@ -20,7 +20,7 @@ internal sealed record CapturedDesktop(Bitmap Bitmap, DateTimeOffset CapturedUtc
     public double TotalCaptureMs => CaptureMs > 0 ? CaptureMs : CopyMs;
     public void Dispose() { if (OwnsBitmap) Bitmap.Dispose(); }
 }
-internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false) : IDisposable
+internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false, bool allowPrivileged = true) : IDisposable
 {
     private Bitmap? bitmap;
     private Bitmap? preview;
@@ -31,6 +31,8 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     private long nextGpuAttempt;
     private int gpuRetries;
     private PrivilegedInputSession? privileged;
+    internal int? RequiredConsoleSession { get; } = allowPrivileged ? null : CurrentSession();
+    private static int CurrentSession() { using var self = Process.GetCurrentProcess(); return self.SessionId; }
     public bool UsesGpu => gpu != null;
     internal string Method => gpu?.Method ?? "GDI";
     internal long GpuReadyTicks => gpu?.ReadyTicks ?? 0;
@@ -159,6 +161,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     }
     public BitmapCaptureResult CapturePrivileged(int monitor, string? fingerprint)
     {
+        if (RequiredConsoleSession != null) throw new InputBlockedException("Screen sharing requires the active user desktop.");
         // Keep the agent's authenticated stream in the user process. Only pixels
         // cross the verified service pipe while Windows owns the input desktop.
         gpu?.Dispose(); gpu = null; nextGpuAttempt = gpuRetries = 0;
@@ -231,8 +234,13 @@ public static class DesktopCapture
 
     internal static BitmapCaptureResult CaptureBitmap(int monitor, string? previousFingerprint, CaptureBuffer? buffer = null, bool trackChanges = true)
     {
-        if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => CaptureBitmap(monitor, previousFingerprint, buffer, trackChanges));
-        if (!SignedOutDesktop.IsPrivileged && !IsAvailable)
+        if (buffer?.RequiredConsoleSession is { } session)
+        {
+            if (SignedOutDesktop.IsPrivileged || InteractiveProcessLauncher.ActiveConsoleSessionId != session || !UserDesktopIsActive)
+                throw new InputBlockedException("Screen sharing requires the active user desktop.");
+        }
+        else if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => CaptureBitmap(monitor, previousFingerprint, buffer, trackChanges));
+        else if (!SignedOutDesktop.IsPrivileged && !IsAvailable)
         {
             using var temporary = buffer == null ? new CaptureBuffer() : null;
             return (buffer ?? temporary!).CapturePrivileged(monitor, previousFingerprint);

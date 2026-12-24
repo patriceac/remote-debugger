@@ -12,17 +12,22 @@ public sealed partial class AgentServer
 
     // The desktop process owns support operations after sign-in. The service
     // attests both pipe endpoints, while the old process keeps the network TLS.
-    private async Task AcceptDesktopAsync(DesktopTransport transport)
+    internal static NamedPipeServerStream CreateDesktopPipe(DesktopTransport transport)
     {
         var security = SupportPipeSecurity.Create(transport.DesktopProcess.UserSid);
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(transport.DesktopProcess.UserSid),
             PipeAccessRights.CreateNewInstance, System.Security.AccessControl.AccessControlType.Allow));
+        return NamedPipeServerStreamAcl.Create(transport.Name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+    }
+
+    private async Task AcceptDesktopAsync(DesktopTransport transport)
+    {
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                var pipe = NamedPipeServerStreamAcl.Create(transport.Name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, security);
+                var pipe = CreateDesktopPipe(transport);
                 try { await pipe.WaitForConnectionAsync(stop.Token); }
                 catch { pipe.Dispose(); throw; }
                 if (!slots.Wait(0)) { pipe.Dispose(); continue; }
@@ -37,17 +42,22 @@ public sealed partial class AgentServer
         }
     }
 
+    internal static async Task VerifyDesktopClientAsync(NamedPipeServerStream pipe, DesktopTransport transport, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != transport.NetworkProcessId ||
+            !Safety.Equal(await Wire.ReadAsync<string>(pipe, deadline.Token), transport.Proof))
+            throw new UnauthorizedAccessException("Unverified desktop transport.");
+    }
+
     private async Task ServeDesktopAsync(NamedPipeServerStream pipe, DesktopTransport transport)
     {
         using (pipe)
         {
             try
             {
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != transport.NetworkProcessId ||
-                    !Safety.Equal(await Wire.ReadAsync<string>(pipe, deadline.Token), transport.Proof))
-                    throw new UnauthorizedAccessException("Unverified desktop transport.");
+                await VerifyDesktopClientAsync(pipe, transport, stop.Token);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException)
             {
@@ -62,6 +72,11 @@ public sealed partial class AgentServer
     {
         DesktopTransport? transport;
         while ((transport = UnattendedSupport.Desktop) == null) await Task.Delay(100, ct);
+        return await OpenDesktopAsync(transport, ct);
+    }
+
+    private static async Task<NamedPipeClientStream> OpenDesktopAsync(DesktopTransport transport, CancellationToken ct)
+    {
         var pipe = new NamedPipeClientStream(".", transport.Name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         try
         {
@@ -75,15 +90,16 @@ public sealed partial class AgentServer
         catch { pipe.Dispose(); throw; }
     }
 
-    private async Task ContinueDesktopScreenAsync(Stream network, Request request, StreamAcknowledgements acknowledgements, CancellationToken ct)
+    private async Task ContinueDesktopScreenAsync(Stream network, Request request, StreamAcknowledgements? acknowledgements, CancellationToken ct)
     {
-        await SendStreamControlAsync(network, acknowledgements, new { type = "desktop_switching" }, ct);
+        if (acknowledgements == null) { await ForwardDesktopAsync(network, request, null, ct); return; }
+        await streamSender.SendStreamControlAsync(network, acknowledgements, new { type = "desktop_switching" }, ct);
         Native.ReleaseAllInput();
         await using var desktop = await OpenDesktopAsync(ct);
         await Wire.WriteAsync(desktop, request, ct);
         var start = RemoteClient.Require(await Wire.ReadAsync<Reply>(desktop, ct));
         if (start.Str("type") != "stream_started") throw new InvalidDataException("Missing signed-in desktop negotiation.");
-        await SendStreamControlAsync(network, acknowledgements, new { type = "stream_geometry", codec = start.Str("codec"),
+        await streamSender.SendStreamControlAsync(network, acknowledgements, new { type = "stream_geometry", codec = start.Str("codec"),
             geometry = start.GetProperty("geometry"), reason = start.Str("reason"), signedOut = false }, ct);
         await RelayDesktopAsync(network, desktop, ct);
     }

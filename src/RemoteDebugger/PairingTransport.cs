@@ -29,7 +29,7 @@ internal static class PairingTransport
             {
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(TimeSpan.FromSeconds(target.IsAndroid ? 60 : 5));
-                try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token).ConfigureAwait(false); }
+                try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token, attempt).ConfigureAwait(false); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or AuthenticationException or OperationCanceledException)
                 {
                     routeFailed?.Invoke(RemoteClient.DirectRouteName(endpoint.Host), ex);
@@ -40,7 +40,8 @@ internal static class PairingTransport
         return await PairOnceAsync(target, code, controllerRoot, ct).ConfigureAwait(false);
     }
 
-    private static async Task<Connection> PairOnceAsync(Connection target, string code, string controllerRoot, CancellationToken ct)
+    private static async Task<Connection> PairOnceAsync(Connection target, string code, string controllerRoot, CancellationToken ct,
+        CancellationTokenSource? routeProbe = null)
     {
         if (!PairingExchange.ValidSecret(code) && InternetSettings.Load(controllerRoot) == null)
             throw new ArgumentException("Invalid pairing code.");
@@ -83,6 +84,8 @@ internal static class PairingTransport
         await Wire.WriteAsync(tls, exchange.Round3(), deadline.Token).ConfigureAwait(false);
         exchange.ReceiveRound3(await Wire.ReadAsync<PakeMessage>(tls, deadline.Token).ConfigureAwait(false));
         await Wire.WriteAsync(tls, new { proof = exchange.Proof("controller") }, deadline.Token).ConfigureAwait(false);
+        // The route worked. Leave the remainder of the handshake deadline for local consent.
+        routeProbe?.CancelAfter(Timeout.InfiniteTimeSpan);
         var grant = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
         string token = grant.Str("token");
         if (!PairingExchange.ValidHash(token) || !exchange.VerifyProof(grant.Str("proof"), "agent", token))
@@ -90,7 +93,8 @@ internal static class PairingTransport
         return target with { Fingerprint = fingerprint, Token = token, Platform = grant.Str("platform") == "android" ? "android" : "" };
     }
     public static async Task<(string Token, string ControllerHash)> AcceptAsync(Stream tls, Request request,
-        PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct, string? ticket = null)
+        PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct, string? ticket = null,
+        Func<CancellationToken, Task<bool>>? approve = null)
     {
         if (request.Args.Str("protocol") != PairingExchange.Protocol || !PairingExchange.ValidHash(request.Args.Str("binarySha256")))
             throw new AuthenticationException("Unsupported pairing protocol. Update this installation.");
@@ -105,7 +109,15 @@ internal static class PairingTransport
         var third = exchange.Round3(); exchange.ReceiveRound3(await Wire.ReadAsync<PakeMessage>(tls, ct).ConfigureAwait(false));
         await Wire.WriteAsync(tls, third, ct).ConfigureAwait(false);
         var proof = await Wire.ReadAsync<JsonElement>(tls, ct).ConfigureAwait(false);
-        if (!exchange.VerifyProof(proof.Str("proof"), "controller") || !gate.CompleteAttempt(code))
+        if (!exchange.VerifyProof(proof.Str("proof"), "controller"))
+            throw new AuthenticationException("Pairing code is incorrect or expired.");
+        if (approve != null && !await approve(ct).ConfigureAwait(false))
+        {
+            await Wire.WriteAsync(tls, Reply.Failure(request.Id, "consent_required",
+                "The active Windows user has not approved screen sharing."), ct).ConfigureAwait(false);
+            throw new UnauthorizedAccessException("Screen sharing was not approved.");
+        }
+        if (!gate.CompleteAttempt(code))
             throw new AuthenticationException("Pairing code is incorrect or expired.");
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         registerGrant(token, controllerHash);

@@ -277,7 +277,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
-        renderTimer.Tick += (_, _) => { RefreshUiState(); RefreshDiscoveryIfDue(); };
+        renderTimer.Tick += (_, _) => { _ = SyncConsoleReceiverAsync(); RefreshUiState(); RefreshDiscoveryIfDue(); };
         Load += (_, _) =>
         {
             RestoreWindowPlacement();
@@ -815,6 +815,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             JsonElement heartbeat = await target.HeartbeatAsync(resumeCts.Token);
+            target.ScreenShareOnly = heartbeat.TryGetProperty("screenShareOnly", out var sharing) && sharing.ValueKind == JsonValueKind.True;
             bool connected = heartbeat.TryGetProperty("session", out var session) &&
                 session.TryGetProperty("connected", out var connectedValue) && connectedValue.GetBoolean();
             if (generation != operationGeneration || !ReferenceEquals(target, client) || !connected) return;
@@ -906,9 +907,15 @@ public sealed partial class MainForm : Forms.Form
 
     private void StartAgent(bool refreshUi)
     {
-        if (agent != null) return;
+        if (agent != null || consolePaused) return;
         try
         {
+            receiverSession = RegisteredReceiverSession();
+            if (receiverSession > 0 && InteractiveProcessLauncher.ActiveConsoleSessionId != receiverSession && !InstallingUpdate)
+            {
+                consolePaused = true;
+                return;
+            }
             // Pairing can appear immediately without triggering the broad Windows
             // firewall consent dialog. LAN listening starts only after the
             // provisioned broker has verified the Private/LocalSubnet rules.
@@ -935,6 +942,8 @@ public sealed partial class MainForm : Forms.Form
         }
         catch (Exception ex)
         {
+            if (receiverSession > 0 && ex is System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.AddressAlreadyInUse })
+                consolePaused = true; // Retry via the broker if the prior receiver still holds the port.
             agent?.Dispose(); agent = null; agentState.SetText(() => UiText.PreparationFailedPrefix + ex.Message); SetFooterMessage(() => UiText.AgentUnavailable);
             if (refreshUi) RefreshFooter();
         }
@@ -965,12 +974,13 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task RestartAgentAfterSupportEndAsync(AgentServer ended)
     {
-        if (quitting || !ReferenceEquals(agent, ended)) return;
+        if (quitting || consolePaused || !ReferenceEquals(agent, ended)) return;
         // A terminated AgentServer deliberately keeps its listener in a
         // revoked state. Dispose that instance before starting a fresh one so
         // a new pairing grant/code is created and the relay becomes reachable
         // again without user interaction.
         if (ended.UsesDesktopTransport) await UnattendedSupport.ReleaseDesktopAsync();
+        if (quitting || consolePaused || !ReferenceEquals(agent, ended)) return;
         agent = null;
         agentIdle = false;
         CurrentPairingCode = null;
@@ -991,7 +1001,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             SupportPlatformStatus status = await SupportPlatform.PrepareAsync(requireFirewall: !loopbackOnly);
-            if (!ReferenceEquals(agent, preparing) || quitting) return;
+            if (!ReferenceEquals(agent, preparing) || quitting || consolePaused) return;
             if (status.Available && status.FirewallReady && !agentNetworkPrepared)
             {
                 // Keep the displayed code, rate limits and any accepted local
@@ -1643,6 +1653,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task PrepareSupportAsync(RemoteClient target, JsonElement heartbeat, int generation, CancellationToken ct, bool allowSynchronization = true)
     {
+        target.ScreenShareOnly = heartbeat.TryGetProperty("screenShareOnly", out var sharing) && sharing.ValueKind == JsonValueKind.True;
         clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
         if (RemoteClient.CompatibleTarget(target.Connection, heartbeat)) return;
         if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
@@ -1819,7 +1830,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             if (client == null) return;
-            if (client.Connection.IsAndroid)
+            if (client.Connection.IsAndroid || client.ScreenShareOnly)
             {
                 if (liveStream == null) _ = StartStreamAsync();
                 await LoadMonitorsAsync(generation);
@@ -2379,7 +2390,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task RefreshResourcesAsync(bool automatic = false)
     {
-        if (resourcesLoading) return;
+        if (resourcesLoading || client?.ScreenShareOnly == true) return;
         resourcesLoading = true; RefreshControllerControls();
         int generation = sessionGeneration; RemoteClient? target = client;
         try

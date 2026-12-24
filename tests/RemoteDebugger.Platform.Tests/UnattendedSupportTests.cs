@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -53,10 +54,65 @@ public sealed class UnattendedSupportTests
         => Assert.Equal(expected, UnattendedSupportHost.ShouldRun(enabled, session, user));
 
     [Fact]
+    public void MachinePresenceIsScopedToTheOtherConsoleUser()
+    {
+        const string owner = "S-1-5-21-1001", other = "S-1-5-21-1002";
+        Assert.True(UnattendedSupportHost.NeedsPresence(true, 2, other, owner));
+        Assert.False(UnattendedSupportHost.NeedsPresence(false, 2, other, owner));
+        Assert.False(UnattendedSupportHost.NeedsPresence(true, 0, other, owner));
+        Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, null, owner));
+        Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, owner, owner));
+        Assert.True(AgentServer.AllowsPresenceRequest("admin.inspect"));
+        Assert.True(AgentServer.AllowsPresenceRequest("screen.stream"));
+        foreach (var operation in new[] { "admin.connect", "command", "maintenance.open", "power.issue", "update.begin", "file.download", "clipboard.read", "screen.lock" })
+            Assert.False(AgentServer.AllowsPresenceRequest(operation));
+        using var buffer = new CaptureBuffer(allowPrivileged: false);
+        Assert.Throws<InputBlockedException>(() => buffer.CapturePrivileged(0, null));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScreenShareNeedsLocalConsentBeforeGrantingAccess(bool approve)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var name = Guid.NewGuid().ToString("N");
+        using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(ct), client.ConnectAsync(ct));
+        var gate = new PairingGate();
+        string ticket = new('A', 64), device = new('B', 64), build = new('C', 64);
+        gate.OpenPrivate();
+        using var exchange = new PairingExchange("controller", ticket, device, build);
+        var request = new Request(name, "", "pair.v2", Json.Element(new { protocol = PairingExchange.Protocol,
+            binarySha256 = build, round = exchange.Round1() }));
+        bool granted = false, prompted = false;
+        var pairing = PairingTransport.AcceptAsync(server, request, gate, device, (_, _) => granted = true,
+            ct, ticket, _ => { prompted = true; return Task.FromResult(approve); });
+        exchange.ReceiveRound1(RemoteClient.Require(await Wire.ReadAsync<Reply>(client, ct)).Deserialize<PakeMessage>(Json.Options)!);
+        await Wire.WriteAsync(client, exchange.Round2(), ct);
+        exchange.ReceiveRound2(await Wire.ReadAsync<PakeMessage>(client, ct));
+        await Wire.WriteAsync(client, exchange.Round3(), ct);
+        exchange.ReceiveRound3(await Wire.ReadAsync<PakeMessage>(client, ct));
+        Assert.False(prompted);
+        await Wire.WriteAsync(client, new { proof = exchange.Proof("controller") }, ct);
+        var reply = await Wire.ReadAsync<Reply>(client, ct);
+        if (approve) await pairing;
+        else await Assert.ThrowsAsync<UnauthorizedAccessException>(() => pairing);
+        Assert.True(prompted);
+        Assert.Equal(approve, granted);
+        Assert.Equal(approve, reply.Ok);
+    }
+
+    [Fact]
     public void BrokerRequiresTheExactSupervisedSystemProcess()
     {
         var expected = new VerifiedProcessIdentity(125, 10000, 1, UnattendedSupport.SystemSid, @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe");
         Assert.True(UnattendedSupportHost.IsWorkerIdentity(expected, expected));
+        var presence = expected with { SessionId = 0 };
+        Assert.True(UnattendedSupportHost.IsWorkerIdentity(presence, presence));
+        Assert.False(UnattendedSupportHost.IsWorkerIdentity(presence, expected));
         foreach (var other in new[] { expected with { ProcessId = 126 }, expected with { StartTicks = 10001 },
             expected with { SessionId = 2 }, expected with { UserSid = "S-1-5-21-1001" }, expected with { ExecutablePath = @"C:\Temp\RemoteDebugger.exe" } })
             Assert.False(UnattendedSupportHost.IsWorkerIdentity(other, expected));
