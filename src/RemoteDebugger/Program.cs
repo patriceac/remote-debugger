@@ -86,6 +86,10 @@ public static class Program
             if (!instance.TryAcquire()) return 1;
         }
         bool controllerOnly = args.Contains("--controller");
+        // The service starts the status tray for an unenrolled login. A stale
+        // Startup link must not take its instance lock or open a LAN receiver.
+        if (!loopbackOnly && args.Contains("--startup") && UnattendedSupport.UsesMachineReceiver(dataRoot ?? Vault.DefaultRoot))
+            return 0;
         if (!loopbackOnly)
         {
             int trial = Array.IndexOf(args, "--update-transaction");

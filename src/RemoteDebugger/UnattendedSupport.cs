@@ -83,24 +83,31 @@ internal static class UnattendedSupport
             // supersedes any queued enable immediately. Recheck removal on replay.
             if (request != null) pendingConfiguration = request;
             if (pendingConfiguration is not { } next || next.Enabled && UpdateTrial.IsPending) return;
-            await SupportPlatform.BrokerCallAsync("unattended.configure", CreateProfile(next.Root, next.Enabled), ct);
+            if (CreateProfile(next.Root, next.Enabled) is { } profile)
+                await SupportPlatform.BrokerCallAsync("unattended.configure", profile, ct);
             pendingConfiguration = null;
         }
         finally { configurationGate.Release(); }
     }
 
-    internal static UnattendedProfile CreateProfile(string root, bool enabled)
+    internal static UnattendedProfile? CreateProfile(string root, bool enabled)
     {
         var settings = enabled ? InternetSettings.Load(root) : null;
-        return enabled && settings != null && !PrivateAccess.IsRemoved(root, settings)
+        // An unconfigured Windows account has no machine setting to publish.
+        if (enabled && settings == null) return null;
+        return settings != null && !PrivateAccess.IsRemoved(root, settings)
             ? new UnattendedProfile(true, Vault.Read(Path.Combine(root, "identity.pfx.dpapi")), settings,
                 Vault.Read(Path.Combine(root, "internet-invitation.dpapi")), Path.GetFullPath(root))
             : new UnattendedProfile(false);
     }
 
+    internal static bool UsesMachineReceiver(string root) =>
+        string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) &&
+        !File.Exists(Path.Combine(root, "internet.dpapi")) && SupportInstaller.HasMachineUpdater;
+
     internal static async Task ClaimDesktopAsync(string root, CancellationToken ct = default)
     {
-        if (!File.Exists(SupportPlatformPaths.ConfigurationPath)) return;
+        if (!File.Exists(SupportPlatformPaths.ConfigurationPath) || UsesMachineReceiver(root)) return;
         // Older installed brokers are upgraded by the normal preparation flow.
         try
         {

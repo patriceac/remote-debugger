@@ -1,10 +1,26 @@
 using Xunit;
 using RemoteDebugger.Core;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace RemoteDebugger.Platform.Tests;
 
 public sealed class ServiceProcessIdentityTests
 {
+    [Fact]
+    public void AppLaunchAccessIsReadOnlyAndNeverInheritedByPrivateSubfolders()
+    {
+        foreach (var acl in new FileSystemSecurity[] { new DirectorySecurity(), new FileSecurity() })
+        {
+            Assert.True(ConsoleShareBroker.AllowInteractiveLaunch(acl));
+            Assert.False(ConsoleShareBroker.AllowInteractiveLaunch(acl));
+            var rule = Assert.Single(acl.GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>());
+            Assert.Equal(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), rule.IdentityReference);
+            Assert.Equal(InheritanceFlags.None, rule.InheritanceFlags);
+            Assert.Equal(FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize, rule.FileSystemRights);
+        }
+    }
+
     [Fact]
     public void InteractiveAttestationAddsOnlyQueryRightsOnceAndPreservesCustomRules()
     {

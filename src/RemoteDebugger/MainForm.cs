@@ -907,7 +907,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void StartAgent(bool refreshUi)
     {
-        if (agent != null || consolePaused) return;
+        if (agent != null || consolePaused || machineReceiver) return;
         try
         {
             receiverSession = RegisteredReceiverSession();

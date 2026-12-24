@@ -47,13 +47,10 @@ internal sealed class ConsoleShareBroker
                 PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(sid));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(20));
-            string application = PrivilegedPathSafety.RequireUnderNonReparseRoot(SupportPlatformPaths.ApplicationExecutable,
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
-            using (File.OpenRead(application))
+            using (var image = OpenInteractiveApplication(publisher))
             {
-                EnsureInteractiveExecute(application, publisher);
                 if (ct.IsCancellationRequested || !InteractiveProcessLauncher.IsConsoleUnlocked(session, sid)) return;
-                using var helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, sid, application,
+                using var helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, sid, image.Name,
                     ["--presence-tray", name], Environment.SystemDirectory));
                 await pipe.WaitForConnectionAsync(deadline.Token);
                 if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != helper.Id || helper.HasExited) return;
@@ -75,10 +72,8 @@ internal sealed class ConsoleShareBroker
             throw new UnauthorizedAccessException("A different signed-in user must have the console unlocked.");
 
         ct.ThrowIfCancellationRequested();
-        string application = PrivilegedPathSafety.RequireUnderNonReparseRoot(SupportPlatformPaths.ApplicationExecutable,
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
-        using var image = File.OpenRead(application);
-        EnsureInteractiveExecute(application, config.PublisherThumbprint);
+        using var image = OpenInteractiveApplication(config.PublisherThumbprint);
+        string application = image.Name;
         string name = Prefix + Guid.NewGuid().ToString("N");
         using var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(userSid));
@@ -107,18 +102,36 @@ internal sealed class ConsoleShareBroker
         return transport;
     }
 
-    private static void EnsureInteractiveExecute(string application, string publisher)
+    internal static FileStream OpenInteractiveApplication(string publisher)
     {
-        var file = new FileInfo(application);
-        var security = file.GetAccessControl(AccessControlSections.Access);
+        string application = PrivilegedPathSafety.RequireUnderNonReparseRoot(SupportPlatformPaths.ApplicationExecutable,
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        var image = File.OpenRead(application);
+        try
+        {
+            var file = new FileInfo(application);
+            var folder = file.Directory!;
+            var directoryAcl = folder.GetAccessControl(AccessControlSections.Access);
+            var fileAcl = file.GetAccessControl(AccessControlSections.Access);
+            bool directoryChanged = AllowInteractiveLaunch(directoryAcl);
+            bool fileChanged = AllowInteractiveLaunch(fileAcl);
+            if (directoryChanged || fileChanged) AuthenticodeVerifier.VerifyPinnedTrusted(application, publisher);
+            if (directoryChanged) folder.SetAccessControl(directoryAcl);
+            if (fileChanged) file.SetAccessControl(fileAcl);
+            return image;
+        }
+        catch { image.Dispose(); throw; }
+    }
+
+    internal static bool AllowInteractiveLaunch(FileSystemSecurity security)
+    {
         var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
         const FileSystemRights rights = FileSystemRights.ReadAndExecute;
         if (security.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>().Any(rule =>
             rule.IdentityReference.Equals(interactive) && rule.AccessControlType == AccessControlType.Allow &&
-            (rule.FileSystemRights & rights) == rights)) return;
-
-        AuthenticodeVerifier.VerifyPinnedTrusted(application, publisher);
+            !rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly) && (rule.FileSystemRights & rights) == rights)) return false;
+        // This directory only. Never propagate application access to Support or Updater.
         security.AddAccessRule(new FileSystemAccessRule(interactive, rights, AccessControlType.Allow));
-        file.SetAccessControl(security);
+        return true;
     }
 }

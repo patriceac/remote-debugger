@@ -93,6 +93,11 @@ internal static partial class SupportInstaller
 
     private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
 
+    // Alternate users cannot read the updater's private files. Its protected
+    // service registration is visible to them and contains no credentials.
+    internal static bool HasMachineUpdater =>
+        IsRegisteredUpdater(Path.Combine(WindowsFeed.Install, WindowsFeed.FileName));
+
     private static bool IsRegisteredUpdater(string exe)
     {
         using var registration = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + WindowsFeed.ServiceName);

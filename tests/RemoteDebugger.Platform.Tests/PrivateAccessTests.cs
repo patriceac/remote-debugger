@@ -119,7 +119,7 @@ public sealed class PrivateAccessTests
             Assert.False(File.Exists(connection));
             Assert.False(File.Exists(Path.Combine(root, "restart-session.resume")));
             Assert.False(File.Exists(Path.Combine(root, "update-session.resume")));
-            Assert.False(UnattendedSupport.CreateProfile(root, true).Enabled);
+            Assert.Equal(new UnattendedProfile(false), UnattendedSupport.CreateProfile(root, true));
             Assert.Throws<UnauthorizedAccessException>(() => new AgentServer(root, enableInternet: false));
             Assert.True(store.CanUnlock);
             Assert.Throws<CryptographicException>(() => store.Unlock("wrong password"));

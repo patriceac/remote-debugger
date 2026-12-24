@@ -41,6 +41,10 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
+    public void MissingUserSetupDoesNotDisableTheMachineReceiver()
+        => Assert.Null(UnattendedSupport.CreateProfile(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), true));
+
+    [Fact]
     public void DisablingDoesNotReadPrivateCredentials()
         => Assert.Equal(new UnattendedProfile(false), UnattendedSupport.CreateProfile("invalid\0path", false));
 

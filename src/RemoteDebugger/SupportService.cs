@@ -96,6 +96,9 @@ internal sealed class SupportBrokerHost : IDisposable
         if (lifetime.IsCancellationRequested) return;
         try { SupportInstaller.EnsureInteractiveQueryAccess(); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Service query access deferred: " + ex.GetType().Name); }
+        // A feed swap can replace the app's explicit ACL. Fix it before any user's shortcut needs it.
+        try { using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Application launch access deferred: " + ex.GetType().Name); }
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
         RuntimeCache.AfterUpdate(null);

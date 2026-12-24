@@ -8,6 +8,7 @@ public sealed partial class MainForm
     private readonly Forms.Label internetState = new WorkspaceLabel { Name = "internetState", AutoSize = true, ForeColor = SecondaryText };
     private string? internetSetupError;
     private bool internetConfigured;
+    private bool machineReceiver;
     private bool PrivateInternet => internetConfigured;
     private bool managedRoster;
     private bool privateSupportEnabled;
@@ -23,6 +24,7 @@ public sealed partial class MainForm
     private async Task EnablePrivateSupportAsync()
     {
         if (new SecurityMigrationStore(root).CanUnlock) { ShowSecuritySetup(); return; }
+        if (machineReceiver) return;
         enableSupport.Enabled = false;
         try
         {
@@ -40,6 +42,14 @@ public sealed partial class MainForm
 
     private void UpdatePrivateAgentState()
     {
+        if (machineReceiver)
+        {
+            enableSupport.Visible = false;
+            agentHeading.SetText(() => UiText.AgentUnavailable);
+            agentSubtitle.SetText(() => UiText.NoActiveConnection);
+            agentNetworkState.SetText(() => UiText.Inactive);
+            return;
+        }
         if (agent is { SupportEnabled: false }) { enableSupport.Visible = false; return; }
         CurrentPairingCode = null;
         bool active = agent != null && !agentIdle;
@@ -68,7 +78,9 @@ public sealed partial class MainForm
         try
         {
             var settings = InternetSettings.Load(root);
-            internetConfigured = settings != null || File.Exists(new SecurityMigrationStore(root).PendingSetupPath);
+            bool pending = File.Exists(new SecurityMigrationStore(root).PendingSetupPath);
+            machineReceiver = !loopbackOnly && settings == null && !pending && UnattendedSupport.UsesMachineReceiver(root);
+            internetConfigured = settings != null || pending || machineReceiver;
             managedRoster = settings?.SecurityId.Length > 0;
         }
         catch (Exception ex) { internetSetupError = ex.Message; }
