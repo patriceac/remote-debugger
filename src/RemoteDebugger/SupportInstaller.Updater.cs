@@ -10,8 +10,7 @@ namespace RemoteDebugger;
 
 internal static partial class SupportInstaller
 {
-    // Called only by the authenticated, installed desktop after its own update
-    // has committed. An offline or failed enrollment leaves legacy delivery intact.
+    // The service enrolls the machine, or assists the registered desktop when receiving is disabled.
     internal static object PrepareUpdater(SupportConfiguration config, string? approved)
     {
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(5));

@@ -14,32 +14,51 @@ internal static class UpdaterEnrollment
         (string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
          string.Equals(Environment.ProcessPath, SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase));
 
-    internal static async Task StartAsync(string root, CancellationToken ct)
+    internal static string? EligibleIdentity(string root, bool enabled) =>
+        enabled && InternetSettings.Load(root) is { IsProtected: true } profile &&
+        profile.RelayUrl.TrimEnd('/') == WindowsFeed.Origin && !PrivateAccess.IsRemoved(root, profile)
+            ? AgentServer.StoredFingerprint(root) : null;
+
+    internal static Task StartAsync(string root, CancellationToken ct)
     {
         if (!string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(root, Vault.DefaultRoot, StringComparison.OrdinalIgnoreCase)) return;
+            !string.Equals(root, Vault.DefaultRoot, StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
+        return RunAsync(root, ct, () => EligibleIdentity(root, true));
+    }
+
+    internal static Task StartMachineAsync(SupportConfiguration config, Func<string?> identity, CancellationToken ct) =>
+        RunAsync(UnattendedSupport.Root, ct, identity, config);
+
+    private static async Task RunAsync(string root, CancellationToken ct, Func<string?> identity, SupportConfiguration? service = null)
+    {
         int retries = 0;
         while (!ct.IsCancellationRequested && !Ready)
         {
             try
             {
-                if (!UpdateTrial.IsPending && !File.Exists(WindowsFeed.Pending) &&
-                    InternetSettings.Load(root) is { IsProtected: true } profile &&
-                    profile.RelayUrl.TrimEnd('/') == WindowsFeed.Origin && !PrivateAccess.IsRemoved(root, profile) &&
-                    AgentServer.StoredFingerprint(root) != null)
+                if (!UpdateTrial.IsPending && !File.Exists(WindowsFeed.Pending) && identity() is { } device)
                 {
-                    await SupportPlatform.BrokerCallAsync("updater.prepare", new { }, ct, 55);
+                    if (service != null) SupportInstaller.PrepareUpdater(service, null);
+                    else
+                    {
+                        var result = await SupportPlatform.BrokerCallAsync("updater.prepare", new { }, ct, 55);
+                        if (result.TryGetProperty("machineManaged", out var managed) && managed.GetBoolean()) return;
+                    }
                     for (int i = 0; i < 80 && !File.Exists(WindowsFeed.Identity); i++) await Task.Delay(250, ct);
                     var updater = File.ReadAllText(WindowsFeed.Identity);
                     UpdatePolicy.ValidateSha256(updater, "updater identity");
                     byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { updater });
                     using var request = new HttpRequestMessage(HttpMethod.Post, WindowsFeed.Origin + "/v1/windows/enroll")
                         { Content = new ByteArrayContent(body) { Headers = { ContentType = new("application/json") } } };
+                    if (identity() != device) continue;
                     DeviceProof.Authorize(request, body, root);
                     using var response = await Http.SendAsync(request, ct);
                     if (response.StatusCode != HttpStatusCode.NoContent)
                         throw new HttpRequestException("Windows updater registration was not accepted.", null, response.StatusCode);
-                    await SupportPlatform.BrokerCallAsync("updater.enrolled", new { updater }, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (identity() != device) continue;
+                    if (service != null) SupportInstaller.PrepareUpdater(service, updater);
+                    else await SupportPlatform.BrokerCallAsync("updater.enrolled", new { updater }, ct);
                     return;
                 }
             }

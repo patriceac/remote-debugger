@@ -97,7 +97,10 @@ internal sealed class SupportBrokerHost : IDisposable
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
         RuntimeCache.AfterUpdate(null);
+        await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime);
     }
+
+    private string? MachineEnrollmentIdentity() => UpdaterEnrollment.EligibleIdentity(UnattendedSupport.Root, unattended.Enabled);
 
     internal void SessionChanged(SessionChangeDescription change)
     {
@@ -189,7 +192,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
-                        "updater.prepare" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, null),
+                        "updater.prepare" when !unattended.Owns(caller) => MachineEnrollmentIdentity() != null
+                            ? new { machineManaged = true } : SupportInstaller.PrepareUpdater(configuration, null),
                         "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
                         "updater.checkNow" when caller.SessionId != 0 || unattended.Enabled && unattended.Owns(caller) => SupportInstaller.CheckForUpdatesNow(),
                         "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),

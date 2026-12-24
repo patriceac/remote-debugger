@@ -18,6 +18,8 @@ Windows 0.9.38 keeps an approved private receiver visible across Windows users. 
 
 On Windows 0.9.39 and later, **Update all** asks each available, outdated PC to check the private feed immediately. Enrolled PCs install the latest signed publication. Older enrolled receivers show **Waiting for auto-update** until they pick up this capability on their regular schedule. PCs awaiting enrollment still use the direct transfer.
 
+Starting with Windows 0.9.41, the support service can enroll an approved PC for automatic updates using its existing private receiver identity, even before sign-in or while another Windows user is signed in. Support permissions stay the same.
+
 The updater checks the private feed every 12 hours, including before sign-in. The next check time survives restarts and early manual checks. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.

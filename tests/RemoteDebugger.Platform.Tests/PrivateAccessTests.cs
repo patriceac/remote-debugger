@@ -13,6 +13,25 @@ public sealed class PrivateAccessTests
         GroupId: new string('B', 64), SecurityId: Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void UpdaterEnrollmentUsesOnlyTheEnabledMachinesExistingPrivateIdentity()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-enrollment-").FullName;
+        try
+        {
+            var profile = Profile() with { RelayUrl = WindowsFeed.Origin };
+            profile.Save(root);
+            Assert.Null(UpdaterEnrollment.EligibleIdentity(root, true));
+            AgentServer.CreateIdentity(root);
+            string device = AgentServer.StoredFingerprint(root)!;
+            Assert.Equal(device, UpdaterEnrollment.EligibleIdentity(root, true));
+            Assert.Null(UpdaterEnrollment.EligibleIdentity(root, false));
+            PrivateAccess.MarkRemoved(root, profile, device);
+            Assert.Null(UpdaterEnrollment.EligibleIdentity(root, true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task AccessProvesPossessionOfTheExistingTlsKeyAndBindsTheExactRequest()
     {
         var root = Directory.CreateTempSubdirectory("rd-proof-").FullName;
