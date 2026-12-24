@@ -165,7 +165,7 @@ internal sealed class ReleaseInstaller(string publisher)
         throw new InvalidDataException("No protected support registration is available.");
     }
 
-    internal string Apply(string stagedPath, string version, string sha256, BackgroundWork preparation)
+    internal string Apply(string stagedPath, string version, string sha256)
     {
         FileStream held;
         try { held = Lock(); }
@@ -194,7 +194,6 @@ internal sealed class ReleaseInstaller(string publisher)
             }
             journal.Begin(version, sha256, broker.Status != ServiceControllerStatus.Stopped, relaunch);
             if (Busy()) { journal.DeferBeforeSwap(); return "deferred"; }
-            preparation.Dispose(); // The service and desktop must be back up promptly.
             try
             {
                 Stop(broker);
@@ -338,9 +337,10 @@ internal sealed class ReleaseInstaller(string publisher)
                 !CreateEnvironmentBlock(out nint environment, token, false)) return;
             try
             {
+                const uint createUnicodeEnvironment = 0x400;
                 var startup = new Startup { Size = Marshal.SizeOf<Startup>(), Desktop = @"winsta0\default" };
                 if (CreateProcessAsUser(token, Paths.Application, new StringBuilder($"\"{Paths.Application}\" --startup"),
-                    0, 0, false, 0x400, environment, Paths.Product, ref startup, out var process))
+                    0, 0, false, createUnicodeEnvironment | (uint)ProcessPriorityClass.Normal, environment, Paths.Product, ref startup, out var process))
                 { CloseHandle(process.Thread); CloseHandle(process.Process); }
             }
             finally { DestroyEnvironmentBlock(environment); }

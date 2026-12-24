@@ -31,8 +31,9 @@ internal static class AuthenticodeVerifier
 
     public static AuthenticodeSignatureInfo InspectForEnrollment(string path)
     {
-        var validated = ValidateEmbeddedSignature(Path.GetFullPath(path));
-        int status = VerifyTrust(path);
+        using var image = File.OpenRead(path);
+        var validated = ValidateEmbeddedSignature(image);
+        int status = VerifyTrust(image.Name);
         if (status is not (Success or CertEUntrustedRoot))
             throw new InvalidDataException($"Authenticode trust failed with an unsupported status (0x{status:X8}); only a trusted chain or an otherwise-valid self-signed leaf may be provisioned.");
         return Build(validated.Certificate, status);
@@ -41,11 +42,12 @@ internal static class AuthenticodeVerifier
     public static AuthenticodeSignatureInfo VerifyPinnedTrusted(string path, string expectedThumbprint)
     {
         UpdatePolicy.ValidateSha256(expectedThumbprint, "pinned publisher certificate SHA-256");
-        var validated = ValidateEmbeddedSignature(Path.GetFullPath(path));
+        using var image = File.OpenRead(path);
+        var validated = ValidateEmbeddedSignature(image);
         string thumbprint = validated.Certificate.GetCertHashString(HashAlgorithmName.SHA256);
         if (!UpdatePolicy.FixedHexEquals(thumbprint, expectedThumbprint))
             throw new UnauthorizedAccessException("Executable publisher does not match the provisioned publisher certificate.");
-        int status = VerifyTrust(path);
+        int status = VerifyTrust(image.Name);
         // A cryptographically verified, exact pinned self-signed leaf is the
         // explicit trust root accepted by the one-time administrator action.
         // No broad machine root is installed. Any other Windows trust failure is
@@ -55,10 +57,9 @@ internal static class AuthenticodeVerifier
         return Build(validated.Certificate, status);
     }
 
-    private static (X509Certificate2 Certificate, byte[] Digest) ValidateEmbeddedSignature(string path)
+    private static (X509Certificate2 Certificate, byte[] Digest) ValidateEmbeddedSignature(FileStream image)
     {
-        byte[] image = File.ReadAllBytes(path);
-        if (image.LongLength is < 256 or > ExecutableSnapshot.MaximumSize)
+        if (image.Length is < 256 or > ExecutableSnapshot.MaximumSize)
             throw new InvalidDataException("Executable size is outside Authenticode validation bounds.");
         var layout = ReadPeLayout(image);
         byte[] signature = ReadPkcs7Certificate(image, layout.CertificateOffset, layout.CertificateSize);
@@ -80,37 +81,52 @@ internal static class AuthenticodeVerifier
         return (certificate, actualDigest);
     }
 
-    private static PeLayout ReadPeLayout(ReadOnlySpan<byte> image)
+    private static PeLayout ReadPeLayout(FileStream image)
     {
-        if (BinaryPrimitives.ReadUInt16LittleEndian(image) != 0x5A4D) throw new InvalidDataException("Executable has no DOS header.");
-        int peOffset = BinaryPrimitives.ReadInt32LittleEndian(image[0x3C..]);
-        if (peOffset < 0x40 || peOffset > image.Length - 256 || BinaryPrimitives.ReadUInt32LittleEndian(image[peOffset..]) != 0x00004550)
+        Span<byte> header = stackalloc byte[256];
+        image.ReadExactly(header[..0x40]);
+        if (BinaryPrimitives.ReadUInt16LittleEndian(header) != 0x5A4D) throw new InvalidDataException("Executable has no DOS header.");
+        int peOffset = BinaryPrimitives.ReadInt32LittleEndian(header[0x3C..]);
+        if (peOffset < 0x40 || peOffset > image.Length - header.Length)
+            throw new InvalidDataException("Executable has no valid PE header.");
+        image.Position = peOffset;
+        image.ReadExactly(header);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != 0x00004550)
             throw new InvalidDataException("Executable has no valid PE header.");
         int optional = checked(peOffset + 24);
-        ushort optionalSize = BinaryPrimitives.ReadUInt16LittleEndian(image[(peOffset + 20)..]);
+        ushort optionalSize = BinaryPrimitives.ReadUInt16LittleEndian(header[20..]);
         if (optional + optionalSize > image.Length) throw new InvalidDataException("PE optional header exceeds the executable.");
-        ushort magic = BinaryPrimitives.ReadUInt16LittleEndian(image[optional..]);
+        ushort magic = BinaryPrimitives.ReadUInt16LittleEndian(header[24..]);
         int directories = magic switch { 0x10B => optional + 96, 0x20B => optional + 112, _ => throw new InvalidDataException("Unsupported PE optional-header format.") };
         int checksum = optional + 64;
         int certificateDirectory = directories + 8 * 4;
         if (certificateDirectory + 8 > optional + optionalSize) throw new InvalidDataException("PE security directory is missing.");
-        uint certificateOffset = BinaryPrimitives.ReadUInt32LittleEndian(image[certificateDirectory..]);
-        uint certificateSize = BinaryPrimitives.ReadUInt32LittleEndian(image[(certificateDirectory + 4)..]);
+        var directory = header[(certificateDirectory - peOffset)..];
+        uint certificateOffset = BinaryPrimitives.ReadUInt32LittleEndian(directory);
+        uint certificateSize = BinaryPrimitives.ReadUInt32LittleEndian(directory[4..]);
         if (certificateOffset == 0 || certificateSize < 8 || (ulong)certificateOffset + certificateSize > (ulong)image.Length)
             throw new InvalidDataException("PE Authenticode certificate table is missing or outside the executable.");
         return new(checksum, certificateDirectory, checked((int)certificateOffset), checked((int)certificateSize));
     }
 
-    private static byte[] ReadPkcs7Certificate(ReadOnlySpan<byte> image, int certificateOffset, int certificateTableSize)
+    private static byte[] ReadPkcs7Certificate(FileStream image, int certificateOffset, int certificateTableSize)
     {
+        Span<byte> header = stackalloc byte[8];
         int cursor = certificateOffset, end = checked(certificateOffset + certificateTableSize);
         while (cursor + 8 <= end)
         {
-            int length = BinaryPrimitives.ReadInt32LittleEndian(image[cursor..]);
-            ushort revision = BinaryPrimitives.ReadUInt16LittleEndian(image[(cursor + 4)..]);
-            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(image[(cursor + 6)..]);
-            if (length < 8 || cursor + length > end) throw new InvalidDataException("Invalid WIN_CERTIFICATE record.");
-            if (revision == 0x0200 && type == 0x0002) return image.Slice(cursor + 8, length - 8).ToArray();
+            image.Position = cursor;
+            image.ReadExactly(header);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(header);
+            ushort revision = BinaryPrimitives.ReadUInt16LittleEndian(header[4..]);
+            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(header[6..]);
+            if (length < 8 || length > end - cursor) throw new InvalidDataException("Invalid WIN_CERTIFICATE record.");
+            if (revision == 0x0200 && type == 0x0002)
+            {
+                var signature = new byte[length - 8];
+                image.ReadExactly(signature);
+                return signature;
+            }
             cursor = checked(cursor + ((length + 7) & ~7));
         }
         throw new InvalidDataException("PE certificate table has no PKCS#7 Authenticode signature.");
@@ -137,20 +153,28 @@ internal static class AuthenticodeVerifier
         catch (AsnContentException ex) { throw new InvalidDataException("Authenticode indirect-data digest is malformed.", ex); }
     }
 
-    private static byte[] ComputeAuthenticodeDigest(byte[] image, PeLayout layout)
+    private static byte[] ComputeAuthenticodeDigest(FileStream image, PeLayout layout)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
         Append(0, layout.ChecksumOffset);
         Append(layout.ChecksumOffset + 4, layout.CertificateDirectoryOffset - (layout.ChecksumOffset + 4));
         Append(layout.CertificateDirectoryOffset + 8, layout.CertificateOffset - (layout.CertificateDirectoryOffset + 8));
         int afterCertificate = checked(layout.CertificateOffset + layout.CertificateSize);
-        Append(afterCertificate, image.Length - afterCertificate);
+        Append(afterCertificate, checked((int)image.Length - afterCertificate));
         return hash.GetHashAndReset();
 
         void Append(int offset, int count)
         {
-            if (offset < 0 || count < 0 || offset + count > image.Length) throw new InvalidDataException("Invalid PE Authenticode hash span.");
-            if (count > 0) hash.AppendData(image, offset, count);
+            if (offset < 0 || count < 0 || count > image.Length - offset) throw new InvalidDataException("Invalid PE Authenticode hash span.");
+            image.Position = offset;
+            while (count > 0)
+            {
+                int size = Math.Min(buffer.Length, count);
+                image.ReadExactly(buffer, 0, size);
+                hash.AppendData(buffer, 0, size);
+                count -= size;
+            }
         }
     }
 

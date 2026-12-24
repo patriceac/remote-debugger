@@ -329,7 +329,7 @@ public sealed partial class AgentServer : IDisposable
         if (resumeIndex >= 0 && resumeIndex + 1 < launchArguments.Length)
             resumed = resumeStore.Restore(launchArguments[resumeIndex + 1]);
         if (launchArguments.Contains("--resume-restart") || launchArguments.Contains("--startup"))
-            restartAuthorization = restartStore.Restore(ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
+            restartAuthorization = restartStore.Restore(static () => ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
         if (UnattendedSupport.IsWorker) restartAuthorization = UnattendedSupport.ReturningRestart;
         if (!supportEnabled) { resumed = null; restartAuthorization = null; }
         if (!CanRestoreController(privateProfile != null, resumed?.ControllerFingerprint)) resumed = null;
@@ -405,7 +405,6 @@ public sealed partial class AgentServer : IDisposable
     }
     public void Start()
     {
-        _ = ExecutableIdentity.Sha256;
         lock (transportLock)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -564,6 +563,7 @@ public sealed partial class AgentServer : IDisposable
     }
     private async Task WatchSessionAsync()
     {
+        var permission = new UpdateAdminStore(securityRoot);
         try
         {
             while (!stop.IsCancellationRequested)
@@ -575,12 +575,15 @@ public sealed partial class AgentServer : IDisposable
                     if (!Session.HasPaired) Internet.SetAutomaticWan(enabled);
                     if (automaticWan.Active && (!Session.Connected || !enabled)) _ = automaticWan.Stop();
                 }
-                bool allowed = !new UpdateAdminStore(securityRoot).IsAdmin || AdminMaintenancePreference.Load(securityRoot);
-                if (allowed != observedSupportPermission)
+                if (permission.RoleRefreshDue(Environment.TickCount64, Paired))
                 {
-                    observedSupportPermission = allowed;
-                    try { await SetSupportEnabledAsync(null, stop.Token); }
-                    catch (Exception ex) when (!stop.IsCancellationRequested) { Status?.Invoke("Support permission cleanup failed: " + ex.Message); }
+                    bool allowed = !permission.IsAdmin || AdminMaintenancePreference.Load(securityRoot);
+                    if (allowed != observedSupportPermission)
+                    {
+                        observedSupportPermission = allowed;
+                        try { await SetSupportEnabledAsync(null, stop.Token); }
+                        catch (Exception ex) when (!stop.IsCancellationRequested) { Status?.Invoke("Support permission cleanup failed: " + ex.Message); }
+                    }
                 }
                 if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
                 if (session.ShouldExit)
@@ -1564,7 +1567,8 @@ public sealed partial class AgentServer : IDisposable
 public sealed partial class RemoteClient
 {
     private readonly ControllerAccess access = new();
-    private readonly string controllerBinarySha256 = ExecutableIdentity.Sha256;
+    private readonly string? suppliedHash;
+    private string controllerBinarySha256 => suppliedHash ?? ExecutableIdentity.Sha256;
     private readonly Func<Connection, CancellationToken, Task<Stream>> transportFactory;
     private readonly RpcConnectionPool commands;
     private readonly SemaphoreSlim inputGate = new(1, 1);
@@ -1592,7 +1596,7 @@ public sealed partial class RemoteClient
         Func<Connection, CancellationToken, Task<Stream>>? transportFactory = null) : this(connection, transportFactory)
     {
         UpdatePolicy.ValidateSha256(controllerBinarySha256, "controller executable");
-        this.controllerBinarySha256 = controllerBinarySha256;
+        suppliedHash = controllerBinarySha256;
     }
     internal RemoteClient(Connection connection, Func<Connection, CancellationToken, Task<Stream>>? transportFactory)
     {

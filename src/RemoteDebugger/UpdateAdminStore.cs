@@ -12,10 +12,30 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
     private string KeyPath => Path.Combine(root, "update-admin.dpapi");
     internal string PendingPath => Path.Combine(root, "admin.pending.rdadmin");
 
+    // Only the two idle observers use this gate. Authorization always opens the real key.
+    private (DateTime Key, DateTime Profile, DateTime Consent, DateTime Directory) observed;
+    private long nextFullCheck;
+    internal bool RoleRefreshDue(long now, bool active)
+    {
+        if (active) { nextFullCheck = 0; return true; }
+        try
+        {
+            // Directory changes include creation/removal of the private-access revocation marker.
+            var current = (File.GetLastWriteTimeUtc(KeyPath), File.GetLastWriteTimeUtc(Path.Combine(root, "internet.dpapi")),
+                File.GetLastWriteTimeUtc(Path.Combine(root, "support-enabled.json")), Directory.GetLastWriteTimeUtc(root));
+            if (now < nextFullCheck && observed == current) return false;
+            observed = current;
+            nextFullCheck = now + 30_000;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { nextFullCheck = 0; }
+        return true;
+    }
+
     public bool IsAdmin
     {
         get
         {
+            if (!File.Exists(KeyPath)) return false;
             try { using var key = Open(); return true; }
             catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException) { return false; }
         }

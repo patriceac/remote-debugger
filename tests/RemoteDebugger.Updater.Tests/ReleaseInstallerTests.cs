@@ -15,12 +15,17 @@ public sealed class ReleaseInstallerTests : IDisposable
         var image = new PollHash(path);
         string initial = image.Read();
         Assert.Same(initial, image.Read());
+        var saved = System.Text.Json.JsonSerializer.Deserialize<PollHash.Stamp>(
+            System.Text.Json.JsonSerializer.Serialize(image.Previous, Durable.Json), Durable.Json);
+        Assert.NotNull(saved);
+        Assert.Same(initial, new PollHash(path).Read(saved: saved, verifiedHash: initial));
         Assert.NotSame(initial, image.Read(force: true));
 
         var written = File.GetLastWriteTimeUtc(path);
         File.WriteAllText(path + ".new", "new");
         File.SetLastWriteTimeUtc(path + ".new", written);
         File.Move(path + ".new", path, true);
+        Assert.Equal(Package.Hash(path), new PollHash(path).Read(saved: saved, verifiedHash: initial));
         Assert.Equal(Package.Hash(path), image.Read());
         File.WriteAllText(path, "bad");
         File.SetLastWriteTimeUtc(path, written.AddMinutes(1));

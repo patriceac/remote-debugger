@@ -91,10 +91,11 @@ internal static partial class SupportInstaller
     // Explicit, one-time migration. Normal app upgrades leave the independent updater alone.
     internal static void MigrateUpdater(SupportConfiguration config, CancellationToken ct)
     {
-        var old = new Version(1, 0, 0, 0);
         string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
-        if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested ||
-            UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion) != old) return;
+        if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested) return;
+        var old = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion);
+        if (old != new Version(1, 0, 0, 0) && old != new Version(1, 0, 1, 0)) return;
+        using var background = BackgroundWork.ForThread();
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
         if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
         RequireNoActiveUpdate();
@@ -107,10 +108,7 @@ internal static partial class SupportInstaller
         if (updater.Status != ServiceControllerStatus.Running) return;
         try
         {
-            using (BackgroundWork.ForThread())
-            {
-                if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 1, 0)) return;
-            }
+            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 2, 0)) return;
             ct.ThrowIfCancellationRequested();
             updater.Stop(false);
             updater.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));

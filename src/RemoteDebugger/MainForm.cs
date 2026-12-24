@@ -292,8 +292,8 @@ public sealed partial class MainForm : Forms.Form
         Shown += (_, _) => { diagnostics.BeginRun(DiagnosticContext()); diagnosticRunStarted = true; };
         FormClosing += MainFormClosing;
         FormClosed += (_, _) => DisposeResources();
-        Resize += (_, _) => { UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
-        VisibleChanged += (_, _) => RefreshDiscoveryIfDue();
+        Resize += (_, _) => { RefreshIdlePriority(); UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
+        VisibleChanged += (_, _) => { RefreshIdlePriority(); RefreshDiscoveryIfDue(); };
         ResumeLayout(true);
     }
 
@@ -696,7 +696,7 @@ public sealed partial class MainForm : Forms.Form
         Deactivate += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
         Activated += (_, _) => { RefreshInputStatus(); nextRosterRefresh = 0; };
         inputRecoveryTimer.Tick += (_, _) => RetryInputRecovery();
-        cursorTimer.Tick += async (_, _) => await RefreshSharedCursorAsync(); cursorTimer.Start();
+        cursorTimer.Tick += async (_, _) => await RefreshSharedCursorAsync();
         screen.MouseDown += (_, e) => { screen.Focus(); RefreshInputStatus(); var applied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously); QueueMouse("down", e, applied); BeginViewerFileGesture(e, applied.Task); };
         screen.MouseUp += (_, e) => { QueueMouse("up", e); viewerDragOrigin = null; viewerDragCandidate = null; };
         screen.MouseMove += async (_, e) =>
@@ -917,7 +917,7 @@ public sealed partial class MainForm : Forms.Form
                 enableAdminMaintenance: adminMaintenanceEnabled, maintenance: agentMaintenance);
             agent = started;
             localReceiverFingerprint = started.Fingerprint;
-            started.Status += text => PostUi(() => { if (ReferenceEquals(agent, started)) { agentLog.SetText(text); RefreshFooter(); } });
+            started.Status += text => PostUi(() => { if (ReferenceEquals(agent, started)) { RefreshIdlePriority(); agentLog.SetText(text); RefreshFooter(); } });
             started.TerminationRequested += reason =>
             {
                 if (suppressTerminationEvent || quitting) return;
@@ -1075,14 +1075,35 @@ public sealed partial class MainForm : Forms.Form
 
     private void HideSetupNotice() => setupNotice.Visible = false;
 
+    private bool idlePriority;
+    private void RefreshIdlePriority()
+    {
+        bool idle = (trayVisible || WindowState == Forms.FormWindowState.Minimized) &&
+            !supportSession && !pairingBusy && agent?.Paired != true && !quitting;
+        if (idle == idlePriority || IsDisposed) return;
+        idlePriority = idle;
+        renderTimer.Interval = idle ? 500 : 250;
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            if (self.PriorityClass == (idle ? ProcessPriorityClass.Normal : ProcessPriorityClass.BelowNormal))
+                self.PriorityClass = idle ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
+        }
+        catch (System.ComponentModel.Win32Exception ex) { Trace.WriteLine(ex.Message); }
+    }
+
+    private UpdateAdminStore? roleObserver;
     private void RefreshUiState()
     {
         if (IsDisposed) return;
+        RefreshIdlePriority();
         if (!changingAdminMaintenance && Environment.TickCount64 >= nextRoleCheck)
         {
             nextRoleCheck = Environment.TickCount64 + 500;
             bool wasUpdateAdmin = isUpdateAdmin;
-            isUpdateAdmin = new UpdateAdminStore(root).CanControl;
+            roleObserver ??= new UpdateAdminStore(root);
+            if (roleObserver.RoleRefreshDue(Environment.TickCount64, supportSession || pairingBusy || agent?.Paired == true))
+                isUpdateAdmin = roleObserver.CanControl;
             if (wasUpdateAdmin != isUpdateAdmin)
             {
                 if (!isUpdateAdmin)
@@ -2193,7 +2214,7 @@ public sealed partial class MainForm : Forms.Form
     {
         RefreshChatAccess();
         inputStatus.SetText(() => !supportSession ? UiText.ConnectToControl : clientUpdateBusy ? UiText.Synchronizing : !inputState.Enabled ? UiText.ViewOnly : !heartbeatHealthy ? UiText.ControlAwaitingConnection : inputBlockMessage ?? (inputState.Suspended ? UiText.RestoringControl : !liveFrameFresh ? UiText.WaitingFreshFrame : ""));
-        keyboardCapture?.Refresh();
+        RefreshViewerInput();
     }
 
     private string StreamStatusWithRoute(string status) => client?.ScreenRoute is { Length: > 0 } route

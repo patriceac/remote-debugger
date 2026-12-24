@@ -79,20 +79,22 @@ public sealed class RestartResumeStoreTests
             var store = new RestartResumeStore(root, () => bootReadable ? boot : throw new IOException("Boot provider unavailable."), time);
             string operationId = Guid.NewGuid().ToString("N");
             string controller = new('D', 64);
+            string CurrentBinary() => binary;
+            Assert.Null(store.Restore(() => throw new InvalidOperationException("Unexpected binary read without a ticket.")));
             var issued = store.Create(new('a', 64), new('b', 64), binary, operationId, controller);
-            Assert.Null(store.Restore(binary));
+            Assert.Null(store.Restore(CurrentBinary));
             boot = "second";
-            var restored = Assert.IsType<RestartAuthorization>(store.Restore(binary));
+            var restored = Assert.IsType<RestartAuthorization>(store.Restore(CurrentBinary));
             Assert.Equal(controller, restored.ControllerFingerprint);
-            Assert.Equal(restored, store.Restore(binary, Guid.NewGuid().ToString("N")));
+            Assert.Equal(restored, store.Restore(CurrentBinary, Guid.NewGuid().ToString("N")));
             Assert.Equal(Safety.Hash(issued.Ticket), restored.TicketHash);
             Assert.Equal(time.Now.AddHours(1), restored.ExpiresUtc);
-            bootReadable = false; Assert.Null(store.Restore(binary)); bootReadable = true;
-            Assert.Null(store.Restore(new('d', 64)));
-            time.Now = time.Now.AddHours(1); Assert.Null(store.Restore(binary));
+            bootReadable = false; Assert.Null(store.Restore(CurrentBinary)); bootReadable = true;
+            Assert.Null(store.Restore(() => new('d', 64)));
+            time.Now = time.Now.AddHours(1); Assert.Null(store.Restore(CurrentBinary));
             time.Now = time.Now.AddHours(-1);
-            Assert.Null(store.Restore(binary, operationId));
-            Assert.Null(store.Restore(binary));
+            Assert.Null(store.Restore(CurrentBinary, operationId));
+            Assert.Null(store.Restore(CurrentBinary));
             Assert.False(File.Exists(Path.Combine(root, "restart-session.resume")));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

@@ -17,6 +17,7 @@ internal sealed class UpdateService : ServiceBase
     {
         if (!string.Equals(Environment.ProcessPath, Path.Combine(Paths.Install, WindowsFeed.FileName), StringComparison.OrdinalIgnoreCase))
             return;
+        using var background = BackgroundWork.ForProcess();
         Run(new UpdateService { ServiceName = WindowsFeed.ServiceName, CanShutdown = true });
     }
 
@@ -68,15 +69,15 @@ internal sealed class UpdateService : ServiceBase
         }
     }
 
-    private sealed record Installed(string Version, string Sha256);
+    private sealed record Installed(string Version, string Sha256, PollHash.Stamp? Application = null, PollHash.Stamp? Service = null);
 
     private async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
         string pin, bool recovered, CancellationToken ct)
     {
-        using var preparation = BackgroundWork.ForProcess();
         var baselinePath = Path.Combine(Paths.Data, "baseline.json");
-        var baseline = JsonSerializer.Deserialize<Installed>(File.ReadAllBytes(baselinePath), Durable.Json)
+        var saved = JsonSerializer.Deserialize<Installed>(File.ReadAllBytes(baselinePath), Durable.Json)
             ?? throw new InvalidDataException();
+        var baseline = saved;
         if (installer.LastInstalled is { } last && UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version))
             baseline = new(last.Version, last.Sha256);
         var release = await feed.CheckAsync(publisher, ct);
@@ -85,8 +86,8 @@ internal sealed class UpdateService : ServiceBase
         // installation must still be able to receive the next signed release.
         try
         {
-            string hash = application.Read(recovered);
-            if (service.Read(recovered) != hash) state = "failed";
+            string hash = application.Read(recovered, baseline.Application, baseline.Sha256);
+            if (service.Read(recovered, baseline.Service, baseline.Sha256) != hash) state = "failed";
             else if (hash != baseline.Sha256)
             {
                 var version = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(Paths.Application).FileVersion);
@@ -95,8 +96,13 @@ internal sealed class UpdateService : ServiceBase
                 {
                     Package.Verify(Paths.Application, version.ToString(3), hash, pin);
                     baseline = new(version.ToString(3), hash);
-                    Durable.Write(baselinePath, baseline);
                 }
+            }
+            // Persist only matched, verified pairs in the updater's SYSTEM-only directory.
+            if (state != "failed")
+            {
+                baseline = baseline with { Application = application.Previous, Service = service.Previous };
+                if (saved != baseline) Durable.Write(baselinePath, baseline);
             }
         }
         catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); state = "failed"; }
@@ -132,13 +138,9 @@ internal sealed class UpdateService : ServiceBase
             {
                 await feed.ReportAsync("installing", release.Version, release.Sha256, ct);
                 ct.ThrowIfCancellationRequested();
-                state = installer.Apply(staged, release.Version, release.Sha256, preparation);
+                state = installer.Apply(staged, release.Version, release.Sha256);
                 if (state == "installed") baseline = new(release.Version, release.Sha256);
-                if (state != "deferred")
-                {
-                    using var cleanup = BackgroundWork.ForProcess();
-                    File.Delete(staged);
-                }
+                if (state != "deferred") File.Delete(staged);
             }
             else if (release.Sha256 == installer.FailedSha256) state = recovered ? "recovered" : "failed";
             await ReportAsync(state);

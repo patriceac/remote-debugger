@@ -29,8 +29,9 @@ public sealed partial class MainForm
             LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
             LastRoute = route.Length > 0 ? route : LastRoute
         };
-        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => !IndependentUpdater && Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint)
-            && (KnownDirectAddress != null || wan != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
+        internal bool CanUseDirectUpdates => !IndependentUpdater && Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint);
+        internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => CanUseDirectUpdates
+            && (wan != null || KnownDirectAddress != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
     }
     private readonly Dictionary<string, FleetDevice> fleet = new(StringComparer.OrdinalIgnoreCase);
@@ -219,8 +220,9 @@ public sealed partial class MainForm
     private async Task RefreshFleetVersionsAsync(CancellationToken ct, FleetDevice[]? directTargets = null)
     {
         if (!PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing) return;
-        fleetRefreshing = true;
         var targets = (directTargets ?? fleet.Values.Where(device => device.Online).ToArray()).Where(device => !device.Peer.IsAndroid).ToArray();
+        if (targets.Length == 0) return;
+        fleetRefreshing = true;
         foreach (var device in targets)
             RecordDevice(device with { State = "checking", Percent = 0, Detail = "" });
         RefreshControllerControls();

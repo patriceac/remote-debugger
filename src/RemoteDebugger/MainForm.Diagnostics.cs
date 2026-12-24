@@ -52,7 +52,8 @@ public sealed partial class MainForm
 
     private void SampleDiagnostics()
     {
-        if (!diagnosticRunStarted || DateTimeOffset.UtcNow - lastDiagnosticSample < TimeSpan.FromSeconds(5)) return;
+        if (!diagnosticRunStarted || (!supportSession && !pairingBusy && agent?.Paired != true) ||
+            DateTimeOffset.UtcNow - lastDiagnosticSample < TimeSpan.FromSeconds(5)) return;
         lastDiagnosticSample = DateTimeOffset.UtcNow;
         diagnostics.Record("support_state", DiagnosticContext());
     }

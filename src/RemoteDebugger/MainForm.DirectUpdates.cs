@@ -8,8 +8,9 @@ public sealed partial class MainForm
     private readonly DirectUpdateSchedule directUpdateSchedule = new();
     private CancellationTokenSource? directUpdateLifetime;
 
-    private FleetDevice[] PendingDirectUpdates() => fleet.Values.Where(device => device.NeedsDirectUpdate(
-        ExecutableIdentity.Sha256, DeviceWanAddress.Load(root, device.Peer.Fingerprint))).ToArray();
+    private FleetDevice[] PendingDirectUpdates() => fleet.Values.Where(device => device.CanUseDirectUpdates &&
+        (device.KnownDirectAddress ?? DeviceWanAddress.Load(root, device.Peer.Fingerprint)) is { } route &&
+        device.NeedsDirectUpdate(ExecutableIdentity.Sha256, route)).ToArray();
 
     private void ScheduleDirectUpdates()
     {

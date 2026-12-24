@@ -17,21 +17,35 @@ internal sealed class RemoteKeyboardCapture(Func<bool> canCapture, Action<object
     private readonly Forms.Timer keepAlive = new() { Interval = 750 };
     private HookProc? callback;
     private IntPtr hook;
-    private bool active;
+    private bool active, listening;
 
     public void Start()
     {
+        if (listening) return;
+        listening = true;
         if (hook != IntPtr.Zero) return;
-        callback = OnKey;
+        if (callback == null)
+        {
+            callback = OnKey;
+            keepAlive.Tick += (_, _) => { Refresh(); if (active && (held.Count > 0 || Forms.Control.MouseButtons != Forms.MouseButtons.None)) send(new { kind = "keepAlive" }); };
+        }
         hook = SetWindowsHookEx(13, callback, GetModuleHandle(null), 0);
         if (hook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-        keepAlive.Tick += (_, _) => { Refresh(); if (active && (held.Count > 0 || Forms.Control.MouseButtons != Forms.MouseButtons.None)) send(new { kind = "keepAlive" }); };
         keepAlive.Start();
     }
 
+    public void Stop() { listening = false; Refresh(); }
+
     public void Refresh()
     {
-        bool capture = hook != IntPtr.Zero && canCapture();
+        // Consume matching key-ups even if the viewer lost focus while keys were held.
+        if (!listening && hook != IntPtr.Zero && swallowed.Count == 0)
+        {
+            keepAlive.Stop();
+            UnhookWindowsHookEx(hook); hook = IntPtr.Zero;
+            pressed.Clear();
+        }
+        bool capture = listening && hook != IntPtr.Zero && canCapture();
         if (capture == active) return;
         active = capture;
         if (!active) { held.Clear(); textKeys.Clear(); text.Reset(); release(); return; }
@@ -71,7 +85,7 @@ internal sealed class RemoteKeyboardCapture(Func<bool> canCapture, Action<object
                 swallowed.Add(vk);
                 return (IntPtr)1;
             }
-            if (down && !suppress && (active || canEscape?.Invoke() == true) && IsReleaseShortcut(vk, pressed))
+            if (listening && down && !suppress && (active || canEscape?.Invoke() == true) && IsReleaseShortcut(vk, pressed))
             {
                 swallowed.Add(vk); Reset(); release(); escape(); return (IntPtr)1;
             }

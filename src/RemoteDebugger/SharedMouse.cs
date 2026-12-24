@@ -14,6 +14,7 @@ internal sealed class SharedMouse
     private static readonly Lazy<SharedMouse> instance = new(() => new());
     private static readonly Size cursorSize = new(310, 135);
     private readonly CursorOverlay overlay;
+    private readonly Forms.Timer refreshTimer;
     private readonly HookProc callback;
     private readonly HashSet<string> localButtons = [], remoteButtons = [], suppressedButtons = [];
     private IntPtr hook;
@@ -36,7 +37,7 @@ internal sealed class SharedMouse
                 var window = new CursorOverlay(); _ = window.Handle;
                 var clock = new Forms.Timer { Interval = 33 };
                 HookProc handler = OnMouse;
-                clock.Tick += (_, _) => { try { Refresh(); } catch (InputBlockedException) { window.Hide(); } }; clock.Start();
+                clock.Tick += (_, _) => { try { Refresh(); } catch (InputBlockedException) { window.Hide(); } };
                 ready.SetResult((window, clock, handler));
                 Forms.Application.Run();
                 clock.Dispose(); window.Dispose();
@@ -45,7 +46,7 @@ internal sealed class SharedMouse
         }) { IsBackground = true, Name = "Shared mouse" };
         thread.SetApartmentState(ApartmentState.STA); thread.Start();
         var started = ready.Task.GetAwaiter().GetResult();
-        overlay = started.Item1; callback = started.Item3;
+        (overlay, refreshTimer, callback) = started;
     }
 
     internal static SharedPointerReply Apply(JsonElement args) => (SharedPointerReply)instance.Value.overlay.Invoke(() => instance.Value.Handle(args));
@@ -61,6 +62,7 @@ internal sealed class SharedMouse
             GetCursorPos(out local);
             hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0);
             if (hook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            refreshTimer.Start();
             foreach (var (key, button) in new[] { (1, "left"), (2, "right"), (4, "middle") })
                 if ((GetAsyncKeyState(key) & 0x8000) != 0) localButtons.Add(button);
             activity++;
@@ -188,6 +190,7 @@ internal sealed class SharedMouse
         finally
         {
             // Retain any button Windows refused to release so the input watchdog can retry.
+            refreshTimer.Stop();
             localButtons.Clear(); suppressedButtons.Clear();
             Volatile.Write(ref dragging, remoteButtons.Count);
             if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }

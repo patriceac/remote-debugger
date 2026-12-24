@@ -33,7 +33,7 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
         return (ticket, authorization);
     }
 
-    public RestartAuthorization? Restore(string binary, string? cancelledOperation = null)
+    public RestartAuthorization? Restore(Func<string> binary, string? cancelledOperation = null)
     {
         if (!File.Exists(path)) return null;
         try
@@ -45,8 +45,8 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
                 return null;
             }
             if (saved == null || saved.ExpiresUtc <= time.GetUtcNow() || saved.ExpiresUtc > time.GetUtcNow().AddHours(1) ||
-                saved.BootId == boot() || !Safety.Equal(saved.BinaryHash, binary) ||
-                !PairingExchange.ValidHash(saved.GrantHash) || !PairingExchange.ValidHash(saved.ControllerHash)) return null;
+                !PairingExchange.ValidHash(saved.GrantHash) || !PairingExchange.ValidHash(saved.ControllerHash) ||
+                saved.BootId == boot() || !Safety.Equal(saved.BinaryHash, binary())) return null;
             return saved;
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or JsonException) { return null; }

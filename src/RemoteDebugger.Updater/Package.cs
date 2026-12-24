@@ -46,10 +46,11 @@ internal sealed class PollHash(string path)
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileId id, int size);
 
-    private (FileId Id, long Length, long Written, long Changed) previous;
+    internal sealed record Stamp(ulong Volume, Guid Id, long Length, long Written, long Changed);
+    internal Stamp? Previous { get; private set; }
     private string? hash;
 
-    internal string Read(bool force = false)
+    internal string Read(bool force = false, Stamp? saved = null, string? verifiedHash = null)
     {
         // Hold one read-only handle across the metadata check and any required hash.
         using var file = File.OpenRead(path);
@@ -58,13 +59,13 @@ internal sealed class PollHash(string path)
             !GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out FileId id, Marshal.SizeOf<FileId>()) ||
             info.Changed == 0 || id.Id == Guid.Empty)
         {
-            hash = null;
+            Previous = null;
             return Package.Hash(file);
         }
-        var current = (id, file.Length, info.Written, info.Changed);
-        if (!force && hash != null && previous == current) return hash;
-        hash = Package.Hash(file);
-        previous = current;
+        var current = new Stamp(id.Volume, id.Id, file.Length, info.Written, info.Changed);
+        if (!force && hash != null && Previous == current) return hash;
+        hash = !force && saved == current && verifiedHash != null ? verifiedHash : Package.Hash(file);
+        Previous = current;
         return hash;
     }
 }

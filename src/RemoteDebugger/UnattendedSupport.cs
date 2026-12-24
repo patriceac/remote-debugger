@@ -365,10 +365,10 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                     lock (sync)
                     {
                         if (disposed != 0) return;
-                        var console = InteractiveProcessLauncher.ConsoleSession();
-                        bool run = ShouldRun(Enabled, console.Id, console.UserSid);
-                        if (!UpdateActive())
+                        if ((profile is { Enabled: true } || worker != null) && !UpdateActive())
                         {
+                            var console = InteractiveProcessLauncher.ConsoleSession();
+                            bool run = ShouldRun(Enabled, console.Id, console.UserSid);
                             bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid &&
                                 workerIdentity?.SessionId == console.Id;
                             if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||

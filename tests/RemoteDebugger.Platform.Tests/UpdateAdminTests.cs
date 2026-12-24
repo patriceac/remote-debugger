@@ -8,6 +8,28 @@ using Xunit;
 public sealed class UpdateAdminTests
 {
     [Fact]
+    public void IdleRolePollSkipsUnchangedFilesButNeverAuthorizesFromMemory()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-role-check-");
+        try
+        {
+            var store = new UpdateAdminStore(root.FullName, UpdateAcceptanceAuthority.PublicKey);
+            Assert.True(store.RoleRefreshDue(0, false));
+            Assert.False(store.RoleRefreshDue(500, false));
+            UpdateAcceptanceAuthority.Enroll(root.FullName);
+            Assert.True(store.RoleRefreshDue(1000, false));
+            Assert.True(store.CanControl);
+            Assert.False(store.RoleRefreshDue(1500, false));
+            Assert.True(store.RoleRefreshDue(31_000, false));
+            Assert.True(store.RoleRefreshDue(31_500, true));
+            Assert.True(store.RoleRefreshDue(32_000, true));
+            store.Disable();
+            Assert.Throws<UnauthorizedAccessException>(store.RequireController);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void ControllerCertificateRequiresTheEnrolledKeyAndLocalAuthority()
     {
         string root = Path.Combine(Path.GetTempPath(), "rd-controller-cert-" + Guid.NewGuid().ToString("N"));

@@ -18,7 +18,7 @@ Windows 0.9.13 installs Remote Debugger Updater after the existing upgrade commi
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
 
-Windows 0.9.32 upgrades updater 1.0.0 to 1.0.1 once after the app update commits. The updater runs preparation in Windows background mode and restores normal priority before stopping the app. It hashes installed files on the first check, after a change or recovery, and reuses the result in memory between checks. Installation and rollback still verify the files directly.
+Windows 0.9.33 upgrades updater 1.0.0 and 1.0.1 to 1.0.2 after the app update commits. The updater stays in Windows background mode. Its protected record of verified files survives restarts. A missing record, a change to the file identity, size or timestamps, or recovery triggers fresh verification. Installation and rollback still verify the files directly.
 
 Build with .NET SDK 8 on Windows:
 

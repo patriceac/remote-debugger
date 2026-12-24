@@ -116,16 +116,12 @@ public sealed partial class MainForm
         };
         fullScreenToolbarTimer.Tick += (_, _) => RefreshFullScreenToolbar();
         resourceRefreshTimer.Tick += async (_, _) => { if (CanRefreshResourcesAutomatically()) await RefreshResourcesAsync(automatic: true); };
-        resourceRefreshTimer.Start();
+        VisibleChanged += (_, _) => RefreshViewerTimers();
+        Resize += (_, _) => RefreshViewerTimers();
         keyboardCapture = new(CanSendInput, value => QueueInput(value), ReleaseHeldInputForCurrentSession,
             () => SetFullScreen(fullScreenHost == null),
             () => Forms.Form.ActiveForm == this && (fullScreenHost != null || fullScreenButton.Enabled && rolePages.SelectedIndex == 1 && controllerPages.SelectedIndex == 1),
             DismissChat);
-        Shown += (_, _) =>
-        {
-            try { keyboardCapture.Start(); }
-            catch (System.ComponentModel.Win32Exception ex) { inputBlockMessage = ex.Message; inputState.Suspend(); RefreshInputStatus(); }
-        };
         remoteText.KeyDown += (_, e) =>
         {
             if (e.KeyCode != Forms.Keys.Enter || e.Modifiers != Forms.Keys.None) return;
@@ -142,12 +138,39 @@ public sealed partial class MainForm
         fullScreenEndSupport.Click += async (_, _) => await TerminateSupportAsync();
     }
 
+    private void RefreshViewerTimers()
+    {
+        bool visible = Visible && !trayVisible && WindowState != Forms.FormWindowState.Minimized && !quitting;
+        fullScreenToolbarTimer.Enabled = visible && fullScreenHost != null;
+        resourceRefreshTimer.Enabled = visible && CanRefreshResourcesAutomatically();
+    }
+
+    private void RefreshViewerInput()
+    {
+        bool poll = liveStream != null && geometry != null && CanSendFocusedInput() && !inputState.Suspended;
+        if (cursorTimer.Enabled != poll)
+        {
+            cursorTimer.Enabled = poll;
+            if (!poll) screen.UpdateCursor(null, null);
+        }
+        if (keyboardCapture == null) return;
+        bool viewer = fullScreenHost != null || liveFrameFresh && controllerPages.SelectedIndex == 1 && rolePages.SelectedIndex == 1;
+        if (!supportSession || !viewer || quitting || trayVisible || WindowState == Forms.FormWindowState.Minimized || Forms.Form.ActiveForm != this)
+        {
+            keyboardCapture.Stop();
+            return;
+        }
+        try { keyboardCapture.Start(); keyboardCapture.Refresh(); }
+        catch (System.ComponentModel.Win32Exception ex) { inputBlockMessage = ex.Message; inputState.Suspend(); }
+    }
+
     private void RefreshViewerControls()
     {
         RefreshReconnectWarning();
         RefreshStreamResume();
         headerCharts.Visible = supportSession && rolePages.SelectedIndex == 1 && !OnConnectionPage;
-        if (!CanRefreshResourcesAutomatically() || lastMeasurementUtc == null || DateTimeOffset.UtcNow - lastMeasurementUtc > TimeSpan.FromSeconds(15))
+        RefreshViewerTimers();
+        if (!resourceRefreshTimer.Enabled || lastMeasurementUtc == null || DateTimeOffset.UtcNow - lastMeasurementUtc > TimeSpan.FromSeconds(15))
         { headerCharts.SetStale(); fullScreenCharts.SetStale(); }
         LoadViewerPreferences();
         bool applicable = supportSession && liveStream != null && client?.ScreenRoute == "Relay";
@@ -262,7 +285,7 @@ public sealed partial class MainForm
             host.Bounds = ClientRectangle;
             fullScreenToolbar!.Width = host.ClientSize.Width;
             fullScreenToolbar.Height = fullScreenToolbar.GetPreferredSize(new Size(host.ClientSize.Width, 0)).Height;
-            RefreshFullScreenToolbar(); fullScreenToolbarTimer.Start(); host.Show();
+            RefreshFullScreenToolbar(); RefreshViewerTimers(); host.Show();
         }
         Refresh();
         if (chatOpen) chatPanel.FocusComposer();

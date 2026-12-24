@@ -31,14 +31,19 @@ internal static class RuntimeCache
             string journal = Path.Combine(WindowsFeed.Install, "installed.json");
             if (!File.Exists(journal)) return;
             var installed = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(journal));
-            if (installed.Str("sha256") != ExecutableIdentity.Sha256) return;
+            string hash = installed.Str("sha256");
             string temp = service ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemTemp") : Path.GetTempPath();
             string cache = Path.Combine(temp, ".net", Path.GetFileNameWithoutExtension(executable));
             var active = FindActive(paths, cache);
             if (active == null) return;
             PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, Path.GetPathRoot(cache)!);
-            Prune(active, root == null ? null : Path.Combine(root, "runtime-cache.json"),
-                ExecutableIdentity.Sha256, installed.GetProperty("hashes")[service ? 1 : 0].GetString());
+            string index = Path.Combine(root ?? WindowsFeed.Data, "runtime-cache.json");
+            if (service) PrivilegedPathSafety.RequireUnderNonReparseRoot(index, SupportPlatformPaths.ProductDirectory);
+            // Only a new extraction needs the expensive verification and cleanup.
+            if (File.Exists(index) && JsonSerializer.Deserialize<Bundle>(File.ReadAllBytes(index), Json.Options)
+                is { } known && known.Sha256 == hash && known.Name == active.Name) return;
+            if (hash != ExecutableIdentity.Sha256) return;
+            Prune(active, index, hash, installed.GetProperty("hashes")[service ? 1 : 0].GetString());
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Runtime cleanup deferred: " + ex.GetType().Name); }
     }
