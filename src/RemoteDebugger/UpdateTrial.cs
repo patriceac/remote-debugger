@@ -17,6 +17,7 @@ internal static class UpdateTrial
     {
         try { InternetSettings.CommitMigration(root); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Profile cleanup deferred: " + ex.GetType().Name); }
+        _ = Task.Run(() => RuntimeCache.AfterUpdate(root));
     }
 
     internal static void Write<T>(string path, T value)

@@ -3,21 +3,24 @@ using Xunit;
 
 public sealed class StreamAcknowledgementsTests
 {
-    [Fact]
-    public async Task AllowsNextFrameBeforeAckButBoundsOutstandingFramesAndDrainsInOrder()
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 4)]
+    public async Task BoundsOutstandingFramesAndDrainsInOrder(bool interactive, int limit)
     {
         using var stream = new GatedStream();
-        await Wire.WriteAsync(stream, new { sequence = 0 }, default);
-        await Wire.WriteAsync(stream, new { sequence = 1 }, default);
+        for (int sequence = 0; sequence < limit; sequence++)
+            await Wire.WriteAsync(stream, new { sequence }, default);
         stream.Position = 0;
         int observed = 0;
-        await using var acks = new StreamAcknowledgements(stream, default, () => observed++);
-        await acks.AddAsync(0).WaitAsync(TimeSpan.FromSeconds(2));
-        var second = acks.AddAsync(1);
-        Assert.False(second.IsCompleted);
+        await using var acks = new StreamAcknowledgements(stream, default, () => observed++, interactive);
+        for (int sequence = 0; sequence < limit - 1; sequence++)
+            await acks.AddAsync(sequence).WaitAsync(TimeSpan.FromSeconds(2));
+        var last = acks.AddAsync(limit - 1);
+        Assert.False(last.IsCompleted);
         stream.Ready.SetResult();
-        await second; await acks.DrainAsync();
-        Assert.Equal(2, observed);
+        await last; await acks.DrainAsync();
+        Assert.Equal(limit, observed);
     }
 
     private sealed class GatedStream : MemoryStream

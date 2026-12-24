@@ -97,3 +97,15 @@ if ($Install) {
     if ($setup.ExitCode -ne 0) { throw "Installer failed with exit code $($setup.ExitCode)." }
     [pscustomobject]@{ Installed = $true; Unattended = [bool]$Unattended; ExitCode = $setup.ExitCode } | ConvertTo-Json
 }
+
+# Only retire older signed builds of this installer variant after success.
+if ($Sign -and $signature.SignerCertificate -and $signature.Status -ne 'HashMismatch') {
+    foreach ($old in Get-ChildItem -LiteralPath $outputDirectory -File -Filter "RemoteDebugger-*$suffix") {
+        if ($old.LinkType -or $old.Name -notmatch ('^RemoteDebugger-(\d+\.\d+\.\d+)' + [regex]::Escape($suffix) + '$') -or
+            [version]$Matches[1] -ge [version]$version) { continue }
+        $signed = Get-AuthenticodeSignature -LiteralPath $old.FullName
+        if ($signed.SignerCertificate.Thumbprint -eq $signature.SignerCertificate.Thumbprint -and $signed.Status -ne 'HashMismatch') {
+            Remove-Item -LiteralPath $old.FullName
+        }
+    }
+}

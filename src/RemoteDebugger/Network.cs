@@ -1217,16 +1217,16 @@ public sealed partial class AgentServer : IDisposable
         int monitor = request.Args.Int("monitor"); int maxWidth = request.Args.Int("maxWidth", 1920); int quality = request.Args.Int("quality", 65);
         var pacing = new AdaptiveFrameRate(fps);
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
-        await using var acknowledgements = new StreamAcknowledgements(tls, ct, session.Observe);
+        bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
+        bool liveDesktop = idleNotices && !mobileWan && !UnattendedSupport.IsWorker;
+        bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
+            request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
+        await using var acknowledgements = new StreamAcknowledgements(tls, ct, session.Observe, interactive);
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements)
         {
             RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
-        bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
-        bool liveDesktop = idleNotices && !mobileWan && !UnattendedSupport.IsWorker;
-        bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
-            request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, liveDesktop && controllerCanH264);
         int repaintRetries = 0;
         void ResumeOnInput()

@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace RemoteDebugger.Core;
 
-/// <summary>Allow one newer frame while the previous frame is being decoded.</summary>
-public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, Action activity) : IAsyncDisposable
+/// <summary>Bound outstanding frames while the viewer acknowledges them in order.</summary>
+public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, Action activity, bool interactive = false) : IAsyncDisposable
 {
     private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
     private readonly Queue<long> sequences = new();
@@ -13,7 +13,8 @@ public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, 
     {
         sequences.Enqueue(sequence);
         pending ??= ReadAsync();
-        if (sequences.Count >= 2) await CompleteAsync();
+        // A 50 ms relay round trip can span three repaints during a 60 Hz input burst.
+        if (sequences.Count >= (interactive ? 4 : 2)) await CompleteAsync();
     }
 
     public async Task ObserveAsync()

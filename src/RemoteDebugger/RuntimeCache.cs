@@ -1,0 +1,63 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+internal static class RuntimeCache
+{
+    private sealed record Bundle(string Sha256, string Name, string? Previous);
+    internal static readonly string[] Libraries = ["avcodec-63.dll", "avdevice-63.dll", "avfilter-12.dll", "avformat-63.dll",
+        "avutil-61.dll", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll", "swresample-7.dll",
+        "swscale-10.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
+
+    internal static void AfterUpdate(string root)
+    {
+        try
+        {
+            if (!Environment.UserInteractive || Native.IsElevated() || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
+                !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
+                AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is not string paths) return;
+            string journal = Path.Combine(WindowsFeed.Install, "installed.json");
+            if (!File.Exists(journal)) return;
+            var installed = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(journal));
+            if (installed.Str("sha256") != ExecutableIdentity.Sha256) return;
+            string cache = Path.Combine(Path.GetTempPath(), ".net", "RemoteDebugger");
+            var active = paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Select(p => new DirectoryInfo(p))
+                .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
+            if (active == null) return;
+            PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, Path.GetPathRoot(cache)!);
+            Prune(active, Path.Combine(root, "runtime-cache.json"), ExecutableIdentity.Sha256, installed.GetProperty("hashes")[0].GetString());
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Runtime cleanup deferred: " + ex.GetType().Name); }
+    }
+
+    internal static void Prune(DirectoryInfo active, string index, string hash, string? rollback)
+    {
+        static bool BundleDir(DirectoryInfo d) => !d.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+            Regex.IsMatch(d.Name, @"\A[A-Za-z0-9_+]{31}=\z");
+        if (!BundleDir(active) || string.IsNullOrEmpty(rollback)) return;
+        var old = File.Exists(index) ? JsonSerializer.Deserialize<Bundle>(File.ReadAllBytes(index), Json.Options) : null;
+        string? previous = old?.Sha256 == rollback ? old.Name : old?.Sha256 == hash ? old.Previous : null;
+        var current = new Bundle(hash, active.Name, previous);
+        if (old != current) UpdateTrial.Write(index, current);
+        var older = active.Parent!.EnumerateDirectories().Where(d => BundleDir(d) && d.CreationTimeUtc < active.CreationTimeUtc)
+            .OrderByDescending(d => d.CreationTimeUtc);
+        // The first upgrade has no bundle index. Keep the newest previous extraction as well.
+        foreach (var dir in older.Skip(1))
+        {
+            if (string.Equals(dir.Name, previous, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                var files = dir.GetFileSystemInfos();
+                if (files.Length != Libraries.Length || files.Any(f => f is not FileInfo dll || !Libraries.Contains(dll.Name) ||
+                    dll.Attributes.HasFlag(FileAttributes.ReparsePoint) || dll.Length != new FileInfo(Path.Combine(active.FullName, dll.Name)).Length)) continue;
+                foreach (var file in files)
+                    using (File.Open(file.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                foreach (var file in files) file.Delete();
+                dir.Delete();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}
