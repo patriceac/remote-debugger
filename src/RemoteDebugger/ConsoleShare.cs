@@ -14,7 +14,35 @@ internal static class ConsoleShare
     internal static bool IsDesktopOperation(string operation) =>
         operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";
 
-    internal static int Run(string name)
+    private static Forms.NotifyIcon Tray(Icon icon, string status) =>
+        new() { Icon = icon, Text = "Remote Debugger — " + status, Visible = true };
+
+    // The verified service holds the pipe open only while this user owns the console.
+    private static int ShowReady(NamedPipeClientStream pipe, int session)
+    {
+        using var instance = SingleInstance.ForCurrentSession(false, null);
+        if (InteractiveProcessLauncher.ActiveConsoleSessionId != session || !instance.TryAcquire()) return 3;
+        using var context = new Forms.ApplicationContext();
+        using var icon = MainForm.LoadApplicationIcon();
+        using var tray = Tray(icon, UiText.GiveReady);
+        using var timer = new Forms.Timer { Interval = 250 };
+        var closed = pipe.ReadAsync(new byte[1]).AsTask();
+        int show = 0;
+        void Status() => tray.ShowBalloonTip(5000, tray.Text, UiText.GiveWaiting, Forms.ToolTipIcon.Info);
+        tray.Click += (_, _) => Status();
+        instance.StartListening(() => Interlocked.Exchange(ref show, 1), (request, _) =>
+            Task.FromResult(new ConnectedReply(request.Id, false, null, null, Json.Element(null), "access_denied")));
+        timer.Tick += (_, _) =>
+        {
+            if (closed.IsCompleted || InteractiveProcessLauncher.ActiveConsoleSessionId != session) context.ExitThread();
+            else if (Interlocked.Exchange(ref show, 0) != 0) Status();
+        };
+        timer.Start();
+        Forms.Application.Run(context);
+        return 0;
+    }
+
+    internal static int Run(string name, bool presenceTray = false)
     {
         const string prefix = ConsoleShareBroker.Prefix;
         if (!name.StartsWith(prefix, StringComparison.Ordinal) || !Guid.TryParseExact(name[prefix.Length..], "N", out _) ||
@@ -31,6 +59,7 @@ internal static class ConsoleShare
             using var bootstrap = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
+            if (presenceTray) return ShowReady(bootstrap, self.SessionId);
             var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id || !Active()) return 3;
@@ -60,7 +89,7 @@ internal static class ConsoleShare
             // The notice can time out or be dismissed independently of the session.
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
-            using var tray = new Forms.NotifyIcon { Icon = icon, Text = "Remote Debugger — " + UiText.SupportActive, Visible = true };
+            using var tray = Tray(icon, UiText.SupportActive);
             using var notice = new SupportConnectionNotice();
             SupportConnectionNotice? details = null;
             void EndSupport(object? sender, EventArgs e) { lifetime.Cancel(); context.ExitThread(); }
@@ -98,7 +127,7 @@ internal static class ConsoleShare
             return 0;
         }
         catch (Exception ex) { Trace.WriteLine("Desktop share closed: " + ex.GetType().Name); return 2; }
-        finally { lifetime.Cancel(); Native.ReleaseAllInput(); }
+        finally { lifetime.Cancel(); if (!presenceTray) Native.ReleaseAllInput(); }
     }
 
     private static async Task ServeAsync(DesktopTransport transport, CancellationToken ct)

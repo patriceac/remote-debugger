@@ -36,6 +36,33 @@ internal sealed class ConsoleShareBroker
         }
     }
 
+    // This pipe only signals the lifetime of the idle tray. No sharing request
+    // or desktop transport is ever sent to the status process.
+    internal static async Task ShowReadyAsync(int session, string sid, string publisher, CancellationToken ct)
+    {
+        try
+        {
+            string name = Prefix + Guid.NewGuid().ToString("N");
+            using var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(sid));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            string application = PrivilegedPathSafety.RequireUnderNonReparseRoot(SupportPlatformPaths.ApplicationExecutable,
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+            using (File.OpenRead(application))
+            {
+                EnsureInteractiveExecute(application, publisher);
+                if (ct.IsCancellationRequested || !InteractiveProcessLauncher.IsConsoleUnlocked(session, sid)) return;
+                using var helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, sid, application,
+                    ["--presence-tray", name], Environment.SystemDirectory));
+                await pipe.WaitForConnectionAsync(deadline.Token);
+                if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != helper.Id || helper.HasExited) return;
+            }
+            await pipe.ReadAsync(new byte[1], ct);
+        }
+        catch (Exception ex) { Trace.WriteLine("Receiver tray closed: " + ex.GetType().Name); }
+    }
+
     internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, CancellationToken ct)
     {
         if (!ProcessIdentity.IsLocalSystem(caller) || !AgentServer.ValidPrivateIdentity(controller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||

@@ -153,6 +153,8 @@ internal static class UnattendedSupport
             while (!lifetime.IsCancellationRequested)
             {
                 await Task.Delay(1000, lifetime.Token);
+                // Let the service replace an idle worker whose accept loop ended.
+                if (IsPresence && !agent.IsListening && !agent.Paired) break;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 if (!await PublishHandoffAsync(agent, timeout.Token)) break;
@@ -180,13 +182,20 @@ internal static class UnattendedSupport
 
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
     {
-        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = ScreenOnly ? null : agent.DesktopHandoff() }, ct);
+        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new
+        {
+            handoff = ScreenOnly ? null : agent.DesktopHandoff(),
+            ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired)
+        }, ct);
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
             Volatile.Write(ref desktop, transport.Deserialize<DesktopTransport>(Json.Options));
         return state.GetProperty("active").GetBoolean();
     }
+
+    internal static bool ShowIdleTray(bool presence, bool listening, bool enabled, bool paired) =>
+        presence && listening && enabled && !paired;
 }
 
 internal enum ReceiverMode { Disabled, Registered, SignedOut, Presence, LockScreen }
@@ -196,14 +205,21 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private readonly object sync = new();
     private Process? worker;
     private VerifiedProcessIdentity? workerIdentity;
+    private volatile VerifiedProcessIdentity? idleReceiver;
+    private long presenceStartupDeadline;
+    private (int Session, string Sid, CancellationTokenSource Stop, Task Running)? tray;
+    private long nextTrayAttempt;
     private volatile bool lockScreenOnly;
     private UnattendedProfile? profile;
     private bool profileNeedsMigration;
+    private long nextProfileRead;
     private int disposed;
     private int stopping;
     private DesktopHandoff? handoff;
     private DesktopTransport? desktopTransport;
-    private bool desktopStarted;
+    // The owner's startup shortcut handles the initial login. Once a worker
+    // takes over, keep the return launch pending across transient console loss.
+    private bool desktopStarted = true;
     internal Func<bool> UpdateActive { get; set; } = () => false;
     internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
     internal bool Enabled => profile is { Enabled: true, Internet: { } settings } &&
@@ -212,14 +228,21 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal void Initialize()
     {
         SecureStateDirectory();
+        LoadProfile();
+    }
+
+    private void LoadProfile()
+    {
+        nextProfileRead = Environment.TickCount64 + 30_000;
         if (File.Exists(UnattendedSupport.ProfilePath))
         {
             try
             {
                 var saved = JsonSerializer.Deserialize<UnattendedProfile>(Vault.Read(UnattendedSupport.ProfilePath), Json.Options);
-                profile = saved?.WithoutSecrets();
-                profile?.Validate();
-                if (profile?.RegisteredUserSid != configuration.RegisteredUserSid) profile = null;
+                var candidate = saved?.WithoutSecrets();
+                candidate?.Validate();
+                if (candidate?.RegisteredUserSid != configuration.RegisteredUserSid) return;
+                profile = candidate;
                 profileNeedsMigration = profile != null && profile != saved;
             }
             catch (Exception ex) { profile = null; Trace.WriteLine("Unattended setup unavailable: " + ex.GetType().Name); }
@@ -260,6 +283,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
         expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
 
+    internal static bool PresenceStartupTimedOut(long deadline, long now) => deadline != 0 && now >= deadline;
+
     internal bool Owns(VerifiedProcessIdentity identity)
     {
         return Volatile.Read(ref disposed) == 0 && IsWorkerIdentity(identity, Volatile.Read(ref workerIdentity));
@@ -274,7 +299,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         updated = updated with { RegisteredUserSid = caller.UserSid };
         lock (sync)
         {
-            if (!updated.Enabled && !Enabled || updated.Enabled && profile is { Enabled: true } current &&
+            if (!updated.Enabled && profile is { Enabled: false } || updated.Enabled && profile is { Enabled: true } current &&
                 updated.Internet == current.Internet && updated.RegisteredUserSid == current.RegisteredUserSid &&
                 string.Equals(updated.DesktopRoot, current.DesktopRoot, StringComparison.OrdinalIgnoreCase) &&
                 updated.Certificate!.AsSpan().SequenceEqual(current.Certificate) &&
@@ -309,6 +334,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             var console = InteractiveProcessLauncher.ConsoleSession();
             if (console.Id != caller.SessionId || console.UserSid != configuration.RegisteredUserSid)
                 return new { released = false };
+            desktopStarted = true;
             var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
             if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
             if (saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow &&
@@ -321,7 +347,6 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                     Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), owner.ProcessId, caller,
                     saved.AcceptedRestartTicketHash != null ? WindowsBootIdentity.Current : null);
                 Volatile.Write(ref desktopTransport, transport);
-                desktopStarted = true;
                 return new { released = false, handoff = saved, desktopTransport = transport, cancelledRestartId = cancelled?.OperationId };
             }
             StopWorker();
@@ -348,7 +373,16 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         var console = InteractiveProcessLauncher.ConsoleSession();
         var mode = ReceiverFor(console);
         if (caller.SessionId == 0)
-            return new { active = Volatile.Read(ref stopping) == 0 && mode == ReceiverMode.Presence };
+        {
+            bool present = Volatile.Read(ref stopping) == 0 && mode == ReceiverMode.Presence;
+            if (present && args.TryGetProperty("ready", out var ready))
+            {
+                // The first attach checks the process. Only a post-Start report confirms a receiver.
+                Volatile.Write(ref presenceStartupDeadline, 0);
+                idleReceiver = ready.ValueKind == JsonValueKind.True ? caller : null;
+            }
+            return new { active = present };
+        }
         // A lock-screen connection never receives a restart grant or hands off to a user desktop.
         if (lockScreenOnly)
             return new { active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId &&
@@ -381,6 +415,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         Volatile.Write(ref stopping, 0);
         handoff = null;
         desktopStarted = false;
+        Volatile.Write(ref presenceStartupDeadline, sessionId == 0 ? Environment.TickCount64 + 45_000 : 0);
         // The machine advertises in the service session, outside every user's desktop.
         worker = sessionId == 0
             ? Process.Start(new ProcessStartInfo(configuration.RegisteredApplicationPath, "--unattended-agent --console-presence")
@@ -403,6 +438,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                     lock (sync)
                     {
                         if (disposed != 0) return;
+                        // A transient read failure at boot must not require the installer account to log in again.
+                        if (profile == null && Environment.TickCount64 >= nextProfileRead && !UpdateActive()) LoadProfile();
                         if ((profile is { Enabled: true } || worker != null) && !UpdateActive())
                         {
                             var console = InteractiveProcessLauncher.ConsoleSession();
@@ -411,17 +448,18 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                             bool run = mode == ReceiverMode.SignedOut || locked;
                             bool presence = mode == ReceiverMode.Presence;
                             bool returning = mode == ReceiverMode.Registered;
-                            bool resumeTray = returning && (workerIdentity?.SessionId == 0 || lockScreenOnly);
                             if (worker != null && (worker.HasExited || lockScreenOnly != locked || workerIdentity?.SessionId != (presence ? 0 : console.Id) ||
                                 !run && !returning && !presence ||
+                                presence && PresenceStartupTimedOut(Volatile.Read(ref presenceStartupDeadline), Environment.TickCount64) ||
                                 run && desktopStarted || !DesktopIsAlive())) StopWorker();
                             if (worker == null && (run || presence))
                                 LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"], locked);
-                            if (resumeTray || returning && worker != null && !desktopStarted)
+                            if (presence) SyncTray(console.Id, console.UserSid!);
+                            if (returning && !desktopStarted)
                             {
-                                desktopStarted = true;
                                 InteractiveProcessLauncher.Start(console.Id, configuration.RegisteredUserSid,
                                     configuration.RegisteredApplicationPath, ["--startup", "--data-root", profile!.DesktopRoot], SupportPlatformPaths.ProductDirectory);
+                                desktopStarted = true;
                             }
                         }
                     }
@@ -431,6 +469,23 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private void SyncTray(int session, string sid)
+    {
+        bool ready = session > 0 && workerIdentity != null && idleReceiver == workerIdentity;
+        if (tray is { } current)
+        {
+            if (ready && current.Session == session && current.Sid == sid && !current.Running.IsCompleted) return;
+            current.Stop.Cancel();
+            current.Stop.Dispose();
+            tray = null;
+        }
+        if (!ready || Environment.TickCount64 < nextTrayAttempt) return;
+        nextTrayAttempt = Environment.TickCount64 + 5000;
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        var token = stop.Token;
+        tray = (session, sid, stop, Task.Run(() => ConsoleShareBroker.ShowReadyAsync(session, sid, configuration.PublisherThumbprint, token)));
     }
 
     private bool DesktopIsAlive()
@@ -460,6 +515,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private void StopWorker()
     {
         if (worker == null) return;
+        idleReceiver = null;
+        SyncTray(0, "");
         try
         {
             Volatile.Write(ref stopping, 1);

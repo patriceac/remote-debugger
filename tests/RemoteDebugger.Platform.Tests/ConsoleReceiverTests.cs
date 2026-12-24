@@ -5,6 +5,19 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConsoleReceiverTests
 {
     [Fact]
+    public void AlternateLoginShowsReadinessOnlyForAnIdleListeningReceiver()
+    {
+        Assert.True(UnattendedSupport.ShowIdleTray(true, true, true, false));
+        Assert.False(UnattendedSupport.ShowIdleTray(false, true, true, false));
+        Assert.False(UnattendedSupport.ShowIdleTray(true, false, true, false));
+        Assert.False(UnattendedSupport.ShowIdleTray(true, true, false, false));
+        Assert.False(UnattendedSupport.ShowIdleTray(true, true, true, true));
+        Assert.False(UnattendedSupportHost.PresenceStartupTimedOut(0, 60_000)); // Already reported startup
+        Assert.False(UnattendedSupportHost.PresenceStartupTimedOut(45_000, 44_999));
+        Assert.True(UnattendedSupportHost.PresenceStartupTimedOut(45_000, 45_000));
+    }
+
+    [Fact]
     public void ApprovalOnlyAppliesToTheSameControllerAndUninterruptedWindowsSession()
     {
         var shares = new ConsoleShareBroker();

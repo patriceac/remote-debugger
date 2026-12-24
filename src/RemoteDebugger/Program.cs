@@ -19,6 +19,7 @@ public static class Program
         if (args is ["--support-refresh-worker", var path, var update])
             return SupportInstaller.RefreshServiceAfterSignal(path, update);
         if (args.Length == 1 && args[0] == "--platform-service") return SupportService.Run();
+        if (args is ["--presence-tray", var trayPipe]) return ConsoleShare.Run(trayPipe, presenceTray: true);
         if (args is ["--share-desktop", var pipeName]) return ConsoleShare.Run(pipeName);
         if (args.Contains("--unattended-agent")) return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--input-helper") return InteractiveInputBroker.RunHelperAsync(args[1]).GetAwaiter().GetResult();
