@@ -1278,6 +1278,8 @@ public sealed partial class AgentServer : IDisposable
                     {
                         var size = H264Dimensions(first, maxWidth);
                         state.Encoder = new H264Encoder(first.Bitmap.Width, first.Bitmap.Height, size.Width, size.Height, fps, quality); state.Codec = "h264";
+                        state.RegionsEnabled = interactive && first.CaptureMethod == "WGC" && size == (first.Bitmap.Width, first.Bitmap.Height) &&
+                            request.Args.TryGetProperty("jpegRegions", out var patches) && patches.ValueKind == JsonValueKind.True;
                     }
                     catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
                 }
@@ -1315,7 +1317,7 @@ public sealed partial class AgentServer : IDisposable
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
-                captureBuffer.WaitForRepaint = repaintRetries > 0;
+                captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.Method == "WGC" && Environment.TickCount64 < interactiveUntil;
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -1404,7 +1406,32 @@ public sealed partial class AgentServer : IDisposable
         state.Geometry = capture.Geometry;
         WanLatency.Frame("encodeStart", sequence, capture.CapturedUtc);
         byte[]? bytes = null; StreamPacketKind kind = StreamPacketKind.Jpeg; double encodeMs = capture.TotalCaptureMs;
-        if (state.Codec == "h264" && state.Encoder != null)
+        // Compare against the last transmitted desktop, including full H.264 frames.
+        // A small repaint can skip a full conversion and hardware encode on LAN.
+        Rectangle? region = null;
+        if (state.RegionsEnabled && capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
+        {
+            region = (state.Regions ??= new JpegRegions()).Update(capture.Bitmap, capture.Geometry.LayoutId);
+            if (region is { IsEmpty: true }) return false;
+            if (state.Codec == "h264" && region is { } dirty && dirty.Width * dirty.Height > capture.Bitmap.Width * capture.Bitmap.Height / 4)
+                region = null;
+        }
+        else state.Regions = null;
+        if (region is { } rect)
+        {
+            using var crop = capture.Bitmap.Clone(rect, capture.Bitmap.PixelFormat);
+            var patch = DesktopCapture.EncodeJpeg(capture with { Bitmap = crop }, maxWidth, state.Codec == "h264" ? 90 : quality, sequence, includeBase64: false);
+            if (state.Codec != "h264" || patch.Bytes.Length <= 48 * 1024)
+            {
+                kind = StreamPacketKind.JpegRegion;
+                bytes = new byte[4 + patch.Bytes.Length];
+                BinaryPrimitives.WriteUInt16BigEndian(bytes, (ushort)rect.Left);
+                BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(2), (ushort)rect.Top);
+                patch.Bytes.CopyTo(bytes, 4);
+                encodeMs = patch.Frame.CaptureEncodeMs;
+            }
+        }
+        if (bytes == null && state.Codec == "h264" && state.Encoder != null)
         {
             try
             {
@@ -1425,28 +1452,13 @@ public sealed partial class AgentServer : IDisposable
                 await SendCodecChangeAsync(tls, state, ct);
             }
         }
-        if (state.Codec == "jpeg")
+        if (bytes == null && state.Codec == "jpeg")
         {
-            // Region coordinates are in output pixels. A resize or reconnect needs a complete image.
-            if (state.RegionsEnabled && capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
-                state.Regions ??= new JpegRegions();
-            else state.Regions = null;
-            var region = state.Regions?.Update(capture.Bitmap, capture.Geometry.LayoutId);
-            if (region is { IsEmpty: true }) return false;
-            using var crop = region is { } area ? capture.Bitmap.Clone(area, capture.Bitmap.PixelFormat) : null;
-            var encoded = DesktopCapture.EncodeJpeg(crop == null ? capture : capture with { Bitmap = crop }, maxWidth, quality, sequence, includeBase64: false);
+            var encoded = DesktopCapture.EncodeJpeg(capture, maxWidth, quality, sequence, includeBase64: false);
             bytes = encoded.Bytes; encodeMs = encoded.Frame.CaptureEncodeMs;
-            if (region is { } rect)
-            {
-                kind = StreamPacketKind.JpegRegion;
-                bytes = new byte[4 + encoded.Bytes.Length];
-                BinaryPrimitives.WriteUInt16BigEndian(bytes, (ushort)rect.Left);
-                BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(2), (ushort)rect.Top);
-                encoded.Bytes.CopyTo(bytes, 4);
-            }
-            if (state.RegionsEnabled) WanLatency.VideoSize(sequence, region != null, bytes.Length);
         }
         if (bytes is null) throw new InvalidOperationException("Adaptive stream produced no frame.");
+        if (state.RegionsEnabled) WanLatency.VideoSize(sequence, kind == StreamPacketKind.JpegRegion, bytes.Length);
         WanLatency.Frame("send", sequence, capture.CapturedUtc);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
         state.LastSend = Environment.TickCount64;
@@ -2081,7 +2093,8 @@ public sealed partial class RemoteClient
             codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
             interactiveFps = fps >= StreamPolicy.MaximumFps && (Connection.IsAndroid ? openedRoute == "Direct WAN" : openedRoute == "Direct LAN")
                 ? StreamPolicy.InteractiveFps : 0,
-            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop
+            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
+            jpegRegions = liveDesktop && openedRoute == "Direct LAN"
         }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
@@ -2096,6 +2109,8 @@ public sealed partial class RemoteClient
         if (geometry == null) throw new InvalidDataException("Missing stream geometry.");
         codecChanged?.Invoke(codec, start.Data.Str("reason"));
         using var bitmapPool = new BitmapPool();
+        bool regions = liveDesktop && openedRoute == "Direct LAN" && start.Data.TryGetProperty("jpegRegions", out var regional) && regional.ValueKind == JsonValueKind.True;
+        Bitmap? canvas = null;
         H264Decoder? decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
         try
         {
@@ -2129,6 +2144,7 @@ public sealed partial class RemoteClient
                             signedOut = control.GetProperty("signedOut").GetBoolean();
                         }
                         codec = control.Str("codec", "jpeg");
+                        canvas?.Dispose(); canvas = null;
                         decoder?.Dispose(); decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
                         codecChanged?.Invoke(codec, control.Str("reason"));
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
@@ -2159,7 +2175,13 @@ public sealed partial class RemoteClient
                         graphics.DrawImageUnscaled(source, 0, 0);
                     }
                     else if (packet.Kind == StreamPacketKind.H264) image = decoder!.Decode(packet.Payload);
+                    else if (packet.Kind == StreamPacketKind.JpegRegion && canvas != null) image = JpegRegions.Apply(canvas, packet.Payload);
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
+                    if (regions && image != null && packet.Kind != StreamPacketKind.JpegRegion)
+                    {
+                        canvas?.Dispose();
+                        canvas = (Bitmap)image.Clone();
+                    }
                     WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
                     if (image != null)
                     {
@@ -2172,7 +2194,7 @@ public sealed partial class RemoteClient
                 finally { if (image != null) bitmapPool.Return(image); }
             }
         }
-        finally { decoder?.Dispose(); }
+        finally { canvas?.Dispose(); decoder?.Dispose(); }
     }
 
     private async Task ReceiveFramesAsync(Action<ScreenFrame> publish, int fps, int monitor, int seconds, CancellationToken ct)

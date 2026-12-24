@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Drawing;
 using System.Drawing.Imaging;
 
@@ -9,6 +10,20 @@ internal sealed class JpegRegions
     private uint[] previous = [];
     private Size size;
     private string? layout;
+
+    // Keep the reconstruction private. The UI can still be painting an older frame.
+    internal static Bitmap Apply(Bitmap canvas, byte[] payload)
+    {
+        if (payload.Length <= 4) throw new InvalidDataException("Missing desktop region.");
+        int x = BinaryPrimitives.ReadUInt16BigEndian(payload);
+        int y = BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(2));
+        using var stream = new MemoryStream(payload, 4, payload.Length - 4, writable: false);
+        using var patch = Image.FromStream(stream);
+        if (patch.RawFormat.Guid != ImageFormat.Jpeg.Guid || patch.Width > canvas.Width - x || patch.Height > canvas.Height - y)
+            throw new InvalidDataException("Invalid desktop region.");
+        using (var graphics = Graphics.FromImage(canvas)) graphics.DrawImageUnscaled(patch, x, y);
+        return (Bitmap)canvas.Clone();
+    }
 
     // Null sends a fresh full image. Empty means the desktop reported a repaint with identical pixels.
     public unsafe Rectangle? Update(Bitmap bitmap, string layoutId)

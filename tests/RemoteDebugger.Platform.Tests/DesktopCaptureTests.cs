@@ -32,6 +32,28 @@ public sealed class DesktopCaptureTests
     }
 
     [Fact]
+    public void RegionRepaintsPreserveTheRestOfTheDesktopAndFramesAlreadyInUse()
+    {
+        using var canvas = new Bitmap(64, 32, BitmapPool.FrameFormat);
+        using var tile = new Bitmap(16, 16);
+        using (var g = Graphics.FromImage(canvas)) g.Clear(Color.Black);
+        using (var g = Graphics.FromImage(tile)) g.Clear(Color.White);
+        using var stream = new MemoryStream();
+        stream.Write([0, 16, 0, 0]);
+        tile.Save(stream, ImageFormat.Jpeg);
+        var payload = stream.ToArray();
+        using var first = JpegRegions.Apply(canvas, payload);
+        payload[1] = 32;
+        using var next = JpegRegions.Apply(canvas, payload);
+        Assert.Equal(0, first.GetPixel(32, 0).R);
+        Assert.Equal(255, next.GetPixel(32, 0).R);
+        Assert.Equal(255, next.GetPixel(16, 0).R);
+        Assert.Equal(0, next.GetPixel(0, 0).R);
+        payload[1] = 49;
+        Assert.Throws<InvalidDataException>(() => JpegRegions.Apply(canvas, payload));
+    }
+
+    [Fact]
     public void JpegRegionsTrackEveryPixelOfTheReusedBitmapAndClipEdgeBlocks()
     {
         using var bitmap = new Bitmap(65, 49);
