@@ -5,6 +5,15 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class RuntimeCacheTests
 {
     [Fact]
+    public void SingleFileHostListsTheSameExtractionTwice()
+    {
+        string cache = Path.GetFullPath("cache"), active = Path.Combine(cache, "bundle");
+        string paths = string.Join(Path.PathSeparator, active + Path.DirectorySeparatorChar, AppContext.BaseDirectory, active, "");
+        Assert.Equal(active, RuntimeCache.FindActive(paths, cache)?.FullName);
+        Assert.Null(RuntimeCache.FindActive(paths, Path.GetFullPath("SystemTemp/.net/RemoteDebugger.Support")));
+    }
+
+    [Fact]
     public void CommittedReleaseKeepsCurrentRollbackAndUnrecognizedOrBusyCopies()
     {
         var root = Directory.CreateTempSubdirectory("rd-bundles-");

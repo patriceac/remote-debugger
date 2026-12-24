@@ -33,6 +33,8 @@ internal static class SupportService
             lifetime = new CancellationTokenSource();
             host = new SupportBrokerHost(lifetime.Token);
             host.Start();
+            var token = lifetime.Token;
+            _ = Task.Run(() => RuntimeCache.AfterServiceStartAsync(token), token);
         }
 
         protected override void OnStop() => StopHost();

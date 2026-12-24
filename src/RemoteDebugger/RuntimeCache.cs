@@ -11,28 +11,52 @@ internal static class RuntimeCache
         "avutil-61.dll", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll", "swresample-7.dll",
         "swscale-10.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
 
-    internal static void AfterUpdate(string root)
+    // The updater starts the service before committing its journal. The desktop starts after commit.
+    internal static async Task AfterServiceStartAsync(CancellationToken ct)
+    {
+        for (int i = 0; i < 30 && File.Exists(WindowsFeed.Pending); i++) await Task.Delay(1000, ct);
+        if (!ct.IsCancellationRequested) AfterUpdate(null);
+    }
+
+    internal static void AfterUpdate(string? root)
     {
         try
         {
-            if (!Environment.UserInteractive || Native.IsElevated() || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
-                !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
+            bool service = root == null;
+            string executable = service ? SupportPlatformPaths.ServiceExecutable : SupportPlatformPaths.ApplicationExecutable;
+            if (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
+                !string.Equals(Environment.ProcessPath, executable, StringComparison.OrdinalIgnoreCase) ||
                 AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is not string paths) return;
+            // Never scan user-writable Temp as SYSTEM. Only the service's own private extraction is eligible.
+            if (service)
+            {
+                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                if (Environment.UserInteractive || !identity.IsSystem) return;
+            }
+            else if (!Environment.UserInteractive || Native.IsElevated()) return;
             string journal = Path.Combine(WindowsFeed.Install, "installed.json");
             if (!File.Exists(journal)) return;
             var installed = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(journal));
             if (installed.Str("sha256") != ExecutableIdentity.Sha256) return;
-            string cache = Path.Combine(Path.GetTempPath(), ".net", "RemoteDebugger");
-            var active = paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Select(p => new DirectoryInfo(p))
-                .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
+            string temp = service ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemTemp") : Path.GetTempPath();
+            string cache = Path.Combine(temp, ".net", Path.GetFileNameWithoutExtension(executable));
+            var active = FindActive(paths, cache);
             if (active == null) return;
             PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, Path.GetPathRoot(cache)!);
-            Prune(active, Path.Combine(root, "runtime-cache.json"), ExecutableIdentity.Sha256, installed.GetProperty("hashes")[0].GetString());
+            Prune(active, root == null ? null : Path.Combine(root, "runtime-cache.json"),
+                ExecutableIdentity.Sha256, installed.GetProperty("hashes")[service ? 1 : 0].GetString());
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Runtime cleanup deferred: " + ex.GetType().Name); }
     }
 
-    internal static void Prune(DirectoryInfo active, string index, string hash, string? rollback)
+    // The single-file host lists its extraction directory both with and without a trailing slash.
+    internal static DirectoryInfo? FindActive(string paths, string cache) =>
+        paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => new DirectoryInfo(Path.TrimEndingDirectorySeparator(p)))
+            .DistinctBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
+            .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
+
+    internal static void Prune(DirectoryInfo active, string? index, string hash, string? rollback)
     {
         static bool BundleDir(DirectoryInfo d) => !d.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
             Regex.IsMatch(d.Name, @"\A[A-Za-z0-9_+]{31}=\z");
@@ -40,7 +64,7 @@ internal static class RuntimeCache
         var old = File.Exists(index) ? JsonSerializer.Deserialize<Bundle>(File.ReadAllBytes(index), Json.Options) : null;
         string? previous = old?.Sha256 == rollback ? old.Name : old?.Sha256 == hash ? old.Previous : null;
         var current = new Bundle(hash, active.Name, previous);
-        if (old != current) UpdateTrial.Write(index, current);
+        if (index != null && old != current) UpdateTrial.Write(index, current);
         var older = active.Parent!.EnumerateDirectories().Where(d => BundleDir(d) && d.CreationTimeUtc < active.CreationTimeUtc)
             .OrderByDescending(d => d.CreationTimeUtc);
         // The first upgrade has no bundle index. Keep the newest previous extraction as well.
