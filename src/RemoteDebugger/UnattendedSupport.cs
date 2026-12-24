@@ -232,6 +232,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
     internal bool Enabled => profile is { Enabled: true, Internet: { } settings } &&
         !PrivateAccess.IsRemoved(UnattendedSupport.Root, settings);
+    internal string? SharingScope => WindowsSharing.Scope(profile?.Internet, AgentServer.StoredFingerprint(UnattendedSupport.Root));
 
     internal void Initialize()
     {
@@ -530,7 +531,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         nextTrayAttempt = Environment.TickCount64 + 5000;
         var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var token = stop.Token;
-        tray = (session, sid, stop, Task.Run(() => ConsoleShareBroker.ShowReadyAsync(session, sid, configuration.PublisherThumbprint, token)));
+        tray = (session, sid, stop, Task.Run(() => ConsoleShareBroker.ShowReadyAsync(session, sid, configuration.PublisherThumbprint, SharingScope, token)));
     }
 
     private bool DesktopIsAlive()

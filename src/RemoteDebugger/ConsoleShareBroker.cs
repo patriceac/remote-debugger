@@ -7,7 +7,7 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-internal sealed record ConsoleShareRequest(DesktopTransport Transport, bool AlreadyApproved);
+internal sealed record ConsoleShareRequest(DesktopTransport Transport, bool AlreadyApproved, string? MachineScope);
 
 internal sealed class ConsoleShareBroker
 {
@@ -27,18 +27,18 @@ internal sealed class ConsoleShareBroker
         lock (sync) return approved == (session, sid, controller);
     }
 
-    internal void Remember(int session, string sid, string controller, int expectedGeneration)
+    internal void Remember(int session, string sid, string controller, int expectedGeneration, string? machineScope = null)
     {
         lock (sync)
         {
             if (generation != expectedGeneration) throw new UnauthorizedAccessException("The Windows session changed.");
-            approved = (session, sid, controller);
+            // Turning a PC-wide choice off must not leave a cached personal approval behind.
+            approved = machineScope == null ? (session, sid, controller) : null;
         }
     }
 
-    // This pipe only signals the lifetime of the idle tray. No sharing request
-    // or desktop transport is ever sent to the status process.
-    internal static async Task ShowReadyAsync(int session, string sid, string publisher, CancellationToken ct)
+    // The idle window gets only an opaque settings identifier and a lifetime signal.
+    internal static async Task ShowReadyAsync(int session, string sid, string publisher, string? scope, CancellationToken ct)
     {
         try
         {
@@ -54,13 +54,14 @@ internal sealed class ConsoleShareBroker
                     ["--presence-tray", name], Environment.SystemDirectory));
                 await pipe.WaitForConnectionAsync(deadline.Token);
                 if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != helper.Id || helper.HasExited) return;
+                await Wire.WriteAsync(pipe, scope ?? "", deadline.Token);
             }
             await pipe.ReadAsync(new byte[1], ct);
         }
         catch (Exception ex) { Trace.WriteLine("Receiver tray closed: " + ex.GetType().Name); }
     }
 
-    internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, CancellationToken ct)
+    internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, string? scope, CancellationToken ct)
     {
         if (!ProcessIdentity.IsLocalSystem(caller) || !AgentServer.ValidPrivateIdentity(controller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||
             !string.Equals(config.RegisteredApplicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
@@ -94,11 +95,12 @@ internal sealed class ConsoleShareBroker
 
         var transport = new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
             Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), caller.ProcessId, desktop);
-        await Wire.WriteAsync(pipe, new ConsoleShareRequest(transport, IsApproved(session, userSid, controller)), deadline.Token);
+        string? machineScope = WindowsSharing.Enabled(scope) ? scope : null;
+        await Wire.WriteAsync(pipe, new ConsoleShareRequest(transport, IsApproved(session, userSid, controller), machineScope), deadline.Token);
         if (!await Wire.ReadAsync<bool>(pipe, deadline.Token) || helper.HasExited ||
             !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("Screen sharing was not approved.");
-        Remember(session, userSid, controller, started);
+        Remember(session, userSid, controller, started, machineScope);
         return transport;
     }
 

@@ -197,7 +197,9 @@ internal sealed class SupportBrokerHost : IDisposable
                         "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller),
                         "unattended.attach" => unattended.Attach(caller, request.Args),
                         "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
-                            await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"), requestTimeout.Token),
+                            await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
+                                request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
+                                    ? unattended.SharingScope : null, requestTimeout.Token),
                         "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),

@@ -39,6 +39,25 @@ public sealed class ConsoleReceiverTests
     }
 
     [Fact]
+    public void MachineSharingIsExplicitAndBoundToTheReceiverAndPrivateNetwork()
+    {
+        var network = new InternetSettings("https://test.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64));
+        string device = new string('B', 64);
+        var scope = WindowsSharing.Scope(network, device);
+        Assert.NotNull(scope);
+        Assert.False(WindowsSharing.Matches(null, null));
+        Assert.False(WindowsSharing.Matches(scope, null));
+        Assert.True(WindowsSharing.Matches(scope, scope));
+        Assert.Null(WindowsSharing.Scope(network with { SecurityId = "" }, device));
+        Assert.Null(WindowsSharing.Scope(network, null));
+        Assert.False(WindowsSharing.Matches(WindowsSharing.Scope(network with { GroupId = new string('C', 64) }, device), scope));
+        Assert.False(WindowsSharing.Matches(WindowsSharing.Scope(network, new string('D', 64)), scope));
+        var shares = new ConsoleShareBroker();
+        shares.Remember(2, "user", "controller", 0, scope);
+        Assert.False(shares.IsApproved(2, "user", "controller"));
+    }
+
+    [Fact]
     public void ApprovalOnlyAppliesToTheSameControllerAndUninterruptedWindowsSession()
     {
         var shares = new ConsoleShareBroker();

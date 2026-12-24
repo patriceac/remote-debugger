@@ -1215,4 +1215,11 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Has cerrado sesión en este equipo. OpenAI no pudo confirmarlo. Desconecta Remote Debugger en los ajustes de ChatGPT.</value></data>
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>No se pudo guardar el modo de control.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Cerrar y borrar el chat (Esc)</value></data>
+  <data name="WindowsSharing" xml:space="preserve"><value>Todos los usuarios de Windows</value></data>
+  <data name="WindowsSharingHelp" xml:space="preserve"><value>Los equipos de soporte autorizados pueden ver y controlar la pantalla de cualquier usuario conectado. Cada usuario recibe un aviso y puede finalizar el soporte.</value></data>
+  <data name="WindowsSharingConfirm" xml:space="preserve"><value>¿Permitir que los equipos de soporte aprobados vean y controlen la pantalla de cualquier usuario de Windows de este equipo sin pedir autorización cada vez? Cada usuario recibirá un aviso y podrá finalizar el soporte. Puedes desactivar esta opción en Ceder el control.</value></data>
+  <data name="WindowsSharingDisable" xml:space="preserve"><value>¿Volver a pedir permiso a los demás usuarios de Windows antes de compartir su pantalla?</value></data>
+  <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows no pudo guardar este permiso. Inténtalo de nuevo con una cuenta de administrador local.</value></data>
+  <data name="WindowsMaintenance" xml:space="preserve"><value>Mantenimiento admin.</value></data>
+  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Las tareas de administrador no están disponibles para este usuario.</value></data>
 </root>

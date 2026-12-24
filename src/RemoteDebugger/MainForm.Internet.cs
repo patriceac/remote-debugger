@@ -46,10 +46,11 @@ public sealed partial class MainForm
     {
         if (machineReceiver)
         {
-            enableSupport.Visible = false;
-            agentHeading.SetText(() => UiText.AgentUnavailable);
-            agentSubtitle.SetText(() => UiText.NoActiveConnection);
-            agentNetworkState.SetText(() => UiText.Inactive);
+            enableSupport.Visible = pairingCountdownText.Visible = false;
+            agentHeading.SetText(() => presenceView ? UiText.GiveReady : UiText.AgentUnavailable);
+            agentSubtitle.SetText(() => presenceView ? UiText.GiveWaiting : UiText.NoActiveConnection);
+            agentSessionNote.SetText(() => presenceView ? UiText.Get("GiveAuthorizedOnly") : UiText.PcNoLongerAccessible);
+            agentNetworkState.SetText(() => presenceView ? UiText.Ready : UiText.Inactive);
             return;
         }
         if (agent is { SupportEnabled: false }) { enableSupport.Visible = false; return; }
@@ -79,6 +80,7 @@ public sealed partial class MainForm
 
     private void LoadInternetMode()
     {
+        if (presenceView) { machineReceiver = internetConfigured = true; return; }
         try
         {
             var settings = InternetSettings.Load(root);

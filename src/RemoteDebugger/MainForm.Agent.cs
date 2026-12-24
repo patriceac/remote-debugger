@@ -9,6 +9,28 @@ public sealed partial class MainForm
     private Forms.Panel agentInstructions = null!;
     private AgentReadinessIcon agentReadyIcon = null!;
     private bool layingOutAgent;
+    internal string? WindowsSharingScope { get; set; }
+    private readonly AgentMaintenanceSwitch allUsers = new() { Name = "allWindowsUsers", AutoCheck = false };
+    private bool changingSharing;
+
+    private async Task ChangeWindowsSharingAsync()
+    {
+        if (changingSharing || WindowsSharingScope is not { } scope || agent?.Session.HasPaired == true) return;
+        changingSharing = true;
+        allUsers.Enabled = false;
+        try { await WindowsSharing.ChangeAsync(scope, !allUsers.Checked); }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { } // UAC cancelled.
+        catch (Exception)
+        {
+            if (!IsDisposed) Forms.MessageBox.Show(this, UiText.Get("WindowsSharingFailed"), "Remote Debugger",
+                Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            changingSharing = false;
+            if (!IsDisposed) { allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope); UpdateAgentPresentation(); }
+        }
+    }
 
     internal static bool IsAgentReadyForSupport(bool active, bool internetReady, bool lanReady) => active && (internetReady || lanReady);
 
@@ -61,11 +83,15 @@ public sealed partial class MainForm
         var networkIcon = UiGlyph.Icon(UiGlyph.Globe, 38, PrimaryText);
         var sleepIcon = UiGlyph.Icon(UiGlyph.Moon, 38, PrimaryText);
         var adminIcon = UiGlyph.Icon(UiGlyph.Shield, 38, PrimaryText);
-        var networkLabel = Label("agentNetworkLabel", () => PrivateInternet ? UiText.InternetLabel : UiText.PrivateNetwork, 13.5f);
+        var networkLabel = Label("agentNetworkLabel", () => PrivateInternet && !presenceView ? UiText.InternetLabel : UiText.PrivateNetwork, 13.5f);
         var sleepLabel = Label("agentSleepLabel", () => UiText.Sleep, 13.5f);
-        var adminLabel = Label("agentMaintenanceLabel", () => UiText.AdminMaintenance, 13.5f);
+        var adminLabel = Label("agentMaintenanceLabel", () => presenceView ? UiText.Get("WindowsMaintenance") : UiText.AdminMaintenance, 13.5f);
         var sleepHelp = Label("agentSleepHelp", () => UiText.Get("GiveSleepHelp"), 12, muted: true);
-        var adminHelp = Label("agentMaintenanceHelp", () => UiText.Get("GiveMaintenanceHelp"), 12, muted: true);
+        var adminHelp = Label("agentMaintenanceHelp", () => UiText.Get(presenceView ? "WindowsMaintenanceHelp" : "GiveMaintenanceHelp"), 12, muted: true);
+        var usersRule = new Forms.Panel { BackColor = Divider };
+        var usersIcon = UiGlyph.Icon(UiGlyph.Users, 38, PrimaryText);
+        var usersLabel = Label("windowsSharingLabel", () => UiText.Get("WindowsSharing"), 13.5f);
+        var usersHelp = Label("windowsSharingHelp", () => UiText.Get("WindowsSharingHelp"), 12, muted: true);
         var networkDot = new Forms.Panel();
         networkDot.Paint += (_, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; using var brush = new SolidBrush(agentNetworkState.Text == UiText.Ready ? AppTheme.Ink(Teal) : agentNetworkState.ForeColor); e.Graphics.FillEllipse(brush, 0, 0, networkDot.Width - 1, networkDot.Height - 1); };
         var networkRule = new Forms.Panel { BackColor = Divider }; var sleepRule = new Forms.Panel { BackColor = Divider }; var adminRule = new Forms.Panel { BackColor = Divider };
@@ -74,6 +100,13 @@ public sealed partial class MainForm
         adminMaintenanceToggle.Font = new Font("Segoe UI", 13.5f); adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
         right.Controls.AddRange([settingsHeading, networkRule, networkIcon, networkLabel, networkDot, agentNetworkState, internetState,
             sleepRule, sleepIcon, sleepLabel, agentSleepState, sleepHelp, adminRule, adminIcon, adminLabel, adminMaintenanceToggle, adminHelp, agentMaintenanceState]);
+        if (presenceView || (!loopbackOnly && WindowsSharing.Installed))
+        {
+            allUsers.Font = adminMaintenanceToggle.Font;
+            allUsers.Click += async (_, _) => await ChangeWindowsSharingAsync();
+            Activated += (_, _) => allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope);
+            right.Controls.AddRange([usersRule, usersIcon, usersLabel, allUsers, usersHelp]);
+        }
         foreach (var control in left.Controls.Cast<Forms.Control>().Concat(right.Controls.Cast<Forms.Control>()))
         {
             control.Dock = Forms.DockStyle.None; control.AutoSize = false; control.Margin = Forms.Padding.Empty;
@@ -160,6 +193,17 @@ public sealed partial class MainForm
                 adminMaintenanceToggle.SetBounds(valueX, y + HeaderPixels(26), rw - valueX, HeaderPixels(36));
                 y = TextAt(adminHelp, labelX, Math.Max(y + HeaderPixels(75), adminLabelBottom + HeaderPixels(14)), rw - labelX);
                 if (agentMaintenanceState.Visible) y = TextAt(agentMaintenanceState, labelX, y + HeaderPixels(8), rw - labelX);
+                bool showSharing = allUsers.Parent != null && (presenceView || managedRoster);
+                usersRule.Visible = usersIcon.Visible = usersLabel.Visible = allUsers.Visible = usersHelp.Visible = showSharing;
+                if (showSharing)
+                {
+                    y += HeaderPixels(20);
+                    usersRule.SetBounds(0, y, rw, HeaderPixels(1));
+                    usersIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(20), HeaderPixels(38), HeaderPixels(38));
+                    int usersBottom = TextAt(usersLabel, labelX, y + HeaderPixels(30), valueX - labelX - HeaderPixels(12));
+                    allUsers.SetBounds(valueX, y + HeaderPixels(23), rw - valueX, HeaderPixels(36));
+                    y = TextAt(usersHelp, labelX, Math.Max(y + HeaderPixels(70), usersBottom + HeaderPixels(14)), Math.Min(rw - labelX, HeaderPixels(360)));
+                }
                 right.Height = y + HeaderPixels(24);
                 left.Location = Point.Empty; right.Location = stacked ? new(0, left.Height + HeaderPixels(36)) : new(leftWidth + HeaderPixels(74), 0);
                 divider.Visible = !stacked;
@@ -191,8 +235,12 @@ public sealed partial class MainForm
         internetState.Visible = internetSetupError != null || agent?.Internet?.Error.Length > 0;
         if (agentNetworkState.Text == UiText.Ready) agentNetworkState.ForeColor = PrimaryText;
         agentSleepState.ForeColor = PrimaryText;
-        adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
-        adminMaintenanceToggle.AccessibleDescription = UiText.Get("GiveMaintenanceHelp");
+        adminMaintenanceToggle.AccessibleName = presenceView ? UiText.Get("WindowsMaintenance") : UiText.AdminMaintenance;
+        adminMaintenanceToggle.AccessibleDescription = UiText.Get(presenceView ? "WindowsMaintenanceHelp" : "GiveMaintenanceHelp");
+        allUsers.Enabled = !changingSharing && AgentServer.ValidPrivateIdentity(WindowsSharingScope) &&
+            (presenceView || agent?.Session.HasPaired != true && (agent?.SupportEnabled == true || allUsers.Checked));
+        allUsers.AccessibleName = UiText.Get("WindowsSharing");
+        allUsers.AccessibleDescription = UiText.Get("WindowsSharingHelp");
         agentReadyIcon.SetReady(agentHeading.Text == UiText.GiveReady || agent?.Session.Connected == true);
         adminMaintenanceToggle.Invalidate();
         layoutAgent?.Invoke();

@@ -162,6 +162,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly bool loopbackOnly;
     private readonly bool startAgentOnLaunch;
     private readonly bool startInTray;
+    private readonly bool presenceView;
     private bool adminMaintenanceEnabled;
     private bool changingAdminMaintenance;
     private long nextRoleCheck;
@@ -228,7 +229,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly MaintenanceSession agentMaintenance;
     private readonly SettingsDialog settingsDialog;
 
-    public MainForm(bool startAgent = true, string? dataRoot = null, bool loopbackOnly = false, string? startupPreparationError = null, string? languageOverride = null, bool enableSupport = false, bool startInTray = false)
+    public MainForm(bool startAgent = true, string? dataRoot = null, bool loopbackOnly = false, string? startupPreparationError = null, string? languageOverride = null, bool enableSupport = false, bool startInTray = false, bool presenceView = false)
     {
         // Build the entire 96-DPI layout before WinForms applies startup DPI.
         // Otherwise early layout can consume the scale factor while later
@@ -239,17 +240,18 @@ public sealed partial class MainForm : Forms.Form
         computerStore = new(root);
         agentMaintenance = new MaintenanceSession(root);
         diagnostics = new IncidentLog(root);
-        isUpdateAdmin = new UpdateAdminStore(root).CanControl;
+        this.presenceView = presenceView;
+        isUpdateAdmin = !presenceView && new UpdateAdminStore(root).CanControl;
         this.loopbackOnly = loopbackOnly;
         this.startupPreparationError = startupPreparationError;
-        startAgentOnLaunch = startAgent;
+        startAgentOnLaunch = startAgent && !presenceView;
         this.startInTray = startInTray;
-        adminMaintenanceEnabled = !isUpdateAdmin || AdminMaintenancePreference.Load(root);
+        adminMaintenanceEnabled = !presenceView && (!isUpdateAdmin || AdminMaintenancePreference.Load(root));
         adminMaintenanceToggle.Checked = adminMaintenanceEnabled;
         adminMaintenanceToggle.Enabled = isUpdateAdmin;
         privateSupportEnabled = enableSupport;
 
-        if (startAgent && UnattendedSupport.HasDesktopTransport) StartAgent(refreshUi: false);
+        if (startAgentOnLaunch && UnattendedSupport.HasDesktopTransport) StartAgent(refreshUi: false);
 
         Text = "Remote Debugger " + typeof(MainForm).Assembly.GetName().Version?.ToString(3);
         Name = "RemoteDebuggerMain";
@@ -273,7 +275,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeViewer();
         InitializeFileDrop();
         InitializeWorkspaceState();
-        LoadSavedConnection();
+        if (!presenceView) LoadSavedConnection();
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
@@ -289,7 +291,7 @@ public sealed partial class MainForm : Forms.Form
             }
         };
         Shown += MainFormShown;
-        Shown += (_, _) => { diagnostics.BeginRun(DiagnosticContext()); diagnosticRunStarted = true; };
+        if (!presenceView) Shown += (_, _) => { diagnostics.BeginRun(DiagnosticContext()); diagnosticRunStarted = true; };
         FormClosing += MainFormClosing;
         FormClosed += (_, _) => DisposeResources();
         Resize += (_, _) => { RefreshIdlePriority(); UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
@@ -648,7 +650,21 @@ public sealed partial class MainForm : Forms.Form
     private void BuildTray()
     {
         tray.Icon = Icon; tray.Visible = true;
-        var menu = new Forms.ContextMenuStrip(); menu.Items.Add("", null, (_, _) => RestoreFromTray()).WithText(() => UiText.Open); menu.Items.Add("", null, async (_, _) => await TerminateSupportAsync()).WithText(() => UiText.EndSupport); menu.Items.Add(new Forms.ToolStripSeparator()); menu.Items.Add("", null, (_, _) => RequestQuit()).WithText(() => UiText.Quit); tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => RestoreFromTray();
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("", null, (_, _) => ShowWorkspace()).WithText(() => UiText.Open);
+        if (presenceView)
+        {
+            tray.Text = "Remote Debugger — " + UiText.GiveReady;
+            tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowWorkspace(); };
+        }
+        else
+        {
+            menu.Items.Add("", null, async (_, _) => await TerminateSupportAsync()).WithText(() => UiText.EndSupport);
+            menu.Items.Add(new Forms.ToolStripSeparator());
+            menu.Items.Add("", null, (_, _) => RequestQuit()).WithText(() => UiText.Quit);
+            tray.DoubleClick += (_, _) => ShowWorkspace();
+        }
+        tray.ContextMenuStrip = menu;
         AppTheme.ConfigureMenu(menu);
     }
 
@@ -770,6 +786,15 @@ public sealed partial class MainForm : Forms.Form
         {
             trayVisible = true;
             Hide();
+        }
+        // The service owns the listener. This window only presents its verified idle state.
+        if (presenceView)
+        {
+            roleController.Enabled = false;
+            SelectRole(0);
+            RefreshUiState();
+            Opacity = 1;
+            return;
         }
         renderTimer.Start();
         _ = PumpInputAsync();
@@ -924,6 +949,8 @@ public sealed partial class MainForm : Forms.Form
                 enableAdminMaintenance: adminMaintenanceEnabled, maintenance: agentMaintenance);
             agent = started;
             localReceiverFingerprint = started.Fingerprint;
+            WindowsSharingScope = started.WindowsSharingScope;
+            allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope);
             started.Status += text => PostUi(() => { if (ReferenceEquals(agent, started)) { RefreshIdlePriority(); agentLog.SetText(text); RefreshFooter(); } });
             started.TerminationRequested += reason =>
             {
@@ -1108,6 +1135,11 @@ public sealed partial class MainForm : Forms.Form
     {
         if (IsDisposed) return;
         RefreshIdlePriority();
+        if (presenceView)
+        {
+            UpdateAgentState(); UpdatePrivateAgentState(); UpdateAgentPresentation(); UpdateHeader(); RefreshFooter();
+            return;
+        }
         if (!changingAdminMaintenance && Environment.TickCount64 >= nextRoleCheck)
         {
             nextRoleCheck = Environment.TickCount64 + 500;
@@ -2750,7 +2782,7 @@ public sealed partial class MainForm : Forms.Form
         RefreshControllerControls(); RefreshPowerHold();
     }
 
-    private void RequestQuit()
+    internal void RequestQuit()
     {
         if (quitting) return; quitting = true; Close();
     }
@@ -2798,6 +2830,7 @@ public sealed partial class MainForm : Forms.Form
         var bounds = RestoreBounds;
         trayVisible = false; WindowState = Forms.FormWindowState.Normal;
         ShowInTaskbar = true; Bounds = bounds; Show(); WindowState = trayWindowState == Forms.FormWindowState.Maximized ? trayWindowState : Forms.FormWindowState.Normal; Activate();
+        if (presenceView) RefreshUiState();
         if (resumeViewingOnRestore && supportSession && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
         resumeViewingOnRestore = false;
     }

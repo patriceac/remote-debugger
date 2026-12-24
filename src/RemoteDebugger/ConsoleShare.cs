@@ -18,27 +18,22 @@ internal static class ConsoleShare
         new() { Icon = icon, Text = "Remote Debugger — " + status, Visible = true };
 
     // The verified service holds the pipe open only while this user owns the console.
-    private static int ShowReady(NamedPipeClientStream pipe, int session)
+    private static int ShowReady(NamedPipeClientStream pipe, int session, string scope)
     {
         using var instance = SingleInstance.ForCurrentSession(false, null);
         if (InteractiveProcessLauncher.ActiveConsoleSessionId != session || !instance.TryAcquire()) return 3;
-        using var context = new Forms.ApplicationContext();
-        using var icon = MainForm.LoadApplicationIcon();
-        using var tray = Tray(icon, UiText.GiveReady);
+        AppTheme.SetPreference(ThemePreference.Load(Vault.DefaultRoot));
+        using var form = new MainForm(startAgent: false, startInTray: true, presenceView: true) { WindowsSharingScope = scope };
         using var timer = new Forms.Timer { Interval = 250 };
         var closed = pipe.ReadAsync(new byte[1]).AsTask();
-        int show = 0;
-        void Status() => tray.ShowBalloonTip(5000, tray.Text, UiText.GiveWaiting, Forms.ToolTipIcon.Info);
-        tray.Click += (_, _) => Status();
-        instance.StartListening(() => Interlocked.Exchange(ref show, 1), (request, _) =>
+        form.Shown += (_, _) => instance.StartListening(form.ActivateExistingWindow, (request, _) =>
             Task.FromResult(new ConnectedReply(request.Id, false, null, null, Json.Element(null), "access_denied")));
         timer.Tick += (_, _) =>
         {
-            if (closed.IsCompleted || InteractiveProcessLauncher.ActiveConsoleSessionId != session) context.ExitThread();
-            else if (Interlocked.Exchange(ref show, 0) != 0) Status();
+            if (closed.IsCompleted || InteractiveProcessLauncher.ActiveConsoleSessionId != session) form.RequestQuit();
         };
         timer.Start();
-        Forms.Application.Run(context);
+        Forms.Application.Run(form);
         return 0;
     }
 
@@ -50,7 +45,7 @@ internal static class ConsoleShare
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(22));
         try
         {
-            UiCulture.Initialize();
+            UiCulture.Initialize(presenceTray ? LanguagePreference.Load(Vault.DefaultRoot) : null);
             ApplicationConfiguration.Initialize();
             using var self = Process.GetCurrentProcess();
             bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId &&
@@ -59,12 +54,13 @@ internal static class ConsoleShare
             using var bootstrap = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
-            if (presenceTray) return ShowReady(bootstrap, self.SessionId);
+            if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
             var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id || !Active()) return 3;
             using var timer = new Forms.Timer { Interval = 250 };
-            if (!request.AlreadyApproved)
+            bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
+            if (!request.AlreadyApproved && request.MachineScope == null)
             {
                 using var invitation = new SupportConnectionNotice(requestAccess: true);
                 void CheckInvitation(object? sender, EventArgs e) { if (ct.IsCancellationRequested || !Active()) invitation.Close(); }
@@ -104,12 +100,12 @@ internal static class ConsoleShare
             tray.Click += ViewSession;
             notice.ViewSessionRequested += ViewSession;
             notice.EndSupportRequested += EndSupport;
-            timer.Tick += (_, _) => { if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) EndSupport(null, EventArgs.Empty); };
+            timer.Tick += (_, _) => { if (ct.IsCancellationRequested || closed.IsCompleted || !Authorized()) EndSupport(null, EventArgs.Empty); };
             timer.Start();
             notice.Shown += (_, _) =>
             {
                 notice.Refresh();
-                if (!Active() || closed.IsCompleted) { lifetime.Cancel(); return; }
+                if (!Authorized() || closed.IsCompleted) { lifetime.Cancel(); return; }
                 _ = Task.Run(async () =>
                 {
                     try

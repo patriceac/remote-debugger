@@ -1215,4 +1215,11 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Déconnexion effectuée sur ce PC. OpenAI n’a pas confirmé la déconnexion. Déconnectez Remote Debugger dans les paramètres de ChatGPT.</value></data>
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>Impossible d’enregistrer le mode de contrôle.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Fermer et effacer la conversation (Échap)</value></data>
+  <data name="WindowsSharing" xml:space="preserve"><value>Tous les utilisateurs Windows</value></data>
+  <data name="WindowsSharingHelp" xml:space="preserve"><value>Les PC d’assistance autorisés peuvent voir et contrôler l’écran de chaque utilisateur connecté. Chacun reçoit une notification et peut mettre fin à l’assistance.</value></data>
+  <data name="WindowsSharingConfirm" xml:space="preserve"><value>Autoriser les PC d’assistance approuvés à voir et contrôler l’écran de chaque utilisateur Windows de ce PC sans redemander son accord ? Chacun recevra une notification et pourra mettre fin à l’assistance. Vous pouvez désactiver cette option dans Donner le contrôle.</value></data>
+  <data name="WindowsSharingDisable" xml:space="preserve"><value>Demander de nouveau l’accord des autres utilisateurs Windows avant de partager leur écran ?</value></data>
+  <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows n’a pas pu enregistrer cette autorisation. Réessayez avec un compte administrateur local.</value></data>
+  <data name="WindowsMaintenance" xml:space="preserve"><value>Maintenance admin</value></data>
+  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Les tâches d’administration sont indisponibles pour cet utilisateur.</value></data>
 </root>

@@ -15,7 +15,8 @@ internal sealed partial class LabForm
         UiCulture.Apply(System.Globalization.CultureInfo.GetCultureInfo("en"));
         Vault.Save(Path.Combine(root, "internet.dpapi"), JsonSerializer.SerializeToUtf8Bytes(new InternetSettings("https://ui.invalid", SecurityId: Guid.NewGuid().ToString("N"), GroupId: new string('A', 64)), Json.Options));
         AdminMaintenancePreference.Save(root, false);
-        using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true);
+        bool presence = scope == "presence";
+        using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, startInTray: presence, presenceView: presence);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         T Get<T>(string name) => (T)typeof(MainForm).GetField(name, flags)!.GetValue(form)!;
         void Set(string name, object value) => typeof(MainForm).GetField(name, flags)!.SetValue(form, value);
@@ -39,6 +40,28 @@ internal sealed partial class LabForm
             Get<Forms.Label>("agentSleepState").SetText(() => UiText.Get("GiveSleepAllowed"));
             foreach (string field in new[] { "copyAgentCode", "enableSupport", "restartAgent", "pairingCountdown", "pairingCountdownText", "setupNotice" }) Get<Forms.Control>(field).Visible = false;
             Call("UpdateAgentPresentation"); Call("UpdateHeader"); Call("RefreshFooter");
+        }
+        if (presence)
+        {
+            AppTheme.SetPreference("light");
+            form.WindowsSharingScope = new string('A', 64);
+            form.Show(); await Task.Delay(100, stop.Token);
+            Require(!form.Visible && Get<Forms.NotifyIcon>("tray").Visible, "give.alternate_user_starts_in_tray");
+            form.ActivateExistingWindow(); await Task.Delay(150, stop.Token);
+            Require(form.Visible && Find("agentHeading").Text == UiText.GiveReady && !Find("enableSupport").Visible &&
+                !Find("roleController").Enabled && Get<AgentServer?>("agent") == null, "give.alternate_user_opens_existing_receiver");
+            Require(Find("allWindowsUsers") is Forms.CheckBox { Visible: true, Enabled: true, Checked: false, AutoCheck: false },
+                "give.sharing_requires_administrator_choice");
+            form.ClientSize = new(1584 * form.DeviceDpi / 96, 960 * form.DeviceDpi / 96);
+            await Task.Delay(150, stop.Token);
+            Require(Find("agentWorkspace").RectangleToScreen(Find("agentWorkspace").ClientRectangle)
+                .Contains(Find("windowsSharingHelp").RectangleToScreen(Find("windowsSharingHelp").ClientRectangle)), "give.sharing_help_fits");
+            using var bitmap = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
+            bitmap.Save(Path.Combine(output, "give-presence.png"));
+            form.RequestQuit();
+            await FinishAsync();
+            return;
         }
         Set("quitting", true); form.Show(); form.Location = Point.Empty; form.Activate(); await Task.Delay(150, stop.Token);
         Get<Forms.Timer>("renderTimer").Stop(); Get<Forms.Timer>("resourceRefreshTimer").Stop(); Call("SelectRole", 0);

@@ -6,6 +6,7 @@ namespace RemoteDebugger;
 public sealed partial class AgentServer
 {
     private volatile DesktopTransport? consentedDesktop;
+    internal string? WindowsSharingScope => WindowsSharing.Scope(privateProfile, Fingerprint);
 
     internal static bool AllowsPresenceRequest(string operation) => ConsoleShare.IsDesktopOperation(operation) ||
         operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
@@ -20,7 +21,7 @@ public sealed partial class AgentServer
         try
         {
             var scope = Safety.Hash($"{Fingerprint}/{controller}/{mobileKey}");
-            var result = await SupportPlatform.BrokerCallAsync("console.share", new { controller = scope }, wait.Token);
+            var result = await SupportPlatform.BrokerCallAsync("console.share", new { controller = scope, windows = mobileKey == null }, wait.Token);
             var transport = result.Deserialize<DesktopTransport>(Json.Options) ?? throw new InvalidDataException();
             var control = await OpenDesktopAsync(transport, wait.Token);
             bool accepted = false;

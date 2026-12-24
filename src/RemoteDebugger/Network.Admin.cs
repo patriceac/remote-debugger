@@ -38,6 +38,7 @@ public sealed partial class AgentServer
                 {
                     snapshot = await updates.SnapshotAsync(ct, request.Args.TryGetProperty("versionOnly", out var versionOnly) && versionOnly.ValueKind == JsonValueKind.True),
                     canCheckNow = UpdaterEnrollment.Ready && SupportInstaller.HasMachineUpdater, busy = Session.HasPaired && !updateOnly,
+                    allWindowsUsers = WindowsSharing.Enabled(WindowsSharingScope),
                     receiverMode = UnattendedSupport.IsLockScreenOnly ? "lockScreen" : UnattendedSupport.IsPresence ? "presence" :
                         UnattendedSupport.IsWorker ? "signedOut" : "desktop",
                     updating = Session.HasPaired && updateOnly || updates.PendingExitPlan != null,
