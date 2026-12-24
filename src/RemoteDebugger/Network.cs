@@ -2078,10 +2078,11 @@ public sealed partial class RemoteClient
     }
 
     internal async Task StreamAdaptiveAsync(Func<DecodedStreamFrame, Task> present, Action<string, string?>? codecChanged, int fps = StreamPolicy.MaximumFps,
-        int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null)
+        int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null,
+        int relayWidth = 1920)
     {
         await LatestFrameStream.RunAsync<DecodedStreamFrame>(
-            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
+            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching, relayWidth), present, ct);
     }
 
     private static bool WindowsStreamRoute(string route) => route is "Direct LAN" or "Direct WAN" or "Relay";
@@ -2091,7 +2092,7 @@ public sealed partial class RemoteClient
         (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : WindowsStreamRoute(route));
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
-        CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
+        CancellationToken ct, bool relayEconomy, Action? desktopSwitching, int relayWidth)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         string openedRoute = "";
@@ -2101,6 +2102,8 @@ public sealed partial class RemoteClient
         bool economy = relayEconomy && openedRoute == "Relay";
         bool liveDesktop = !Connection.IsAndroid && WindowsStreamRoute(openedRoute);
         var settings = StreamPolicy.ViewingSettings(economy);
+        if (liveDesktop && openedRoute == "Relay" && !economy)
+            settings.MaxWidth = Math.Clamp(relayWidth, 1280, settings.MaxWidth);
         int requestedFps = Math.Min(fps, settings.Fps);
         bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
         string transportId = Guid.NewGuid().ToString("N");
@@ -2201,6 +2204,13 @@ public sealed partial class RemoteClient
                     WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
                     if (image != null)
                     {
+                        if (packet.Sequence == 0 && WanLatency.Enabled)
+                        {
+                            WanLatency.Frame("videoWidth", image.Width, packet.CapturedUtc);
+                            WanLatency.Frame("videoHeight", image.Height, packet.CapturedUtc);
+                            if (start.Data.Str("capture") is "DXGI" or "WGC" or "GDI")
+                                WanLatency.Frame(start.Data.Str("capture"), 0, packet.CapturedUtc);
+                        }
                         publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs,
                             packet.Payload.Length, bitmapPool) { SignedOut = signedOut });
                         image = null;

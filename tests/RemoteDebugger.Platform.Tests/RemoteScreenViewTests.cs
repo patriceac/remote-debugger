@@ -9,6 +9,13 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class RemoteScreenViewTests
 {
     [Theory]
+    [InlineData(1702, 791, 1408)]
+    [InlineData(1920, 1080, 1920)]
+    [InlineData(800, 600, 1280)]
+    public void RelayVideoCoversTheVisibleDesktop(int width, int height, int expected)
+        => Assert.Equal(expected, RemoteScreenView.VideoWidth(new(width, height), new(0, 0, 1920, 1080, "layout")));
+
+    [Theory]
     [InlineData("Patrice Dupont", "patri", "Patrice")]
     [InlineData("  Élodie-Marie  Martin ", "elo", "Élodie-Marie")]
     [InlineData(null, "support", "support")]

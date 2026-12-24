@@ -50,6 +50,7 @@ public sealed class StreamPolicyTests
     [Theory]
     [InlineData(5)]
     [InlineData(16)]
+    [InlineData(20)]
     public void InteractiveRefreshOnlyShortensTheWaitWhenThereIsHeadroom(int frameMs)
     {
         var pacing = new AdaptiveFrameRate(30);

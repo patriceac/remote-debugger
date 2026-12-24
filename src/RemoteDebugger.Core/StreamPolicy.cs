@@ -33,6 +33,7 @@ public sealed class AdaptiveFrameRate(int maximumFps)
 {
     private readonly int maximum = StreamPolicy.ClampFps(maximumFps);
     private double averageWorkMs;
+    private bool lastFrameOnTime = true;
     private int recoveryFrames;
     public int FramesPerSecond { get; private set; } = StreamPolicy.ClampFps(maximumFps);
 
@@ -40,6 +41,7 @@ public sealed class AdaptiveFrameRate(int maximumFps)
     {
         double ms = captureEncodeAndSend.TotalMilliseconds;
         if (!double.IsFinite(ms) || ms <= 0) return;
+        lastFrameOnTime = ms <= 1000d / StreamPolicy.MaximumFps;
         averageWorkMs = averageWorkMs == 0 ? ms : averageWorkMs * .8 + ms * .2;
         int sustainable = (int)Math.Clamp(Math.Floor(750 / averageWorkMs), 1, maximum);
         if (sustainable < FramesPerSecond)
@@ -58,7 +60,8 @@ public sealed class AdaptiveFrameRate(int maximumFps)
 
     public TimeSpan DelayAfter(TimeSpan work, bool interactive = false)
     {
-        int rate = interactive && FramesPerSecond == StreamPolicy.MaximumFps && averageWorkMs <= 1000d / StreamPolicy.InteractiveFps
+        // A 20 ms encode can deliver 50 fps during the brief input burst. Don't pad it to 33 ms.
+        int rate = interactive && FramesPerSecond == StreamPolicy.MaximumFps && lastFrameOnTime
             ? StreamPolicy.InteractiveFps : FramesPerSecond;
         return TimeSpan.FromMilliseconds(Math.Max(0, 1000d / rate - work.TotalMilliseconds));
     }
