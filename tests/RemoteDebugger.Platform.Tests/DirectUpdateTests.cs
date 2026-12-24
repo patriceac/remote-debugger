@@ -8,6 +8,22 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DirectUpdateTests
 {
     [Fact]
+    public void MissingServiceVersionRequiresAnUpdaterConfirmationForThisDeviceAndRelease()
+    {
+        string id = Safety.Hash("PC");
+        var release = new ExecutableSnapshot("agent.exe", 128, Safety.Hash("app"), "0.9.46.0", Safety.Hash("publisher"));
+        bool Confirmed(string state, string? device = null, string? hash = null, string version = "0.9.46") =>
+            MainForm.UpdaterConfirmsInstallation(Json.Element(new[] { new { fingerprint = device ?? id, state, version, sha256 = hash ?? release.Sha256 } }), id, release);
+        Assert.True(Confirmed("installed"));
+        Assert.True(Confirmed("ready"));
+        Assert.False(Confirmed("installing"));
+        Assert.False(Confirmed("failed"));
+        Assert.False(Confirmed("ready", device: Safety.Hash("other")));
+        Assert.False(Confirmed("ready", hash: Safety.Hash("other release")));
+        Assert.False(Confirmed("installed", version: "0.9.45"));
+    }
+
+    [Fact]
     public void UpdateAllIncludesEnrolledPcsAndWaitsForVerifiedInstallation()
     {
         var pc = new MainForm.FleetDevice(new Peer("PC", "192.0.2.1", 45832, new string('a', 64)),

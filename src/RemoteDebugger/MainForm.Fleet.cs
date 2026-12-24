@@ -233,6 +233,7 @@ public sealed partial class MainForm
         try
         {
             var controller = await (controllerSnapshot ??= SupportPlatform.GetCurrentVersionAsync(CancellationToken.None)).WaitAsync(ct);
+            var reports = new Lazy<Task<JsonElement>>(() => UpdaterEnrollment.StatusAsync(root, ct));
             await RunFleetOperationsAsync(targets, async device =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -265,12 +266,18 @@ public sealed partial class MainForm
                     }
                     RememberWakeAdapter(device.Peer, snapshot);
                     int comparison = UpdatePolicy.ReleaseVersion(remote.FileVersion).CompareTo(UpdatePolicy.ReleaseVersion(controller.FileVersion));
-                    bool serviceCurrent = IsFleetServiceCurrent(snapshot, remote);
-                    string state = comparison > 0 ? "newer" : reclaimable ? (Safety.Equal(remote.Sha256, controller.Sha256) ? "failed" : "available") : busy ? "busy" : Safety.Equal(remote.Sha256, controller.Sha256) ? (serviceCurrent ? "current" : "failed") : comparison < 0 ? "available" : "conflict";
                     bool independent = snapshot.TryGetProperty("independentUpdater", out var managed) && managed.ValueKind == JsonValueKind.True;
+                    bool same = Safety.Equal(remote.Sha256, controller.Sha256);
+                    bool serviceCurrent = IsFleetServiceCurrent(snapshot, remote);
+                    // The desktop user may lack read access to the service image. The updater verifies both files.
+                    bool hiddenService = independent && !serviceCurrent && snapshot.GetProperty("serviceVersion").ValueKind == JsonValueKind.Null;
+                    if (hiddenService && same && comparison == 0 && !busy && !reclaimable)
+                        serviceCurrent = UpdaterConfirmsInstallation(await reports.Value, device.Peer.Fingerprint, controller);
+                    string state = comparison > 0 ? "newer" : reclaimable ? (same ? "failed" : "available") : busy ? "busy" : same ? (serviceCurrent ? "current" : "failed") : comparison < 0 ? "available" : "conflict";
                     if (independent && !canCheckNow && state == "available") state = "scheduled";
                     RecordDevice(device with { Version = remote.FileVersion ?? "", Sha256 = remote.Sha256, State = state, Online = true,
                         IndependentUpdater = independent,
+                        Detail = hiddenService && !busy && !reclaimable ? UiText.EnableSupportNotice : "",
                         VerifiedUpdateSha256 = state == "current" ? remote.Sha256 : "" });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -401,8 +408,11 @@ public sealed partial class MainForm
         async Task<JsonElement> ReportAsync() => (await UpdaterEnrollment.StatusAsync(root, ct)).EnumerateArray()
             .FirstOrDefault(row => Safety.Equal(row.Str("fingerprint"), device.Peer.Fingerprint));
 
-        string previous = (await ReportAsync()).Str("reportedUtc");
-        await target.AdminRequestAsync("admin.checkNow", ct);
+        var previousReport = await ReportAsync();
+        string previous = previousReport.Str("reportedUtc");
+        var ack = await target.AdminRequestAsync("admin.checkNow", ct, new { updater = previousReport.Str("updater") });
+        if (!ack.TryGetProperty("requested", out var requested) || requested.ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException(UiText.UpdateIncomplete);
         RecordDevice(device with { State = "checking" });
         // An acknowledgement only wakes the service. Wait for a fresh report, even across a restart.
         long started = Environment.TickCount64;
@@ -435,6 +445,13 @@ public sealed partial class MainForm
             UpdatePolicy.FixedHexEquals(hash, controller.Sha256) ? "current" : "conflict";
         return device with { State = state, Version = version, Sha256 = hash, LastSeenUtc = DateTimeOffset.UtcNow,
             VerifiedUpdateSha256 = state == "current" ? hash : "", Percent = state == "current" ? 100 : 0 };
+    }
+
+    internal static bool UpdaterConfirmsInstallation(JsonElement reports, string fingerprint, ExecutableSnapshot release)
+    {
+        var report = reports.EnumerateArray().FirstOrDefault(row => Safety.Equal(row.Str("fingerprint"), fingerprint));
+        return report.Str("state") is "installed" or "ready" && UpdatePolicy.FixedHexEquals(report.Str("sha256"), release.Sha256) &&
+            UpdatePolicy.ReleaseVersion(report.Str("version")) == UpdatePolicy.ReleaseVersion(release.FileVersion);
     }
 
     internal static bool IsFleetServiceCurrent(JsonElement snapshot, ExecutableSnapshot agent) =>

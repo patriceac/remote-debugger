@@ -103,6 +103,7 @@ internal sealed class SupportBrokerHost : IDisposable
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
         RuntimeCache.AfterUpdate(null);
         await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime);
+        if (UpdaterEnrollment.Ready && File.Exists(WindowsFeed.Enrolled)) await MachineUpdateCheck.ListenAsync(lifetime);
     }
 
     private string? MachineEnrollmentIdentity() => UpdaterEnrollment.EligibleIdentity(UnattendedSupport.Root, unattended.Enabled);

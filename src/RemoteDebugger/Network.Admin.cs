@@ -37,7 +37,7 @@ public sealed partial class AgentServer
                 await Wire.WriteAsync(stream, Reply.Success(request.Id, new
                 {
                     snapshot = await updates.SnapshotAsync(ct, request.Args.TryGetProperty("versionOnly", out var versionOnly) && versionOnly.ValueKind == JsonValueKind.True),
-                    canCheckNow = true, busy = Session.HasPaired && !updateOnly,
+                    canCheckNow = UpdaterEnrollment.Ready && SupportInstaller.HasMachineUpdater, busy = Session.HasPaired && !updateOnly,
                     receiverMode = UnattendedSupport.IsLockScreenOnly ? "lockScreen" : UnattendedSupport.IsPresence ? "presence" :
                         UnattendedSupport.IsWorker ? "signedOut" : "desktop",
                     updating = Session.HasPaired && updateOnly || updates.PendingExitPlan != null,
@@ -56,7 +56,10 @@ public sealed partial class AgentServer
                     // A support grant would mark the PC busy and defer the very update being requested.
                     if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
                         throw new InvalidOperationException(UiText.DeviceInUse);
-                    var result = await SupportPlatform.BrokerCallAsync("updater.checkNow", new { }, ct, 10);
+                    var result = controller != null && !UnattendedSupport.IsWorker && !File.Exists(SupportPlatformPaths.ConfigurationPath) &&
+                        request.Args.TryGetProperty("checkProof", out var check) && check.ValueKind == JsonValueKind.True
+                        ? await MachineUpdateCheck.RequestAsync(stream, request, ct)
+                        : await SupportPlatform.BrokerCallAsync("updater.checkNow", new { }, ct, 10);
                     await Wire.WriteAsync(stream, Reply.Success(request.Id, result), ct);
                     return;
                 }
@@ -122,12 +125,22 @@ public sealed partial class RemoteClient
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         await using var stream = await OpenTransportAsync(deadline.Token);
         string id = Guid.NewGuid().ToString();
-        await Wire.WriteAsync(stream, new Request(id, "", operation, Json.Element(args ?? new { }), 30, controllerBinarySha256), deadline.Token);
+        var parameters = Json.Element(args ?? new { });
+        // Only the authenticated feed report can select the updater we sign for.
+        string updater = operation == "admin.checkNow" ? parameters.Str("updater") : "";
+        if (operation == "admin.checkNow") parameters = Json.Element(new { checkProof = AgentServer.ValidPrivateIdentity(updater) });
+        await Wire.WriteAsync(stream, new Request(id, "", operation, parameters, 30, controllerBinarySha256), deadline.Token);
         var challenge = Require(await Wire.ReadAsync<Reply>(stream, deadline.Token));
         string authorization = new UpdateAdminStore(AdminRoot).Sign(challenge.Str("nonce"), Connection.Fingerprint, operation, controllerBinarySha256);
         string? ticket = await PrivateAccess.GrantAsync(AdminRoot, Connection.Fingerprint, deadline.Token);
         await Wire.WriteAsync(stream, new { authorization, ticket }, deadline.Token);
         var result = Require(await Wire.ReadAsync<Reply>(stream, deadline.Token));
+        if (operation == "admin.checkNow" && AgentServer.ValidPrivateIdentity(updater) && result.Str("checkNonce") is { Length: > 0 } nonce)
+        {
+            string proof = new UpdateAdminStore(AdminRoot).Sign(nonce, updater, "updater.checkNow", controllerBinarySha256);
+            await Wire.WriteAsync(stream, proof, deadline.Token);
+            result = Require(await Wire.ReadAsync<Reply>(stream, deadline.Token));
+        }
         if (operation == "admin.connect") Connection = Connection with { Token = result.Str("token") };
         return result;
     }

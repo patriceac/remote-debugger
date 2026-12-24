@@ -49,7 +49,7 @@ public static class UpdateAdminProof
         UpdatePolicy.ValidateSha256(nonce, "update challenge");
         UpdatePolicy.ValidateSha256(target, "target identity");
         UpdatePolicy.ValidateSha256(binary, "controller executable");
-        if (!IsAdminRequest(operation) && operation is not ("update.begin" or "support.discover" or "support.relay" or "setup.network"))
+        if (!IsAdminRequest(operation) && operation is not ("update.begin" or "updater.checkNow" or "support.discover" or "support.relay" or "setup.network"))
             throw new ArgumentException("Invalid administrator operation.");
         return Encoding.UTF8.GetBytes($"RemoteDebugger.UpdateAdmin.v1|{nonce.ToUpperInvariant()}|{target.ToUpperInvariant()}|{operation}|{binary.ToUpperInvariant()}");
     }
