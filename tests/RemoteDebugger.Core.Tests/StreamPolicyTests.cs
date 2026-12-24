@@ -47,12 +47,14 @@ public sealed class StreamPolicyTests
         Assert.Equal(TimeSpan.Zero, pacing.DelayAfter(TimeSpan.FromSeconds(1)));
     }
 
-    [Fact]
-    public void InteractiveRefreshOnlyShortensTheWaitWhenThereIsHeadroom()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(16)]
+    public void InteractiveRefreshOnlyShortensTheWaitWhenThereIsHeadroom(int frameMs)
     {
         var pacing = new AdaptiveFrameRate(30);
         var work = TimeSpan.FromMilliseconds(20);
-        pacing.Observe(TimeSpan.FromMilliseconds(5));
+        pacing.Observe(TimeSpan.FromMilliseconds(frameMs));
         Assert.Equal(TimeSpan.Zero, pacing.DelayAfter(work, interactive: true));
         Assert.True(pacing.DelayAfter(work) > TimeSpan.Zero);
         pacing.Observe(TimeSpan.FromMilliseconds(100));

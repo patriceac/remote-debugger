@@ -1221,10 +1221,10 @@ public sealed partial class AgentServer : IDisposable
             RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
-        using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         bool interactive = idleNotices && !mobileWan && !UnattendedSupport.IsWorker && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
+        using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, interactive && controllerCanH264);
         long interactiveUntil = 0;
         int repaintRetries = 0;
         void ResumeOnInput()
@@ -1245,7 +1245,7 @@ public sealed partial class AgentServer : IDisposable
                 if (buffer != null && buffer.GpuReadyTicks >= start)
                     WanLatency.Frame("gpuReady", sequence, desktop.CapturedUtc, buffer.GpuReadyTicks);
                 WanLatency.Frame("capture", sequence, desktop.CapturedUtc);
-                WanLatency.Frame(desktop.CaptureMethod == "DXGI" ? "gpu" : "gdi", sequence, desktop.CapturedUtc);
+                WanLatency.Frame(desktop.CaptureMethod switch { "WGC" => "wgc", "DXGI" => "gpu", _ => "gdi" }, sequence, desktop.CapturedUtc);
             }
             return result;
         }

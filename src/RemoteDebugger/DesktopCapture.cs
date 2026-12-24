@@ -20,7 +20,7 @@ internal sealed record CapturedDesktop(Bitmap Bitmap, DateTimeOffset CapturedUtc
     public double TotalCaptureMs => CaptureMs > 0 ? CaptureMs : CopyMs;
     public void Dispose() { if (OwnsBitmap) Bitmap.Dispose(); }
 }
-internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
+internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false) : IDisposable
 {
     private Bitmap? bitmap;
     private Bitmap? preview;
@@ -32,6 +32,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     private int gpuRetries;
     private PrivilegedInputSession? privileged;
     public bool UsesGpu => gpu != null;
+    internal string Method => gpu?.Method ?? "GDI";
     internal long GpuReadyTicks => gpu?.ReadyTicks ?? 0;
     internal bool WaitForRepaint { get; set; }
     public Bitmap Get(Size size)
@@ -138,7 +139,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
             if (gpu == null && Environment.TickCount64 >= nextGpuAttempt)
             {
                 nextGpuAttempt = long.MaxValue;
-                gpu = DxgiCapture.Create(device, target.Size);
+                gpu = DxgiCapture.Create(device, target.Size, allowGraphicsCapture && DesktopCapture.UserDesktopIsActive);
             }
             if (gpu == null) return null;
             var half = HalfSize(target.Size);
@@ -260,7 +261,7 @@ public static class DesktopCapture
                 if (buffer == null) bmp.Dispose();
                 return new BitmapCaptureResult(null, fingerprint);
             }
-            return new BitmapCaptureResult(new CapturedDesktop(bmp, captured, new DesktopGeometry(r.X, r.Y, r.Width, r.Height, layoutId), fingerprint, copyMs, buffer == null, sw.Elapsed.TotalMilliseconds, buffer?.UsesGpu == true ? "DXGI" : "GDI"), fingerprint);
+            return new BitmapCaptureResult(new CapturedDesktop(bmp, captured, new DesktopGeometry(r.X, r.Y, r.Width, r.Height, layoutId), fingerprint, copyMs, buffer == null, sw.Elapsed.TotalMilliseconds, buffer?.Method ?? "GDI"), fingerprint);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception && !SignedOutDesktop.IsPrivileged && !IsAvailable)
         {

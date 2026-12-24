@@ -58,7 +58,7 @@ public sealed class AdaptiveFrameRate(int maximumFps)
 
     public TimeSpan DelayAfter(TimeSpan work, bool interactive = false)
     {
-        int rate = interactive && FramesPerSecond == StreamPolicy.MaximumFps && averageWorkMs <= 750d / StreamPolicy.InteractiveFps
+        int rate = interactive && FramesPerSecond == StreamPolicy.MaximumFps && averageWorkMs <= 1000d / StreamPolicy.InteractiveFps
             ? StreamPolicy.InteractiveFps : FramesPerSecond;
         return TimeSpan.FromMilliseconds(Math.Max(0, 1000d / rate - work.TotalMilliseconds));
     }

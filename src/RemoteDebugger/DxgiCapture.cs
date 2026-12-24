@@ -6,25 +6,32 @@ using Vortice.DXGI;
 namespace RemoteDebugger;
 
 // Desktop Duplication reports unchanged desktops without copying or hashing pixels.
-// Unsupported/rotated outputs keep the existing GDI capture path.
+// When duplication is unavailable, supported LAN sessions can use the same readback with Windows Graphics Capture.
 internal sealed class DxgiCapture : IDisposable
 {
     private ID3D11Device? device;
     private ID3D11DeviceContext? context;
     private IDXGIOutputDuplication? duplication;
     private ID3D11Texture2D? staging;
+    private WindowsGraphicsCapture? graphics;
+    internal string Method => graphics == null ? "DXGI" : "WGC";
     private bool hasFrame;
     private long version;
     internal long ReadyTicks { get; private set; }
     private readonly string identity = Guid.NewGuid().ToString("N");
 
-    private DxgiCapture(IDXGIAdapter adapter, IDXGIOutput1 output, Size size)
+    private DxgiCapture(IDXGIAdapter adapter, IDXGIOutput1 output, Size size, bool allowGraphicsCapture)
     {
         try
         {
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
                 [FeatureLevel.Level_11_0], out device, out context).CheckError();
-            duplication = output.DuplicateOutput(device);
+            try { duplication = output.DuplicateOutput(device); }
+            catch (SharpGen.Runtime.SharpGenException) when (allowGraphicsCapture)
+            {
+                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) throw;
+                graphics = new WindowsGraphicsCapture(device, output.Description.Monitor, size);
+            }
             staging = device.CreateTexture2D(new Texture2DDescription
             {
                 Width = (uint)size.Width, Height = (uint)size.Height, Format = Format.B8G8R8A8_UNorm,
@@ -35,7 +42,7 @@ internal sealed class DxgiCapture : IDisposable
         catch { Dispose(); throw; }
     }
 
-    public static DxgiCapture? Create(string deviceName, Size size)
+    public static DxgiCapture? Create(string deviceName, Size size, bool allowGraphicsCapture)
     {
         using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         for (uint a = 0; factory.EnumAdapters1(a, out var adapter).Success; a++)
@@ -47,7 +54,7 @@ internal sealed class DxgiCapture : IDisposable
                 if (description.DeviceName != deviceName) continue;
                 if (description.Rotation != ModeRotation.Identity) return null;
                 using var output1 = output.QueryInterface<IDXGIOutput1>();
-                return new DxgiCapture(adapter, output1, size);
+                return new DxgiCapture(adapter, output1, size, allowGraphicsCapture);
             }
         return null;
     }
@@ -61,8 +68,15 @@ internal sealed class DxgiCapture : IDisposable
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
-    private unsafe string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
+    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
     {
+        if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+        {
+            if (!graphics.TryCopy(context!, staging!, hasFrame ? (int)waitMs : 450))
+                return hasFrame ? identity + ":" + version : null;
+            ReadyTicks = WanLatency.Timestamp();
+            return ReadPixels(target, half);
+        }
         var result = duplication!.AcquireNextFrame(hasFrame ? waitMs : 100u, out var info, out var resource);
         if (result.Code == unchecked((int)0x887A0027)) return hasFrame ? identity + ":" + version : null; // WAIT_TIMEOUT
         result.CheckError();
@@ -77,31 +91,36 @@ internal sealed class DxgiCapture : IDisposable
                 if (description.Width != target.Width || description.Height != target.Height || description.Format != Format.B8G8R8A8_UNorm)
                     throw new InvalidOperationException("Desktop duplication geometry changed.");
                 context!.CopyResource(staging!, texture);
-                context.Map(staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped).CheckError();
-                try
-                {
-                    if (!hasFrame && IsEmptyFrame(mapped.DataPointer, checked((int)mapped.RowPitch), target.Width, target.Height))
-                        return null;
-                    // Mobile JPEG can read the mapped rows directly, skipping the full-size bitmap copy.
-                    if (half != null) CaptureBuffer.CopyHalf(mapped.DataPointer, checked((int)mapped.RowPitch), half);
-                    else
-                    {
-                        var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                        try
-                        {
-                            for (int y = 0; y < pixels.Height; y++)
-                                Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
-                                    (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
-                        }
-                        finally { target.UnlockBits(pixels); }
-                    }
-                }
-                finally { context.Unmap(staging!, 0); }
-                hasFrame = true; version++;
-                return identity + ":" + version;
+                return ReadPixels(target, half);
             }
         }
         finally { duplication.ReleaseFrame().CheckError(); }
+    }
+
+    private unsafe string? ReadPixels(Bitmap target, Bitmap? half)
+    {
+        context!.Map(staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var mapped).CheckError();
+        try
+        {
+            if (!hasFrame && IsEmptyFrame(mapped.DataPointer, checked((int)mapped.RowPitch), target.Width, target.Height))
+                return null;
+            // Mobile JPEG can read the mapped rows directly, skipping the full-size bitmap copy.
+            if (half != null) CaptureBuffer.CopyHalf(mapped.DataPointer, checked((int)mapped.RowPitch), half);
+            else
+            {
+                var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < pixels.Height; y++)
+                        Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
+                            (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
+                }
+                finally { target.UnlockBits(pixels); }
+            }
+        }
+        finally { context.Unmap(staging!, 0); }
+        hasFrame = true; version++;
+        return identity + ":" + version;
     }
 
     internal static unsafe bool IsEmptyFrame(IntPtr data, int rowPitch, int width, int height)
@@ -113,6 +132,8 @@ internal sealed class DxgiCapture : IDisposable
 
     public void Dispose()
     {
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) graphics?.Dispose();
+        graphics = null;
         staging?.Dispose(); staging = null; duplication?.Dispose(); duplication = null;
         context?.Dispose(); context = null; device?.Dispose(); device = null;
     }
