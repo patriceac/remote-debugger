@@ -151,6 +151,9 @@ internal sealed class SupportBrokerHost : IDisposable
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
                     if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
                         throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
+                    if (unattended.IsLockScreenWorker(caller) && request.Operation is not
+                        ("unattended.attach" or "update.status" or "updater.checkNow" or "unattended.secureAttention"))
+                        throw new UnauthorizedAccessException("This connection is limited to Windows sign-in.");
                     if (request.Operation == "firewall.wan.open")
                     {
                         if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");

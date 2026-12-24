@@ -1454,6 +1454,8 @@ public sealed partial class MainForm : Forms.Form
             var result = await FindDevicesAsync(2500, discoveryLifetime.Token);
             if (pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting || IsDisposed || !isUpdateAdmin) return;
             if (result.Members != null) ApplyRoster(result.Members, save: false);
+            if (PrivateInternet && fleet.Values.Any(d => d.Online && !d.Peer.IsAndroid && PeerDiscovery.Rebind(d.Peer, result.Peers) == null))
+                discoveryRefreshGate.WindowsPeerLost(Environment.TickCount64);
             discoveredPeers.Clear();
             discoveredPeers.AddRange(result.Peers.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase));
             ObserveFleet(); SaveFleet();
@@ -1585,7 +1587,10 @@ public sealed partial class MainForm : Forms.Form
                 if (PeerDiscovery.Rebind(previous, fresh.Peers) is not { } found)
                 {
                     if (fleet.TryGetValue(DeviceKey(previous), out var known))
+                    {
+                        if (known.Online && !previous.IsAndroid) discoveryRefreshGate.WindowsPeerLost(Environment.TickCount64);
                         fleet[DeviceKey(previous)] = known with { Online = false, State = "offline", Detail = "" };
+                    }
                     throw new IOException(OfflineHint(previous));
                 }
                 selectedPeer = found;

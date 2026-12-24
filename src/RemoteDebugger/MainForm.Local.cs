@@ -27,7 +27,8 @@ internal sealed record LocalCommand(string Id, string Operation, string TargetId
 public sealed partial class MainForm
 {
     private readonly string localTargetId = "local-" + Guid.NewGuid().ToString("N");
-    private bool LocalBusy => quitting || terminating || removingComputer || pairingBusy || clientUpdateBusy ||
+    private bool LocalDiscoveryBlocked => quitting || terminating || removingComputer;
+    private bool LocalBusy => LocalDiscoveryBlocked || pairingBusy || clientUpdateBusy ||
         synchronizingAgent || FleetBusy || agent != null && IsOngoingUpdate(agent.UpdateProgress);
 
     internal Task<ConnectedReply> LocalCommandAsync(LocalCommand request, CancellationToken ct)
@@ -40,7 +41,7 @@ public sealed partial class MainForm
                 ct.ThrowIfCancellationRequested();
                 if (request.Operation != "local.status" && request.TargetId != localTargetId)
                     throw new RemoteOperationException("target_changed", "The desktop restarted. Check local_status again.");
-                if (request.Operation != "local.status" && LocalBusy)
+                if (request.Operation != "local.status" && (request.Operation == "local.devices" ? LocalDiscoveryBlocked : LocalBusy))
                     throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
                 object? data = null;
                 if (request.Operation is "local.devices" or "local.connect")
@@ -97,10 +98,11 @@ public sealed partial class MainForm
         if (deviceId.Length > 0 && supportSession)
             throw new RemoteOperationException("local_busy", "A controller session is already active.");
         int generation = sessionGeneration;
+        bool readOnly = LocalBusy;
         var found = await FindDevicesAsync(1500, ct);
         ct.ThrowIfCancellationRequested();
-        if (removingComputer || quitting) throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
-        if (found.Members != null && !RosterBusy && !LocalBusy && !supportSession && !fleetRefreshing)
+        if (LocalDiscoveryBlocked) throw new RemoteOperationException("local_busy", "The desktop is busy. Check local_status again.");
+        if (found.Members != null && !readOnly && !RosterBusy && !LocalBusy && !supportSession && !fleetRefreshing)
             ApplyRoster(found.Members);
         var devices = LocalDevices(localTargetId, found.Peers);
         if (deviceId.Length == 0)

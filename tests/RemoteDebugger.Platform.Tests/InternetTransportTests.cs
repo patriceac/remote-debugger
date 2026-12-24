@@ -364,15 +364,22 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
+    public void DiscoveryIgnoresClosedUdpPeersButNotLocalSocketFailure()
+    {
+        Assert.True(Discovery.PeerClosed(new SocketException((int)SocketError.ConnectionReset)));
+        Assert.True(Discovery.PeerClosed(new SocketException((int)SocketError.ConnectionRefused)));
+        Assert.False(Discovery.PeerClosed(new SocketException((int)SocketError.NotSocket)));
+    }
+
+    [Fact]
     public async Task PrivateDiscoveryPreservesCallerCancellation()
     {
         using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-
+        var nearby = new Peer("Nearby", "192.168.1.20", 45832, new string('a', 64));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PeerDiscovery.FindAsync(
             privateInternet: true,
-            lanDiscovery: _ => Task.FromResult(new List<Peer>()),
-            relayDiscovery: token => Task.FromException<List<Peer>>(new OperationCanceledException(token)),
+            lanDiscovery: _ => { cancellation.Cancel(); return Task.FromResult(new List<Peer> { nearby }); },
+            relayDiscovery: _ => Task.FromResult(new List<Peer>()),
             cancellation.Token));
     }
 

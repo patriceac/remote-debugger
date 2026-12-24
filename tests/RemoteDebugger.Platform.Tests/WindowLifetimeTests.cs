@@ -71,6 +71,20 @@ public sealed class WindowLifetimeTests
     }
 
     [Fact]
+    public void LostWindowsPeerGetsOneEarlyRefreshWhenTheControllerIsReady()
+    {
+        var gate = new DiscoveryRefreshGate();
+        gate.RefreshStarted(0);
+        gate.WindowsPeerLost(1_000);
+        Assert.False(gate.ShouldRefresh(true, true, 20_999));
+        Assert.False(gate.ShouldRefresh(true, false, 21_000));
+        Assert.True(gate.ShouldRefresh(true, true, 21_000));
+        gate.RefreshStarted(21_000);
+        Assert.False(gate.ShouldRefresh(true, true, 41_000));
+        Assert.True(gate.ShouldRefresh(true, true, 321_000));
+    }
+
+    [Fact]
     public void DiscoveryRefreshIsDueFiveMinutesAfterTheLastScanAndWaitsForAnIdleController()
     {
         const long fiveMinutes = 300_000;

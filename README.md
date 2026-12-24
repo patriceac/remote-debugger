@@ -20,6 +20,8 @@ On Windows 0.9.39 and later, **Update all** asks each available, outdated PC to 
 
 Starting with Windows 0.9.41, the support service can enroll an approved PC for automatic updates using its existing private receiver identity, even before sign-in or while another Windows user is signed in. Support permissions stay the same.
 
+Windows 0.9.42 keeps discovery replies received before a scan times out and rechecks a PC missed during a user switch. If Windows confirms another account is locked, an approved Windows controller can reach only the sign-in screen. Unlocking ends that connection. Sharing the user's desktop requires a new request and their approval.
+
 The updater checks the private feed every 12 hours, including before sign-in. The next check time survives restarts and early manual checks. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.

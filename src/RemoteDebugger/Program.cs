@@ -252,7 +252,7 @@ public static class Program
                 new UpdateAdminStore(root).RequireController();
                 var settings = InternetSettings.Load(root);
                 var found = await DiscoverPeersAsync(settings,
-                    token => Discovery.FindAsync(2500, token, root),
+                    deadline => Discovery.FindAsync(2500, ct.Token, root, deadline),
                     (current, token) => current.FindAsync(token, root), ct.Token);
                 Console.WriteLine(Json.Text(new { ok = true, peers = found.Peers, usedLanFallback = found.UsedLanFallback })); return 0;
             }

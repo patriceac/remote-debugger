@@ -41,6 +41,9 @@ internal static class UnattendedSupport
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
     internal static bool IsPresence { get; private set; }
+    internal static int? LockScreenSession { get; private set; }
+    internal static bool IsLockScreenOnly => LockScreenSession.HasValue;
+    internal static bool ScreenOnly => IsPresence || IsLockScreenOnly;
     internal static DesktopHandoff? PendingHandoff { get; private set; }
     private static DesktopTransport? pendingTransport;
     private static DesktopTransport? desktop;
@@ -139,6 +142,7 @@ internal static class UnattendedSupport
             // Only the exact process started by the protected service may attach.
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
+            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) LockScreenSession = self.SessionId;
             if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
             IsWorker = true;
@@ -176,7 +180,7 @@ internal static class UnattendedSupport
 
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
     {
-        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = IsPresence ? null : agent.DesktopHandoff() }, ct);
+        var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = ScreenOnly ? null : agent.DesktopHandoff() }, ct);
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
@@ -185,11 +189,14 @@ internal static class UnattendedSupport
     }
 }
 
+internal enum ReceiverMode { Disabled, Registered, SignedOut, Presence, LockScreen }
+
 internal sealed class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime) : IDisposable
 {
     private readonly object sync = new();
     private Process? worker;
     private VerifiedProcessIdentity? workerIdentity;
+    private volatile bool lockScreenOnly;
     private UnattendedProfile? profile;
     private bool profileNeedsMigration;
     private int disposed;
@@ -233,11 +240,22 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
 
     internal void Start() => _ = Task.Run(WatchAsync);
 
-    internal static bool ShouldRun(bool enabled, int consoleSession, string? consoleUserSid) =>
-        enabled && consoleSession > 0 && consoleUserSid == null;
+    internal static ReceiverMode ReceiverFor(bool enabled, int session, string? user, string owner, bool isPrivate, bool? locked)
+    {
+        if (!enabled || session <= 0) return ReceiverMode.Disabled;
+        if (user == null) return ReceiverMode.SignedOut;
+        if (user == owner) return ReceiverMode.Registered;
+        if (!isPrivate || user.Length == 0) return ReceiverMode.Disabled;
+        // A locked account still has a user token. Never infer a lock from a failed query.
+        return locked == true ? ReceiverMode.LockScreen : ReceiverMode.Presence;
+    }
 
-    internal static bool NeedsPresence(bool enabled, int session, string? user, string registeredUser) =>
-        enabled && session > 0 && !string.IsNullOrEmpty(user) && user != registeredUser;
+    private ReceiverMode ReceiverFor((int Id, string? UserSid) console) =>
+        ReceiverFor(Enabled, console.Id, console.UserSid, configuration.RegisteredUserSid, profile?.Internet?.IsProtected == true,
+            console.UserSid != null && console.UserSid != configuration.RegisteredUserSid
+                ? InteractiveProcessLauncher.SessionLocked(console.Id) : null);
+
+    internal bool IsLockScreenWorker(VerifiedProcessIdentity caller) => lockScreenOnly && Owns(caller);
 
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
         expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
@@ -328,14 +346,18 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     {
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
         var console = InteractiveProcessLauncher.ConsoleSession();
+        var mode = ReceiverFor(console);
         if (caller.SessionId == 0)
-            return new { active = Volatile.Read(ref stopping) == 0 && NeedsPresence(Enabled && profile?.Internet?.IsProtected == true,
-                console.Id, console.UserSid, configuration.RegisteredUserSid) };
+            return new { active = Volatile.Read(ref stopping) == 0 && mode == ReceiverMode.Presence };
+        // A lock-screen connection never receives a restart grant or hands off to a user desktop.
+        if (lockScreenOnly)
+            return new { active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId &&
+                mode == ReceiverMode.LockScreen, lockScreenOnly = true };
         bool publishing = args.TryGetProperty("handoff", out var value);
         if (publishing)
             Volatile.Write(ref handoff, value.ValueKind == JsonValueKind.Object ? value.Deserialize<DesktopHandoff>(Json.Options) : null);
-        bool signedOut = ShouldRun(Enabled, console.Id, console.UserSid);
-        bool returning = Enabled && console.UserSid == configuration.RegisteredUserSid;
+        bool signedOut = mode == ReceiverMode.SignedOut;
+        bool returning = mode == ReceiverMode.Registered;
         bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
         return new { active, desktopPending = active && returning,
             desktopTransport = active && returning ? Volatile.Read(ref desktopTransport) : null,
@@ -347,14 +369,14 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         lock (sync)
         {
             var console = InteractiveProcessLauncher.ConsoleSession();
-            if (!ShouldRun(Enabled, console.Id, console.UserSid) || console.Id != sessionId)
+            if (ReceiverFor(console) != ReceiverMode.SignedOut || console.Id != sessionId)
                 throw new InvalidOperationException("The signed-out console session changed during the update.");
             StopWorker();
             return LaunchWorker(sessionId, arguments);
         }
     }
 
-    private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments)
+    private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments, bool locked = false)
     {
         Volatile.Write(ref stopping, 0);
         handoff = null;
@@ -365,6 +387,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 { UseShellExecute = false, WorkingDirectory = SupportPlatformPaths.ProductDirectory })
                 ?? throw new InvalidOperationException("Could not start machine presence.")
             : Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(sessionId, arguments));
+        lockScreenOnly = locked;
         workerIdentity = ProcessIdentity.Capture(worker.Id);
         return worker.Id;
     }
@@ -383,17 +406,17 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                         if ((profile is { Enabled: true } || worker != null) && !UpdateActive())
                         {
                             var console = InteractiveProcessLauncher.ConsoleSession();
-                            bool enabled = Enabled;
-                            bool run = ShouldRun(enabled, console.Id, console.UserSid);
-                            bool presence = NeedsPresence(enabled && profile?.Internet?.IsProtected == true,
-                                console.Id, console.UserSid, configuration.RegisteredUserSid);
-                            bool returning = enabled && console.UserSid == configuration.RegisteredUserSid;
-                            bool resumeTray = returning && workerIdentity?.SessionId == 0;
-                            if (worker != null && (worker.HasExited || workerIdentity?.SessionId != (presence ? 0 : console.Id) ||
+                            var mode = ReceiverFor(console);
+                            bool locked = mode == ReceiverMode.LockScreen;
+                            bool run = mode == ReceiverMode.SignedOut || locked;
+                            bool presence = mode == ReceiverMode.Presence;
+                            bool returning = mode == ReceiverMode.Registered;
+                            bool resumeTray = returning && (workerIdentity?.SessionId == 0 || lockScreenOnly);
+                            if (worker != null && (worker.HasExited || lockScreenOnly != locked || workerIdentity?.SessionId != (presence ? 0 : console.Id) ||
                                 !run && !returning && !presence ||
                                 run && desktopStarted || !DesktopIsAlive())) StopWorker();
                             if (worker == null && (run || presence))
-                                LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"]);
+                                LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"], locked);
                             if (resumeTray || returning && worker != null && !desktopStarted)
                             {
                                 desktopStarted = true;
@@ -448,6 +471,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         }
         catch (InvalidOperationException) { }
         worker.Dispose(); worker = null; workerIdentity = null;
+        lockScreenOnly = false;
         Volatile.Write(ref desktopTransport, null);
     }
 

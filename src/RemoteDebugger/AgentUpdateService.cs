@@ -152,7 +152,7 @@ public sealed class AgentUpdateService : IDisposable
         var platform = new SupportPlatformStatus(available ? SupportPlatformAvailability.Ready : SupportPlatformAvailability.Unavailable,
             provisioned, available, available, false, !provisioned, message,
             available ? agent.Path : null, available ? agent.SignerThumbprint : null, null);
-        return new { agent, serviceVersion, platform, transaction, independentUpdater = UpdaterEnrollment.Ready, signedOut = UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
+        return new { agent, serviceVersion, platform, transaction, independentUpdater = UpdaterEnrollment.Ready, signedOut = UnattendedSupport.IsWorker && !UnattendedSupport.ScreenOnly, requiresUpdateAdmin = true, controllerSynchronized = ControllerSynchronized, actualRunningSha256 = agent.Sha256, wakeAdapters = WakeOnLan.GetAdapters() };
     }
 
     private object NewChallenge()

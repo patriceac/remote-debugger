@@ -28,4 +28,10 @@ internal sealed class DiscoveryRefreshGate
     }
 
     public void RefreshStarted(long now) => nextRefreshAt = now + RefreshIntervalMilliseconds;
+
+    // A user switch can briefly interrupt the receiver. Only an online-to-offline transition schedules a retry.
+    public void WindowsPeerLost(long now)
+    {
+        if (nextRefreshAt is { } due) nextRefreshAt = Math.Min(due, now + 20_000);
+    }
 }

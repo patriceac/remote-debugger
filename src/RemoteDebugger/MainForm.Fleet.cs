@@ -132,7 +132,7 @@ public sealed partial class MainForm
 
     private async Task<(List<Peer> Peers, bool UsedLanFallback, Roster? Members)> FindDevicesAsync(int milliseconds, CancellationToken ct)
     {
-        var result = await PeerDiscovery.FindAsync(PrivateInternet, token => Discovery.FindAsync(milliseconds, token, root),
+        var result = await PeerDiscovery.FindAsync(PrivateInternet, deadline => Discovery.FindAsync(milliseconds, ct, root, deadline),
             token => InternetSettings.Load(root)!.FindAsync(token, root), ct);
         var live = result.Peers.Where(p =>
             !PeerDiscovery.IsLocalPeer(p, PrivateInternet ? agent?.Internet?.SupportId : null, localReceiverFingerprint) &&

@@ -68,12 +68,18 @@ public static class Discovery
     public const string Query = "REMOTEDEBUGGER_DISCOVER_V2";
     internal sealed record Authorization(string Nonce, string Binary, string Proof, MobileController? Mobile = null, string? Discovery = null);
     internal static string Identity => Safety.Hash(Query);
-    public static async Task<List<Peer>> FindAsync(int milliseconds = 2500, CancellationToken ct = default, string? controllerRoot = null)
+    // A late UDP reply can hit a closed peer. The next receive may report that error.
+    internal static bool PeerClosed(SocketException ex) =>
+        ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused;
+
+    public static async Task<List<Peer>> FindAsync(int milliseconds = 2500, CancellationToken ct = default,
+        string? controllerRoot = null, CancellationToken deadline = default)
     {
         controllerRoot ??= Vault.DefaultRoot;
         var authority = new UpdateAdminStore(controllerRoot);
         authority.RequireController();
-        string? discovery = await PrivateAccess.DiscoveryTicketAsync(controllerRoot, ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline);
+        string? discovery = await PrivateAccess.DiscoveryTicketAsync(controllerRoot, timeout.Token);
         using var udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
         udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
         var endpoints = new HashSet<string> { "255.255.255.255" };
@@ -83,14 +89,14 @@ public static class Discovery
             var ip = u.Address.GetAddressBytes(); var mask = u.IPv4Mask.GetAddressBytes();
             endpoints.Add(new IPAddress(ip.Zip(mask, (a, b) => (byte)(a | ~b)).ToArray()).ToString());
         }
-        foreach (string ep in endpoints) try { await udp.SendAsync(Encoding.UTF8.GetBytes(Query), new IPEndPoint(IPAddress.Parse(ep), Port), ct); } catch (SocketException) { }
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(milliseconds);
+        foreach (string ep in endpoints) try { await udp.SendAsync(Encoding.UTF8.GetBytes(Query), new IPEndPoint(IPAddress.Parse(ep), Port), timeout.Token); } catch (SocketException) { }
+        timeout.CancelAfter(milliseconds);
         var peers = new Dictionary<string, Peer>();
         var challenges = new HashSet<string>();
         var pendingPeers = new Dictionary<string, string>();
-        try
+        while (!timeout.IsCancellationRequested)
         {
-            while (true)
+            try
             {
                 var r = await udp.ReceiveAsync(timeout.Token);
                 if (r.Buffer.Length > 2048) continue;
@@ -133,8 +139,11 @@ public static class Discovery
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
             }
+            catch (SocketException ex) when (PeerClosed(ex)) { }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested) { break; }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+        // A shared discovery deadline can expire after valid replies have arrived.
+        ct.ThrowIfCancellationRequested();
         return PeerDiscovery.DistinctPeers(peers.Values);
     }
 }
@@ -370,7 +379,7 @@ public sealed partial class AgentServer : IDisposable
         Operations = new Operations(root, maintenance);
         if (!UnattendedSupport.IsWorker)
             Operations.Clipboard = new DesktopClipboard(() => Session.Connected && Session.Ready && !stop.IsCancellationRequested);
-        Operations.Maintenance.SetEnabled(supportEnabled && !UnattendedSupport.IsPresence);
+        Operations.Maintenance.SetEnabled(supportEnabled && !UnattendedSupport.ScreenOnly);
         updates = new AgentUpdateService(root, (context, ct) =>
         {
             ct.ThrowIfCancellationRequested();
@@ -463,7 +472,7 @@ public sealed partial class AgentServer : IDisposable
             }
         }
         Internet?.SetEnabled(enabled);
-        Operations.Maintenance.SetEnabled(enabled && !UnattendedSupport.IsPresence);
+        Operations.Maintenance.SetEnabled(enabled && !UnattendedSupport.ScreenOnly);
         if (!enabled)
         {
             await updateGate.WaitAsync(ct);
@@ -585,7 +594,7 @@ public sealed partial class AgentServer : IDisposable
                     }
                 }
                 if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
-                if (session.ShouldExit || UnattendedSupport.IsPresence && Session.HasPaired && !Session.Connected)
+                if (session.ShouldExit || UnattendedSupport.ScreenOnly && Session.HasPaired && !Session.Connected)
                 {
                     if (updateOnly && updates.PendingExitPlan == null) { ReleaseUpdateSession(); continue; }
                     try { await TerminateAsync(); return; }
@@ -646,9 +655,9 @@ public sealed partial class AgentServer : IDisposable
     private async Task DiscoverAsync(UdpClient activeDiscovery)
     {
         var challenges = new Dictionary<string, (string Nonce, DateTimeOffset Expires)>();
-        try
+        while (!stop.IsCancellationRequested)
         {
-            while (!stop.IsCancellationRequested)
+            try
             {
                 var r = await activeDiscovery.ReceiveAsync(stop.Token);
                 if (!SupportEnabled || r.Buffer.Length > 2048) continue;
@@ -683,8 +692,9 @@ public sealed partial class AgentServer : IDisposable
                 catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException or CryptographicException or
                     FormatException or System.Net.Http.HttpRequestException or IOException || ex is OperationCanceledException && !stop.IsCancellationRequested) { }
             }
+            catch (SocketException ex) when (Discovery.PeerClosed(ex)) { }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { return; }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
     }
     private async Task AcceptAsync(TcpListener activeListener, long generation)
     {
@@ -798,7 +808,7 @@ public sealed partial class AgentServer : IDisposable
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this device."), timeout.Token);
                         return;
                     }
-                    if (UnattendedSupport.IsPresence && !AllowsPresenceRequest(r.Operation))
+                    if (UnattendedSupport.ScreenOnly && !AllowsPresenceRequest(r.Operation))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user."), timeout.Token);
                         return;
@@ -963,8 +973,8 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = await CallSharedDesktopAsync(r, share.Token);
                         }
-                        else if (UnattendedSupport.IsPresence && r.Operation == "status")
-                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false, signedOut = false });
+                        else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
+                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false, signedOut = UnattendedSupport.IsLockScreenOnly });
                         else if (r.Operation == "screen.refresh")
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
@@ -979,7 +989,7 @@ public sealed partial class AgentServer : IDisposable
                             session.Observe();
                             reply = persistentHeartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
                                 ? Reply.Success(r.Id, new { ready = true })
-                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, screenShareOnly = UnattendedSupport.IsPresence, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
+                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, screenShareOnly = UnattendedSupport.ScreenOnly, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
@@ -1173,7 +1183,7 @@ public sealed partial class AgentServer : IDisposable
                         }
                     }
                     await Wire.WriteAsync(tls, reply with { KeepAlive = persistentCommand && reply.Ok && r.Operation != "session.disconnect" }, timeout.Token);
-                    if (UnattendedSupport.IsPresence && r.Operation == "session.disconnect" && reply.Ok) await TerminateAsync();
+                    if (UnattendedSupport.ScreenOnly && r.Operation == "session.disconnect" && reply.Ok) await TerminateAsync();
                     if (r.Operation == "session.disconnect" || (!reply.Ok && (persistentHeartbeat || persistentCommand)) ||
                         (inputOpen == null && updateOpen == null && !persistentHeartbeat && !persistentCommand)) return;
                     r = await Wire.ReadAsync<Request>(tls, timeout.Token);

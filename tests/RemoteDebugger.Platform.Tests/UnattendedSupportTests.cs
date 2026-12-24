@@ -50,18 +50,20 @@ public sealed class UnattendedSupportTests
     [InlineData(true, 0, null, false)]
     [InlineData(true, -1, null, false)]
     [InlineData(true, 1, "S-1-5-21-1001", false)]
-    public void OnlyAnEnabledSignedOutConsoleStartsAWorker(bool enabled, int session, string? user, bool expected)
-        => Assert.Equal(expected, UnattendedSupportHost.ShouldRun(enabled, session, user));
+    public void OnlyAnEnabledSignedOutConsoleStartsASignedOutWorker(bool enabled, int session, string? user, bool expected)
+        => Assert.Equal(expected, UnattendedSupportHost.ReceiverFor(enabled, session, user, "owner", true, null) == ReceiverMode.SignedOut);
 
     [Fact]
     public void MachinePresenceIsScopedToTheOtherConsoleUser()
     {
         const string owner = "S-1-5-21-1001", other = "S-1-5-21-1002";
-        Assert.True(UnattendedSupportHost.NeedsPresence(true, 2, other, owner));
-        Assert.False(UnattendedSupportHost.NeedsPresence(false, 2, other, owner));
-        Assert.False(UnattendedSupportHost.NeedsPresence(true, 0, other, owner));
-        Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, null, owner));
-        Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, owner, owner));
+        Assert.Equal(ReceiverMode.Presence, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, false));
+        Assert.Equal(ReceiverMode.Presence, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, null));
+        Assert.Equal(ReceiverMode.LockScreen, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, true));
+        Assert.Equal(ReceiverMode.Registered, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, true, true));
+        Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(false, 2, other, owner, true, true));
+        Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(true, 0, other, owner, true, true));
+        Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, false, true));
         Assert.True(AgentServer.AllowsPresenceRequest("admin.inspect"));
         Assert.True(AgentServer.AllowsPresenceRequest("admin.checkNow"));
         Assert.True(AgentServer.AllowsPresenceRequest("screen.stream"));
