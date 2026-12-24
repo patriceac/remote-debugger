@@ -7,15 +7,41 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-internal static class ConsoleShareBroker
+internal sealed record ConsoleShareRequest(DesktopTransport Transport, bool AlreadyApproved);
+
+internal sealed class ConsoleShareBroker
 {
     internal const string Prefix = "RemoteDebugger.ConsoleShare.";
+    private readonly object sync = new();
+    private (int Session, string Sid, string Controller)? approved;
+    private int generation;
 
-    internal static async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, CancellationToken ct)
+    internal bool Reset()
     {
-        if (!ProcessIdentity.IsLocalSystem(caller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||
+        lock (sync) { generation++; approved = null; }
+        return true;
+    }
+
+    internal bool IsApproved(int session, string sid, string controller)
+    {
+        lock (sync) return approved == (session, sid, controller);
+    }
+
+    internal void Remember(int session, string sid, string controller, int expectedGeneration)
+    {
+        lock (sync)
+        {
+            if (generation != expectedGeneration) throw new UnauthorizedAccessException("The Windows session changed.");
+            approved = (session, sid, controller);
+        }
+    }
+
+    internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, CancellationToken ct)
+    {
+        if (!ProcessIdentity.IsLocalSystem(caller) || !AgentServer.ValidPrivateIdentity(controller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||
             !string.Equals(config.RegisteredApplicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Only the machine presence worker can request a desktop share.");
+        int started = Volatile.Read(ref generation);
         var (session, userSid) = InteractiveProcessLauncher.ConsoleSession();
         if (userSid == null || string.Equals(userSid, config.RegisteredUserSid, StringComparison.OrdinalIgnoreCase) ||
             !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
@@ -30,7 +56,7 @@ internal static class ConsoleShareBroker
         using var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(userSid));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
         deadline.Token.ThrowIfCancellationRequested();
         using var helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, userSid, application,
             ["--share-desktop", name], Environment.SystemDirectory));
@@ -46,7 +72,11 @@ internal static class ConsoleShareBroker
 
         var transport = new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
             Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), caller.ProcessId, desktop);
-        await Wire.WriteAsync(pipe, transport, deadline.Token);
+        await Wire.WriteAsync(pipe, new ConsoleShareRequest(transport, IsApproved(session, userSid, controller)), deadline.Token);
+        if (!await Wire.ReadAsync<bool>(pipe, deadline.Token) || helper.HasExited ||
+            !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
+            throw new UnauthorizedAccessException("Screen sharing was not approved.");
+        Remember(session, userSid, controller, started);
         return transport;
     }
 

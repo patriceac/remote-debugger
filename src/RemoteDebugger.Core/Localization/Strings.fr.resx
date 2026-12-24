@@ -639,9 +639,12 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Assistance active</value>
   </data>
+  <data name="ConsoleShareTitle" xml:space="preserve"><value>Demande d’accès à distance</value></data>
   <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>Autoriser un appareil approuvé dans Remote Debugger à voir vos écrans et à utiliser votre souris et votre clavier ? Vous pouvez arrêter le partage à tout moment.</value>
+    <value>Autoriser ce contrôleur à voir et piloter votre écran pendant cette session Windows ?</value>
   </data>
+  <data name="ConsoleShareAllow" xml:space="preserve"><value>Autoriser</value></data>
+  <data name="ConsoleShareDecline" xml:space="preserve"><value>Refuser</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>Un contrôleur autorisé peut voir et piloter cet appareil.</value>
   </data>

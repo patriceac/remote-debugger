@@ -639,9 +639,12 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Asistencia activa</value>
   </data>
+  <data name="ConsoleShareTitle" xml:space="preserve"><value>Solicitud de acceso remoto</value></data>
   <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>¿Permitir que un equipo autorizado en Remote Debugger vea tus pantallas y use tu ratón y teclado? Puedes dejar de compartir en cualquier momento.</value>
+    <value>¿Permitir que este controlador vea y controle tu pantalla durante esta sesión de Windows?</value>
   </data>
+  <data name="ConsoleShareAllow" xml:space="preserve"><value>Permitir</value></data>
+  <data name="ConsoleShareDecline" xml:space="preserve"><value>Rechazar</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>Un controlador autorizado puede ver y controlar este dispositivo.</value>
   </data>

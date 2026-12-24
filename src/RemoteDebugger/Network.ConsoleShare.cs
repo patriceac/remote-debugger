@@ -12,13 +12,15 @@ public sealed partial class AgentServer
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.
-    private async Task<bool> RequestShareAsync(CancellationToken ct)
+    private async Task<bool> RequestShareAsync(string? controller, string? mobileKey, CancellationToken ct)
     {
+        if (!ValidPrivateIdentity(controller)) return false;
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
         wait.CancelAfter(TimeSpan.FromSeconds(24));
         try
         {
-            var result = await SupportPlatform.BrokerCallAsync("console.share", new { }, wait.Token);
+            var scope = Safety.Hash($"{Fingerprint}/{controller}/{mobileKey}");
+            var result = await SupportPlatform.BrokerCallAsync("console.share", new { controller = scope }, wait.Token);
             var transport = result.Deserialize<DesktopTransport>(Json.Options) ?? throw new InvalidDataException();
             var control = await OpenDesktopAsync(transport, wait.Token);
             bool accepted = false;
@@ -50,7 +52,13 @@ public sealed partial class AgentServer
             finally
             {
                 consentedDesktop = null;
-                if (!stop.IsCancellationRequested) await TerminateAsync();
+                if (!stop.IsCancellationRequested)
+                {
+                    // Closing the sharing helper locally also withdraws this sign-in's approval.
+                    try { await SupportPlatform.BrokerCallAsync("console.forget", new { }, stop.Token, 3); }
+                    catch (Exception ex) { Status?.Invoke("Could not clear approval: " + ex.GetType().Name); }
+                    finally { await TerminateAsync(); }
+                }
             }
         }
     }

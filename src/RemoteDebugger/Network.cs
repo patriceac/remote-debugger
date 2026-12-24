@@ -866,7 +866,8 @@ public sealed partial class AgentServer : IDisposable
                                     session.Pair(mobile == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), mobileController: mobile != null);
                                     pairedGrant = grantLifetime.Token;
                                 }
-                            }, handshake.Token, ticket, UnattendedSupport.IsPresence ? RequestShareAsync : null);
+                            }, handshake.Token, ticket, UnattendedSupport.IsPresence
+                                ? ct => RequestShareAsync(controller, mobile?.PublicKey, ct) : null);
                             // Prepare the same scoped lease while the phone opens its viewer. Pairing never waits for the router.
                             if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);

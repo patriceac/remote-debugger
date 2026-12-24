@@ -57,6 +57,7 @@ internal sealed class SupportBrokerHost : IDisposable
     private readonly PrivilegedUpdateManager updates;
     private readonly PrivilegedPowerManager power;
     private readonly UnattendedSupportHost unattended;
+    private readonly ConsoleShareBroker shares = new();
     private readonly SemaphoreSlim clients = new(16, 16);
     private Task? server;
     private int disposed;
@@ -98,7 +99,11 @@ internal sealed class SupportBrokerHost : IDisposable
         RuntimeCache.AfterUpdate(null);
     }
 
-    internal void SessionChanged(SessionChangeDescription change) => power.SessionChanged(change);
+    internal void SessionChanged(SessionChangeDescription change)
+    {
+        shares.Reset();
+        power.SessionChanged(change);
+    }
 
     private async Task AcceptAsync()
     {
@@ -141,7 +146,7 @@ internal sealed class SupportBrokerHost : IDisposable
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
-                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "console.share"))
+                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "console.share" or "console.forget"))
                         throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
                     if (request.Operation == "firewall.wan.open")
                     {
@@ -180,7 +185,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller),
                         "unattended.attach" => unattended.Attach(caller, request.Args),
                         "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
-                            await ConsoleShareBroker.PrepareAsync(caller, configuration, requestTimeout.Token),
+                            await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"), requestTimeout.Token),
+                        "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
                         "updater.prepare" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, null),

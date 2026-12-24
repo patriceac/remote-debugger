@@ -3009,7 +3009,7 @@ public sealed partial class MainForm : Forms.Form
         Size extent = CalculateAgentScrollExtent(host.ClientSize.Height, height, host.AutoScrollMinSize.Height);
         if (host.AutoScrollMinSize != extent) host.AutoScrollMinSize = extent;
     }
-    private static Icon LoadApplicationIcon() { using Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("RemoteDebugger.Assets.RemoteDebugger.ico") ?? throw new InvalidOperationException("The application icon resource is missing."); using var icon = new Icon(stream); return (Icon)icon.Clone(); }
+    internal static Icon LoadApplicationIcon() { using Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("RemoteDebugger.Assets.RemoteDebugger.ico") ?? throw new InvalidOperationException("The application icon resource is missing."); using var icon = new Icon(stream); return (Icon)icon.Clone(); }
     private void PostUi(Action callback) { if (IsDisposed || !IsHandleCreated) return; try { BeginInvoke(callback); } catch (InvalidOperationException) { } }
 
     private sealed record QueuedInput(RemoteClient Client, int Generation, object Payload, TaskCompletionSource<bool>? Applied = null)

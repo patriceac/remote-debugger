@@ -639,9 +639,12 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Support active</value>
   </data>
+  <data name="ConsoleShareTitle" xml:space="preserve"><value>Remote access request</value></data>
   <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>Allow an approved Remote Debugger controller to see your screens and use your mouse and keyboard? You can end sharing at any time.</value>
+    <value>Allow this controller to view and control your screen until you sign out of Windows?</value>
   </data>
+  <data name="ConsoleShareAllow" xml:space="preserve"><value>Allow</value></data>
+  <data name="ConsoleShareDecline" xml:space="preserve"><value>Decline</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>An authorized controller can view and control this device.</value>
   </data>

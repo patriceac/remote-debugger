@@ -28,56 +28,77 @@ internal static class ConsoleShare
             bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId &&
                 InteractiveProcessLauncher.SessionLocked(self.SessionId) == false && DesktopCapture.UserDesktopIsActive;
             var ct = lifetime.Token;
-            var transport = BootstrapAsync(name, ct).GetAwaiter().GetResult();
+            using var bootstrap = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
+            SupportPipeIdentity.VerifyServer(bootstrap);
+            var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
+            var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id || !Active()) return 3;
-            using var control = AgentServer.CreateDesktopPipe(transport);
-            control.WaitForConnectionAsync(ct).GetAwaiter().GetResult();
-            AgentServer.VerifyDesktopClientAsync(control, transport, ct).GetAwaiter().GetResult();
-            var closed = control.ReadAsync(new byte[1], ct).AsTask();
-            var yes = Forms.TaskDialogButton.Yes;
-            var no = Forms.TaskDialogButton.No;
-            var prompt = new Forms.TaskDialogPage
-            {
-                Caption = "Remote Debugger", Text = UiText.Get("ConsoleShareApproval"),
-                Buttons = { yes, no }, DefaultButton = no, AllowCancel = true
-            };
-            using var notice = new SupportConnectionNotice(stayOpen: true);
             using var timer = new Forms.Timer { Interval = 250 };
-            timer.Tick += (_, _) =>
+            if (!request.AlreadyApproved)
             {
-                if (!ct.IsCancellationRequested && !closed.IsCompleted && Active()) return;
-                lifetime.Cancel();
-                if (prompt.BoundDialog != null) prompt.BoundDialog.Close();
-                else notice.Close();
-            };
-            timer.Start();
-            if (Forms.TaskDialog.ShowDialog(prompt) != yes || !Active() || closed.IsCompleted) return 0;
+                using var invitation = new SupportConnectionNotice(requestAccess: true);
+                void CheckInvitation(object? sender, EventArgs e) { if (ct.IsCancellationRequested || !Active()) invitation.Close(); }
+                timer.Tick += CheckInvitation;
+                timer.Start();
+                Forms.Application.Run(invitation);
+                timer.Stop();
+                timer.Tick -= CheckInvitation;
+                if (!invitation.AccessApproved || !Active()) return 0;
+            }
+            using var control = AgentServer.CreateDesktopPipe(transport);
+            Task.Run(async () =>
+            {
+                await Wire.WriteAsync(bootstrap, true, ct);
+                await control.WaitForConnectionAsync(ct);
+                await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
+            }, ct).GetAwaiter().GetResult();
+            var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-            notice.Shown += (_, _) => _ = Task.Run(async () =>
+
+            // The notice can time out or be dismissed independently of the session.
+            using var context = new Forms.ApplicationContext();
+            using var icon = MainForm.LoadApplicationIcon();
+            using var tray = new Forms.NotifyIcon { Icon = icon, Text = "Remote Debugger — " + UiText.SupportActive, Visible = true };
+            using var notice = new SupportConnectionNotice();
+            SupportConnectionNotice? details = null;
+            void EndSupport(object? sender, EventArgs e) { lifetime.Cancel(); context.ExitThread(); }
+            void ViewSession(object? sender, EventArgs e)
             {
-                try
+                if (details is { IsDisposed: false }) { details.Activate(); return; }
+                if (!notice.IsDisposed) notice.Close();
+                details = new SupportConnectionNotice(stayOpen: true);
+                details.EndSupportRequested += EndSupport;
+                details.Show();
+            }
+            tray.Click += ViewSession;
+            notice.ViewSessionRequested += ViewSession;
+            notice.EndSupportRequested += EndSupport;
+            timer.Tick += (_, _) => { if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) EndSupport(null, EventArgs.Empty); };
+            timer.Start();
+            notice.Shown += (_, _) =>
+            {
+                notice.Refresh();
+                if (!Active() || closed.IsCompleted) { lifetime.Cancel(); return; }
+                _ = Task.Run(async () =>
                 {
-                    await Wire.WriteAsync(control, true, ct);
-                    await ServeAsync(transport, ct);
-                }
-                catch (Exception) when (ct.IsCancellationRequested) { }
-                catch (Exception) { lifetime.Cancel(); }
-            });
-            notice.FormClosing += (_, _) => lifetime.Cancel();
-            Forms.Application.Run(notice);
+                    try
+                    {
+                        await Wire.WriteAsync(control, true, ct);
+                        await ServeAsync(transport, ct);
+                    }
+                    catch (Exception) when (ct.IsCancellationRequested) { }
+                    catch (Exception) { lifetime.Cancel(); }
+                });
+            };
+            notice.Show();
+            Forms.Application.Run(context);
+            details?.Dispose();
             return 0;
         }
         catch (Exception ex) { Trace.WriteLine("Desktop share closed: " + ex.GetType().Name); return 2; }
         finally { lifetime.Cancel(); Native.ReleaseAllInput(); }
-    }
-
-    private static async Task<DesktopTransport> BootstrapAsync(string name, CancellationToken ct)
-    {
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-        await pipe.ConnectAsync(ct);
-        SupportPipeIdentity.VerifyServer(pipe);
-        return await Wire.ReadAsync<DesktopTransport>(pipe, ct);
     }
 
     private static async Task ServeAsync(DesktopTransport transport, CancellationToken ct)

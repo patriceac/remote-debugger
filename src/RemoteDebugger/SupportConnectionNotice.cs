@@ -14,8 +14,9 @@ internal sealed class SupportConnectionNotice : Forms.Form
 
     public event EventHandler? ViewSessionRequested;
     public event EventHandler? EndSupportRequested;
+    public bool AccessApproved { get; private set; }
 
-    public SupportConnectionNotice(bool stayOpen = false)
+    public SupportConnectionNotice(bool stayOpen = false, bool requestAccess = false)
     {
         SuspendLayout();
         Name = "supportConnectionNotice";
@@ -44,8 +45,21 @@ internal sealed class SupportConnectionNotice : Forms.Form
         view.Name = "viewSupportSession";
         end.Name = "endSupportFromNotice";
         close.Click += (_, _) => Close();
-        view.Click += (_, _) => { Close(); ViewSessionRequested?.Invoke(this, EventArgs.Empty); };
-        end.Click += (_, _) => { Close(); EndSupportRequested?.Invoke(this, EventArgs.Empty); };
+        if (requestAccess)
+        {
+            stayOpen = false;
+            title.Text = UiText.Get("ConsoleShareTitle");
+            body.Text = UiText.Get("ConsoleShareApproval");
+            view.Text = UiText.Get("ConsoleShareAllow");
+            end.Text = UiText.Get("ConsoleShareDecline");
+            view.Click += (_, _) => { AccessApproved = lifetime.IsRunning && lifetime.Elapsed.TotalSeconds < 10; Close(); };
+            end.Click += (_, _) => Close();
+        }
+        else
+        {
+            view.Click += (_, _) => { Close(); ViewSessionRequested?.Invoke(this, EventArgs.Empty); };
+            end.Click += (_, _) => { Close(); EndSupportRequested?.Invoke(this, EventArgs.Empty); };
+        }
 
         Controls.AddRange([accent, icon, brand, title, body, divider, close, view, end, progress]);
         if (stayOpen) view.Visible = progress.Visible = false;
