@@ -2297,15 +2297,11 @@ public sealed partial class MainForm : Forms.Form
 
     // The input stream preserves order. Waiting for the press reply stretches short clicks into holds.
     internal static bool CanPipelineInput(string kind) => kind is "move" or "down" or "up";
-    internal static bool ShouldPairClicks(bool android, bool signIn, string route, JsonElement stream) =>
-        !android && !signIn && !(route == "Direct LAN" && stream.ValueKind == JsonValueKind.Object &&
-            stream.TryGetProperty("immediatePress", out var immediate) && immediate.ValueKind == JsonValueKind.True);
 
     private async Task PumpInputAsync()
     {
         var inFlight = new Queue<Task>();
-        static bool PairClicks(QueuedInput item) => ShouldPairClicks(item.Client.Connection.IsAndroid, item.SignInDesktop,
-            item.Client.ScreenRoute, item.Client.StreamNegotiation);
+        static bool PairClicks(QueuedInput item) => !item.Client.Connection.IsAndroid && !item.SignInDesktop;
         await foreach (QueuedInput item in inputQueue.ReadAllAsync(PairClicks))
         {
             string kind = Json.Element(item.Payload).Str("kind");

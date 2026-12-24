@@ -51,7 +51,8 @@ internal sealed class WindowsGraphicsCapture : IDisposable
             try { item = GraphicsCaptureItem.FromAbi(raw); } finally { Marshal.Release(raw); }
             if (item.Size.Width != size.Width || item.Size.Height != size.Height) throw new InvalidOperationException("Display changed.");
             item.Closed += Closed;
-            frames = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, item.Size);
+            // A 30 fps viewer can span more than two compositor presents between reads.
+            frames = Direct3D11CaptureFramePool.CreateFreeThreaded(device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, item.Size);
             frames.FrameArrived += Arrived;
             session = frames.CreateCaptureSession(item);
             session.As<ICursorSettings>().SetEnabled(0);
@@ -71,7 +72,8 @@ internal sealed class WindowsGraphicsCapture : IDisposable
         using var first = frames.TryGetNextFrame() ?? (waitMs > 0 && ready.WaitOne(waitMs) ? frames.TryGetNextFrame() : null);
         if (first == null) return false;
         using var newer = frames.TryGetNextFrame();
-        var frame = newer ?? first;
+        using var latest = newer != null ? frames.TryGetNextFrame() : null;
+        var frame = latest ?? newer ?? first;
         using var texture = new ID3D11Texture2D(frame.Surface.As<ISurfaceAccess>().GetInterface(typeof(ID3D11Texture2D).GUID));
         var source = texture.Description;
         var dest = target.Description;

@@ -1285,7 +1285,7 @@ public sealed partial class AgentServer : IDisposable
                 }
                 var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
                     capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = UnattendedSupport.IsWorker,
-                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices, immediatePress = interactive });
+                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices });
                 await Wire.WriteAsync(tls, start, ct);
                 Status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
                 if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
@@ -1350,15 +1350,15 @@ public sealed partial class AgentServer : IDisposable
                 }
                 repaintRetries = 0;
                 sequence++;
-                // GDI waits on the desktop compositor. Count that time toward the
-                // frame interval, without adding another CPU/network cooldown for it.
-                double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" } gdi ? gdi.CopyMs : 0;
+                // Compositor and frame-pool waits already count toward elapsed time.
+                // Don't penalize the CPU/network budget a second time for them.
+                double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" or "WGC" } screen ? screen.CopyMs : 0;
                 pacing.Observe(started.Elapsed - TimeSpan.FromMilliseconds(copyMs));
                 // Input can arrive while a moving desktop is already at 30 fps.
                 // Interrupt that wait and sample the next few repaints at display cadence.
                 bool canBurst = interactive && state.Encoder != null;
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed, canBurst && Environment.TickCount64 < state.InteractiveUntil);
-                if ((canBurst || pacing.FramesPerSecond < fps) && wait > TimeSpan.Zero)
+                if ((canBurst || pacing.FramesPerSecond < fps) && (wait > TimeSpan.Zero || captureWake.CurrentCount > 0))
                 {
                     if (!await captureWake.WaitAsync(wait, ct)) continue;
                     ResumeOnInput();
@@ -1503,6 +1503,11 @@ public sealed partial class AgentServer : IDisposable
         {
             cts.Token.ThrowIfCancellationRequested();
             if (r.Operation == "ui.input") WanLatency.Input("arrival", r.Args);
+            // Start draining pre-click frames while the helper applies the paired click.
+            // The normal wake after injection still requests the actual repaint.
+            if (r.Operation == "ui.input" && r.Args.Str("kind") == "batch" &&
+                r.Args.TryGetProperty("events", out var events) && events.ValueKind == JsonValueKind.Array &&
+                events.GetArrayLength() == 2 && Operations.IsStationaryClick(events[0], events[1])) WakeCapture(false);
             var result = await Operations.ExecuteAsync(r.Operation, r.Args, cts.Token);
             if (r.Operation == "ui.input") WanLatency.Input("applied", r.Args);
             reply = Reply.Success(r.Id, result);
