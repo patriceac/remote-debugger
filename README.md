@@ -16,11 +16,13 @@ For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place o
 
 Windows 0.9.38 keeps an approved private receiver visible across Windows users. Each connection shows the usual ten-second notice. Another user can approve screen, keyboard and mouse sharing from the first request for that controller. Reconnecting during the same sign-in shows only the connection notice. End Support is also available from the tray. Ending support locally, locking, or switching users clears approval. Files, clipboard, commands and administrator access stay unavailable during these shares.
 
-Each approved Windows PC keeps its direct update path until the separate updater service downloads and verifies a signed release and reports back. The service checks the private feed every 12 hours, including before sign-in. The next check time survives restarts. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
+On Windows 0.9.39 and later, **Update all** asks each available, outdated PC to check the private feed immediately. Enrolled PCs install the latest signed publication. Older enrolled receivers show **Waiting for auto-update** until they pick up this capability on their regular schedule. PCs awaiting enrollment still use the direct transfer.
+
+The updater checks the private feed every 12 hours, including before sign-in. The next check time survives restarts and early manual checks. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
 
-Windows 0.9.36 upgrades earlier 1.0.x updaters to 1.0.5 after the app update commits. The updater runs in Windows background mode and waits at least ten minutes after service startup before checking the feed. A later scheduled check keeps its original deadline. Local recovery can run immediately. Installation records both verified files after the swap. Connections and update checks reuse the protected record across restarts. A missing record or changed file triggers a fresh hash. Installation and rollback still verify the files directly.
+Windows 0.9.39 upgrades earlier 1.0.x updaters to 1.0.6 after the app update commits. The updater runs in Windows background mode and waits at least ten minutes after service startup before automatic checks. Local recovery and manual checks can run immediately. Installation records both verified files after the swap. Connections and update checks reuse the protected record across restarts. A missing record or changed file triggers a fresh hash. Installation and rollback still verify the files directly.
 
 Build with .NET SDK 8 on Windows:
 

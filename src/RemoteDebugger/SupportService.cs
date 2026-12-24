@@ -146,7 +146,7 @@ internal sealed class SupportBrokerHost : IDisposable
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
-                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "console.share" or "console.forget"))
+                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
                         throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
                     if (request.Operation == "firewall.wan.open")
                     {
@@ -191,6 +191,7 @@ internal sealed class SupportBrokerHost : IDisposable
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
                         "updater.prepare" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, null),
                         "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
+                        "updater.checkNow" when caller.SessionId != 0 || unattended.Enabled && unattended.Owns(caller) => SupportInstaller.CheckForUpdatesNow(),
                         "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
                         "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
                         "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),

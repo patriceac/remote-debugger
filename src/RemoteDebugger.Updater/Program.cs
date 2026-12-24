@@ -10,6 +10,7 @@ namespace RemoteDebugger.Updater;
 internal sealed class UpdateService : ServiceBase
 {
     private readonly CancellationTokenSource stop = new();
+    private readonly SemaphoreSlim checkNow = new(0, 1);
     private readonly PollHash application = new(Paths.Application), service = new(Paths.Service);
     private Task? worker;
 
@@ -22,6 +23,13 @@ internal sealed class UpdateService : ServiceBase
     }
 
     protected override void OnStart(string[] args) => worker = Task.Run(() => RunAsync(stop.Token));
+    protected override void OnCustomCommand(int command) => SignalCheck(command, checkNow);
+    internal static void SignalCheck(int command, SemaphoreSlim wake)
+    {
+        if (command != WindowsFeed.CheckNowCommand) return;
+        try { wake.Release(); } catch (SemaphoreFullException) { } // One pending check is enough.
+    }
+
     protected override void OnShutdown() => OnStop();
     protected override void OnStop()
     {
@@ -38,6 +46,7 @@ internal sealed class UpdateService : ServiceBase
         string schedule = Path.Combine(Paths.Install, "next-check.json");
         var uptime = Stopwatch.StartNew();
         int failures = 0;
+        bool requested = false;
         while (!ct.IsCancellationRequested)
         {
             TimeSpan delay;
@@ -54,12 +63,12 @@ internal sealed class UpdateService : ServiceBase
                     File.ReadAllText(WindowsFeed.Enrolled) == identity.GetCertHashString(HashAlgorithmName.SHA256))
                 {
                     delay = recovered ? TimeSpan.Zero : RemainingDelay(schedule, DateTimeOffset.UtcNow);
-                    if (delay == TimeSpan.Zero)
+                    if (requested || delay == TimeSpan.Zero)
                     {
                         // Only the network check waits. Recovery and local enrollment stay available.
-                        await Task.Delay(WindowsFeed.StartupDelay(uptime.Elapsed), ct);
-                        // Persist before network I/O so a reboot or an offline PC cannot cause rapid polling.
-                        Durable.Write(schedule, DateTimeOffset.UtcNow + WindowsFeed.CheckInterval);
+                        if (!requested) await checkNow.WaitAsync(WindowsFeed.StartupDelay(uptime.Elapsed), ct);
+                        // Persist before network I/O. An early manual check keeps the existing deadline.
+                        if (delay == TimeSpan.Zero) Durable.Write(schedule, DateTimeOffset.UtcNow + WindowsFeed.CheckInterval);
                         await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);
                         delay = RemainingDelay(schedule, DateTimeOffset.UtcNow);
                     }
@@ -75,7 +84,7 @@ internal sealed class UpdateService : ServiceBase
                     { at = DateTimeOffset.UtcNow, error = ex.GetType().Name, code = (ex as HttpRequestException)?.StatusCode, ex.HResult }); }
                 catch (Exception writeError) { Trace.WriteLine(writeError.GetType().Name); }
             }
-            await Task.Delay(delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            requested = await checkNow.WaitAsync(delay, ct);
         }
     }
 

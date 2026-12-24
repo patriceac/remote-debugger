@@ -63,6 +63,7 @@ public sealed class UnattendedSupportTests
         Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, null, owner));
         Assert.False(UnattendedSupportHost.NeedsPresence(true, 2, owner, owner));
         Assert.True(AgentServer.AllowsPresenceRequest("admin.inspect"));
+        Assert.True(AgentServer.AllowsPresenceRequest("admin.checkNow"));
         Assert.True(AgentServer.AllowsPresenceRequest("screen.stream"));
         foreach (var operation in new[] { "admin.connect", "command", "maintenance.open", "power.issue", "update.begin", "file.download", "clipboard.read", "screen.lock" })
             Assert.False(AgentServer.AllowsPresenceRequest(operation));

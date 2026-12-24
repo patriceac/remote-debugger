@@ -8,6 +8,27 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DirectUpdateTests
 {
     [Fact]
+    public void UpdateAllIncludesEnrolledPcsAndWaitsForVerifiedInstallation()
+    {
+        var pc = new MainForm.FleetDevice(new Peer("PC", "192.0.2.1", 45832, new string('a', 64)),
+            "0.9.39", new string('b', 64), true, "available") { IndependentUpdater = true };
+        Assert.True(pc.CanUpdateManually);
+        Assert.False(pc.CanUseDirectUpdates);
+        Assert.False((pc with { Online = false }).CanUpdateManually);
+        Assert.False((pc with { State = "busy" }).CanUpdateManually);
+        Assert.False((pc with { State = "scheduled" }).CanUpdateManually);
+        var release = new ExecutableSnapshot("agent.exe", 128, new string('c', 64), "0.9.40.0", new string('d', 64));
+        MainForm.FleetDevice Report(string state, string? hash = null) => MainForm.ApplyUpdaterReport(pc, release,
+            Json.Element(new { state, version = "0.9.40", sha256 = hash ?? release.Sha256 }));
+        Assert.Equal(pc.Version, Report("installing").Version);
+        Assert.Equal(pc.Sha256, Report("failed").Sha256);
+        Assert.Equal("busy", Report("deferred").State);
+        Assert.Equal("conflict", Report("ready", pc.Sha256).State);
+        Assert.Equal("current", Report("installed").State);
+        Assert.Equal(release.Sha256, Report("installed").VerifiedUpdateSha256);
+    }
+
+    [Fact]
     public void PendingDevicesRetryEveryTwelveHoursAndCurrentFleetSleepsUntilNewWork()
     {
         var now = DateTimeOffset.UtcNow;

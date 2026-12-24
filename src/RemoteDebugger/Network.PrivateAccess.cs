@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
+using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
@@ -41,7 +42,7 @@ public sealed partial class AgentServer
     {
         if (Volatile.Read(ref privateRemoved) != 0) return false;
         // These entry points redeem their own single-use ticket before granting access.
-        if (operation is "pair.v2" or "admin.connect" or "admin.inspect" or "admin.wake") return true;
+        if (operation == "pair.v2" || UpdateAdminProof.IsAdminRequest(operation)) return true;
         if (operation is not ("power.resume" or "update.resume") && AccessCurrent(mobile)) return true;
         return await CheckPrivateAccessAsync(mobile, ct);
     }

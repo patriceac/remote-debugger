@@ -37,7 +37,7 @@ public sealed partial class AgentServer
                 await Wire.WriteAsync(stream, Reply.Success(request.Id, new
                 {
                     snapshot = await updates.SnapshotAsync(ct, request.Args.TryGetProperty("versionOnly", out var versionOnly) && versionOnly.ValueKind == JsonValueKind.True),
-                    busy = Session.HasPaired && !updateOnly,
+                    canCheckNow = true, busy = Session.HasPaired && !updateOnly,
                     updating = Session.HasPaired && updateOnly || updates.PendingExitPlan != null,
                     reclaimable = (resumed == null || updates.ControllerSynchronized) &&
                         CanReclaimUpdateSession(updateOnly, Session, updates.PendingExitPlan, HasActiveUpdateOperation),
@@ -49,6 +49,15 @@ public sealed partial class AgentServer
             try
             {
                 ReclaimDisconnectedUpdateSession();
+                if (request.Operation == "admin.checkNow")
+                {
+                    // A support grant would mark the PC busy and defer the very update being requested.
+                    if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
+                        throw new InvalidOperationException(UiText.DeviceInUse);
+                    var result = await SupportPlatform.BrokerCallAsync("updater.checkNow", new { }, ct, 10);
+                    await Wire.WriteAsync(stream, Reply.Success(request.Id, result), ct);
+                    return;
+                }
                 lock (authLock)
                 {
                     if (!SupportEnabled || Session.HasPaired || updates.PendingExitPlan != null)
@@ -65,7 +74,7 @@ public sealed partial class AgentServer
             }
             finally { pairingSlot.Release(); }
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or ArgumentException or IOException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException or ArgumentException or IOException or TimeoutException)
         { await Wire.WriteAsync(stream, Reply.Failure(request.Id, "admin_rejected", ex.Message), ct); }
     }
 

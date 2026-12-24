@@ -16,6 +16,24 @@ public sealed class ReleaseInstallerTests : IDisposable
         Assert.Equal(TimeSpan.FromMinutes(minutesLeft), WindowsFeed.StartupDelay(TimeSpan.FromMinutes(minutesUp)));
 
     [Fact]
+    public async Task ManualChecksWakeBothWaitsAndCoalesceWhileBusy()
+    {
+        using var wake = new SemaphoreSlim(0, 1);
+        foreach (var delay in new[] { WindowsFeed.StartupDelay(TimeSpan.Zero), WindowsFeed.CheckInterval })
+        {
+            var waiting = wake.WaitAsync(delay);
+            UpdateService.SignalCheck(WindowsFeed.CheckNowCommand + 1, wake);
+            Assert.False(waiting.IsCompleted);
+            UpdateService.SignalCheck(WindowsFeed.CheckNowCommand, wake);
+            Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        UpdateService.SignalCheck(WindowsFeed.CheckNowCommand, wake);
+        UpdateService.SignalCheck(WindowsFeed.CheckNowCommand, wake);
+        Assert.True(await wake.WaitAsync(0));
+        Assert.False(await wake.WaitAsync(0));
+    }
+
+    [Fact]
     public void RestartKeepsTheOriginalTwelveHourDeadline()
     {
         string path = Path.Combine(root, "next-check.json");

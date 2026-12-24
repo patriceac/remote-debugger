@@ -42,12 +42,14 @@ public static class UpdateAdminProof
         Verify(proof, nonce, target, operation, binary, Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()));
     }
 
+    public static bool IsAdminRequest(string operation) => operation is "admin.inspect" or "admin.connect" or "admin.wake" or "admin.checkNow";
+
     private static byte[] Message(string nonce, string target, string operation, string binary)
     {
         UpdatePolicy.ValidateSha256(nonce, "update challenge");
         UpdatePolicy.ValidateSha256(target, "target identity");
         UpdatePolicy.ValidateSha256(binary, "controller executable");
-        if (operation is not ("admin.inspect" or "admin.connect" or "admin.wake" or "update.begin" or "support.discover" or "support.relay" or "setup.network"))
+        if (!IsAdminRequest(operation) && operation is not ("update.begin" or "support.discover" or "support.relay" or "setup.network"))
             throw new ArgumentException("Invalid administrator operation.");
         return Encoding.UTF8.GetBytes($"RemoteDebugger.UpdateAdmin.v1|{nonce.ToUpperInvariant()}|{target.ToUpperInvariant()}|{operation}|{binary.ToUpperInvariant()}");
     }

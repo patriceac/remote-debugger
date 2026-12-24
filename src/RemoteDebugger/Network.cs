@@ -827,7 +827,7 @@ public sealed partial class AgentServer : IDisposable
                         return;
                     }
                     Reply reply;
-                    if (r.Operation is "admin.inspect" or "admin.connect" or "admin.wake")
+                    if (UpdateAdminProof.IsAdminRequest(r.Operation))
                     {
                         handshake.CancelAfter(TimeSpan.FromSeconds(30));
                         await ServeAdminAsync(tls, r, handshake.Token);

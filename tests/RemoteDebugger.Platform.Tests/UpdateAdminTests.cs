@@ -63,6 +63,9 @@ public sealed class UpdateAdminTests
             Assert.False(new UpdateAdminStore(root).IsAdmin);
             string proof = fixture.Sign(new('A', 64), new('B', 64), "update.begin", new('C', 64));
             UpdateAdminProof.Verify(proof, new('A', 64), new('B', 64), "update.begin", new('C', 64), UpdateAcceptanceAuthority.PublicKey);
+            string check = fixture.Sign(new('A', 64), new('B', 64), "admin.checkNow", new('C', 64));
+            UpdateAdminProof.Verify(check, new('A', 64), new('B', 64), "admin.checkNow", new('C', 64), UpdateAcceptanceAuthority.PublicKey);
+            Assert.Throws<UnauthorizedAccessException>(() => UpdateAdminProof.Verify(check, new('A', 64), new('B', 64), "admin.connect", new('C', 64), UpdateAcceptanceAuthority.PublicKey));
             Assert.Throws<UnauthorizedAccessException>(() => UpdateAdminProof.Verify(proof, new('A', 64), new('B', 64), "update.begin", new('C', 64)));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }

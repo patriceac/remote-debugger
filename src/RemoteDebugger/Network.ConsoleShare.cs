@@ -8,7 +8,7 @@ public sealed partial class AgentServer
     private volatile DesktopTransport? consentedDesktop;
 
     internal static bool AllowsPresenceRequest(string operation) => ConsoleShare.IsDesktopOperation(operation) ||
-        operation is "admin.inspect" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
+        operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.

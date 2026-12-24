@@ -30,6 +30,7 @@ public sealed partial class MainForm
             LastRoute = route.Length > 0 ? route : LastRoute
         };
         internal bool CanUseDirectUpdates => !IndependentUpdater && Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint);
+        internal bool CanUpdateManually => Online && !Peer.IsAndroid && State is "available" or "legacy" or "failed" or "published";
         internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => CanUseDirectUpdates
             && (wan != null || KnownDirectAddress != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
@@ -194,6 +195,8 @@ public sealed partial class MainForm
         "phone" => UiText.Available,
         "current" => UiText.ClientUpToDate, "newer" or "conflict" => UiText.UpdateControllerFirst,
         "available" => UiText.UpdateAvailable, "offline" => UiText.DeviceOffline,
+        "scheduled" => UiText.Get("UpdateScheduled"),
+        "published" => UiText.Get("LatestPublished"),
         "legacy" => UiText.InitialUpdateRequired, "busy" => UiText.DeviceInUse,
         "failed" => UiText.UpdateIncomplete, "queued" => UiText.UpdateQueued,
         "preparing" => UiText.PreparingUpdate,
@@ -205,6 +208,7 @@ public sealed partial class MainForm
 
     private RemoteClient FleetClient(Peer peer) => new(InternetSettings.Target(peer, root)) { AdminRoot = root };
     private bool IsActiveDevice(Peer peer) => supportSession && client != null && Safety.Equal(client.Connection.Fingerprint, peer.Fingerprint);
+    private bool CanUpdateNow(FleetDevice device) => device.CanUpdateManually && !IsActiveDevice(device.Peer);
 
     internal static async Task RunFleetOperationsAsync<T>(IEnumerable<T> devices, Func<T, Task> operation, CancellationToken ct)
     {
@@ -237,7 +241,7 @@ public sealed partial class MainForm
                     if (directTargets != null && IsActiveDevice(device.Peer))
                     { RecordDevice(fleet[DeviceKey(device.Peer)] with { State = "busy" }); return; }
                     JsonElement snapshot;
-                    bool busy = false, reclaimable = false;
+                    bool busy = false, reclaimable = false, canCheckNow = false;
                     if (IsActiveDevice(device.Peer)) snapshot = RemoteClient.Require(await client!.CallAsync("update.snapshot", new { versionOnly = true }, ct: ct, seconds: 15));
                     else
                     {
@@ -245,6 +249,7 @@ public sealed partial class MainForm
                         var inspected = await RemoteClient.ForDiscoveredPeer(directTargets != null ? device.DirectPeer : device.Peer, root,
                             directOnly: directTargets != null).AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
                         snapshot = inspected.GetProperty("snapshot"); busy = inspected.GetProperty("busy").GetBoolean();
+                        canCheckNow = inspected.TryGetProperty("canCheckNow", out var check) && check.ValueKind == JsonValueKind.True;
                         if (inspected.TryGetProperty("updating", out var updating)) busy |= updating.GetBoolean();
                         reclaimable = inspected.TryGetProperty("reclaimable", out var recovery) && recovery.ValueKind == JsonValueKind.True;
                     }
@@ -262,8 +267,10 @@ public sealed partial class MainForm
                     int comparison = UpdatePolicy.ReleaseVersion(remote.FileVersion).CompareTo(UpdatePolicy.ReleaseVersion(controller.FileVersion));
                     bool serviceCurrent = IsFleetServiceCurrent(snapshot, remote);
                     string state = comparison > 0 ? "newer" : reclaimable ? (Safety.Equal(remote.Sha256, controller.Sha256) ? "failed" : "available") : busy ? "busy" : Safety.Equal(remote.Sha256, controller.Sha256) ? (serviceCurrent ? "current" : "failed") : comparison < 0 ? "available" : "conflict";
+                    bool independent = snapshot.TryGetProperty("independentUpdater", out var managed) && managed.ValueKind == JsonValueKind.True;
+                    if (independent && !canCheckNow && state == "available") state = "scheduled";
                     RecordDevice(device with { Version = remote.FileVersion ?? "", Sha256 = remote.Sha256, State = state, Online = true,
-                        IndependentUpdater = snapshot.TryGetProperty("independentUpdater", out var managed) && managed.ValueKind == JsonValueKind.True,
+                        IndependentUpdater = independent,
                         VerifiedUpdateSha256 = state == "current" ? remote.Sha256 : "" });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -286,7 +293,7 @@ public sealed partial class MainForm
         if (UpdateTrial.IsPending || !PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing || pairingBusy || clientUpdateBusy || terminating || action != null) return;
         if (directTargets == null && NewerDeviceKnown)
         { discoveryState.SetText(() => UiText.UpdateControllerFirst); return; }
-        var targets = directTargets == null ? fleet.Values.Where(d => !d.IndependentUpdater && d.Online && d.State is "available" or "legacy" or "failed").ToArray()
+        var targets = directTargets == null ? fleet.Values.Where(CanUpdateNow).ToArray()
             : directTargets.Where(d => !d.IndependentUpdater && d.Online && d.State == "available" && !IsActiveDevice(d.Peer)).ToArray();
         if (targets.Length == 0) return;
         using var updating = new UpdateActivity();
@@ -303,9 +310,11 @@ public sealed partial class MainForm
         RefreshControllerControls();
         try
         {
-            // Hash once for the batch, holding the payload against replacement.
-            using var payload = File.Open(Environment.ProcessPath!, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var controller = await Task.Run(() => SupportPlatform.CaptureCurrentExecutableAsync(lifetime.Token), lifetime.Token);
+            // Only direct transfers need a pinned payload. Enrolled PCs fetch the signed feed themselves.
+            using var payload = targets.All(d => d.IndependentUpdater) ? null :
+                File.Open(Environment.ProcessPath!, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var controller = payload == null ? await SupportPlatform.GetCurrentVersionAsync(lifetime.Token) :
+                await Task.Run(() => SupportPlatform.CaptureCurrentExecutableAsync(lifetime.Token), lifetime.Token);
             controllerSnapshot = Task.FromResult(controller);
             foreach (var device in targets) RecordDevice(device with { State = "queued", Detail = "", Percent = 0 });
             discoveryState.SetText(() => UiText.UpdatingDevice);
@@ -320,6 +329,11 @@ public sealed partial class MainForm
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                     timeout.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
+                    if (initial.IndependentUpdater)
+                    {
+                        await CheckFeedNowAsync(target, device, controller, timeout.Token);
+                        return;
+                    }
                     if (initial.State == "legacy")
                     {
                         await target.PairAsync("", timeout.Token);
@@ -380,6 +394,47 @@ public sealed partial class MainForm
             fleetLifetime = null;
             if (!IsDisposed) { RefreshControllerControls(); discoveryState.SetText(() => UiText.UpdateBatchFinished); ScheduleDirectUpdates(); }
         }
+    }
+
+    private async Task CheckFeedNowAsync(RemoteClient target, FleetDevice device, ExecutableSnapshot controller, CancellationToken ct)
+    {
+        async Task<JsonElement> ReportAsync() => (await UpdaterEnrollment.StatusAsync(root, ct)).EnumerateArray()
+            .FirstOrDefault(row => Safety.Equal(row.Str("fingerprint"), device.Peer.Fingerprint));
+
+        string previous = (await ReportAsync()).Str("reportedUtc");
+        await target.AdminRequestAsync("admin.checkNow", ct);
+        RecordDevice(device with { State = "checking" });
+        // An acknowledgement only wakes the service. Wait for a fresh report, even across a restart.
+        long started = Environment.TickCount64;
+        while (device.State == "restarting" || Environment.TickCount64 - started < 180_000)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            var report = await ReportAsync();
+            if (report.Str("reportedUtc") is not { Length: > 0 } stamp || stamp == previous) continue;
+            previous = stamp;
+            device = ApplyUpdaterReport(device, controller, report);
+            RecordDevice(device);
+            if (device.State != "restarting") return;
+        }
+        throw new TimeoutException(UiText.SynchronizationTimedOut);
+    }
+
+    internal static FleetDevice ApplyUpdaterReport(FleetDevice device, ExecutableSnapshot controller, JsonElement report)
+    {
+        // Installing and failure reports can describe the candidate rather than the running files.
+        switch (report.Str("state"))
+        {
+            case "installing": return device with { State = "restarting" };
+            case "deferred": return device with { State = "busy" };
+            case "installed" or "ready" or "recovered": break;
+            default: return device with { State = "failed", Detail = UiText.UpdateIncomplete };
+        }
+        string version = report.Str("version"), hash = report.Str("sha256");
+        int comparison = UpdatePolicy.ReleaseVersion(version).CompareTo(UpdatePolicy.ReleaseVersion(controller.FileVersion));
+        string state = comparison > 0 ? "newer" : comparison < 0 ? "published" :
+            UpdatePolicy.FixedHexEquals(hash, controller.Sha256) ? "current" : "conflict";
+        return device with { State = state, Version = version, Sha256 = hash, LastSeenUtc = DateTimeOffset.UtcNow,
+            VerifiedUpdateSha256 = state == "current" ? hash : "", Percent = state == "current" ? 100 : 0 };
     }
 
     internal static bool IsFleetServiceCurrent(JsonElement snapshot, ExecutableSnapshot agent) =>

@@ -92,27 +92,48 @@ internal static partial class SupportInstaller
         return VerifyUpdater(next, config);
     }
 
+    private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
+
+    private static bool IsRegisteredUpdater(string exe)
+    {
+        using var registration = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + WindowsFeed.ServiceName);
+        return string.Equals(registration?.GetValue("ImagePath") as string, $"\"{exe}\"", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static object CheckForUpdatesNow()
+    {
+        if (!UpdaterEnrollment.Ready || !File.Exists(WindowsFeed.Enrolled))
+            throw new InvalidOperationException("The Windows updater is not enrolled.");
+        if (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending))
+            throw new InvalidOperationException("Finish the current update first.");
+        string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
+        using var updater = new ServiceController(WindowsFeed.ServiceName);
+        if (!IsRegisteredUpdater(exe) || updater.Status != ServiceControllerStatus.Running ||
+            UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion) < CheckNowVersion)
+            throw new InvalidOperationException("The Windows updater is not ready for immediate checks.");
+        updater.ExecuteCommand(WindowsFeed.CheckNowCommand);
+        return new { requested = true };
+    }
+
     // Explicit, one-time migration. Normal app upgrades leave the independent updater alone.
     internal static void MigrateUpdater(SupportConfiguration config, CancellationToken ct)
     {
         string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
         if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested) return;
         var old = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion);
-        if (old is not { Major: 1, Minor: 0, Build: >= 0 and <= 4, Revision: 0 }) return;
+        if (old is not { Major: 1, Minor: 0, Build: >= 0, Revision: 0 } || old >= CheckNowVersion) return;
         using var background = BackgroundWork.ForThread();
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
         if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
         RequireNoActiveUpdate();
         string next = exe + ".new", backup = exe + ".previous";
         foreach (var target in new[] { exe, next, backup }) PrivilegedPathSafety.RequireUnderNonReparseRoot(target, ProductDirectory);
-        const string name = WindowsFeed.ServiceName;
-        using var registration = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
-        if (!string.Equals(registration?.GetValue("ImagePath") as string, $"\"{exe}\"", StringComparison.OrdinalIgnoreCase)) return;
-        using var updater = new ServiceController(name);
+        if (!IsRegisteredUpdater(exe)) return;
+        using var updater = new ServiceController(WindowsFeed.ServiceName);
         if (updater.Status != ServiceControllerStatus.Running) return;
         try
         {
-            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 5, 0)) return;
+            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != CheckNowVersion) return;
             ct.ThrowIfCancellationRequested();
             updater.Stop(false);
             updater.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));
