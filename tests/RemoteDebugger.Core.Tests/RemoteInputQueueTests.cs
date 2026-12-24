@@ -13,6 +13,7 @@ public sealed class RemoteInputQueueTests
         queue.TryWrite("down", "down");
         var click = reader.MoveNextAsync();
         queue.TryWrite("up", "up");
+        Assert.True(click.IsCompletedSuccessfully);
         Assert.True(await click);
         Assert.Equal("down", reader.Current);
         Assert.Equal(["up"], queue.TakePending(1, _ => true));
@@ -24,6 +25,11 @@ public sealed class RemoteInputQueueTests
         queue.TryWrite("down", "held");
         Assert.True(await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)));
         Assert.Equal("held", reader.Current);
+        var release = reader.MoveNextAsync();
+        queue.TryWrite("up", "released");
+        Assert.True(release.IsCompletedSuccessfully);
+        Assert.True(await release);
+        Assert.Equal("released", reader.Current);
     }
 
     [Fact]

@@ -8,7 +8,7 @@ public sealed class RemoteInputQueue<T>(int capacity = 128)
     private readonly object sync = new();
     private readonly LinkedList<(string Kind, T Value)> pending = new();
     private readonly Channel<bool> ready = Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
-    { SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite });
+    { SingleReader = true, AllowSynchronousContinuations = true, FullMode = BoundedChannelFullMode.DropWrite });
 
     public bool TryWrite(string kind, T value)
     {
@@ -21,9 +21,10 @@ public sealed class RemoteInputQueue<T>(int capacity = 128)
                 if (pending.Count >= capacity) return false;
                 pending.AddLast((kind, value));
             }
-            ready.Writer.TryWrite(true);
-            return true;
         }
+        // The reader can resume inline. Don't run the input pump under the queue lock.
+        ready.Writer.TryWrite(true);
+        return true;
     }
 
     // A release goes through the same dispatcher as input already in flight.
@@ -34,23 +35,30 @@ public sealed class RemoteInputQueue<T>(int capacity = 128)
         {
             pending.Clear();
             pending.AddLast(("release", release));
-            ready.Writer.TryWrite(true);
         }
+        ready.Writer.TryWrite(true);
     }
 
     public async IAsyncEnumerable<T> ReadAllAsync(Func<T, bool>? pairClicks = null)
     {
-        await foreach (bool _ in ready.Reader.ReadAllAsync())
+        Task<bool>? next = null;
+        while (await (next ?? ready.Reader.WaitToReadAsync().AsTask()))
         {
+            next = null;
             // Leave a stationary press in the queue until the next event or a short deadline.
             // Movement wakes us immediately and a focus reset can still discard the press.
             bool wait;
-            lock (sync) wait = pending.Count == 1 && pending.First is { Value.Kind: "down" } down && pairClicks?.Invoke(down.Value.Value) == true;
+            lock (sync)
+            {
+                ready.Reader.TryRead(out _);
+                wait = pending.Count == 1 && pending.First is { Value.Kind: "down" } down && pairClicks?.Invoke(down.Value.Value) == true;
+            }
             if (wait)
             {
-                using var deadline = new CancellationTokenSource(32);
-                try { await ready.Reader.WaitToReadAsync(deadline.Token); }
-                catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+                // A cancellable channel wait queues continuations on the thread pool.
+                // Keep one live read even if the press deadline wins.
+                next = ready.Reader.WaitToReadAsync().AsTask();
+                await Task.WhenAny(next, Task.Delay(32));
             }
             T value;
             lock (sync)
