@@ -8,7 +8,7 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DirectUpdateTests
 {
     [Fact]
-    public void PendingDevicesRetryEveryFiveMinutesAndCurrentFleetSleepsUntilNewWork()
+    public void PendingDevicesRetryEveryTwelveHoursAndCurrentFleetSleepsUntilNewWork()
     {
         var now = DateTimeOffset.UtcNow;
         var schedule = new DirectUpdateSchedule();
@@ -16,8 +16,8 @@ public sealed class DirectUpdateTests
         Assert.Equal(now, schedule.DueUtc);
         schedule.Defer(now); // Offline, busy, or failed: leave it pending.
         schedule.Refresh(["pc:release1"], now.AddMinutes(1));
-        Assert.Equal(now.AddMinutes(5), schedule.DueUtc);
-        schedule.Refresh([], now.AddMinutes(5));
+        Assert.Equal(now.AddHours(12), schedule.DueUtc);
+        schedule.Refresh([], now.AddHours(12));
         Assert.Null(schedule.DueUtc);
         schedule.Refresh([], now.AddDays(1));
         Assert.Null(schedule.DueUtc);

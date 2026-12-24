@@ -94,7 +94,7 @@ internal static partial class SupportInstaller
         string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
         if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested) return;
         var old = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion);
-        if (old != new Version(1, 0, 0, 0) && old != new Version(1, 0, 1, 0)) return;
+        if (old is not { Major: 1, Minor: 0, Build: >= 0 and <= 2, Revision: 0 }) return;
         using var background = BackgroundWork.ForThread();
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
         if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
@@ -108,7 +108,7 @@ internal static partial class SupportInstaller
         if (updater.Status != ServiceControllerStatus.Running) return;
         try
         {
-            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 2, 0)) return;
+            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 3, 0)) return;
             ct.ThrowIfCancellationRequested();
             updater.Stop(false);
             updater.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));

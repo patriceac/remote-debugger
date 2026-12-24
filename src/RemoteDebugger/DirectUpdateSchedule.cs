@@ -2,7 +2,7 @@ namespace RemoteDebugger;
 
 internal sealed class DirectUpdateSchedule
 {
-    internal static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan RetryInterval = WindowsFeed.CheckInterval;
     private HashSet<string> pending = new(StringComparer.OrdinalIgnoreCase);
     internal DateTimeOffset? DueUtc { get; private set; }
 

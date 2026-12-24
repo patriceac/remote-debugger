@@ -35,6 +35,7 @@ internal sealed class UpdateService : ServiceBase
 
     private async Task RunAsync(CancellationToken ct)
     {
+        string schedule = Path.Combine(Paths.Install, "next-check.json");
         int failures = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -51,8 +52,14 @@ internal sealed class UpdateService : ServiceBase
                 if (File.Exists(WindowsFeed.Enrolled) &&
                     File.ReadAllText(WindowsFeed.Enrolled) == identity.GetCertHashString(HashAlgorithmName.SHA256))
                 {
-                    await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);
-                    delay = TimeSpan.FromSeconds(180 + Random.Shared.Next(30));
+                    delay = recovered ? TimeSpan.Zero : RemainingDelay(schedule, DateTimeOffset.UtcNow);
+                    if (delay == TimeSpan.Zero)
+                    {
+                        // Persist before network I/O so a reboot or an offline PC cannot cause rapid polling.
+                        Durable.Write(schedule, DateTimeOffset.UtcNow + WindowsFeed.CheckInterval);
+                        await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);
+                        delay = RemainingDelay(schedule, DateTimeOffset.UtcNow);
+                    }
                 }
                 else delay = TimeSpan.FromSeconds(15);
                 failures = 0;
@@ -67,6 +74,17 @@ internal sealed class UpdateService : ServiceBase
             }
             await Task.Delay(delay, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    internal static TimeSpan RemainingDelay(string schedule, DateTimeOffset now)
+    {
+        if (!File.Exists(schedule)) return TimeSpan.Zero;
+        try
+        {
+            var remaining = JsonSerializer.Deserialize<DateTimeOffset>(File.ReadAllBytes(schedule)) - now;
+            return remaining > TimeSpan.Zero && remaining <= WindowsFeed.CheckInterval ? remaining : TimeSpan.Zero;
+        }
+        catch (JsonException) { return TimeSpan.Zero; }
     }
 
     private sealed record Installed(string Version, string Sha256, PollHash.Stamp? Application = null, PollHash.Stamp? Service = null);
@@ -115,11 +133,11 @@ internal sealed class UpdateService : ServiceBase
             throw new InvalidDataException("Waiting for the enrolled release.");
         try
         {
-            // Avoid repeatedly reading a staged package throughout a support session.
+            // A known release can resume locally after support without another feed check.
             if (!first && newer && ReleaseInstaller.Busy())
             {
                 await ReportAsync("deferred");
-                return;
+                do { await Task.Delay(TimeSpan.FromMinutes(1), ct); } while (ReleaseInstaller.Busy());
             }
             if (first || newer)
             {
@@ -131,8 +149,7 @@ internal sealed class UpdateService : ServiceBase
             {
                 if (state == "failed" && !newer) throw new InvalidDataException("Bootstrap files no longer match.");
                 await ReportAsync("ready");
-                if (!newer) File.Delete(staged);
-                return;
+                if (!newer) { File.Delete(staged); return; }
             }
             if (newer)
             {

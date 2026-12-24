@@ -7,6 +7,7 @@ namespace RemoteDebugger;
 
 internal static class WindowsFeed
 {
+    internal static readonly TimeSpan CheckInterval = TimeSpan.FromHours(12);
     internal const string Origin = "https://remote-debugger-relay.pmelekian.workers.dev";
     internal const string ServiceName = "RemoteDebuggerUpdater";
     internal const string FileName = "RemoteDebugger.Updater.exe";

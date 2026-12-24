@@ -8,6 +8,20 @@ public sealed class ReleaseInstallerTests : IDisposable
     private readonly string root = Directory.CreateTempSubdirectory("rd-journal-").FullName;
 
     [Fact]
+    public void RestartKeepsTheOriginalTwelveHourDeadline()
+    {
+        string path = Path.Combine(root, "next-check.json");
+        var now = DateTimeOffset.UtcNow;
+        Assert.Equal(TimeSpan.Zero, UpdateService.RemainingDelay(path, now));
+        Durable.Write(path, now + WindowsFeed.CheckInterval);
+        Assert.Equal(TimeSpan.FromHours(12), UpdateService.RemainingDelay(path, now));
+        Assert.Equal(TimeSpan.FromHours(3), UpdateService.RemainingDelay(path, now.AddHours(9)));
+        Assert.Equal(TimeSpan.Zero, UpdateService.RemainingDelay(path, now.AddHours(12)));
+        File.WriteAllText(path, "{");
+        Assert.Equal(TimeSpan.Zero, UpdateService.RemainingDelay(path, now));
+    }
+
+    [Fact]
     public void PollReusesOnlyUnchangedImagesAndRecoveryReadsAgain()
     {
         string path = Path.Combine(root, "image");
