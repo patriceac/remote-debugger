@@ -58,8 +58,15 @@ public static class SupportPlatform
     public static event Action? ManagedRelaunchRequested;
     // Running agent identity. Candidate and installed bytes are verified again
     // at the privileged staging / installation boundary.
-    private static readonly Lazy<Task<ExecutableSnapshot>> versionSnapshot = new(() =>
-        Task.Run(() => CaptureCurrentExecutableAsync(CancellationToken.None)));
+    private static readonly Lazy<Task<ExecutableSnapshot>> versionSnapshot = new(() => Task.Run(() =>
+    {
+        using var image = File.OpenRead(Environment.ProcessPath ?? throw new IOException("No process executable."));
+        var saved = InstalledImages.Match(image, InstalledImages.RecordPath,
+            SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ServiceExecutable);
+        return saved == null ? CaptureCurrentExecutableAsync(CancellationToken.None) :
+            Task.FromResult(new ExecutableSnapshot(image.Name, image.Length, saved.Sha256,
+                UpdatePolicy.ReleaseVersion(saved.Version).ToString(), saved.Publisher));
+    }));
     internal static Task<ExecutableSnapshot> GetCurrentVersionAsync(CancellationToken ct) => versionSnapshot.Value.WaitAsync(ct);
 
     internal static bool RequiresAdministratorProvisioning(SupportPlatformStatus status) => !status.Provisioned;

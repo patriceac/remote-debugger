@@ -186,12 +186,17 @@ internal sealed class ReleaseInstaller(string publisher)
         try
         {
             // Reserve and verify both images before disturbing a running desktop.
-            foreach (string file in images)
+            FileStream Stage(string file)
             {
                 string tmp = file + ".upgrade";
                 Durable.Copy(stagedPath, tmp);
+                // Pin the verified name until a reader that allows the rename owns the same file.
+                using var pinned = File.OpenRead(tmp);
                 Package.Verify(tmp, version, sha256, publisher);
+                return File.Open(tmp, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             }
+            using var application = Stage(Paths.Application);
+            using var service = Stage(Paths.Service);
             journal.Begin(version, sha256, broker.Status != ServiceControllerStatus.Stopped, relaunch);
             if (Busy()) { journal.DeferBeforeSwap(); return "deferred"; }
             try
@@ -207,7 +212,17 @@ internal sealed class ReleaseInstaller(string publisher)
                 Start(broker);
                 journal.Commit();
             }
-            catch { Restore(broker, journal.Current!); throw; }
+            catch
+            {
+                // Windows permits a rename from an open image but not a rollback over it.
+                application.Dispose();
+                service.Dispose();
+                Restore(broker, journal.Current!);
+                throw;
+            }
+            // Renaming changes the stamp. Only publish the committed, still write-locked pair.
+            new InstalledImages(version, sha256, publisher, PollHash.Capture(application), PollHash.Capture(service))
+                .Save(InstalledImages.RecordPath);
         }
         finally
         {

@@ -37,8 +37,7 @@ public sealed class ReleaseInstallerTests : IDisposable
         var image = new PollHash(path);
         string initial = image.Read();
         Assert.Same(initial, image.Read());
-        var saved = System.Text.Json.JsonSerializer.Deserialize<PollHash.Stamp>(
-            System.Text.Json.JsonSerializer.Serialize(image.Previous, Durable.Json), Durable.Json);
+        var saved = image.Previous;
         Assert.NotNull(saved);
         Assert.Same(initial, new PollHash(path).Read(saved: saved, verifiedHash: initial));
         Assert.NotSame(initial, image.Read(force: true));
@@ -54,6 +53,48 @@ public sealed class ReleaseInstallerTests : IDisposable
         Assert.Equal(Package.Hash(path), image.Read());
         File.Delete(path);
         Assert.Throws<FileNotFoundException>(() => image.Read());
+    }
+
+    [Fact]
+    public void FirstPollReusesIdentityCapturedFromVerifiedHandleAfterSwap()
+    {
+        string target = Path.Combine(root, "image"), tmp = target + ".upgrade";
+        File.WriteAllText(target, "old");
+        File.WriteAllText(tmp, "new");
+        string stamp;
+        string hash;
+        using (var verified = File.Open(tmp, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            hash = Package.Hash(verified);
+            ReleaseJournal.ReplaceTarget(tmp, target);
+            stamp = Assert.IsType<string>(PollHash.Capture(verified));
+        }
+        Assert.Same(hash, new PollHash(target).Read(saved: stamp, verifiedHash: hash));
+    }
+
+    [Fact]
+    public void ConnectionsReuseOnlyTheRecordedInstalledImage()
+    {
+        string app = Path.Combine(root, "app"), service = Path.Combine(root, "service"), record = Path.Combine(root, "record");
+        File.WriteAllText(app, "one");
+        File.Copy(app, service);
+        var a = new PollHash(app);
+        var s = new PollHash(service);
+        string hash = a.Read();
+        Assert.Equal(hash, s.Read());
+        var pair = new InstalledImages("1.2.3", hash, new string('A', 64), a.Previous, s.Previous);
+        pair.Save(record);
+        foreach (string path in new[] { app, service })
+        {
+            using var image = File.OpenRead(path);
+            Assert.Equal(pair, InstalledImages.Match(image, record, app, service));
+            Assert.Null(InstalledImages.Match(image, record, "another-app", "another-service"));
+        }
+        File.WriteAllText(app, "two");
+        Assert.Equal(Package.Hash(app), InstalledImages.ConnectionHash(app, record, app, service));
+        File.WriteAllText(record, "truncated");
+        Assert.Null(InstalledImages.Load(record));
+        Assert.Equal(hash, InstalledImages.ConnectionHash(service, record, app, service));
     }
 
     [Theory]

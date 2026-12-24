@@ -93,9 +93,9 @@ internal sealed class SupportBrokerHost : IDisposable
         // The updater starts this service before committing its journal.
         for (int i = 0; i < 30 && File.Exists(WindowsFeed.Pending); i++) await Task.Delay(1000, lifetime);
         if (lifetime.IsCancellationRequested || File.Exists(WindowsFeed.Pending)) return;
-        RuntimeCache.AfterUpdate(null);
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
+        RuntimeCache.AfterUpdate(null);
     }
 
     internal void SessionChanged(SessionChangeDescription change) => power.SessionChanged(change);

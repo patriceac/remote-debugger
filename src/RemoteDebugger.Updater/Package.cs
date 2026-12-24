@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Win32.SafeHandles;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger.Updater;
@@ -32,42 +30,6 @@ internal sealed record Manifest(string Product, string Version, string Sha256, i
 
     internal bool IsNewer(string installed, string? failed) =>
         Sha256 != failed && UpdatePolicy.ReleaseVersion(Version) > UpdatePolicy.ReleaseVersion(installed);
-}
-
-// Only for reporting installed state. Installation and recovery always verify the actual bytes.
-internal sealed class PollHash(string path)
-{
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BasicInfo { public long Created, Accessed, Written, Changed; public uint Attributes; }
-    [StructLayout(LayoutKind.Sequential)]
-    private readonly record struct FileId(ulong Volume, Guid Id);
-    [DllImport("kernel32.dll")]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, int size);
-    [DllImport("kernel32.dll")]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileId id, int size);
-
-    internal sealed record Stamp(ulong Volume, Guid Id, long Length, long Written, long Changed);
-    internal Stamp? Previous { get; private set; }
-    private string? hash;
-
-    internal string Read(bool force = false, Stamp? saved = null, string? verifiedHash = null)
-    {
-        // Hold one read-only handle across the metadata check and any required hash.
-        using var file = File.OpenRead(path);
-        const int fileBasicInfo = 0, fileIdInfo = 18;
-        if (!GetFileInformationByHandleEx(file.SafeFileHandle, fileBasicInfo, out BasicInfo info, Marshal.SizeOf<BasicInfo>()) ||
-            !GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out FileId id, Marshal.SizeOf<FileId>()) ||
-            info.Changed == 0 || id.Id == Guid.Empty)
-        {
-            Previous = null;
-            return Package.Hash(file);
-        }
-        var current = new Stamp(id.Volume, id.Id, file.Length, info.Written, info.Changed);
-        if (!force && hash != null && Previous == current) return hash;
-        hash = !force && saved == current && verifiedHash != null ? verifiedHash : Package.Hash(file);
-        Previous = current;
-        return hash;
-    }
 }
 
 internal static class Package

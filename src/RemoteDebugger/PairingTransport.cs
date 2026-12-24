@@ -10,11 +10,9 @@ namespace RemoteDebugger;
 
 public static class ExecutableIdentity
 {
-    private static readonly Lazy<string> runningHash = new(() =>
-    {
-        using var executable = File.OpenRead(Environment.ProcessPath ?? throw new IOException("No process executable."));
-        return Convert.ToHexString(SHA256.HashData(executable));
-    });
+    private static readonly Lazy<string> runningHash = new(() => InstalledImages.ConnectionHash(
+        Environment.ProcessPath ?? throw new IOException("No process executable."), InstalledImages.RecordPath,
+        SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ServiceExecutable));
     public static string Sha256 => runningHash.Value;
 }
 

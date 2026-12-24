@@ -47,12 +47,13 @@ internal static partial class SupportInstaller
             output.Flush(true);
         }
 
-        private static void Verify(string path, string digest, string publisher)
+        private static string? Verify(string path, string digest, string publisher)
         {
             using var held = File.OpenRead(path);
             if (!UpdatePolicy.FixedHexEquals(Convert.ToHexString(SHA256.HashData(held)), digest))
                 throw new InvalidDataException("The update file changed.");
             AuthenticodeVerifier.VerifyPinnedTrusted(path, publisher);
+            return PollHash.Capture(held);
         }
 
         // Register before publishing the marker or stopping the old service. An
@@ -165,19 +166,20 @@ internal static partial class SupportInstaller
             Arm(transaction.NewProcessId ?? throw new InvalidOperationException("Candidate has not started."), transaction);
         }
 
-        internal static void CheckCandidate(string? transactionId)
+        internal static InstalledImages CheckCandidate(string? transactionId)
         {
             var record = Current ?? throw new InvalidOperationException("Missing recovery snapshot.");
             if (record.TransactionId != transactionId || record.RollBack(OwnerAlive(record), DateTimeOffset.UtcNow))
                 throw new InvalidOperationException("Update is expired or cancelled.");
-            Verify(ApplicationExecutable, record.Candidate, record.Publisher);
-            Verify(ServiceExecutable, record.Candidate, record.Publisher);
+            var app = Verify(ApplicationExecutable, record.Candidate, record.Publisher);
+            var service = Verify(ServiceExecutable, record.Candidate, record.Publisher);
             var config = Read<SupportConfiguration>(ConfigurationPath);
             if (config.PublisherThumbprint != record.Publisher ||
                 UpdatePolicy.ReleaseVersion(config.ServiceVersion) != UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(ApplicationExecutable).FileVersion))
                 throw new InvalidOperationException("Service configuration does not match the candidate.");
             if (transactionId != null) ServiceProcessIdentity.VerifyRunningService(Environment.ProcessId);
             else WaitForServiceReady();
+            return new(UpdatePolicy.ReleaseVersion(config.ServiceVersion).ToString(3), record.Candidate, record.Publisher, app, service);
         }
 
         internal static int Installer(string operation, int pid)
@@ -210,8 +212,9 @@ internal static partial class SupportInstaller
                         throw new InvalidOperationException("Installer no longer owns this upgrade.");
                     if (operation == "--installer-commit-upgrade")
                     {
-                        CheckCandidate(null);
+                        var installed = CheckCandidate(null);
                         Finish(record);
+                        installed.Save(InstalledImages.RecordPath);
                     }
                     else Abort(record);
                 }

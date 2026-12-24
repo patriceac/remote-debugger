@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.4</Version>
+    <Version>1.0.5</Version>
     <AssemblyName>RemoteDebugger.Updater</AssemblyName>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -16,6 +16,7 @@
     <Compile Include="../RemoteDebugger/PrivilegedPathSafety.cs" Link="PrivilegedPathSafety.cs" />
     <Compile Include="../RemoteDebugger/AuthenticodeVerifier.cs" Link="AuthenticodeVerifier.cs" />
     <Compile Include="../RemoteDebugger/WindowsFeed.cs" Link="WindowsFeed.cs" />
+    <Compile Include="../RemoteDebugger/InstalledImages.cs" Link="InstalledImages.cs" />
     <Compile Include="../RemoteDebugger/BackgroundWork.cs" Link="BackgroundWork.cs" />
     <InternalsVisibleTo Include="RemoteDebugger.Updater.Tests" />
   </ItemGroup>

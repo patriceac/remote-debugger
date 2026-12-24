@@ -214,12 +214,13 @@ internal sealed class PrivilegedUpdateManager : IDisposable
             throw new UnauthorizedAccessException("Remote health came from a different process or interactive session.");
         var running = await SnapshotAsync(caller.ExecutablePath, ct);
         RequireCandidate(running, transaction.Candidate);
-        SupportInstaller.UpdateGuard.CheckCandidate(transactionId);
+        var installed = SupportInstaller.UpdateGuard.CheckCandidate(transactionId);
         if (!commit) return Describe(transaction);
         UpdatePolicy.RequireTransition(transaction.State, UpdateTransactionState.Completed);
         transaction = transaction with { State = UpdateTransactionState.Completed, UpdatedUtc = DateTimeOffset.UtcNow };
         Save(transaction);
         SupportInstaller.UpdateGuard.CompleteRemote(transactionId);
+        installed.Save(InstalledImages.RecordPath);
         DeleteIfExists(transaction.ProtectedBackupPath);
         DeleteIfExists(transaction.StagePath);
         return Describe(transaction);

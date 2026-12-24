@@ -90,17 +90,24 @@ internal sealed class UpdateService : ServiceBase
         catch (JsonException) { return TimeSpan.Zero; }
     }
 
-    private sealed record Installed(string Version, string Sha256, PollHash.Stamp? Application = null, PollHash.Stamp? Service = null);
+    private sealed record Enrollment(string Version, string Sha256);
 
     private async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
         string pin, bool recovered, CancellationToken ct)
     {
-        var baselinePath = Path.Combine(Paths.Data, "baseline.json");
-        var saved = JsonSerializer.Deserialize<Installed>(File.ReadAllBytes(baselinePath), Durable.Json)
-            ?? throw new InvalidDataException();
+        var saved = InstalledImages.Load(InstalledImages.RecordPath);
+        if (saved?.Publisher != pin) saved = null;
         var baseline = saved;
-        if (installer.LastInstalled is { } last && UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version))
-            baseline = new(last.Version, last.Sha256);
+        if (baseline == null)
+        {
+            // The private enrollment record remains available if the cache is absent or damaged.
+            var seed = JsonSerializer.Deserialize<Enrollment>(File.ReadAllBytes(Path.Combine(Paths.Data, "baseline.json")), Durable.Json)
+                ?? throw new InvalidDataException();
+            baseline = new(seed.Version, seed.Sha256, pin);
+        }
+        if (installer.LastInstalled is { } last && (UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version) ||
+            (last.Version == baseline.Version && last.Sha256 != baseline.Sha256)))
+            baseline = new(last.Version, last.Sha256, pin);
         var release = await feed.CheckAsync(publisher, ct);
         string state = recovered ? "recovered" : "ready";
         // A later supervised installer can overtake this service. A damaged
@@ -116,14 +123,14 @@ internal sealed class UpdateService : ServiceBase
                 else
                 {
                     Package.Verify(Paths.Application, version.ToString(3), hash, pin);
-                    baseline = new(version.ToString(3), hash);
+                    baseline = new(version.ToString(3), hash, pin);
                 }
             }
-            // Persist only matched, verified pairs in the updater's SYSTEM-only directory.
+            // Publish only matched, verified pairs, including the first check after recovery.
             if (state != "failed")
             {
                 baseline = baseline with { Application = application.Previous, Service = service.Previous };
-                if (saved != baseline) Durable.Write(baselinePath, baseline);
+                if (saved != baseline) baseline.Save(InstalledImages.RecordPath);
             }
         }
         catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); state = "failed"; }
@@ -159,7 +166,7 @@ internal sealed class UpdateService : ServiceBase
                 await feed.ReportAsync("installing", release.Version, release.Sha256, ct);
                 ct.ThrowIfCancellationRequested();
                 state = installer.Apply(staged, release.Version, release.Sha256);
-                if (state == "installed") baseline = new(release.Version, release.Sha256);
+                if (state == "installed") baseline = new(release.Version, release.Sha256, pin);
                 if (state != "deferred") File.Delete(staged);
             }
             else if (release.Sha256 == installer.FailedSha256) state = recovered ? "recovered" : "failed";
