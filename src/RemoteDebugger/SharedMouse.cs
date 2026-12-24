@@ -12,6 +12,7 @@ internal sealed record SharedPointerReply(bool Sent, bool Applied, CursorPositio
 internal sealed class SharedMouse
 {
     private static readonly Lazy<SharedMouse> instance = new(() => new());
+    private static readonly Size cursorSize = new(310, 135);
     private readonly CursorOverlay overlay;
     private readonly HookProc callback;
     private readonly HashSet<string> localButtons = [], remoteButtons = [], suppressedButtons = [];
@@ -97,7 +98,14 @@ internal sealed class SharedMouse
         }
         Volatile.Write(ref dragging, remoteButtons.Count);
         overlay.Pointer.Update(new(remote.X, remote.Y, name, visible, remoteActivity, remoteClick), contact);
-        Refresh();
+        // Warm DirectComposition on the viewer's idle pointer poll. If input wins
+        // the race, the existing timer draws the first frame after we reply.
+        if (kind == "pointer" && !overlay.HasSurface)
+        {
+            overlay.Size = cursorSize;
+            overlay.Redraw();
+        }
+        if (overlay.HasSurface || !visible) Refresh();
         return new(true, applied, new(local.X, local.Y, CursorUserName.Current, true, activity, click));
     }
 
@@ -140,7 +148,7 @@ internal sealed class SharedMouse
         {
             // Small ordinary overlays; expand only during a shared drag to retain the local person's pointer.
             var bounds = Forms.Screen.FromPoint(remote).Bounds;
-            var area = new Rectangle(remote.X - 28, remote.Y - 48, 310, 135);
+            var area = new Rectangle(new Point(remote.X - 28, remote.Y - 48), cursorSize);
             area.X = Math.Clamp(area.X, bounds.Left, Math.Max(bounds.Left, bounds.Right - area.Width));
             area.Y = Math.Clamp(area.Y, bounds.Top, Math.Max(bounds.Top, bounds.Bottom - area.Height));
             if (overlay.LocalTip is { } own) area = Rectangle.Union(area, new Rectangle(own, new Size(40, 40)));

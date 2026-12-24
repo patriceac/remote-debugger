@@ -9,6 +9,20 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopCaptureTests
 {
     [Fact]
+    public void GdiStreamDetectsSinglePixelChangesOnReusedFramesAndLayoutChanges()
+    {
+        using var buffer = new CaptureBuffer();
+        var frame = buffer.Get(new Size(65, 49));
+        var first = buffer.TrackGdiFrame(frame, "one");
+        Assert.Equal(first, buffer.TrackGdiFrame(frame, "one"));
+        frame.SetPixel(64, 48, Color.FromArgb(0, 0, 1));
+        var changed = buffer.TrackGdiFrame(frame, "one");
+        Assert.NotEqual(first, changed);
+        Assert.Equal(changed, buffer.TrackGdiFrame(frame, "one"));
+        Assert.NotEqual(changed, buffer.TrackGdiFrame(frame, "two"));
+    }
+
+    [Fact]
     public void JpegRegionsTrackEveryPixelOfTheReusedBitmapAndClipEdgeBlocks()
     {
         using var bitmap = new Bitmap(65, 49);

@@ -1344,7 +1344,10 @@ public sealed partial class AgentServer : IDisposable
                 }
                 repaintRetries = 0;
                 sequence++;
-                pacing.Observe(started.Elapsed);
+                // GDI waits on the desktop compositor. Count that time toward the
+                // frame interval, without adding another CPU/network cooldown for it.
+                double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" } gdi ? gdi.CopyMs : 0;
+                pacing.Observe(started.Elapsed - TimeSpan.FromMilliseconds(copyMs));
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed);
                 if (pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
                 {

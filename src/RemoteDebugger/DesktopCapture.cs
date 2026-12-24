@@ -25,6 +25,8 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     private Bitmap? bitmap;
     private Bitmap? preview;
     private DxgiCapture? gpu;
+    private readonly JpegRegions gdiChanges = new();
+    private string gdiFrame = "";
     private long nextGpuAttempt;
     private int gpuRetries;
     private PrivilegedInputSession? privileged;
@@ -53,6 +55,13 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
         try { CopyHalf(src.Scan0, src.Stride, half); }
         finally { source.UnlockBits(src); }
         return half;
+    }
+    // The stream only needs to know whether any pixels changed since the previous capture.
+    internal string TrackGdiFrame(Bitmap image, string layoutId)
+    {
+        if (gdiChanges.Update(image, layoutId) != Rectangle.Empty)
+            gdiFrame = "gdi:" + Guid.NewGuid().ToString("N");
+        return gdiFrame;
     }
     // Sum adjacent BGRA pixels in 16-bit lanes. Round only once, after summing both rows.
     private static unsafe Vector256<short> PairSums(uint* pixels)
@@ -180,7 +189,7 @@ public static class DesktopCapture
     }
     public static ScreenFrame Capture(int monitor = 0, int maxWidth = 0, int quality = 75, long sequence = 0)
     {
-        var result = CaptureBitmap(monitor, previousFingerprint: null);
+        var result = CaptureBitmap(monitor, previousFingerprint: null, trackChanges: false);
         using var capture = result.Capture ?? throw new InvalidOperationException("Desktop capture returned no frame.");
         return EncodeJpeg(capture, maxWidth, quality, sequence).Frame;
     }
@@ -192,9 +201,9 @@ public static class DesktopCapture
         using (capture) return new StreamCaptureResult(EncodeJpeg(capture, maxWidth, quality, sequence).Frame, result.Fingerprint);
     }
 
-    internal static BitmapCaptureResult CaptureBitmap(int monitor, string? previousFingerprint, CaptureBuffer? buffer = null)
+    internal static BitmapCaptureResult CaptureBitmap(int monitor, string? previousFingerprint, CaptureBuffer? buffer = null, bool trackChanges = true)
     {
-        if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => CaptureBitmap(monitor, previousFingerprint, buffer));
+        if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => CaptureBitmap(monitor, previousFingerprint, buffer, trackChanges));
         if (!SignedOutDesktop.IsPrivileged && !IsAvailable)
         {
             using var temporary = buffer == null ? new CaptureBuffer() : null;
@@ -213,8 +222,12 @@ public static class DesktopCapture
             if (fingerprint == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
             double copyMs = sw.Elapsed.TotalMilliseconds - copyStart;
             if (fingerprint != null) fingerprint = layoutId + "|" + fingerprint;
-            else if (buffer != null) bmp = buffer.PrepareJpeg(bmp);
-            fingerprint ??= Fingerprint(bmp, r, layoutId);
+            else if (buffer != null)
+            {
+                bmp = buffer.PrepareJpeg(bmp);
+                if (!SignedOutDesktop.IsPrivileged) fingerprint = buffer.TrackGdiFrame(bmp, layoutId);
+            }
+            fingerprint ??= trackChanges ? Fingerprint(bmp, r, layoutId) : "";
             if (previousFingerprint != null && string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal))
             {
                 if (buffer == null) bmp.Dispose();

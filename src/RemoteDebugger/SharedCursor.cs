@@ -82,6 +82,7 @@ internal sealed class SharedCursor
 internal sealed class CursorOverlay : Forms.Form
 {
     private CursorSurface? surface;
+    internal bool HasSurface => surface != null;
     internal readonly SharedCursor Pointer = new();
     internal Point Tip;
     internal Point? LocalTip;
@@ -133,7 +134,7 @@ internal sealed class CursorOverlay : Forms.Form
     internal void Redraw()
     {
         // Reassert the native z-order after showing/resizing the composition window, without taking focus.
-        if (!SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0213))
+        if (Visible && !SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0213))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         using var bitmap = RenderSurface();
         (surface ??= new CursorSurface(Handle)).Present(bitmap);
