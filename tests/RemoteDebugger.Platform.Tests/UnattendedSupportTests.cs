@@ -128,6 +128,23 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
+    public void ServiceConsoleDropsThePipeEvenWhenWindowsReusesTheSessionNumber()
+    {
+        var user = new VerifiedProcessIdentity(125, 10000, 1, "S-1-5-21-1001", @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe");
+        var pipe = new DesktopTransport("desktop", "proof", 123, user, ServiceOwned: true);
+        var active = new ServiceConsole(3, ReceiverMode.Registered, 1, pipe);
+        Assert.Equal(active, Json.Element(active).Deserialize<ServiceConsole>(Json.Options));
+        Assert.Same(active, active.Observe(ReceiverMode.Registered, 1, false));
+        foreach (var next in new[] { active.Observe(ReceiverMode.Registered, 1, true),
+            active.Observe(ReceiverMode.Registered, 2, false), active.Observe(ReceiverMode.SignedOut, 1, false),
+            active.Observe(ReceiverMode.Presence, 1, false), active.Observe(ReceiverMode.Disabled, 0, false) })
+        {
+            Assert.Equal(active.Generation + 1, next.Generation);
+            Assert.Null(next.Transport);
+        }
+    }
+
+    [Fact]
     public void BrokerRequiresTheExactSupervisedSystemProcess()
     {
         var expected = new VerifiedProcessIdentity(125, 10000, 1, UnattendedSupport.SystemSid, @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe");

@@ -111,6 +111,8 @@ public sealed partial class MainForm
                 try
                 {
                     var resumed = RemoteClient.Require(await target.CallAsync("power.resume", new { ticket }, lifetime.Token, seconds: 8));
+                    // This ticket authenticated a new boot. Its desktop generations are independent.
+                    target.DesktopGeneration = 0;
                     agentReturned = true;
                     if (resumed.TryGetProperty("signedOut", out var signedOut) && signedOut.ValueKind == JsonValueKind.True)
                     {
@@ -124,6 +126,7 @@ public sealed partial class MainForm
                     var heartbeat = await target.HeartbeatAsync(lifetime.Token);
                     if (!RemoteClient.WindowsSessionReady(heartbeat))
                         throw new InvalidOperationException("The returning agent is not ready.");
+                    target.ObserveDesktopHeartbeat(heartbeat);
                     var frame = RemoteClient.Require(await target.CallAsync("screenshot", new { monitor = MonitorValue() }, lifetime.Token, seconds: 15))
                         .Deserialize<ScreenFrame>(Json.Options) ?? throw new InvalidDataException("A fresh desktop frame is required.");
                     await target.PreferDirectAtSessionStartAsync(lifetime.Token);

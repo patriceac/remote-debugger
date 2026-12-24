@@ -222,7 +222,7 @@ public sealed partial class MainForm : Forms.Form
 
     public string? CurrentPairingCode { get; private set; }
     public AgentServer? Agent => agent;
-    public bool AgentNetworkReady => loopbackOnly || agentNetworkPrepared || (PrivateInternet && agent?.Internet?.Connected == true);
+    public bool AgentNetworkReady => loopbackOnly || agentNetworkPrepared || (PrivateInternet && agent?.RelayConnected == true);
     public RemoteClient? Client => client;
 
     private readonly string? startupPreparationError;
@@ -840,7 +840,7 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             JsonElement heartbeat = await target.HeartbeatAsync(resumeCts.Token);
-            target.ScreenShareOnly = heartbeat.TryGetProperty("screenShareOnly", out var sharing) && sharing.ValueKind == JsonValueKind.True;
+            target.ObserveDesktopHeartbeat(heartbeat);
             bool connected = heartbeat.TryGetProperty("session", out var session) &&
                 session.TryGetProperty("connected", out var connectedValue) && connectedValue.GetBoolean();
             if (generation != operationGeneration || !ReferenceEquals(target, client) || !connected) return;
@@ -1006,7 +1006,7 @@ public sealed partial class MainForm : Forms.Form
         // revoked state. Dispose that instance before starting a fresh one so
         // a new pairing grant/code is created and the relay becomes reachable
         // again without user interaction.
-        if (ended.UsesDesktopTransport) await UnattendedSupport.ReleaseDesktopAsync();
+        if (ended.UsesDesktopTransport && !ended.IsServiceDesktop) await UnattendedSupport.ReleaseDesktopAsync();
         if (quitting || consolePaused || !ReferenceEquals(agent, ended)) return;
         agent = null;
         agentIdle = false;
@@ -1016,6 +1016,12 @@ public sealed partial class MainForm : Forms.Form
         if (PrivateInternet)
             privateSupportEnabled = HasConfiguredPrivateSupport();
         if (PrivateInternet && !privateSupportEnabled) { RefreshUiState(); return; }
+        if (ended.IsServiceDesktop)
+        {
+            consolePaused = true;
+            await SyncConsoleReceiverAsync();
+            return;
+        }
         StartAgent();
         await PrepareAgentAsync();
     }
@@ -1038,7 +1044,19 @@ public sealed partial class MainForm : Forms.Form
             }
             ApplyPlatformStatus(status);
             if (status.Available && status.FirewallReady && !preparing.UsesDesktopTransport)
+            {
                 await UnattendedSupport.ConfigureAsync(root, preparing.SupportEnabled);
+                // The first enrollment started in the tray before a service profile existed.
+                // Yield its listener before the service claims the private port and relay.
+                if (ReferenceEquals(agent, preparing) && !quitting && !preparing.Paired && preparing.SupportEnabled &&
+                    !InstallingUpdate && HasConfiguredPrivateSupport() && (receiverSession = RegisteredReceiverSession()) > 0)
+                {
+                    preparing.Dispose();
+                    agent = null;
+                    consolePaused = true;
+                    nextConsoleRetry = Environment.TickCount64 + 1000;
+                }
+            }
             if (startupPreparationError != null)
                 ShowSetupNotice(() => UiText.InstalledStartupFailedPrefix + startupPreparationError);
         }
@@ -1691,7 +1709,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task PrepareSupportAsync(RemoteClient target, JsonElement heartbeat, int generation, CancellationToken ct, bool allowSynchronization = true)
     {
-        target.ScreenShareOnly = heartbeat.TryGetProperty("screenShareOnly", out var sharing) && sharing.ValueKind == JsonValueKind.True;
+        target.ObserveDesktopHeartbeat(heartbeat);
         clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
         if (RemoteClient.CompatibleTarget(target.Connection, heartbeat)) return;
         if (target.Connection.IsAndroid) throw new IOException("The Android support session is not ready.");
@@ -1728,6 +1746,7 @@ public sealed partial class MainForm : Forms.Form
             await target.CloseHeartbeatChannelAsync();
             JsonElement heartbeat = await target.HeartbeatAsync(deadline.Token);
             if (!RemoteClient.CompatibleTarget(target.Connection, heartbeat) || generation != operationGeneration || !ReferenceEquals(target, client)) return false;
+            target.ObserveDesktopHeartbeat(heartbeat);
             clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
             supportSession = heartbeatHealthy = true; powerHold ??= PowerHold.Acquire();
             SelectRole(1); SelectControllerPage(0); code.SetText(""); StartHeartbeat();
@@ -1867,7 +1886,7 @@ public sealed partial class MainForm : Forms.Form
     {
         try
         {
-            if (client == null) return;
+            if (client == null || !client.DesktopReady) return;
             if (client.Connection.IsAndroid || client.ScreenShareOnly)
             {
                 if (liveStream == null) _ = StartStreamAsync();
@@ -1892,11 +1911,16 @@ public sealed partial class MainForm : Forms.Form
                 item.Int("index", index),
                 () => item.TryGetProperty("primary", out var primary) && primary.GetBoolean() ? UiText.PrimaryMonitor : UiText.Format(UiText.MonitorNumber, index + 1))).ToArray();
             if (choices.Length == 0) return;
+            // Updating labels on the same display must not restart a freshly opened stream.
+            refreshingMonitorLabels = MonitorValue() == choices[0].Index;
             monitor.BeginUpdate();
-            monitor.Items.Clear();
-            monitor.Items.AddRange(choices);
-            monitor.SelectedIndex = 0;
-            monitor.EndUpdate();
+            try
+            {
+                monitor.Items.Clear();
+                monitor.Items.AddRange(choices);
+                monitor.SelectedIndex = 0;
+            }
+            finally { monitor.EndUpdate(); refreshingMonitorLabels = false; }
         }
         catch
         {
@@ -1926,9 +1950,16 @@ public sealed partial class MainForm : Forms.Form
                 var heartbeat = await target.HeartbeatAsync(heartbeatToken);
                 if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 heartbeatHealthy = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
-                if (heartbeatHealthy && !target.Connection.IsAndroid) previous = WindowsConsolePosition.Read(heartbeat);
-                if (heartbeat.TryGetProperty("screenShareOnly", out var sharing))
-                    target.ScreenShareOnly = sharing.ValueKind == JsonValueKind.True;
+                if (heartbeatHealthy && !target.Connection.IsAndroid)
+                {
+                    var (changed, resume) = target.ObserveDesktopHeartbeat(heartbeat);
+                    previous = target.DesktopGeneration == 0 ? WindowsConsolePosition.Read(heartbeat) : null;
+                    if (changed || resume)
+                    {
+                        await RefreshDesktopAsync(target, changed, resume, ct);
+                        if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
+                    }
+                }
                 clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
                 phoneInputAllowed = !target.Connection.IsAndroid || heartbeat.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
                 if (!heartbeatHealthy)
@@ -1951,7 +1982,13 @@ public sealed partial class MainForm : Forms.Form
                         if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                         if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
                     }
-                    if (!liveFrameFresh && liveStream != null) RemoteClient.Require(await target.CallAsync("screen.refresh", ct: heartbeatToken, seconds: 5));
+                    if (target.DesktopReady && !liveFrameFresh && liveStream != null)
+                    {
+                        try { RemoteClient.Require(await target.CallAsync("screen.refresh", ct: heartbeatToken, seconds: 5)); }
+                        catch (Exception ex) when (target.DesktopGeneration > 0 && !heartbeatToken.IsCancellationRequested &&
+                            ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException)
+                        { /* A desktop pipe can close independently of the authenticated heartbeat. */ }
+                    }
                     if (inputState.Suspended) BeginInputRecovery();
                 }
                 PostUi(() => { UpdateHeader(); RefreshInputStatus(); });
@@ -1962,7 +1999,7 @@ public sealed partial class MainForm : Forms.Form
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
                 {
                     var context = DiagnosticContext();
-                    if (ex.Code == "access_denied" && previous != null && !powerBusy && !clientUpdateBusy &&
+                    if (ex.Code == "access_denied" && target.DesktopGeneration == 0 && previous != null && !powerBusy && !clientUpdateBusy &&
                         PrivateInternet && isUpdateAdmin && selectedPeer is { } peer && peer.Fingerprint == target.Connection.Fingerprint)
                     {
                         if (await FollowConsoleAsync(target, peer, previous, ct) || ct.IsCancellationRequested ||
@@ -2003,7 +2040,7 @@ public sealed partial class MainForm : Forms.Form
                     DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
                 });
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(5), heartbeatToken); } catch (OperationCanceledException) { break; }
+            try { await Task.Delay(TimeSpan.FromSeconds(target.DesktopGeneration > 0 ? 1 : 5), heartbeatToken); } catch (OperationCanceledException) { break; }
         }
         if (phoneDeadline?.IsCancellationRequested == true && !ct.IsCancellationRequested && ReferenceEquals(target, client))
             await TerminateControllerSessionAsync(remoteSessionEnded: true);
@@ -2017,6 +2054,12 @@ public sealed partial class MainForm : Forms.Form
     private async Task StartStreamAsync()
     {
         if (liveStream != null || client == null || trayVisible || rolePages.SelectedIndex != 1) return;
+        if (!client.DesktopReady)
+        {
+            streamOverlay.SetText(() => UiText.WaitingFreshFrame); streamOverlay.Visible = true;
+            streamStatus.SetText(() => UiText.WaitingFreshFrame);
+            return;
+        }
         if (WindowState == Forms.FormWindowState.Minimized) { resumeViewingAfterMinimize = true; return; }
         try { RequireClient(); } catch (Exception ex) { streamStatus.SetText(ex.Message); return; }
         LoadViewerPreferences();
@@ -2117,7 +2160,7 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    private void StopStream(Func<string> message)
+    private void StopStream(Func<string> message, bool releaseInput = true)
     {
         CloseChat();
         ClearReconnectWarning();
@@ -2127,7 +2170,7 @@ public sealed partial class MainForm : Forms.Form
         running?.Cancel();
         streamFailed = resumeStreamButton.Visible = false; monitor.Enabled = true;
         liveFrameFresh = false; liveBadge.Visible = false; streamOverlay.Visible = true; streamOverlay.SetText(message); streamStatus.SetText(message); RefreshInputStatus();
-        if (target != null) ReleaseHeldInputForCurrentSession();
+        if (releaseInput && target != null) ReleaseHeldInputForCurrentSession();
     }
 
     private void Present(ScreenFrame frame)
@@ -2274,7 +2317,7 @@ public sealed partial class MainForm : Forms.Form
 
     private bool CanSendFocusedInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) &&
         phoneInputAllowed &&
-        supportSession && heartbeatHealthy && !trayVisible && liveFrameFresh && client?.ScreenSwitchingDesktop != true;
+        supportSession && heartbeatHealthy && !trayVisible && liveFrameFresh && client is { DesktopReady: true, ScreenSwitchingDesktop: false };
 
     private bool CanSendInput() => CanSendFocusedInput() &&
         inputState.CanSend(true, true, screen.ContainsFocus && Forms.Form.ActiveForm == this);
@@ -2298,7 +2341,7 @@ public sealed partial class MainForm : Forms.Form
         if (kind is not ("move" or "pointerLeave" or "keepAlive" or "release")) StopChatTask();
         if ((clientUpdateBusy || powerBusy && !selectingSignInField) && kind != "release") { applied?.TrySetResult(false); return; }
         if (kind == "release") { ReleaseHeldInputForCurrentSession(); return; }
-        if (target.ScreenSwitchingDesktop) { applied?.TrySetResult(false); return; }
+        if (target.ScreenSwitchingDesktop || !target.DesktopReady) { applied?.TrySetResult(false); return; }
         if (!inputQueue.TryWrite(kind, new QueuedInput(target, sessionGeneration, value, applied)))
         {
             applied?.TrySetResult(false);
@@ -2313,7 +2356,7 @@ public sealed partial class MainForm : Forms.Form
     /// queued item retains its original client and generation, so a delayed
     /// dequeue can never be sent to a newly selected target.
     /// </summary>
-    private void InvalidateInputSession()
+    private void InvalidateInputSession(bool releaseInput = true)
     {
         CloseChat();
         keyboardCapture?.Reset();
@@ -2321,7 +2364,7 @@ public sealed partial class MainForm : Forms.Form
         RemoteClient? oldClient = client;
         bool hadInputSession = supportSession || liveStream != null;
         sessionGeneration++;
-        if (hadInputSession && oldClient != null) _ = ReleaseHeldInputAsync(oldClient);
+        if (releaseInput && hadInputSession && oldClient != null) _ = ReleaseHeldInputAsync(oldClient);
     }
 
     private async Task ReleaseHeldInputAsync(RemoteClient target)
@@ -2415,7 +2458,7 @@ public sealed partial class MainForm : Forms.Form
             RemoteClient target = item.Client;
             bool release = Json.Element(item.Payload).Str("kind") == "release";
             if (!supportSession || item.Generation != sessionGeneration || !ReferenceEquals(target, client) ||
-                target.ScreenSwitchingDesktop || !release && inputState.Suspended)
+                target.ScreenSwitchingDesktop || !target.DesktopReady || !release && inputState.Suspended)
             { foreach (var queued in batch) queued.Applied?.TrySetResult(false); return; }
             try
             {
@@ -2448,7 +2491,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task RefreshResourcesAsync(bool automatic = false)
     {
-        if (resourcesLoading || client?.ScreenShareOnly == true) return;
+        if (resourcesLoading || !DesktopToolsAvailable) return;
         resourcesLoading = true; RefreshControllerControls();
         int generation = sessionGeneration; RemoteClient? target = client;
         try
@@ -2517,7 +2560,7 @@ public sealed partial class MainForm : Forms.Form
 
     private async Task BrowseFilesAsync()
     {
-        if (filesLoading) return;
+        if (filesLoading || !DesktopToolsAvailable) return;
         filesLoading = true; RefreshControllerControls();
         int generation = sessionGeneration; RemoteClient? target = client; string directory = currentDirectory;
         try
@@ -2527,6 +2570,7 @@ public sealed partial class MainForm : Forms.Form
             if (!Path.IsPathFullyQualified(directory))
             {
                 var status = RemoteClient.Require(await target!.CallAsync("status", seconds: 15));
+                if (generation != sessionGeneration || !ReferenceEquals(target, client)) return;
                 resolvedDirectory = string.IsNullOrWhiteSpace(directory) ? status.Str("workspace") : Path.GetFullPath(Path.Combine(status.Str("workspace"), directory));
             }
             var data = RemoteClient.Require(await target!.CallAsync("files", new { path = directory }, seconds: 30));
@@ -2608,32 +2652,35 @@ public sealed partial class MainForm : Forms.Form
     private async Task UploadFileAsync()
     {
         if (fileTransferLifetime != null || !fileDirectoryLoaded) return;
+        int generation = sessionGeneration;
         using var dialog = new Forms.OpenFileDialog { Multiselect = true }; if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
-        await EnqueueCopyAsync(dialog.FileNames, currentDirectory);
+        if (generation == sessionGeneration) await EnqueueCopyAsync(dialog.FileNames, currentDirectory);
     }
 
     private async Task UploadFolderAsync()
     {
         if (fileTransferLifetime != null || !fileDirectoryLoaded) return;
+        int generation = sessionGeneration;
         using var dialog = new Forms.FolderBrowserDialog(); if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
-        await EnqueueCopyAsync([dialog.SelectedPath], currentDirectory);
+        if (generation == sessionGeneration) await EnqueueCopyAsync([dialog.SelectedPath], currentDirectory);
     }
 
     private async Task DownloadFileAsync()
     {
         if (fileTransferLifetime != null || !fileDirectoryLoaded || client is not { } target) return;
+        int generation = sessionGeneration;
         var paths = SelectedFilePaths();
         if (paths.Length == 0) { fileState.SetText(() => UiText.SelectFile); return; }
         if (paths.Length == 1 && fileList.SelectedItems[0].Tag is FileSortRow { IsDirectory: false })
         {
             using var save = new Forms.SaveFileDialog { FileName = Path.GetFileName(paths[0]) };
-            if (save.ShowDialog(this) != Forms.DialogResult.OK || !ReferenceEquals(target, client)) return;
+            if (save.ShowDialog(this) != Forms.DialogResult.OK || generation != sessionGeneration || !ReferenceEquals(target, client)) return;
             bool overwrite = File.Exists(save.FileName);
             await TransferFileAsync(save.FileName, (remote, ct, progress) => remote.DownloadAsync(paths[0], save.FileName, ct, progress, overwrite), download: true);
             return;
         }
         using var folder = new Forms.FolderBrowserDialog();
-        if (folder.ShowDialog(this) != Forms.DialogResult.OK || !ReferenceEquals(target, client)) return;
+        if (folder.ShowDialog(this) != Forms.DialogResult.OK || generation != sessionGeneration || !ReferenceEquals(target, client)) return;
         await TransferFileAsync(folder.SelectedPath, (remote, ct, progress) => DownloadSelectionAsync(remote, paths, folder.SelectedPath, ct, progress), download: true);
     }
 
@@ -2699,7 +2746,7 @@ public sealed partial class MainForm : Forms.Form
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
         bool stopped = true;
         suppressTerminationEvent = true;
-        try { await oldAgent.TerminateAsync(CancellationToken.None, expected); }
+        try { await oldAgent.TerminateAsync(CancellationToken.None, expected, explicitEnd: true); }
         catch (RemoteOperationException ex) when (ex.Code == "session_changed") { stopped = false; }
         catch (Exception ex) { stopped = false; SetFooterDetail(() => UiText.TargetOfflineExpiration); output.SetText(Pretty(new { ok = false, message = ex.Message })); }
         finally { suppressTerminationEvent = false; }
@@ -2779,26 +2826,34 @@ public sealed partial class MainForm : Forms.Form
 
     private void ClearControllerSession() => ReplaceControllerClient(null);
 
-    private void ReplaceControllerClient(RemoteClient? replacement)
+    private void ClearControllerDesktop()
     {
-        SaveSupportHistory();
+        action?.Cancel();
         ClearFileCopyQueue();
         fileTransferLifetime?.Cancel(); fileTransferLifetime = null; fileDirectoryLoaded = false;
         fileTransferProgress.Style = Forms.ProgressBarStyle.Continuous; fileTransferProgress.Value = 0;
         fileTransferStatus.SetText(() => UiText.FileTransfers); fileTransferDetails.SetText(() => UiText.FileTransferReady);
+        geometry = null; inputBlockMessage = null; inputState.Released(); inputRecoveryTimer.Stop();
+        processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
+        ClearDisplayedFrame(); currentDirectory = ""; fileDirectory.Clear(); remotePath.SetText("");
+        cpuSummary.SetText(ramSummary.SetText(processSummary.SetText(resourceMeasuredAt.SetText("—"))));
+        lastMeasurementUtc = null;
+        resourceState.SetText(() => ConnectToContinue); fileState.SetText(() => ConnectToContinue); diagnosticState.SetText(() => ConnectToContinue);
+        volumeSummary.SetText(() => UiText.NoMeasurementsAvailable); output.SetText(""); remoteText.SetText(""); pid.Value = 0;
+    }
+
+    private void ReplaceControllerClient(RemoteClient? replacement)
+    {
+        SaveSupportHistory();
+        ClearControllerDesktop();
         clientUpdateLifetime?.Cancel();
         clientUpdateBusy = false; clientUpToDate = false;
         updateProgressArea.Visible = false;
         // Retain the selected PC identity so reconnect refreshes its invitation.
         client = replacement;
         selectedPeerName.SetText(() => selectedPeer == null ? UiText.NewConnection : DeviceDisplayName(selectedPeer)); selectedPeerAddress.SetText(() => PrivateInternet ? UiText.PrivateConnectInstructions : UiText.EnterRemoteCode);
-        geometry = null; inputState.Released(); inputRecoveryTimer.Stop(); code.SetText("");
-        processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
-        ClearDisplayedFrame(); currentDirectory = ""; fileDirectory.Clear(); remotePath.SetText("");
-        cpuSummary.SetText(ramSummary.SetText(processSummary.SetText(resourceMeasuredAt.SetText("—"))));
-        lastMeasurementUtc = null; powerHold?.Dispose(); powerHold = null;
-        resourceState.SetText(() => ConnectToContinue); fileState.SetText(() => ConnectToContinue); diagnosticState.SetText(() => ConnectToContinue);
-        volumeSummary.SetText(() => UiText.NoMeasurementsAvailable); output.SetText(""); remoteText.SetText(""); pid.Value = 0;
+        code.SetText("");
+        powerHold?.Dispose(); powerHold = null;
         streamStatus.SetText(() => replacement != null ? UiText.Reconnecting : UiText.NoActiveConnection);
         connectionState.SetText(() => replacement != null ? UiText.SessionEstablished : PrivateInternet ? UiText.SupportEnded : UiText.SupportEndedNewCode);
         RefreshControllerControls(); RefreshPowerHold();

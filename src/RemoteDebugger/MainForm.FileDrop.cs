@@ -14,7 +14,7 @@ public sealed partial class MainForm
     private Point? viewerDragOrigin;
     private Lazy<Task<TransferEntry[]>>? viewerDragCandidate;
 
-    private bool CanDropFiles => supportSession && heartbeatHealthy && !terminating && !powerBusy && !clientUpdateBusy && client is { Connection.IsAndroid: false };
+    private bool CanDropFiles => supportSession && heartbeatHealthy && !terminating && !powerBusy && !clientUpdateBusy && DesktopToolsAvailable;
 
     private void InitializeFileDrop()
     {
@@ -33,23 +33,29 @@ public sealed partial class MainForm
         screen.DragDrop += async (_, e) =>
         {
             if (!TryGetDroppedFiles(e, out var files) || geometry == null || client is not { } target) return;
+            int generation = sessionGeneration;
             Point local = screen.PointToClient(new(e.X, e.Y));
             var point = geometry.MapLetterbox(screen.Width, screen.Height, local.X, local.Y);
             if (point == null) return;
             try
             {
                 var data = RemoteClient.Require(await target.CallAsync("shell.dropTarget", new { x = point.Value.X, y = point.Value.Y }, seconds: 15));
-                if (ReferenceEquals(client, target) && CanDropFiles) await EnqueueCopyAsync(files, data.Str("directory"),
+                if (generation == sessionGeneration && ReferenceEquals(client, target) && CanDropFiles) await EnqueueCopyAsync(files, data.Str("directory"),
                     data.TryGetProperty("desktop", out var desktop) && desktop.ValueKind == JsonValueKind.True ? new Point(point.Value.X, point.Value.Y) : null);
             }
-            catch (Exception ex) { ShowTransferFailure(ex); }
+            catch (Exception ex) { if (generation == sessionGeneration) ShowTransferFailure(ex); }
         };
         fileList.ItemDrag += async (_, _) =>
         {
             if (!CanDropFiles || fileTransferLifetime != null || preparingDrag || draggingFiles || client is not { } target) return;
             preparingDrag = true;
-            try { await DragRemoteFilesAsync(target, await RemoteManifestAsync(target, SelectedFilePaths())); }
-            catch (Exception ex) { ShowTransferFailure(ex); }
+            int generation = sessionGeneration;
+            try
+            {
+                var entries = await RemoteManifestAsync(target, SelectedFilePaths());
+                if (generation == sessionGeneration) await DragRemoteFilesAsync(target, entries);
+            }
+            catch (Exception ex) { if (generation == sessionGeneration) ShowTransferFailure(ex); }
             finally { preparingDrag = false; }
         };
     }
@@ -74,12 +80,13 @@ public sealed partial class MainForm
     }
     private async Task<TransferEntry[]> ReadViewerSelectionAsync(RemoteClient target, int x, int y, Task<bool> downApplied)
     {
+        int generation = sessionGeneration;
         try
         {
-            if (!await downApplied.WaitAsync(TimeSpan.FromSeconds(5)) || !ReferenceEquals(client, target)) return [];
+            if (!await downApplied.WaitAsync(TimeSpan.FromSeconds(5)) || generation != sessionGeneration || !ReferenceEquals(client, target)) return [];
             var data = RemoteClient.Require(await target.CallAsync("shell.selection", new { x, y }, seconds: 10));
             var paths = data.Strings("paths");
-            return paths.Length == 0 ? [] : await RemoteManifestAsync(target, paths);
+            return generation != sessionGeneration || paths.Length == 0 ? [] : await RemoteManifestAsync(target, paths);
         }
         catch { return []; } // Ordinary drags and non-Explorer surfaces remain normal remote input.
     }
@@ -93,21 +100,24 @@ public sealed partial class MainForm
         if (screen.ClientRectangle.Contains(e.Location)) return false;
         viewerDragOrigin = null; viewerDragCandidate = null;
         preparingDrag = true;
+        int generation = sessionGeneration;
         try
         {
             var entries = await candidate;
-            if (entries.Length == 0 || !CanDropFiles) return false;
+            if (generation != sessionGeneration || entries.Length == 0 || !CanDropFiles) return false;
             // Cancel Explorer's in-progress remote drag before releasing its mouse
             // button. Releasing first could move the source on the remote desktop.
             var cancelledDrag = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             inputQueue.Reset(new QueuedInput(target, sessionGeneration, new { kind = "keyDown", virtualKey = 0x1B }, cancelledDrag));
             if (!await cancelledDrag.Task.WaitAsync(TimeSpan.FromSeconds(5))) throw new IOException("Remote drag cancellation was not acknowledged.");
+            if (generation != sessionGeneration) return true;
             RemoteClient.Require(await target.SendInputAsync(new { kind = "keyUp", virtualKey = 0x1B }, seconds: 5));
+            if (generation != sessionGeneration) return true;
             await ReleaseHeldInputAsync(target);
-            await DragRemoteFilesAsync(target, entries);
+            if (generation == sessionGeneration) await DragRemoteFilesAsync(target, entries);
             return true;
         }
-        catch (Exception ex) { ShowTransferFailure(ex); return true; }
+        catch (Exception ex) { if (generation == sessionGeneration) ShowTransferFailure(ex); return true; }
         finally { preparingDrag = false; }
     }
 

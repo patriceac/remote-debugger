@@ -142,7 +142,7 @@ public sealed partial class MainForm
             receiver = new
             {
                 state = agent?.SupportEnabled != true ? "disabled" : incoming?.State == "pairing" ? "ready" : incoming?.State,
-                sessionId = ReceiverId(incoming), listening = agent?.IsListening == true, relayConnected = agent?.Internet?.Connected == true,
+                sessionId = ReceiverId(incoming), listening = agent?.IsListening == true, relayConnected = agent?.RelayConnected == true,
                 incoming?.MobileController, incoming?.StartedUtc, incoming?.DisconnectDeadlineUtc
             },
             controller = new

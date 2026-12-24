@@ -1,0 +1,165 @@
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+public sealed partial class AgentServer
+{
+    // One network owner for the life of the service worker. Only the local
+    // desktop pipes are disposable when Windows replaces the active console.
+    private sealed class DesktopBinding(ServiceConsole state)
+    {
+        internal readonly ServiceConsole State = state;
+        internal readonly CancellationTokenSource Stop = new();
+        internal volatile bool Ready;
+        internal volatile MaintenanceSessionStatus? Maintenance;
+        internal int Started;
+        internal bool SignIn => State.Mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
+        internal bool Available => !Stop.IsCancellationRequested && State.SessionId > 0 &&
+            InteractiveProcessLauncher.ActiveConsoleSessionId == State.SessionId &&
+            (State.Mode == ReceiverMode.Presence || State.Transport is { ServiceOwned: true } pipe &&
+                pipe.DesktopProcess.SessionId == State.SessionId && pipe.NetworkProcessId == Environment.ProcessId);
+    }
+
+    private volatile DesktopBinding? serviceDesktop;
+    private long initialDesktop;
+    internal bool IsServiceDesktop => desktopTransport?.ServiceOwned == true;
+    internal bool RelayConnected => IsServiceDesktop ? serviceRelay : Internet?.Connected == true;
+    private bool serviceRelay;
+
+    internal async Task<bool> ServiceDesktopCurrentAsync()
+    {
+        var state = await SupportPlatform.BrokerCallAsync("unattended.desktopStatus", new { pipe = desktopTransport!.Name }, stop.Token, 3);
+        serviceRelay = state.GetProperty("relayConnected").GetBoolean();
+        return state.GetProperty("current").GetBoolean();
+    }
+
+    internal void ObserveServiceConsole(ServiceConsole state)
+    {
+        if (!UnattendedSupport.IsPresence || state.Generation <= 0 || privateProfile == null)
+            throw new UnauthorizedAccessException("Unexpected network owner.");
+        DesktopBinding? old;
+        DesktopBinding next;
+        lock (authLock)
+        {
+            old = serviceDesktop;
+            if (old?.State == state || old?.State.Generation > state.Generation) return;
+            serviceDesktop = next = new(state);
+            consentedDesktop = null;
+        }
+        old?.Stop.Cancel();
+        if (!Paired) return;
+        // A phone's consent never follows a Windows session change.
+        if (controllerMobileKey != null) { _ = TerminateAsync(); return; }
+        if (state.Mode == ReceiverMode.Registered && old?.State.Generation == state.Generation &&
+            (old.State.Transport != null || old.Stop.IsCancellationRequested))
+        {
+            _ = DesktopLostAsync(next);
+            return;
+        }
+        StartServiceDesktop(next);
+    }
+
+    private void StartServiceDesktop(DesktopBinding desktop)
+    {
+        if (!desktop.Available || Interlocked.Exchange(ref desktop.Started, 1) != 0) return;
+        if (desktop.State.Mode == ReceiverMode.Presence && consentedDesktop != null) { desktop.Ready = true; return; }
+        _ = AttachServiceDesktopAsync(desktop);
+    }
+
+    private async Task AttachServiceDesktopAsync(DesktopBinding desktop)
+    {
+        CancellationToken grant;
+        DesktopHandoff handoff;
+        lock (authLock)
+        {
+            if (serviceDesktop != desktop || !Session.Connected || !AccessCurrent(controllerMobileKey != null) || updateOnly) return;
+            grant = grantLifetime.Token;
+            handoff = new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddSeconds(35),
+                false, StartedUtc: Session.StartedUtc, ControllerFingerprint: controllerFingerprint, MobileKey: controllerMobileKey,
+                DesktopGeneration: desktop.State.Generation);
+        }
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, grant, desktop.Stop.Token);
+        var ct = lifetime.Token;
+        try
+        {
+            if (desktop.State.Mode == ReceiverMode.Presence)
+            {
+                // Logon can be reported while Windows is still bringing up the user desktop.
+                lifetime.CancelAfter(TimeSpan.FromSeconds(15));
+                while (InteractiveProcessLauncher.SessionLocked(desktop.State.SessionId) != false)
+                    await Task.Delay(250, ct);
+                lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (await RequestShareAsync(handoff.ControllerFingerprint, handoff.MobileKey, ct, desktop))
+                { desktop.Ready = true; return; }
+                if (!ct.IsCancellationRequested) await TerminateAsync();
+                return;
+            }
+            lifetime.CancelAfter(TimeSpan.FromSeconds(15));
+            await using var control = await OpenDesktopAsync(desktop.State.Transport!, ct);
+            await Wire.WriteAsync(control, true, ct);
+            await Wire.WriteAsync(control, handoff, ct);
+            if (!await Wire.ReadAsync<bool>(control, ct)) throw new UnauthorizedAccessException();
+            desktop.Ready = true;
+            while (!ct.IsCancellationRequested)
+            {
+                lifetime.CancelAfter(TimeSpan.FromSeconds(5));
+                await Wire.WriteAsync(control, Session.Connected, ct);
+                desktop.Maintenance = await Wire.ReadAsync<MaintenanceSessionStatus>(control, ct);
+                await Task.Delay(1000, ct);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or
+            InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        {
+            if (!desktop.Stop.IsCancellationRequested && !stop.IsCancellationRequested && !grant.IsCancellationRequested)
+                await DesktopLostAsync(desktop);
+        }
+    }
+
+    private async Task DesktopLostAsync(DesktopBinding lost)
+    {
+        lost.Ready = false;
+        lost.Stop.Cancel();
+        // Windows sometimes tears down the old app before reporting logoff.
+        // Fail closed immediately. Only a different broker-confirmed console may resume.
+        try { await Task.Delay(30000, stop.Token); }
+        catch (OperationCanceledException) { return; }
+        if (serviceDesktop?.State.Generation == lost.State.Generation && Paired) await TerminateAsync();
+    }
+
+    internal static bool OwnerOperation(string operation) => operation is
+        "session.heartbeat" or "session.disconnect" or "session.end" or "revoke" or "connection.candidates";
+
+    internal static bool DesktopRequestAllowed(ReceiverMode mode, string operation) => mode switch
+    {
+        ReceiverMode.Registered => !OwnerOperation(operation) && operation != "pair.v2" && !UpdateAdminProof.IsAdminRequest(operation),
+        ReceiverMode.LockScreen or ReceiverMode.SignedOut => ConsoleShare.IsDesktopOperation(operation) ||
+            operation is "ui.input.open" or "status" or "maintenance.status",
+        ReceiverMode.Presence => AllowsPresenceRequest(operation),
+        _ => false
+    };
+
+    internal static bool MatchesDesktop(long request, long current, long initial) =>
+        current > 0 && (request == current || request == 0 && current == initial);
+
+    private async Task<bool> LockServiceDesktopAsync(Request request, DesktopBinding desktop, CancellationToken grant, CancellationToken ct)
+    {
+        if (!desktop.Available || desktop.State.Mode != ReceiverMode.Registered ||
+            !MatchesDesktop(request.DesktopGeneration, desktop.State.Generation, initialDesktop)) return false;
+        using var life = CancellationTokenSource.CreateLinkedTokenSource(ct, grant, desktop.Stop.Token);
+        await using var pipe = await OpenDesktopAsync(desktop.State.Transport!, life.Token);
+        await Wire.WriteAsync(pipe, false, life.Token);
+        await Wire.WriteAsync(pipe, request with { Operation = "screen.lock", KeepAlive = false }, life.Token);
+        return (await Wire.ReadAsync<Reply>(pipe, life.Token)).Ok;
+    }
+
+    private static async Task ForwardServiceDesktopAsync(Stream network, Request request, DesktopBinding desktop,
+        CancellationToken grant, CancellationToken ct)
+    {
+        using var life = CancellationTokenSource.CreateLinkedTokenSource(ct, grant, desktop.Stop.Token);
+        await using var pipe = await OpenDesktopAsync(desktop.State.Transport!, life.Token);
+        await Wire.WriteAsync(pipe, false, life.Token);
+        await Wire.WriteAsync(pipe, request, life.Token);
+        await RelayDesktopAsync(network, pipe, life.Token);
+    }
+}

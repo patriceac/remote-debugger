@@ -7,6 +7,33 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
+    private bool DesktopToolsAvailable => client is { Connection.IsAndroid: false, DesktopReady: true, ScreenShareOnly: false };
+
+    private async Task RefreshDesktopAsync(RemoteClient target, bool changed, bool resume, CancellationToken ct)
+    {
+        if (changed)
+        {
+            // Only the desktop changed. Keep the authenticated session and its heartbeat.
+            operationGeneration++;
+            StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
+            InvalidateInputSession(releaseInput: false);
+            ClearControllerDesktop();
+            LoadDiagnosticTemplate();
+            transferWindow?.Hide();
+            monitor.Items.Clear();
+            headerCharts.Reset(); fullScreenCharts.Reset();
+            await target.ClearDesktopChannelsAsync();
+        }
+        if (ct.IsCancellationRequested || terminating || !supportSession || !ReferenceEquals(client, target)) return;
+        if (controllerPages.SelectedIndex > 1 && !DesktopToolsAvailable) SelectControllerPage(1);
+        if (resume)
+        {
+            if (controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
+            _ = LoadMonitorsAsync(operationGeneration);
+        }
+        RefreshControllerControls();
+    }
+
     private async Task<bool> FollowConsoleAsync(RemoteClient old, Peer peer, WindowsConsolePosition previous, CancellationToken ct)
     {
         heartbeatHealthy = false;
@@ -37,8 +64,8 @@ public sealed partial class MainForm
             paired = next;
             var heartbeat = await next.HeartbeatAsync(ct);
             if (!Current() || !RemoteClient.CompatibleTarget(next.Connection, heartbeat)) return false;
-            next.ScreenShareOnly = heartbeat.GetProperty("screenShareOnly").GetBoolean();
-            next.SignInDesktopInput = WindowsConsolePosition.Read(heartbeat)?.SignedOut == true;
+            next.ObserveDesktopHeartbeat(heartbeat);
+            if (next.DesktopGeneration == 0) next.SignInDesktopInput = WindowsConsolePosition.Read(heartbeat)?.SignedOut == true;
             next.RouteFailed = RecordRouteFailure;
             next.Save(ConnectionPath);
             selectedPeer = peer;
@@ -69,6 +96,7 @@ public sealed partial class MainForm
     private int receiverSession;
     private bool consolePaused, consoleBusy;
     private long nextConsoleRetry;
+    private long nextDesktopCheck;
     private static bool InstallingUpdate => UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending);
 
     private int RegisteredReceiverSession()
@@ -103,12 +131,21 @@ public sealed partial class MainForm
         }
         if (receiverSession == 0 || consoleBusy || quitting || shutdownStarted || terminating || suppressTerminationEvent ||
             changingAdminMaintenance || Environment.TickCount64 < nextConsoleRetry ||
-            !ConsoleReceiverChangeDue(receiverSession, InteractiveProcessLauncher.ActiveConsoleSessionId, agent != null, consolePaused) ||
             InstallingUpdate || agent is { } current && (current.Session.State == "updating" ||
                 IsOngoingUpdate(current.UpdateProgress))) return;
+        bool switching = ConsoleReceiverChangeDue(receiverSession, InteractiveProcessLauncher.ActiveConsoleSessionId, agent != null, consolePaused);
+        if (!switching && (agent?.IsServiceDesktop != true || Environment.TickCount64 < nextDesktopCheck)) return;
         consoleBusy = true;
         try
         {
+            if (!switching && agent is { } attached)
+            {
+                nextDesktopCheck = Environment.TickCount64 + 3000;
+                if (await attached.ServiceDesktopCurrentAsync() || !ReferenceEquals(agent, attached) || quitting || InstallingUpdate) return;
+                attached.Dispose();
+                agent = null;
+                consolePaused = true;
+            }
             if (agent != null)
             {
                 consolePaused = true;

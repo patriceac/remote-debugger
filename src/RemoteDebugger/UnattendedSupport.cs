@@ -33,9 +33,16 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
 
 internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, string ControllerHash, string BinaryHash,
     DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null,
-    string? ControllerFingerprint = null);
+    string? ControllerFingerprint = null, string? MobileKey = null, long DesktopGeneration = 0);
 
-internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess, string? BootId = null);
+internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess,
+    string? BootId = null, bool ServiceOwned = false);
+
+internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int SessionId, DesktopTransport? Transport)
+{
+    internal ServiceConsole Observe(ReceiverMode mode, int session, bool loginChanged) =>
+        !loginChanged && Mode == mode && SessionId == session ? this : new(Generation + 1, mode, session, null);
+}
 
 internal static class UnattendedSupport
 {
@@ -71,8 +78,8 @@ internal static class UnattendedSupport
     internal static DesktopTransport? TakeDesktopTransport() => Interlocked.Exchange(ref pendingTransport, null);
     internal static bool HasDesktopTransport => Volatile.Read(ref pendingTransport) != null;
 
-    internal static async Task ReleaseDesktopAsync(CancellationToken ct = default) =>
-        await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { }, ct);
+    internal static async Task ReleaseDesktopAsync(CancellationToken ct = default, bool end = false) =>
+        await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { end }, ct);
 
     private static readonly SemaphoreSlim configurationGate = new(1, 1);
     private static (string Root, bool Enabled)? pendingConfiguration;
@@ -160,12 +167,19 @@ internal static class UnattendedSupport
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
             if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) LockScreenSession = self.SessionId;
+            if (Environment.GetCommandLineArgs().Contains("--service-desktop"))
+            {
+                var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
+                if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;
+                pendingTransport = target;
+            }
             if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
             IsWorker = true;
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
             agent = new AgentServer(Root, reuseInvitation: true);
             agent.TerminationRequested += _ => lifetime.Cancel();
+            ReadServiceConsole(initial, agent);
             agent.Start();
             while (!lifetime.IsCancellationRequested)
             {
@@ -197,14 +211,26 @@ internal static class UnattendedSupport
         }
     }
 
+    private static void ReadServiceConsole(JsonElement state, AgentServer agent)
+    {
+        if (IsPresence && state.TryGetProperty("serviceConsole", out var value))
+            agent.ObserveServiceConsole(value.Deserialize<ServiceConsole>(Json.Options) ?? throw new InvalidDataException());
+    }
+
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
     {
         var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new
         {
-            handoff = ScreenOnly ? null : agent.DesktopHandoff(),
+            handoff = ScreenOnly || agent.UsesDesktopTransport ? null : agent.DesktopHandoff(),
+            relayConnected = agent.Internet?.Connected == true,
             ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired)
         }, ct);
         ReadConsoleChange(state);
+        if (IsPresence || agent.UsesDesktopTransport)
+        {
+            ReadServiceConsole(state, agent);
+            return state.GetProperty("active").GetBoolean();
+        }
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
@@ -218,7 +244,7 @@ internal static class UnattendedSupport
 
 internal enum ReceiverMode { Disabled, Registered, SignedOut, Presence, LockScreen }
 
-internal sealed class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime) : IDisposable
+internal sealed partial class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime) : IDisposable
 {
     private readonly object sync = new();
     private Process? worker;
@@ -227,7 +253,6 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private long presenceStartupDeadline;
     private (int Session, string Sid, CancellationTokenSource Stop, Task Running)? tray;
     private long nextTrayAttempt;
-    private volatile bool lockScreenOnly;
     private UnattendedProfile? profile;
     private bool profileNeedsMigration;
     private long nextProfileRead;
@@ -286,6 +311,10 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal void NoteSessionChange(SessionChangeDescription change)
     {
         if (change.SessionId <= 0) return;
+        var active = Volatile.Read(ref serviceConsole);
+        if (change.Reason == SessionChangeReason.SessionLogoff && active.SessionId == change.SessionId &&
+            active.Mode is ReceiverMode.Registered or ReceiverMode.Presence or ReceiverMode.LockScreen)
+            Interlocked.Exchange(ref loggedOffSession, change.SessionId);
         if (change.Reason is SessionChangeReason.SessionLogoff or SessionChangeReason.SessionLogon)
             Volatile.Write(ref consoleChange, new WindowsConsoleChange(change.SessionId, Environment.TickCount64,
                 change.Reason == SessionChangeReason.SessionLogoff, Guid.NewGuid().ToString("N")));
@@ -308,7 +337,9 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             console.UserSid != null && console.UserSid != configuration.RegisteredUserSid
                 ? InteractiveProcessLauncher.SessionLocked(console.Id) : null);
 
-    internal bool IsLockScreenWorker(VerifiedProcessIdentity caller) => lockScreenOnly && Owns(caller);
+    // Both kinds of pipe-only sign-in helper have the same strict broker allowlist.
+    internal bool IsLockScreenWorker(VerifiedProcessIdentity caller) => caller.SessionId > 0 &&
+        caller.UserSid == UnattendedSupport.SystemSid && !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity));
 
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
         expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
@@ -317,7 +348,15 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
 
     internal bool Owns(VerifiedProcessIdentity identity)
     {
-        return Volatile.Read(ref disposed) == 0 && IsWorkerIdentity(identity, Volatile.Read(ref workerIdentity));
+        bool Matches() => Volatile.Read(ref disposed) == 0 && (IsWorkerIdentity(identity, Volatile.Read(ref workerIdentity)) ||
+            IsWorkerIdentity(identity, Volatile.Read(ref signInIdentity)));
+        if (Matches()) return true;
+        // A newly started child can reach the pipe before Process.Start's caller records its PID.
+        if (identity.UserSid != UnattendedSupport.SystemSid || Volatile.Read(ref stopping) != 0 ||
+            !string.Equals(identity.ExecutablePath, configuration.RegisteredApplicationPath, StringComparison.OrdinalIgnoreCase) ||
+            !Monitor.TryEnter(sync, 1500)) return false;
+        try { return Matches(); }
+        finally { Monitor.Exit(sync); }
     }
 
     internal object Configure(VerifiedProcessIdentity caller, JsonElement args)
@@ -349,6 +388,9 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
             }
             profile = updated;
             profileNeedsMigration = false;
+            // A live desktop can enroll while it owns both the listener and relay. It will
+            // release them before claiming a pipe, or the next login will take over.
+            directDesktop = updated.Enabled && updated.Internet?.IsProtected == true ? caller : null;
             return new { enabled = updated.Enabled };
         }
     }
@@ -366,6 +408,17 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 return new { released = false };
             lastConsole = console;
             desktopStarted = true;
+            directDesktop = null;
+            if (UseServiceConnection(console.Id, ReceiverMode.Registered))
+            {
+                EnsureConnection(console, ReceiverMode.Registered);
+                var target = serviceConsole.Transport;
+                if (target != null && target.DesktopProcess != caller)
+                    throw new UnauthorizedAccessException("A different desktop process owns this connection.");
+                target ??= CreateServiceTransport(caller);
+                serviceConsole = serviceConsole with { Transport = target };
+                return new { released = false, desktopTransport = target, cancelledRestartId = cancelled?.OperationId };
+            }
             var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
             if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
             if (saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow &&
@@ -386,10 +439,21 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         }
     }
 
-    internal object ReleaseDesktop(VerifiedProcessIdentity caller)
+    internal object ReleaseDesktop(VerifiedProcessIdentity caller, bool end = false)
     {
         lock (sync)
         {
+            if (workerIdentity?.SessionId == 0)
+            {
+                if (caller.UserSid != configuration.RegisteredUserSid)
+                    throw new UnauthorizedAccessException("This desktop does not own the connection.");
+                if (caller == serviceConsole.Transport?.DesktopProcess)
+                {
+                    if (end) StopWorker(); else DetachDesktop();
+                }
+                else if (end && caller == previousDesktop && Environment.TickCount64 < previousEndDeadline) StopWorker();
+                return new { released = true };
+            }
             if (desktopTransport == null) return new { released = true };
             if (desktopTransport?.DesktopProcess != caller) throw new UnauthorizedAccessException("This desktop does not own the handoff.");
             StopWorker();
@@ -401,26 +465,12 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     internal object Attach(VerifiedProcessIdentity caller, JsonElement args)
     {
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
+        if (caller.SessionId == 0 || !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity)))
+            return AttachConnection(caller, args);
         var console = InteractiveProcessLauncher.ConsoleSession();
         var mode = ReceiverFor(console);
         var change = Volatile.Read(ref consoleChange);
         if (change?.AppliesTo(mode, console.Id, Environment.TickCount64) != true) change = null;
-        if (caller.SessionId == 0)
-        {
-            bool present = Volatile.Read(ref stopping) == 0 && mode == ReceiverMode.Presence;
-            if (present && args.TryGetProperty("ready", out var ready))
-            {
-                // The first attach checks the process. Only a post-Start report confirms a receiver.
-                Volatile.Write(ref presenceStartupDeadline, 0);
-                idleReceiver = ready.ValueKind == JsonValueKind.True ? caller : null;
-            }
-            return new { active = present, consoleChange = present && change != null &&
-                InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!) ? change : null };
-        }
-        // A lock-screen connection never receives a restart grant or hands off to a user desktop.
-        if (lockScreenOnly)
-            return new { active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId &&
-                mode == ReceiverMode.LockScreen, lockScreenOnly = true };
         bool publishing = args.TryGetProperty("handoff", out var value);
         if (publishing)
             Volatile.Write(ref handoff, value.ValueKind == JsonValueKind.Object ? value.Deserialize<DesktopHandoff>(Json.Options) : null);
@@ -445,11 +495,11 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         }
     }
 
-    private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments, bool locked = false)
+    private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments)
     {
         Volatile.Write(ref stopping, 0);
         handoff = null;
-        desktopStarted = false;
+        if (sessionId != 0) desktopStarted = false;
         Volatile.Write(ref presenceStartupDeadline, sessionId == 0 ? Environment.TickCount64 + 45_000 : 0);
         // The machine advertises in the service session, outside every user's desktop.
         worker = sessionId == 0
@@ -457,8 +507,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 { UseShellExecute = false, WorkingDirectory = SupportPlatformPaths.ProductDirectory })
                 ?? throw new InvalidOperationException("Could not start machine presence.")
             : Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(sessionId, arguments));
-        lockScreenOnly = locked;
-        workerIdentity = ProcessIdentity.Capture(worker.Id);
+        Volatile.Write(ref workerIdentity, ProcessIdentity.Capture(worker.Id));
         return worker.Id;
     }
 
@@ -479,22 +528,25 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                         {
                             var console = InteractiveProcessLauncher.ConsoleSession();
                             var mode = ReceiverFor(console);
-                            bool locked = mode == ReceiverMode.LockScreen;
-                            bool run = mode == ReceiverMode.SignedOut || locked;
-                            bool presence = mode == ReceiverMode.Presence;
                             bool returning = mode == ReceiverMode.Registered;
-                            if (worker != null && (worker.HasExited || lockScreenOnly != locked || workerIdentity?.SessionId != (presence ? 0 : console.Id) ||
-                                !run && !returning && !presence ||
-                                presence && PresenceStartupTimedOut(Volatile.Read(ref presenceStartupDeadline), Environment.TickCount64) ||
-                                run && desktopStarted || !DesktopIsAlive())) StopWorker();
-                            if (worker == null && (run || presence))
-                                LaunchWorker(presence ? 0 : console.Id, ["--unattended-agent"], locked);
-                            if (presence) SyncTray(console.Id, console.UserSid!);
+                            if (!returning || directDesktop?.SessionId != console.Id || !DesktopIsAlive(directDesktop)) directDesktop = null;
+                            if (UseServiceConnection(console.Id, mode))
+                            {
+                                if (directDesktop == null) EnsureConnection(console, mode);
+                            }
+                            else
+                            {
+                                bool run = mode == ReceiverMode.SignedOut;
+                                if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||
+                                    !run && !returning || run && desktopStarted || desktopTransport != null && !DesktopIsAlive(desktopTransport.DesktopProcess)))
+                                    StopWorker();
+                                if (worker == null && run) LaunchWorker(console.Id, ["--unattended-agent"]);
+                            }
                             if (console.Id > 0 && lastConsole != console)
                             {
                                 lastConsole = console;
                                 // Enrolled PCs start at login even without the installer's per-user shortcut.
-                                if (UpdaterEnrollment.Ready) desktopStarted = false;
+                                if (UpdaterEnrollment.Ready || returning) desktopStarted = false;
                             }
                             if (!desktopStarted && console.UserSid is { Length: > 0 } sid &&
                                 NeedsDesktop(mode, UpdaterEnrollment.Ready, profile != null && sid == configuration.RegisteredUserSid) &&
@@ -525,7 +577,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 registered ? ["--startup", "--data-root", profile!.DesktopRoot] : ["--machine-startup"],
                 SupportPlatformPaths.ProductDirectory);
         }
-        else if (registered) StopWorker(); // Do not leave a sign-in worker waiting for a disabled desktop.
+        else if (registered && workerIdentity?.SessionId != 0) StopWorker();
         desktopStarted = true;
     }
 
@@ -559,15 +611,15 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         tray = (session, sid, stop, Task.Run(() => ConsoleShareBroker.ShowReadyAsync(session, sid, configuration.PublisherThumbprint, SharingScope, token)));
     }
 
-    private bool DesktopIsAlive()
+    private static bool DesktopIsAlive(VerifiedProcessIdentity? desktop)
     {
-        if (desktopTransport is not { } transport) return true;
+        if (desktop == null) return false;
         try
         {
-            using var process = Process.GetProcessById(transport.DesktopProcess.ProcessId);
-            return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == transport.DesktopProcess.StartTicks;
+            using var process = Process.GetProcessById(desktop.ProcessId);
+            return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == desktop.StartTicks;
         }
-        catch (ArgumentException) { return false; }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
     private static void SecureStateDirectory()
@@ -585,6 +637,9 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
 
     private void StopWorker()
     {
+        DetachDesktop();
+        previousDesktop = null;
+        ownerRelayConnected = false;
         if (worker == null) return;
         idleReceiver = null;
         SyncTray(0, "");
@@ -599,7 +654,6 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         }
         catch (InvalidOperationException) { }
         worker.Dispose(); worker = null; workerIdentity = null;
-        lockScreenOnly = false;
         Volatile.Write(ref desktopTransport, null);
     }
 

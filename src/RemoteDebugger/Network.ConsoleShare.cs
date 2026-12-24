@@ -22,7 +22,7 @@ public sealed partial class AgentServer
             desktop.DesktopProcess.SessionId != session) return null;
         long tick = Environment.TickCount64;
         return new((int)session, tick, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - tick,
-            UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence);
+            serviceDesktop?.SignIn ?? (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence));
     }
 
     internal static bool IsSignInOperation(string operation, bool restarting) =>
@@ -41,15 +41,17 @@ public sealed partial class AgentServer
         WindowsAdmin.ReceiverIsAdministrator();
 
     private object SessionMaintenanceStatus() => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
+        serviceDesktop is { Ready: true, State.Mode: ReceiverMode.Registered, Maintenance: { } status } &&
+        WindowsAdmin.ReceiverIsAdministrator() ? status :
         CanMaintainInstallation()
             ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. General commands require the registered desktop.")
             : new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required);
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.
-    private async Task<bool> RequestShareAsync(string? controller, string? mobileKey, CancellationToken ct)
+    private async Task<bool> RequestShareAsync(string? controller, string? mobileKey, CancellationToken ct, DesktopBinding? desktop)
     {
         if (!ValidPrivateIdentity(controller)) return false;
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, desktop?.Stop.Token ?? default);
         wait.CancelAfter(TimeSpan.FromSeconds(24));
         try
         {
@@ -63,9 +65,14 @@ public sealed partial class AgentServer
                 if (!await Wire.ReadAsync<bool>(control, wait.Token) ||
                     !InteractiveProcessLauncher.IsConsoleUnlocked(transport.DesktopProcess.SessionId, transport.DesktopProcess.UserSid))
                     return false;
-                accepted = true;
-                consentedDesktop = transport;
-                _ = WatchConsentAsync(control);
+                lock (authLock)
+                {
+                    if (serviceDesktop != desktop || wait.IsCancellationRequested ||
+                        desktop != null && desktop.State.SessionId != transport.DesktopProcess.SessionId) return false;
+                    accepted = true;
+                    consentedDesktop = transport;
+                }
+                _ = WatchConsentAsync(control, desktop);
                 return true;
             }
             finally { if (!accepted) control.Dispose(); }
@@ -77,23 +84,25 @@ public sealed partial class AgentServer
         }
     }
 
-    private async Task WatchConsentAsync(Stream control)
+    private async Task WatchConsentAsync(Stream control, DesktopBinding? desktop)
     {
         using (control)
+        using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, desktop?.Stop.Token ?? default))
         {
-            try { await control.ReadAsync(new byte[1], stop.Token); }
+            bool ended = false;
+            try { ended = await control.ReadAsync(new byte[1], lifetime.Token) == 1; }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
-            finally
+            if (stop.IsCancellationRequested) return;
+            lock (authLock)
             {
-                consentedDesktop = null;
-                if (!stop.IsCancellationRequested)
-                {
-                    // Closing the sharing helper locally also withdraws this sign-in's approval.
-                    try { await SupportPlatform.BrokerCallAsync("console.forget", new { }, stop.Token, 3); }
-                    catch (Exception ex) { Status?.Invoke("Could not clear approval: " + ex.GetType().Name); }
-                    finally { await TerminateAsync(); }
-                }
+                if (!ended && desktop != serviceDesktop) return;
+                if (desktop == serviceDesktop) consentedDesktop = null;
+                if (desktop != null) desktop.Ready = false;
             }
+            try { await SupportPlatform.BrokerCallAsync("console.forget", new { }, stop.Token, 3); }
+            catch (Exception ex) { Status?.Invoke("Could not clear approval: " + ex.GetType().Name); }
+            if (ended || desktop == null) await TerminateAsync();
+            else await DesktopLostAsync(desktop);
         }
     }
 

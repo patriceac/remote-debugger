@@ -64,14 +64,14 @@ public sealed partial class MainForm
             ((!active && !privateSupportEnabled) || needsSetup);
         pairingCountdownText.Visible = agentIdle || updateOngoing || agent?.Session.Connected == true && agent.Operations.FileTransfer != null;
         if (agent?.Session.HasPaired == true || updateOngoing) return;
-        bool ready = IsAgentReadyForSupport(active, agent?.Internet?.Connected == true, agentNetworkPrepared);
+        bool ready = IsAgentReadyForSupport(active, agent?.RelayConnected == true, agentNetworkPrepared);
         agentHeading.SetText(() => agentIdle ? UiText.SupportEnded : ready ? UiText.Get("GiveReady") : active ? UiText.Preparing : UiText.EnableOnThisPc);
         agentEyebrow.SetText(() => UiText.GiveControl);
         agentSubtitle.SetText(() => needsSetup && serviceSetupRequired ? UiText.WindowsPermissionOnce :
             ready ? UiText.Get("GiveWaiting") : active ? UiText.Get("GivePreparing") : UiText.PrivateEnableInstructions);
         agentState.SetText(() => active ? UiText.WaitingForConnection : UiText.NoActiveConnection);
         agentSessionNote.SetText(() => active ? UiText.Get("GiveAuthorizedOnly") : UiText.PcNoLongerAccessible);
-        bool relayConnected = agent?.Internet?.Connected == true;
+        bool relayConnected = agent?.RelayConnected == true;
         agentNetworkState.SetText(() => relayConnected ? UiText.Ready : agentNetworkPrepared ? UiText.LanFallbackReady : active ? UiText.Preparing : UiText.Inactive);
         agentNetworkState.ForeColor = relayConnected || agentNetworkPrepared ? ConnectedText : SecondaryText;
         SetFooterMessage(() => agentIdle ? UiText.SupportEnded : active ? UiText.WaitingForConnection : UiText.NoActiveConnection);
@@ -101,8 +101,8 @@ public sealed partial class MainForm
             : agentIdle ? UiText.SupportEnded
             : agent == null ? UiText.Inactive
             : !agent.SupportEnabled ? UiText.AdminMaintenanceDisabled
-            : relay?.Connected == true ? UiText.InternetReady
+            : agent.RelayConnected ? UiText.InternetReady
             : relay?.Error.Length > 0 ? UiText.InternetRetrying : UiText.InternetConnecting);
-        internetState.ForeColor = relay?.Connected == true ? ConnectedText : SecondaryText;
+        internetState.ForeColor = agent?.RelayConnected == true ? ConnectedText : SecondaryText;
     }
 }

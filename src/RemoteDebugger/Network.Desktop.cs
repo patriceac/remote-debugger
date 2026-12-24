@@ -8,6 +8,7 @@ namespace RemoteDebugger;
 public sealed partial class AgentServer
 {
     private readonly DesktopTransport? desktopTransport;
+    private long attachedGeneration;
     internal bool UsesDesktopTransport => desktopTransport != null;
 
     // The desktop process owns support operations after sign-in. The service
@@ -55,16 +56,107 @@ public sealed partial class AgentServer
     {
         using (pipe)
         {
+            bool forwarded = false;
             try
             {
                 await VerifyDesktopClientAsync(pipe, transport, stop.Token);
+                CancellationToken lifetime = default;
+                if (transport.ServiceOwned)
+                {
+                    using var setup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                    setup.CancelAfter(TimeSpan.FromSeconds(5));
+                    if (await Wire.ReadAsync<bool>(pipe, setup.Token))
+                    {
+                        var handoff = await Wire.ReadAsync<DesktopHandoff>(pipe, setup.Token);
+                        await ControlDesktopAsync(pipe, transport, handoff);
+                        return;
+                    }
+                    if (!DesktopIsCurrent(transport)) return;
+                    lock (authLock)
+                    {
+                        if (attachedGeneration == 0 || !Session.Connected || !SupportEnabled || tokenHash.Length == 0) return;
+                        lifetime = grantLifetime.Token;
+                    }
+                }
+                forwarded = true; // ServeAsync releases the slot.
+                await ServeAsync(pipe, localDesktop: true, desktopLifetime: lifetime);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or System.Text.Json.JsonException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or
+                ObjectDisposedException or InvalidDataException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception) { }
+            finally { if (!forwarded) slots.Release(); }
+        }
+    }
+
+    private static bool DesktopIsCurrent(DesktopTransport transport)
+    {
+        var desktop = transport.DesktopProcess;
+        if (desktop.SessionId <= 0 || desktop.SessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return false;
+        if (!UnattendedSupport.IsWorker) return desktop.UserSid != UnattendedSupport.SystemSid;
+        if (UnattendedSupport.IsPresence || desktop.UserSid != UnattendedSupport.SystemSid) return false;
+        var console = InteractiveProcessLauncher.ConsoleSession();
+        return console.Id == desktop.SessionId && (UnattendedSupport.IsLockScreenOnly
+            ? console.UserSid != null && InteractiveProcessLauncher.SessionLocked(console.Id) == true
+            : console.UserSid == null);
+    }
+
+    internal static bool ValidDesktopGrant(DesktopHandoff grant, string fingerprint, string binary, bool signIn, DateTimeOffset now) =>
+        grant.DesktopGeneration > 0 && !grant.UpdateOnly && grant.AcceptedRestartTicketHash == null &&
+        grant.ExpiresUtc > now && grant.ExpiresUtc <= now.AddSeconds(35) &&
+        grant.Fingerprint == fingerprint && grant.BinaryHash == binary && ValidPrivateIdentity(grant.ControllerFingerprint) &&
+        PairingExchange.ValidHash(grant.GrantHash) && PairingExchange.ValidHash(grant.ControllerHash) &&
+        (grant.MobileKey == null || !signIn && grant.MobileKey.Length == 124 &&
+            Convert.TryFromBase64String(grant.MobileKey, stackalloc byte[91], out int bytes) && bytes == 91);
+
+    private async Task ControlDesktopAsync(Stream pipe, DesktopTransport transport, DesktopHandoff grant)
+    {
+        if (privateProfile == null || PrivateAccess.IsRemoved(securityRoot, privateProfile) ||
+            ProcessIdentity.Capture(Environment.ProcessId) != transport.DesktopProcess || !DesktopIsCurrent(transport) ||
+            !ValidDesktopGrant(grant, Fingerprint, ExecutableIdentity.Sha256, UnattendedSupport.IsWorker, DateTimeOffset.UtcNow)) return;
+        CancellationToken lifetime;
+        lock (authLock)
+        {
+            if (attachedGeneration != 0 || !SupportEnabled || privateRemoved != 0 || terminating != 0 || disposed != 0 ||
+                tokenHash.Length != 0 || Session.HasPaired) return;
+            Volatile.Write(ref attachedGeneration, grant.DesktopGeneration);
+            tokenHash = grant.GrantHash;
+            controllerBinaryHash = grant.ControllerHash;
+            controllerMobileKey = grant.MobileKey;
+            BindController(grant.ControllerFingerprint);
+            updates.ResetControllerSynchronization();
+            lifetime = grantLifetime.Token;
+            // A fresh local start ensures the usual visible notice on each desktop attachment.
+            session.Pair(grant.MobileKey == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256),
+                mobileController: grant.MobileKey != null);
+        }
+        try
+        {
+            using var control = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, lifetime);
+            control.CancelAfter(TimeSpan.FromSeconds(5));
+            if (!UnattendedSupport.IsWorker) _ = Task.Run(() => StartMaintenanceAsync(lifetime), lifetime);
+            Status?.Invoke(grant.MobileKey == null ? "Controller paired." : "Phone controller paired.");
+            await Wire.WriteAsync(pipe, true, control.Token);
+            while (true)
             {
-                slots.Release();
-                return;
+                control.CancelAfter(TimeSpan.FromSeconds(5));
+                bool connected = await Wire.ReadAsync<bool>(pipe, control.Token);
+                if (!DesktopIsCurrent(transport)) return;
+                if (connected) session.Observe();
+                else session.Disconnect();
+                await Wire.WriteAsync(pipe, Operations.Maintenance.Status, control.Token);
             }
-            await ServeAsync(pipe, localDesktop: true);
+        }
+        finally
+        {
+            // Only the local attachment ended. The listener remains available for a new grant.
+            try { ClearActiveGrant(); }
+            finally
+            {
+                lock (authLock)
+                {
+                    if (terminating == 0) session.ResetForPairing();
+                    Volatile.Write(ref attachedGeneration, 0);
+                }
+            }
         }
     }
 

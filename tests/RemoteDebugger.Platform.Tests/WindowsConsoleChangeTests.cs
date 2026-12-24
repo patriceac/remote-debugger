@@ -6,6 +6,26 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class WindowsConsoleChangeTests
 {
     [Fact]
+    public void DesktopChangesResetOnceAndResumeOnlyWhenReady()
+    {
+        var client = new RemoteClient(new Connection("desktop", 1, "", ""));
+        (bool, bool) Observe(long generation, bool ready, bool signedOut = false) => client.ObserveDesktopHeartbeat(
+            Json.Element(new { desktopGeneration = generation, desktopReady = ready, signedOut, screenShareOnly = signedOut }));
+        Assert.Equal((false, false), Observe(1, true));
+        Assert.Equal((true, false), Observe(2, false));
+        Assert.False(client.DesktopReady);
+        Assert.Equal((false, false), Observe(2, false));
+        Assert.Equal((false, true), Observe(2, true, true));
+        Assert.True(client.SignInDesktopInput && client.ScreenShareOnly);
+        Assert.Equal((false, false), Observe(2, true, true));
+        Assert.Equal((true, true), Observe(3, true));
+        Assert.False(client.SignInDesktopInput || client.ScreenShareOnly);
+        Assert.Equal((true, false), Observe(3, false));
+        Assert.Equal((false, false), Observe(3, false));
+        Assert.Equal((false, true), Observe(3, true));
+    }
+
+    [Fact]
     public async Task DesktopClosingBeforeWindowsReportsLogoffOnlyRetriesStatus()
     {
         string id = new('D', 64);

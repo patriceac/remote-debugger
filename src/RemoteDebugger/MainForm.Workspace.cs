@@ -87,10 +87,10 @@ public sealed partial class MainForm
         if (synchronizingAgent || clientUpdateBusy) peers.Invalidate();
         bool phone = client?.Connection.IsAndroid == true;
         navScreen.Enabled = CanUseControllerWorkspace(supportSession, terminating);
-        navProcesses.Enabled = navFiles.Enabled = navDiagnostics.Enabled = navScreen.Enabled && !phone;
+        navProcesses.Enabled = navFiles.Enabled = navDiagnostics.Enabled = navScreen.Enabled && DesktopToolsAvailable;
         if (executeButton == null) return;
         int selectedFiles = fileList.SelectedItems.Count;
-        var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
+        var state = WorkspaceAvailability.For(supportSession, heartbeatHealthy && client?.DesktopReady == true, pairingBusy || clientUpdateBusy || FleetBusy || powerBusy, terminating, action != null, selectedFiles > 0);
         host.Enabled = code.Enabled = state.CanPair;
         pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer is { HasEndpoint: true });
         peers.Enabled = !removingComputer && !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
@@ -102,6 +102,9 @@ public sealed partial class MainForm
         if (NewerDeviceKnown) discoveryState.SetText(() => UiText.UpdateControllerFirst);
         discoverButton.Enabled = !RosterBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !fleetRefreshing && !terminating && !supportSession;
         if (removingComputer || FleetBusy || fleetRefreshing || wakeBusy || powerBusy) { pairButton.Enabled = false; discoverButton.Enabled = false; updateClientButton.Enabled = false; updateAllDevices.Enabled = false; }
+        monitor.Enabled = state.CanOperate;
+        typeText.Enabled = enterKey.Enabled = remoteText.Enabled = state.CanOperate && liveFrameFresh;
+        if (!DesktopToolsAvailable) state = state with { CanOperate = false, CanDownload = false };
         refreshResourcesButton.Enabled = state.CanOperate && !resourcesLoading;
         bool filesAvailable = state.CanOperate && !filesLoading && fileTransferLifetime == null;
         browseFilesButton.Enabled = fileDirectory.Enabled = openFolderButton.Enabled = filesAvailable;
@@ -117,8 +120,6 @@ public sealed partial class MainForm
         cancelButton.Enabled = state.CanCancel;
         operations.Enabled = arguments.Enabled = state.CanOperate && action == null;
         pid.Enabled = state.CanOperate && action == null && operations.SelectedItem is string operation && WorkspacePresentation.UsesPid(Templates[operation]);
-        monitor.Enabled = state.CanOperate;
-        typeText.Enabled = enterKey.Enabled = remoteText.Enabled = state.CanOperate && liveFrameFresh;
         technicalIdentity.SetText(WorkspacePresentation.Identity(supportSession && client != null, heartbeatHealthy,
             client?.Connection.Host ?? "", client?.Connection.Fingerprint ?? ""));
         if (supportSession && client != null && !PrivateInternet)

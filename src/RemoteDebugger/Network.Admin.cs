@@ -42,8 +42,13 @@ public sealed partial class AgentServer
                     administratorSignedIn = WindowsAdmin.ReceiverIsAdministrator(),
                     consoleChange = UnattendedSupport.ConsoleChange,
                     console = ConsolePosition(),
-                    receiverMode = UnattendedSupport.IsLockScreenOnly ? "lockScreen" : UnattendedSupport.IsPresence ? "presence" :
-                        UnattendedSupport.IsWorker ? "signedOut" : "desktop",
+                    serviceOwned = serviceDesktop != null,
+                    desktopGeneration = serviceDesktop?.State.Generation,
+                    desktopAttached = serviceDesktop?.Available,
+                    receiverMode = serviceDesktop?.State.Mode switch {
+                        ReceiverMode.Registered => "desktop", ReceiverMode.SignedOut => "signedOut", ReceiverMode.LockScreen => "lockScreen",
+                        ReceiverMode.Disabled => "switching", _ => UnattendedSupport.IsLockScreenOnly ? "lockScreen" :
+                            UnattendedSupport.IsPresence ? "presence" : UnattendedSupport.IsWorker ? "signedOut" : "desktop" },
                     updating = Session.HasPaired && updateOnly || updates.PendingExitPlan != null,
                     reclaimable = (resumed == null || updates.ControllerSynchronized) &&
                         CanReclaimUpdateSession(updateOnly, Session, updates.PendingExitPlan, HasActiveUpdateOperation),

@@ -347,7 +347,7 @@ public sealed class SavedConnectionResumeTests
         new(target, factory) { AdminRoot = root };
 
     private static Connection Target(string fingerprint, string token = "") =>
-        new("RD-0123-4567-89AB-CDEF", 443, fingerprint, token, "https://relay.example", new('d', 64));
+        new("RD-0123-4567-89AB-CDEF", 443, fingerprint, token, RelayUrl: "https://relay.example");
 
     private static string NewRoot()
     {

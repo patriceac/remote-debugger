@@ -348,7 +348,10 @@ public sealed partial class AgentServer : IDisposable
             Safety.Equal(handoff.BinaryHash, ExecutableIdentity.Sha256) && PairingExchange.ValidHash(handoff.GrantHash) &&
             PairingExchange.ValidHash(handoff.ControllerHash) &&
             CanRestoreController(privateProfile != null, handoff.ControllerFingerprint);
-        if (desktopTransport != null && !restoreDesktop)
+        if (desktopTransport is { ServiceOwned: true } && (privateProfile == null || handoff != null || resumed != null ||
+            restartAuthorization != null || desktopTransport.DesktopProcess.ProcessId != Environment.ProcessId))
+            throw new UnauthorizedAccessException("Unexpected service desktop registration.");
+        if (desktopTransport is { ServiceOwned: false } && !restoreDesktop)
             throw new UnauthorizedAccessException("The registered desktop handoff does not match this support session.");
         if (resumed != null)
         {
@@ -399,7 +402,7 @@ public sealed partial class AgentServer : IDisposable
             discovery = new UdpClient(new IPEndPoint(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, Discovery.Port));
         if (enableInternet && settings != null)
         {
-            Internet = new InternetAgent(root, settings, reuseInvitation || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
+            Internet = new InternetAgent(root, settings, reuseInvitation || desktopTransport != null || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
             if (privateProfile != null) Internet.Removed += OnPrivateRemoval;
         }
     }
@@ -594,7 +597,7 @@ public sealed partial class AgentServer : IDisposable
                     }
                 }
                 if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
-                if (session.ShouldExit || UnattendedSupport.ScreenOnly && Session.HasPaired && !Session.Connected)
+                if (session.ShouldExit || desktopTransport?.ServiceOwned != true && UnattendedSupport.ScreenOnly && Session.HasPaired && !Session.Connected)
                 {
                     if (updateOnly && updates.PendingExitPlan == null) { ReleaseUpdateSession(); continue; }
                     try { await TerminateAsync(); return; }
@@ -609,7 +612,7 @@ public sealed partial class AgentServer : IDisposable
         }
         catch (OperationCanceledException) { }
     }
-    public async Task TerminateAsync(CancellationToken ct = default, SupportSessionSnapshot? expected = null)
+    public async Task TerminateAsync(CancellationToken ct = default, SupportSessionSnapshot? expected = null, bool explicitEnd = false)
     {
         if (Volatile.Read(ref disposed) != 0) return;
         lock (authLock)
@@ -635,18 +638,23 @@ public sealed partial class AgentServer : IDisposable
             // Retain the listener in an unauthorized idle state so the
             // controller can distinguish termination from a temporary outage.
             Revoke();
-            if (desktopTransport != null) await UnattendedSupport.ReleaseDesktopAsync(deadline.Token);
+            if (desktopTransport != null && !UnattendedSupport.IsWorker)
+                await UnattendedSupport.ReleaseDesktopAsync(deadline.Token, end: explicitEnd);
             Volatile.Write(ref terminating, 2); TerminationRequested?.Invoke(AgentStopReason.SupportEnded);
         }
         finally { updateGate.Release(); }
     }
-    public void Revoke()
+    private void ClearActiveGrant()
     {
         lock (authLock) { tokenHash = ""; controllerBinaryHash = ""; controllerMobileKey = null; BindController(null); grantLifetime.Cancel(); grantLifetime = new(); Pairing.Close(); }
         foreach (var job in running.Values) job.Cancel();
         Native.ReleaseAllInput();
         Operations.Maintenance.End(); requests.Clear();
         Operations.Clipboard?.Pause();
+    }
+    public void Revoke()
+    {
+        ClearActiveGrant();
         resumeStore.Clear(); resumed = null; resumeAccepted = false;
         restartStore.Clear(); restartAuthorization = null;
         Vault.Save(authPath, []);
@@ -750,7 +758,7 @@ public sealed partial class AgentServer : IDisposable
         if (Volatile.Read(ref disposed) != 0 || !slots.Wait(0)) return;
         await ServeAsync(transport);
     }
-    private async Task ServeAsync(Stream transport, bool localDesktop = false, IPAddress? directSource = null)
+    private async Task ServeAsync(Stream transport, bool localDesktop = false, IPAddress? directSource = null, CancellationToken desktopLifetime = default)
     {
         Task<DirectEndpoint?> RequestedWanAsync(Request request, CancellationToken grant)
         {
@@ -767,6 +775,7 @@ public sealed partial class AgentServer : IDisposable
         lock (authLock) { allowedAtAccept = SupportEnabled; permission = allowedAtAccept ? supportLifetime.Token : CancellationToken.None; }
         Request? inputOpen = null;
         CancellationTokenRegistration persistentInputGrant = default;
+        CancellationTokenRegistration inputDesktop = default;
         Request? updateOpen = null;
         CancellationTokenRegistration persistentUpdateGrant = default;
         bool persistentHeartbeat = false;
@@ -780,7 +789,7 @@ public sealed partial class AgentServer : IDisposable
             mobile = privateProfile == null ? null : MobileController.FromCertificate(peer, DateTimeOffset.UtcNow, privateProfile.GroupId);
             return mobile != null;
         }))
-        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, permission))
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, permission, desktopLifetime))
         {
             timeout.CancelAfter(TimeSpan.FromMinutes(6));
             try
@@ -803,24 +812,36 @@ public sealed partial class AgentServer : IDisposable
                 var r = await Wire.ReadAsync<Request>(tls, handshake.Token);
                 while (true)
                 {
+                    var binding = serviceDesktop;
+                    string? mobileKey = IsServiceDesktop ? controllerMobileKey : mobile?.PublicKey;
+                    if (IsServiceDesktop && (!localDesktop || desktopLifetime.IsCancellationRequested ||
+                        !DesktopRequestAllowed(UnattendedSupport.IsWorker ? ReceiverMode.SignedOut : ReceiverMode.Registered, r.Operation) ||
+                        Volatile.Read(ref attachedGeneration) is not > 0 ||
+                        r.DesktopGeneration != 0 && r.DesktopGeneration != Volatile.Read(ref attachedGeneration)))
+                    {
+                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "Windows changed desktops."), timeout.Token);
+                        return;
+                    }
                     if (!allowedAtAccept || !SupportEnabled)
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this device."), timeout.Token);
                         return;
                     }
-                    if (UnattendedSupport.ScreenOnly && !AllowsPresenceRequest(r.Operation))
+                    if (UnattendedSupport.ScreenOnly && (binding == null || UpdateAdminProof.IsAdminRequest(r.Operation)) &&
+                        !AllowsPresenceRequest(r.Operation))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user."), timeout.Token);
                         return;
                     }
-                    if (mobile != null && (privateProfile == null || !MobileController.Allows(r.Operation) || UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence))
+                    if (mobileKey != null && (privateProfile == null || !MobileController.Allows(r.Operation) ||
+                        UnattendedSupport.IsWorker && (!UnattendedSupport.IsPresence || binding?.SignIn == true)))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "mobile_unavailable", UnattendedSupport.IsWorker
                             ? "Phone support requires a signed-in Windows desktop."
                             : "This operation requires a Windows controller."), timeout.Token);
                         return;
                     }
-                    if (privateProfile != null && !await PermitPrivateRequestAsync(r.Operation, mobile != null, timeout.Token))
+                    if (privateProfile != null && !await PermitPrivateRequestAsync(r.Operation, mobileKey != null, timeout.Token))
                     {
                         await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Private access could not be confirmed."), timeout.Token);
                         return;
@@ -846,8 +867,8 @@ public sealed partial class AgentServer : IDisposable
                     if (r.Operation == "pair.v2")
                     {
                         string expected = r.Args.Str("consoleChangeId");
-                        bool StillCurrent() => expected.Length == 0 || mobile == null && privateProfile != null &&
-                            UnattendedSupport.ConsoleChange?.Id == expected;
+                        bool StillCurrent() => binding == serviceDesktop && (binding == null || binding.Available) &&
+                            (expected.Length == 0 || mobile == null && privateProfile != null && UnattendedSupport.ConsoleChange?.Id == expected);
                         if (!StillCurrent())
                         {
                             await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "Windows changed sessions again."), timeout.Token);
@@ -883,9 +904,14 @@ public sealed partial class AgentServer : IDisposable
                                     foreach (var job in running.Values) job.Cancel(); requests.Clear();
                                     session.Pair(mobile == null && Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256), mobileController: mobile != null);
                                     pairedGrant = grantLifetime.Token;
+                                    if (binding != null)
+                                    {
+                                        initialDesktop = binding.State.Generation;
+                                        StartServiceDesktop(binding);
+                                    }
                                 }
-                            }, handshake.Token, ticket, UnattendedSupport.IsPresence
-                                ? ct => RequestShareAsync(controller, mobile?.PublicKey, ct) : null);
+                            }, handshake.Token, ticket, UnattendedSupport.IsPresence && (binding == null || binding.State.Mode == ReceiverMode.Presence)
+                                ? ct => RequestShareAsync(controller, mobile?.PublicKey, ct, binding) : null);
                             // Prepare the same scoped lease while the phone opens its viewer. Pairing never waits for the router.
                             if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);
                             if (UnattendedSupport.IsWorker) await UnattendedSupport.PublishHandoffAsync(this, handshake.Token);
@@ -905,14 +931,14 @@ public sealed partial class AgentServer : IDisposable
                         bool authorized; CancellationToken grant; lock (authLock)
                         {
                             authorized = SupportEnabled && tokenHash.Length != 0 && Safety.Equal(tokenHash, Safety.Hash(r.Token ?? "")) &&
-                                controllerMobileKey == mobile?.PublicKey;
+                                controllerMobileKey == mobileKey;
                             grant = grantLifetime.Token;
                         }
                         if (authorized && !PairingExchange.ValidHash(r.BinarySha256)) authorized = false;
                         if (authorized && Volatile.Read(ref terminating) != 0) authorized = false;
                         if (authorized && !Safety.Equal(controllerBinaryHash, r.BinarySha256!.ToUpperInvariant()))
                         {
-                            if (updateOnly || mobile != null) { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Authorization is bound to the paired controller build."), timeout.Token); return; }
+                            if (updateOnly || mobileKey != null || IsServiceDesktop || binding != null) { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Authorization is bound to the paired controller build."), timeout.Token); return; }
                             await updateGate.WaitAsync(timeout.Token);
                             try
                             {
@@ -938,7 +964,8 @@ public sealed partial class AgentServer : IDisposable
                         }
                         if (persistentCommand) timeout.CancelAfter(TimeSpan.FromMinutes(6));
                         bool lockRequested = RequestsScreenLock(r);
-                        bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready && !UnattendedSupport.IsWorker && Environment.UserInteractive;
+                        bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready &&
+                            (!UnattendedSupport.IsWorker && Environment.UserInteractive || binding is { Ready: true, State.Mode: ReceiverMode.Registered });
                         if (resumePending && (resumed?.ExpiresUtc ?? restartAuthorization!.ExpiresUtc) <= DateTimeOffset.UtcNow) { session.End(); authorized = false; }
                         if (authorized && !resumePending && r.Operation != "session.disconnect")
                         {
@@ -963,13 +990,30 @@ public sealed partial class AgentServer : IDisposable
                             reply = Reply.Failure(r.Id, "resume_required", "Present the bounded reconnect ticket before resuming support.");
                         else if (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence && !IsSignInOperation(r.Operation, restartAuthorization != null))
                             reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
-                        else if (lockRequested && (!CanLockScreen() || !await Native.TryLockScreenAsync(timeout.Token)))
+                        else if (binding != null && !OwnerOperation(r.Operation) &&
+                            (!binding.Ready || !binding.Available || !MatchesDesktop(r.DesktopGeneration, binding.State.Generation, initialDesktop)))
+                            reply = r.Operation switch
+                            {
+                                "screen.refresh" => Reply.Success(r.Id, new { requested = false }),
+                                "status" => Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, desktopReady = false }),
+                                _ => Reply.Failure(r.Id, r.Operation == "screen.stream" ? "stream_failed" : "session_changed", "Windows is switching desktops.")
+                            };
+                        else if (binding != null && !OwnerOperation(r.Operation) && !DesktopRequestAllowed(binding.State.Mode, r.Operation))
+                            reply = Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user.");
+                        else if (binding != null && !OwnerOperation(r.Operation) && binding.State.Mode != ReceiverMode.Presence)
+                        {
+                            timeout.CancelAfter(TimeSpan.FromHours(12));
+                            await ForwardServiceDesktopAsync(tls, r, binding, grant, timeout.Token);
+                            return;
+                        }
+                        else if (lockRequested && (!CanLockScreen() || !(binding == null ? await Native.TryLockScreenAsync(timeout.Token)
+                            : await LockServiceDesktopAsync(r, binding, grant, timeout.Token))))
                             reply = Reply.Failure(r.Id, "lock_failed", "Windows could not confirm the screen was locked. The session remains open.");
                         else if (r.Operation == "screen.lock")
                             reply = Reply.Success(r.Id, new { lockRequested });
                         else if (UnattendedSupport.IsPresence && ConsoleShare.IsDesktopOperation(r.Operation))
                         {
-                            using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
+                            using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding?.Stop.Token ?? default);
                             if (r.Operation == "screen.stream")
                             {
                                 timeout.CancelAfter(TimeSpan.FromHours(1));
@@ -996,7 +1040,10 @@ public sealed partial class AgentServer : IDisposable
                             session.Observe();
                             reply = persistentHeartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
                                 ? Reply.Success(r.Id, new { ready = true })
-                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, screenShareOnly = UnattendedSupport.IsWorker, console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
+                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat,
+                                    desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
+                                    screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered,
+                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
@@ -1139,6 +1186,7 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 inputOpen = r;
                                 persistentInputGrant = grant.Register(timeout.Cancel);
+                                if (binding != null) inputDesktop = binding.Stop.Token.Register(timeout.Cancel);
                                 // Prime the helper inside the authenticated open. A separate round trip can
                                 // time out on cellular and tear down an otherwise healthy input channel.
                                 if (!UnattendedSupport.IsPresence && mobile != null && directSource != null && AutomaticWan.IsPublic(directSource))
@@ -1207,6 +1255,7 @@ public sealed partial class AgentServer : IDisposable
             finally
             {
                 persistentInputGrant.Dispose();
+                inputDesktop.Dispose();
                 persistentUpdateGrant.Dispose();
                 heartbeatGrant.Dispose();
                 commandGrant.Dispose();
@@ -1661,6 +1710,7 @@ public sealed partial class RemoteClient
     public Connection Connection { get; private set; }
     internal JsonElement StreamNegotiation { get; private set; }
     internal bool SignInDesktopInput { get; set; }
+    internal long DesktopGeneration { get; set; }
     internal bool ScreenShareOnly { get; set; }
     internal bool ScreenSwitchingDesktop { get; set; }
     internal bool RestoringLanAfterUpdate { get; set; }
@@ -1909,15 +1959,17 @@ public sealed partial class RemoteClient
     public async Task<Reply> CallAsync(string operation, object? args = null, CancellationToken ct = default, string? id = null, int seconds = 60)
     {
         RequireController();
+        long generation = DesktopGeneration;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300) + 15));
         if (discoverRoutes) await RefreshRoutesIfNeededAsync(timeout.Token).ConfigureAwait(false);
-        var request = new Request(id ?? Guid.NewGuid().ToString(), Connection.Token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, controllerBinarySha256);
+        var request = new Request(id ?? Guid.NewGuid().ToString(), Connection.Token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, controllerBinarySha256, DesktopGeneration: generation);
         return await commands.CallAsync(request, timeout.Token, Connection).ConfigureAwait(false);
     }
     public async Task<Reply> SendInputAsync(object? args = null, CancellationToken ct = default, int? seconds = null, bool? fromSignInDesktop = null)
     {
         RequireController();
         bool signInDesktop = fromSignInDesktop ?? SignInDesktopInput;
+        long generation = DesktopGeneration;
         int inputSeconds = seconds ?? SupportOperationTimeouts.InputSeconds(Json.Element(args ?? new { }).Str("kind"));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(inputSeconds, 1, 300)));
@@ -1933,10 +1985,12 @@ public sealed partial class RemoteClient
                 if (channel == null)
                 {
                     Stream transport = await OpenViewerTransportAsync(timeout.Token).ConfigureAwait(false);
-                    channel = new PersistentChannel(transport, Connection.Token, controllerBinarySha256, "ui.input.open");
+                    channel = new PersistentChannel(transport, Connection.Token, controllerBinarySha256, "ui.input.open", generation);
                     await channel.OpenAsync(timeout.Token, inputSeconds).ConfigureAwait(false);
                     inputChannel = channel;
                 }
+                if (channel.Generation != generation || generation != DesktopGeneration)
+                    throw new OperationCanceledException("Windows changed desktops.");
                 var payload = Json.Element(args ?? new { });
                 if (payload.Str("kind") == "batch" && !channel.SupportsInputBatches)
                 {
@@ -2096,8 +2150,9 @@ public sealed partial class RemoteClient
             throw;
         }
     }
-    private sealed class PersistentChannel(Stream stream, string token, string binarySha256, string openOperation) : IAsyncDisposable
+    private sealed class PersistentChannel(Stream stream, string token, string binarySha256, string openOperation, long generation = 0) : IAsyncDisposable
     {
+        internal long Generation { get; } = generation;
         public string Id { get; } = Guid.NewGuid().ToString("N");
         private readonly Stream stream = stream;
         private readonly string token = token;
@@ -2125,7 +2180,7 @@ public sealed partial class RemoteClient
             ct.ThrowIfCancellationRequested();
             if (readTail.IsFaulted || readTail.IsCanceled) await readTail.ConfigureAwait(false);
             var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }),
-                seconds, binarySha256, SignInDesktop: signInDesktop);
+                seconds, binarySha256, SignInDesktop: signInDesktop, DesktopGeneration: Generation);
             WanLatency.Input("input", request.Args);
             await Wire.WriteAsync(stream, request, ct).ConfigureAwait(false);
             var reply = ReadReplyAsync(readTail, request.Id, ct);
@@ -2142,7 +2197,7 @@ public sealed partial class RemoteClient
         private async Task<Reply> SendAsync(string operation, object? args, CancellationToken ct, int seconds, ReadOnlyMemory<byte> binaryChunk = default)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-            var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, binarySha256);
+            var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, binarySha256, DesktopGeneration: Generation);
             await Wire.WriteAsync(stream, request, ct).ConfigureAwait(false);
             if (!binaryChunk.IsEmpty) { await stream.WriteAsync(binaryChunk, ct).ConfigureAwait(false); await stream.FlushAsync(ct).ConfigureAwait(false); }
             Reply reply = await Wire.ReadAsync<Reply>(stream, ct).ConfigureAwait(false);
@@ -2196,7 +2251,7 @@ public sealed partial class RemoteClient
             interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
             maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
             jpegRegions = liveDesktop && interactive
-        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
+        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256, DesktopGeneration: DesktopGeneration), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
@@ -2309,7 +2364,7 @@ public sealed partial class RemoteClient
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         await using var tls = await OpenTransportAsync(connecting.Token);
-        await Wire.WriteAsync(tls, new Request(Guid.NewGuid().ToString(), Connection.Token, "screen.stream", Json.Element(new { fps, monitor, maxWidth = 1920, quality = 65 }), seconds, controllerBinarySha256), ct);
+        await Wire.WriteAsync(tls, new Request(Guid.NewGuid().ToString(), Connection.Token, "screen.stream", Json.Element(new { fps, monitor, maxWidth = 1920, quality = 65 }), seconds, controllerBinarySha256, DesktopGeneration: DesktopGeneration), ct);
         while (!ct.IsCancellationRequested)
         {
             var reply = await Wire.ReadAsync<Reply>(tls, ct); Require(reply);
@@ -2321,6 +2376,7 @@ public sealed partial class RemoteClient
     private sealed record UploadState(string Transfer, string Sha256, long Size, string Path);
     public async Task<JsonElement> UploadAsync(string file, string relativePath, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null, bool overwrite = true)
     {
+        long generation = DesktopGeneration;
         await using var input = File.OpenRead(file); string hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct)); input.Position = 0;
         string resume = Path.Combine(Vault.DefaultRoot, "uploads", Safety.Hash(Connection.Fingerprint + "|" + relativePath) + ".state");
         UploadState? state = File.Exists(resume) ? JsonSerializer.Deserialize<UploadState>(Vault.Read(resume), Json.Options) : null; long offset = 0;
@@ -2342,7 +2398,7 @@ public sealed partial class RemoteClient
             Require(await CallAsync("upload.begin", new { transfer = state.Transfer, path = relativePath, size = input.Length, sha256 = hash, overwrite }, ct));
         }
         await using var channel = await OpenTransportAsync(ct);
-        var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.upload", Json.Element(new { transfer = state.Transfer }), 300, controllerBinarySha256);
+        var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.upload", Json.Element(new { transfer = state.Transfer }), 300, controllerBinarySha256, DesktopGeneration: generation);
         await Wire.WriteAsync(channel, request, ct);
         var ready = Require(await Wire.ReadAsync<Reply>(channel, ct));
         offset = ready.Long("offset");
@@ -2356,6 +2412,7 @@ public sealed partial class RemoteClient
     }
     public async Task<VerifiedDownload> DownloadAsync(string remote, string local, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null, bool overwrite = true)
     {
+        long generation = DesktopGeneration;
         string temp = local + ".rd-" + Safety.Hash(Connection.Fingerprint + "|" + remote)[..16] + ".partial";
         string metadata = temp + ".sha256";
         if (new FileInfo(temp).LinkTarget != null || new FileInfo(metadata).LinkTarget != null)
@@ -2363,7 +2420,7 @@ public sealed partial class RemoteClient
         string hash = File.Exists(metadata) ? await File.ReadAllTextAsync(metadata, ct) : "";
         long offset = File.Exists(temp) && hash.Length == 64 ? new FileInfo(temp).Length : 0;
         await using var channel = await OpenTransportAsync(ct);
-        var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.download", Json.Element(new { path = remote, offset, sha256 = hash }), 300, controllerBinarySha256);
+        var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.download", Json.Element(new { path = remote, offset, sha256 = hash }), 300, controllerBinarySha256, DesktopGeneration: generation);
         await Wire.WriteAsync(channel, request, ct);
         var info = Require(await Wire.ReadAsync<Reply>(channel, ct));
         long length = info.Long("size"); offset = info.Long("offset"); hash = info.Str("sha256");

@@ -57,7 +57,11 @@ internal static class ConsoleShare
             if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
             var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
             var transport = request.Transport;
-            if (transport.DesktopProcess.ProcessId != self.Id || !Active()) return 3;
+            if (transport.DesktopProcess.ProcessId != self.Id) return 3;
+            // Windows can unlock the console just before the user's desktop becomes active.
+            for (int i = 0; i < 40 && !Active() && InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId; i++)
+                Thread.Sleep(100);
+            if (!Active()) return 3;
             using var timer = new Forms.Timer { Interval = 250 };
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
@@ -88,7 +92,13 @@ internal static class ConsoleShare
             using var tray = Tray(icon, UiText.SupportActive);
             using var notice = new SupportConnectionNotice();
             SupportConnectionNotice? details = null;
-            void EndSupport(object? sender, EventArgs e) { lifetime.Cancel(); context.ExitThread(); }
+            void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
+            void EndSupport(object? sender, EventArgs e)
+            {
+                // Distinguish an explicit local stop from Windows closing the desktop.
+                try { control.WriteByte(1); } catch (IOException) { }
+                CloseShare();
+            }
             void ViewSession(object? sender, EventArgs e)
             {
                 if (details is { IsDisposed: false }) { details.Activate(); return; }
@@ -100,7 +110,11 @@ internal static class ConsoleShare
             tray.Click += ViewSession;
             notice.ViewSessionRequested += ViewSession;
             notice.EndSupportRequested += EndSupport;
-            timer.Tick += (_, _) => { if (ct.IsCancellationRequested || closed.IsCompleted || !Authorized()) EndSupport(null, EventArgs.Empty); };
+            timer.Tick += (_, _) =>
+            {
+                if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) CloseShare();
+                else if (!Authorized()) EndSupport(null, EventArgs.Empty);
+            };
             timer.Start();
             notice.Shown += (_, _) =>
             {
