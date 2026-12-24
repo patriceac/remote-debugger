@@ -91,9 +91,9 @@ internal sealed class SupportBrokerHost : IDisposable
 
     private async Task AfterServiceStartAsync()
     {
-        // The updater starts this service before committing its journal.
-        for (int i = 0; i < 30 && File.Exists(WindowsFeed.Pending); i++) await Task.Delay(1000, lifetime);
-        if (lifetime.IsCancellationRequested || File.Exists(WindowsFeed.Pending)) return;
+        // Both the installer and the feed start this service before committing the new files.
+        while (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending)) await Task.Delay(1000, lifetime);
+        if (lifetime.IsCancellationRequested) return;
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
         RuntimeCache.AfterUpdate(null);

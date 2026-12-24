@@ -22,7 +22,7 @@ The updater checks the private feed every 12 hours, including before sign-in. Th
 
 After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
 
-Windows 0.9.39 upgrades earlier 1.0.x updaters to 1.0.6 after the app update commits. The updater runs in Windows background mode and waits at least ten minutes after service startup before automatic checks. Local recovery and manual checks can run immediately. Installation records both verified files after the swap. Connections and update checks reuse the protected record across restarts. A missing record or changed file triggers a fresh hash. Installation and rollback still verify the files directly.
+Windows 0.9.40 upgrades earlier 1.0.x updaters to 1.0.6 after the installer or automatic update commits. The updater runs in Windows background mode and waits at least ten minutes after service startup before automatic checks. Local recovery and manual checks can run immediately. Installation records both verified files after the swap. Connections and update checks reuse the protected record across restarts. A missing record or changed file triggers a fresh hash. Installation and rollback still verify the files directly.
 
 Build with .NET SDK 8 on Windows:
 
