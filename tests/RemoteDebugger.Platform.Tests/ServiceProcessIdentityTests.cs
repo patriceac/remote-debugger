@@ -6,6 +6,15 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ServiceProcessIdentityTests
 {
     [Fact]
+    public void InteractiveAttestationAddsOnlyQueryRightsOnceAndPreservesCustomRules()
+    {
+        const string original = "D:(D;;WP;;;IU)(A;;RP;;;LS)(A;;CCLCRPRC;;;SY)";
+        var updated = SupportInstaller.WithInteractiveQueryAccess(original);
+        Assert.Equal(original + "(A;;CCLC;;;IU)", updated);
+        Assert.Null(SupportInstaller.WithInteractiveQueryAccess(updated!));
+    }
+
+    [Fact]
     public void MatchingScmFactsAttestBrokerWithoutOpeningSystemProcess()
     {
         string command = $"\"{SupportPlatformPaths.ServiceExecutable}\" --platform-service";

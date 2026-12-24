@@ -519,8 +519,29 @@ internal static partial class SupportInstaller
         // not stop, reconfigure, delete, or change its security descriptor.
         var configuration = JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options)!;
         string fullControl = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
-        string sddl = $"D:(A;;{fullControl};;;SY)(A;;{fullControl};;;BA)(A;;CCLCRPRC;;;{configuration.RegisteredUserSid})";
+        string sddl = $"D:(A;;{fullControl};;;SY)(A;;{fullControl};;;BA)(A;;CCLCRPRC;;;{configuration.RegisteredUserSid})(A;;CCLC;;;IU)";
         RunSc(true, "sdset", SupportPlatformPaths.ServiceName, sddl);
+    }
+
+    // Feed upgrades replace the binaries without running ConfigureService. The desktop
+    // helper needs to attest the broker's command line and PID before it can show a notice.
+    internal static void EnsureInteractiveQueryAccess()
+    {
+        string current = RunSc(true, "sdshow", SupportPlatformPaths.ServiceName).Stdout.Trim();
+        if (WithInteractiveQueryAccess(current) is { } updated)
+            RunSc(true, "sdset", SupportPlatformPaths.ServiceName, updated);
+    }
+
+    internal static string? WithInteractiveQueryAccess(string sddl)
+    {
+        const int query = 0x0001 | 0x0004; // SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS
+        var descriptor = new RawSecurityDescriptor(sddl);
+        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        if (descriptor.DiscretionaryAcl is not { } acl || acl.OfType<CommonAce>().Any(ace =>
+            ace.AceType == AceType.AccessAllowed && ace.SecurityIdentifier.Equals(interactive) &&
+            (ace.AceFlags & AceFlags.InheritOnly) == 0 && (ace.AccessMask & query) == query)) return null;
+        acl.InsertAce(acl.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, query, interactive, false, null));
+        return descriptor.GetSddlForm(AccessControlSections.Access);
     }
 
     private static void WaitForServiceReady()

@@ -94,6 +94,8 @@ internal sealed class SupportBrokerHost : IDisposable
         // Both the installer and the feed start this service before committing the new files.
         while (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending)) await Task.Delay(1000, lifetime);
         if (lifetime.IsCancellationRequested) return;
+        try { SupportInstaller.EnsureInteractiveQueryAccess(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Service query access deferred: " + ex.GetType().Name); }
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
         RuntimeCache.AfterUpdate(null);
