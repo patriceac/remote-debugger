@@ -13,6 +13,7 @@ public sealed partial class MainForm
         public DirectEndpoint? DirectAddress { get; init; }
         public string VerifiedUpdateSha256 { get; init; } = "";
         public bool IndependentUpdater { get; init; }
+        internal bool SignInReady { get; init; }
         public DateTimeOffset? LastSeenUtc { get; init; }
         public DateTimeOffset? LastConnectionUtc { get; init; }
         public string LastRoute { get; init; } = "";
@@ -25,7 +26,7 @@ public sealed partial class MainForm
         { Peer = peer, DirectAddress = AddressOf(peer) ?? KnownDirectAddress, LastSeenUtc = DateTimeOffset.UtcNow };
         internal FleetDevice Connected(DateTimeOffset now, string route, bool first) => this with
         {
-            Online = true, State = Online ? State : Peer.IsAndroid ? "phone" : "current",
+            Online = true, SignInReady = false, State = Online ? State : Peer.IsAndroid ? "phone" : "current",
             LastSeenUtc = now, LastConnectionUtc = first ? now : LastConnectionUtc,
             LastRoute = route.Length > 0 ? route : LastRoute
         };
@@ -178,6 +179,9 @@ public sealed partial class MainForm
         fleet[key] = device;
         if (!IsDisposed)
         {
+            if (previous?.SignInReady != device.SignInReady && selectedPeer != null && DeviceKey(selectedPeer) == key &&
+                !supportSession && !pairingBusy && !terminating)
+                connectionState.SetText(SelectedConnectionHint);
             if (redrawOnly) peers.Invalidate();
             else RenderPeers();
         }
@@ -221,6 +225,12 @@ public sealed partial class MainForm
         }));
     }
 
+    internal static bool IsSignInReady(string fingerprint, JsonElement inspected) =>
+        AgentServer.ValidPrivateIdentity(fingerprint) && inspected.Str("fingerprint") == fingerprint &&
+        inspected.Str("receiverMode") == "signedOut" &&
+        inspected.TryGetProperty("busy", out var busy) && busy.ValueKind == JsonValueKind.False &&
+        inspected.TryGetProperty("updating", out var updating) && updating.ValueKind == JsonValueKind.False;
+
     private async Task RefreshFleetVersionsAsync(CancellationToken ct, FleetDevice[]? directTargets = null)
     {
         if (!PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing) return;
@@ -237,6 +247,7 @@ public sealed partial class MainForm
             await RunFleetOperationsAsync(targets, async device =>
             {
                 ct.ThrowIfCancellationRequested();
+                device = device with { SignInReady = false };
                 try
                 {
                     if (directTargets != null && IsActiveDevice(device.Peer))
@@ -250,6 +261,7 @@ public sealed partial class MainForm
                         var inspected = await RemoteClient.ForDiscoveredPeer(directTargets != null ? device.DirectPeer : device.Peer, root,
                             directOnly: directTargets != null).AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
                         snapshot = inspected.GetProperty("snapshot"); busy = inspected.GetProperty("busy").GetBoolean();
+                        device = device with { SignInReady = IsSignInReady(device.Peer.Fingerprint, inspected) };
                         canCheckNow = inspected.TryGetProperty("canCheckNow", out var check) && check.ValueKind == JsonValueKind.True;
                         if (inspected.TryGetProperty("updating", out var updating)) busy |= updating.GetBoolean();
                         reclaimable = inspected.TryGetProperty("reclaimable", out var recovery) && recovery.ValueKind == JsonValueKind.True;

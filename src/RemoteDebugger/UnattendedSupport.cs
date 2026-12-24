@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using SessionChangeDescription = System.ServiceProcess.SessionChangeDescription;
+using SessionChangeReason = System.ServiceProcess.SessionChangeReason;
 using System.Text.Json;
 using Microsoft.Win32;
 using RemoteDebugger.Core;
@@ -45,6 +47,12 @@ internal static class UnattendedSupport
     internal static int? LockScreenSession { get; private set; }
     internal static bool IsLockScreenOnly => LockScreenSession.HasValue;
     internal static bool ScreenOnly => IsPresence || IsLockScreenOnly;
+    private static WindowsConsoleChange? consoleChange;
+    internal static WindowsConsoleChange? ConsoleChange => Volatile.Read(ref consoleChange) is { } change &&
+        change.IsFresh(Environment.TickCount64) ? change : null;
+    private static void ReadConsoleChange(JsonElement state) => Volatile.Write(ref consoleChange,
+        state.TryGetProperty("consoleChange", out var value) && value.ValueKind == JsonValueKind.Object
+            ? value.Deserialize<WindowsConsoleChange>(Json.Options) : null);
     internal static DesktopHandoff? PendingHandoff { get; private set; }
     private static DesktopTransport? pendingTransport;
     private static DesktopTransport? desktop;
@@ -150,6 +158,7 @@ internal static class UnattendedSupport
             // Only the exact process started by the protected service may attach.
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
+            ReadConsoleChange(initial);
             if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) LockScreenSession = self.SessionId;
             if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
@@ -195,6 +204,7 @@ internal static class UnattendedSupport
             handoff = ScreenOnly ? null : agent.DesktopHandoff(),
             ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired)
         }, ct);
+        ReadConsoleChange(state);
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
@@ -225,6 +235,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     private int stopping;
     private DesktopHandoff? handoff;
     private DesktopTransport? desktopTransport;
+    private WindowsConsoleChange? consoleChange;
     // Keep an attempted startup tied to the active login, even after an explicit Quit.
     private (int Id, string? UserSid) lastConsole;
     private bool desktopStarted = true;
@@ -271,6 +282,16 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
     }
 
     internal void Start() => _ = Task.Run(WatchAsync);
+
+    internal void NoteSessionChange(SessionChangeDescription change)
+    {
+        if (change.SessionId <= 0) return;
+        if (change.Reason is SessionChangeReason.SessionLogoff or SessionChangeReason.SessionLogon)
+            Volatile.Write(ref consoleChange, new WindowsConsoleChange(change.SessionId, Environment.TickCount64,
+                change.Reason == SessionChangeReason.SessionLogoff, Guid.NewGuid().ToString("N")));
+        else if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
+            Volatile.Write(ref consoleChange, null);
+    }
 
     internal static ReceiverMode ReceiverFor(bool enabled, int session, string? user, string owner, bool isPrivate, bool? locked)
     {
@@ -382,6 +403,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
         var console = InteractiveProcessLauncher.ConsoleSession();
         var mode = ReceiverFor(console);
+        var change = Volatile.Read(ref consoleChange);
+        if (change?.AppliesTo(mode, console.Id, Environment.TickCount64) != true) change = null;
         if (caller.SessionId == 0)
         {
             bool present = Volatile.Read(ref stopping) == 0 && mode == ReceiverMode.Presence;
@@ -391,7 +414,8 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
                 Volatile.Write(ref presenceStartupDeadline, 0);
                 idleReceiver = ready.ValueKind == JsonValueKind.True ? caller : null;
             }
-            return new { active = present };
+            return new { active = present, consoleChange = present && change != null &&
+                InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!) ? change : null };
         }
         // A lock-screen connection never receives a restart grant or hands off to a user desktop.
         if (lockScreenOnly)
@@ -404,6 +428,7 @@ internal sealed class UnattendedSupportHost(SupportConfiguration configuration, 
         bool returning = mode == ReceiverMode.Registered;
         bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
         return new { active, desktopPending = active && returning,
+            consoleChange = active && signedOut ? change : null,
             desktopTransport = active && returning ? Volatile.Read(ref desktopTransport) : null,
             restart = active && signedOut && !publishing ? ReturningRestart() : null };
     }

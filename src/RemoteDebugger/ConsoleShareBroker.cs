@@ -14,11 +14,12 @@ internal sealed class ConsoleShareBroker
     internal const string Prefix = "RemoteDebugger.ConsoleShare.";
     private readonly object sync = new();
     private (int Session, string Sid, string Controller)? approved;
+    private VerifiedProcessIdentity? sharedDesktop;
     private int generation;
 
     internal bool Reset()
     {
-        lock (sync) { generation++; approved = null; }
+        lock (sync) { generation++; approved = null; sharedDesktop = null; }
         return true;
     }
 
@@ -27,13 +28,17 @@ internal sealed class ConsoleShareBroker
         lock (sync) return approved == (session, sid, controller);
     }
 
-    internal void Remember(int session, string sid, string controller, int expectedGeneration, string? machineScope = null)
+    internal VerifiedProcessIdentity? SharedDesktop { get { lock (sync) return sharedDesktop; } }
+
+    internal void Remember(int session, string sid, string controller, int expectedGeneration, string? machineScope = null,
+        VerifiedProcessIdentity? desktop = null)
     {
         lock (sync)
         {
             if (generation != expectedGeneration) throw new UnauthorizedAccessException("The Windows session changed.");
             // Turning a PC-wide choice off must not leave a cached personal approval behind.
             approved = machineScope == null ? (session, sid, controller) : null;
+            sharedDesktop = desktop;
         }
     }
 
@@ -100,7 +105,7 @@ internal sealed class ConsoleShareBroker
         if (!await Wire.ReadAsync<bool>(pipe, deadline.Token) || helper.HasExited ||
             !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("Screen sharing was not approved.");
-        Remember(session, userSid, controller, started, machineScope);
+        Remember(session, userSid, controller, started, machineScope, scope == null ? null : desktop);
         return transport;
     }
 

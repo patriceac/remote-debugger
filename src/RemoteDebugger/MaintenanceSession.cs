@@ -32,7 +32,9 @@ public sealed class MaintenanceSession(string root) : IDisposable
     public const string DisabledMessage = "Receiving support is disabled on this device.";
     public bool Enabled => Volatile.Read(ref enabled) != 0;
     public MaintenanceSessionStatus CurrentStatus => Volatile.Read(ref status);
-    public object Status => CurrentStatus with { InputReady = input.Ready };
+    public object Status => Enabled && !WindowsAdmin.ReceiverIsAdministrator()
+        ? new MaintenanceSessionStatus(false, CurrentStatus.BrokerAvailable, false, WindowsAdmin.Required)
+        : CurrentStatus with { InputReady = input.Ready };
 
     internal async Task PrepareAsync(CancellationToken ct)
     {
@@ -71,6 +73,12 @@ public sealed class MaintenanceSession(string root) : IDisposable
             if (!Enabled)
             {
                 SetDisabledStatus();
+                return;
+            }
+            if (!WindowsAdmin.CurrentUserIsAdministrator())
+            {
+                DisposePipe();
+                Volatile.Write(ref status, new(false, false, false, WindowsAdmin.Required));
                 return;
             }
             if (pipe is { IsConnected: true }) return;
@@ -140,6 +148,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
             if (!Enabled) throw new InvalidOperationException(DisabledMessage);
+            if (!WindowsAdmin.ReceiverIsAdministrator()) throw new UnauthorizedAccessException(WindowsAdmin.Required);
             var current = pipe;
             if (current is not { IsConnected: true } || !CurrentStatus.Active)
                 throw new InvalidOperationException("Administrator support is unavailable. Pair the session after provisioning local support.");
@@ -204,7 +213,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
     {
         // Reuse the installed, owner-enabled broker after a failed startup or
         // service refresh. Never provision support or replay a click/key here.
-        if (Enabled && !CurrentStatus.Active && File.Exists(SupportPlatformPaths.ConfigurationPath))
+        if (Enabled && !CurrentStatus.Active && WindowsAdmin.CurrentUserIsAdministrator() && File.Exists(SupportPlatformPaths.ConfigurationPath))
             await PrepareAsync(ct);
     }
 

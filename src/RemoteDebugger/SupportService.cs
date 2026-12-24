@@ -59,6 +59,7 @@ internal sealed class SupportBrokerHost : IDisposable
     private readonly UnattendedSupportHost unattended;
     private readonly ConsoleShareBroker shares = new();
     private readonly SemaphoreSlim clients = new(16, 16);
+    private int sessionGeneration;
     private Task? server;
     private int disposed;
 
@@ -110,6 +111,8 @@ internal sealed class SupportBrokerHost : IDisposable
 
     internal void SessionChanged(SessionChangeDescription change)
     {
+        Interlocked.Increment(ref sessionGeneration);
+        unattended.NoteSessionChange(change);
         shares.Reset();
         power.SessionChanged(change);
     }
@@ -155,7 +158,8 @@ internal sealed class SupportBrokerHost : IDisposable
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
                     if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
-                    if (caller.SessionId == 0 && request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
+                    if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
+                        request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
                         throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
                     if (unattended.IsLockScreenWorker(caller) && request.Operation is not
                         ("unattended.attach" or "update.status" or "updater.checkNow" or "unattended.secureAttention"))
@@ -169,6 +173,8 @@ internal sealed class SupportBrokerHost : IDisposable
                     if (request.Operation == "input.open")
                     {
                         if (unattended.Owns(caller)) throw new ArgumentException("The signed-out agent handles input in its own desktop session.");
+                        if (!WindowsAdmin.IsConsoleAdministrator(caller.SessionId, caller.UserSid))
+                            throw new UnauthorizedAccessException(WindowsAdmin.Required);
                         await InteractiveInputBroker.ServeAsync(pipe, caller, request, lifetime);
                         return;
                     }
@@ -201,6 +207,7 @@ internal sealed class SupportBrokerHost : IDisposable
                                 request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
                                     ? unattended.SharingScope : null, requestTimeout.Token),
                         "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
+                        var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
                         "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
                         "updater.prepare" when !unattended.Owns(caller) => MachineEnrollmentIdentity() != null
@@ -246,6 +253,42 @@ internal sealed class SupportBrokerHost : IDisposable
         }
     }
 
+    private async Task<object> MaintainInstallationAsync(VerifiedProcessIdentity caller, Request request, CancellationToken ct)
+    {
+        // Only fixed installed files. A shared desktop never gets a general command lease.
+        bool worker = caller.SessionId == 0;
+        var desktop = worker ? shares.SharedDesktop : caller;
+        if (desktop == null || request.Args.ValueKind != JsonValueKind.Object || request.Args.EnumerateObject().Any())
+            throw new UnauthorizedAccessException();
+        void Check()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (updates.HasActiveWork || worker && (!unattended.Enabled || !unattended.Owns(caller) || shares.SharedDesktop != desktop) ||
+                ProcessIdentity.Capture(desktop.ProcessId) != desktop || !WindowsAdmin.IsActiveAdministrator(desktop.SessionId, desktop.UserSid))
+                throw new UnauthorizedAccessException(WindowsAdmin.Required);
+        }
+        Check();
+        using var updateLock = SupportPlatformPaths.AcquireUpdateLock();
+        using var app = File.OpenRead(PrivilegedPathSafety.RequireUnderNonReparseRoot(
+            SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ProductDirectory));
+        using var service = File.OpenRead(PrivilegedPathSafety.RequireUnderNonReparseRoot(
+            SupportPlatformPaths.ServiceExecutable, SupportPlatformPaths.ProductDirectory));
+        foreach (var image in new[] { app, service })
+            AuthenticodeVerifier.VerifyPinnedTrusted(image.Name, configuration.PublisherThumbprint);
+        var hash = await System.Security.Cryptography.SHA256.HashDataAsync(app, ct);
+        if (!hash.SequenceEqual(await System.Security.Cryptography.SHA256.HashDataAsync(service, ct)))
+            throw new InvalidDataException("RD application and service versions differ. Use the signed updater.");
+        Check();
+        bool repair = request.Operation == "maintenance.repairRD";
+        if (repair)
+        {
+            SupportInstaller.EnsureInteractiveQueryAccess();
+            Check();
+            using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint);
+        }
+        return new { verified = true, launchAccessChecked = repair };
+    }
+
     private async Task<object> CommitAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
     {
         var decision = await updates.ReportRemoteHealthyAsync(caller, args, ct, commit: true);
@@ -280,7 +323,7 @@ internal sealed class SupportBrokerHost : IDisposable
         return new { sent = true };
     }
 
-    private static async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime)
+    private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime)
     {
         while (!lifetime.IsCancellationRequested && pipe.IsConnected)
         {
@@ -294,14 +337,28 @@ internal sealed class SupportBrokerHost : IDisposable
                 continue;
             }
 
+            // A lease can outlive a lock or fast user switch. Check the actual console
+            // token for every command, including requests from older desktop clients.
+            int generation = Volatile.Read(ref sessionGeneration);
+            bool Allowed() => WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
+                generation == Volatile.Read(ref sessionGeneration);
+            if (!Allowed())
+            {
+                await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "administrator_required", WindowsAdmin.Required), lifetime);
+                continue;
+            }
             using var job = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             job.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
             using var disconnectWatch = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             byte[] marker = new byte[1];
             Task<int> disconnected = pipe.ReadAsync(marker.AsMemory(), disconnectWatch.Token).AsTask();
             Task<object> running = Operations.RunAsync(request.Args.Str("file"), request.Args.Strings("arguments"), job.Token);
-            Task first = await Task.WhenAny(running, disconnected);
-            if (first == disconnected)
+            while (!running.IsCompleted && !disconnected.IsCompleted)
+            {
+                await Task.WhenAny(running, disconnected, Task.Delay(500, disconnectWatch.Token));
+                if (!running.IsCompleted && !Allowed()) { job.Cancel(); break; }
+            }
+            if (disconnected.IsCompleted)
             {
                 job.Cancel();
                 try { await running; } catch { }

@@ -1592,12 +1592,12 @@ public sealed partial class MainForm : Forms.Form
         !PrivateInternet ? UiText.EnterDisplayedCode :
         selectedPeer == null ? UiText.PrivateConnectInstructions :
         fleet.TryGetValue(DeviceKey(selectedPeer), out var device) && !device.Online
-            ? OfflineHint(selectedPeer) : UiText.ConnectionInstructions;
+            ? OfflineHint(selectedPeer) : device?.SignInReady == true ? UiText.Get("ConnectionSignInReady") : UiText.ConnectionInstructions;
 
     internal static string OfflineHint(Peer peer) =>
         UiText.Get(peer.IsAndroid ? "ConnectionSharePhone" : "ConnectionCheckSupport");
 
-    private async Task PairSelectedAsync(Peer? freshPeer = null, CancellationToken ct = default)
+    private async Task PairSelectedAsync(Peer? freshPeer = null, CancellationToken ct = default, string? consoleChangeId = null)
     {
         if (!new UpdateAdminStore(root).CanControl) return;
         if (supportSession) { connectionState.SetText(() => UiText.EndSupportBeforeNewCode); return; }
@@ -1645,7 +1645,16 @@ public sealed partial class MainForm : Forms.Form
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(pairingCts.Token))
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PairingHandshakeSeconds));
-                try { await pairedClient.PairAsync(PrivateInternet ? "" : code.Text, handshake.Token); }
+                try
+                {
+                    if (consoleChangeId == null) await pairedClient.PairAsync(PrivateInternet ? "" : code.Text, handshake.Token);
+                    else
+                    {
+                        // Always redeem a fresh private ticket. Never reuse the previous desktop's grant.
+                        pairedClient.SetPairedConnection(await PairingTransport.PairAsync(pairedClient.Connection,
+                            "", handshake.Token, root, consoleChangeId: consoleChangeId));
+                    }
+                }
                 catch (OperationCanceledException) when (!pairingCts.IsCancellationRequested) { throw new TimeoutException(UiText.PairingTimedOut); }
             }
             await pairedClient.PreferDirectAtSessionStartAsync(pairingCts.Token);
@@ -1657,7 +1666,7 @@ public sealed partial class MainForm : Forms.Form
             pairedClient.Save(ConnectionPath);
             var heartbeat = await pairedClient.HeartbeatAsync(pairingCts.Token);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
-            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token, allowSynchronization: freshPeer == null);
+            await PrepareSupportAsync(pairedClient, heartbeat, generation, pairingCts.Token, allowSynchronization: freshPeer == null && consoleChangeId == null);
             if (generation != operationGeneration || !ReferenceEquals(pairedClient, client)) return;
             synchronizingAgent = false; updateProgressArea.Visible = false; supportSession = true; heartbeatHealthy = RemoteClient.CompatibleTarget(pairedClient.Connection, heartbeat); powerHold ??= PowerHold.Acquire();
             StartHeartbeat(); SelectRole(1); SelectControllerPage(1); code.SetText("");
@@ -1913,6 +1922,7 @@ public sealed partial class MainForm : Forms.Form
     private async Task HeartbeatLoopAsync(CancellationToken ct)
     {
         if (client is not { } target) return;
+        WindowsConsolePosition? previous = null;
         // Android shuts down all routes when sharing stops. Allow recovery for the phone's idle grace period.
         var phoneGrace = TimeSpan.FromSeconds(30);
         using var phoneDeadline = target.Connection.IsAndroid ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
@@ -1925,6 +1935,9 @@ public sealed partial class MainForm : Forms.Form
                 var heartbeat = await target.HeartbeatAsync(heartbeatToken);
                 if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 heartbeatHealthy = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
+                if (heartbeatHealthy && !target.Connection.IsAndroid) previous = WindowsConsolePosition.Read(heartbeat);
+                if (heartbeat.TryGetProperty("screenShareOnly", out var sharing))
+                    target.ScreenShareOnly = sharing.ValueKind == JsonValueKind.True;
                 clientUpToDate = RemoteClient.BinaryMatched(heartbeat);
                 phoneInputAllowed = !target.Connection.IsAndroid || heartbeat.TryGetProperty("inputAllowed", out var allowed) && allowed.ValueKind == JsonValueKind.True;
                 if (!heartbeatHealthy)
@@ -1957,8 +1970,39 @@ public sealed partial class MainForm : Forms.Form
             {
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
                 {
-                    RecordConnectionError("connection_lost", DiagnosticContext(), ex);
-                    await TerminateControllerSessionAsync(remoteSessionEnded: true);
+                    var context = DiagnosticContext();
+                    string? transition = null;
+                    if (ex.Code == "access_denied" && previous != null && !powerBusy && !clientUpdateBusy &&
+                        PrivateInternet && isUpdateAdmin && selectedPeer?.Fingerprint == target.Connection.Fingerprint)
+                    {
+                        heartbeatHealthy = liveFrameFresh = false;
+                        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        probe.CancelAfter(TimeSpan.FromSeconds(6));
+                        try
+                        {
+                            var inspected = await target.AdminRequestAsync("admin.inspect", probe.Token, new { versionOnly = true });
+                            transition = previous.NextChange(target.Connection.Fingerprint, inspected);
+                        }
+                        catch (Exception error) { System.Diagnostics.Trace.WriteLine("Console check failed: " + error.GetType().Name); }
+                        if (ct.IsCancellationRequested || !ReferenceEquals(client, target)) break;
+                    }
+                    if (await TerminateControllerSessionAsync(remoteSessionEnded: true) && PrivateInternet &&
+                        !target.Connection.IsAndroid && selectedPeer?.Fingerprint == target.Connection.Fingerprint)
+                    {
+                        if (transition != null && !quitting && !IsDisposed && !supportSession && !pairingBusy && isUpdateAdmin)
+                        {
+                            diagnostics.Record(previous!.SignedOut ? "windows_sign_in" : "windows_sign_out", context);
+                            await PairSelectedAsync(consoleChangeId: transition);
+                            if (supportSession) break;
+                        }
+                        await DiscoverAsync(false);
+                        if (fleet.GetValueOrDefault(target.Connection.Fingerprint) is { Online: true, SignInReady: true })
+                        {
+                            diagnostics.Record("windows_sign_out", context);
+                            break;
+                        }
+                    }
+                    RecordConnectionError("connection_lost", context, ex);
                 }
                 break;
             }
@@ -3058,7 +3102,8 @@ public sealed partial class MainForm : Forms.Form
     private sealed record MonitorChoice(int Index, Func<string> Name) { public override string ToString() => Name(); }
     public static readonly Dictionary<string, string> Templates = new()
     {
-        ["status"] = "{}", ["processes"] = "{}", ["process.info"] = "{\"pid\":1234}", ["start"] = "{\"path\":\"deployments/essai-1/MonApp.exe\",\"arguments\":[]}", ["stop"] = "{\"pid\":1234,\"mode\":\"graceful\"}", ["restart"] = "{\"pid\":1234,\"mode\":\"graceful\",\"arguments\":[]}",
+        ["status"] = "{}", ["maintenance.verifyRD"] = "{}", ["maintenance.repairRD"] = "{}",
+        ["processes"] = "{}", ["process.info"] = "{\"pid\":1234}", ["start"] = "{\"path\":\"deployments/essai-1/MonApp.exe\",\"arguments\":[]}", ["stop"] = "{\"pid\":1234,\"mode\":\"graceful\"}", ["restart"] = "{\"pid\":1234,\"mode\":\"graceful\",\"arguments\":[]}",
         ["system"] = "{}", ["network"] = "{}", ["events"] = "{\"log\":\"Application\",\"count\":20}", ["services"] = "{}", ["windows"] = "{\"pid\":0}", ["ui.inspect"] = "{\"pid\":1234}", ["ui.click"] = "{\"pid\":1234,\"automationId\":\"saveButton\"}", ["ui.key"] = "{\"pid\":1234,\"key\":\"CTRL+A\"}", ["debug.attach"] = "{\"pid\":1234,\"seconds\":3}", ["debug.dump"] = "{\"pid\":1234}",
         ["files"] = "{}", ["file.info"] = "{\"path\":\"deployments/essai-1/MonApp.exe\"}", ["command"] = "{\"file\":\"whoami.exe\",\"arguments\":[]}", ["maintenance.status"] = "{}", ["maintenance.session"] = "{\"file\":\"whoami.exe\",\"arguments\":[\"/groups\"]}", ["maintenance.elevated"] = "{\"file\":\"whoami.exe\",\"arguments\":[\"/groups\"]}", ["history"] = "{}"
     };

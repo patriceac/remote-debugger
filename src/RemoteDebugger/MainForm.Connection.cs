@@ -416,7 +416,8 @@ public sealed partial class MainForm
         connectionState.Visible = !updating && !hideConnectAction;
         pairButton.Visible = !PrivateInternet || !updating && !hideConnectAction;
         ((WorkspaceButton)pairButton).Glyph = retry ? UiGlyph.Refresh : "";
-        pairButton.SetText(pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : retry ? UiText.Get("ConnectionRetry") : UiText.Connect);
+        pairButton.SetText(pairingBusy ? UiText.Connecting : supportSession ? UiText.Connected : retry ? UiText.Get("ConnectionRetry") :
+            PrivateInternet && selected is { Online: true, SignInReady: true } ? UiText.Get("ConnectionConnectSignIn") : UiText.Connect);
         deviceActions.AccessibleName = UiText.Get("ConnectionDeviceActions");
         deviceActions.Visible = selectedPeer != null && selected != null;
         deviceActions.Enabled = deviceActions.Visible && CanRemoveComputer;

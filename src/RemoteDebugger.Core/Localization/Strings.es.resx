@@ -1067,7 +1067,7 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="GivePermissions" xml:space="preserve"><value>Estado y permisos</value></data>
   <data name="GiveSleepAllowed" xml:space="preserve"><value>Permitida</value></data>
   <data name="GiveSleepHelp" xml:space="preserve"><value>La suspensión se impide durante una sesión de asistencia activa.</value></data>
-  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Permite que los controladores autorizados asistan a este dispositivo, incluidas las tareas de administrador.</value></data>
+  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Permite que los controladores autorizados asistan a este dispositivo.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>Sí</value></data>
   <data name="GiveOff" xml:space="preserve"><value>No</value></data>
   <data name="Settings" xml:space="preserve"><value>Configuración</value></data>
@@ -1221,5 +1221,9 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="WindowsSharingDisable" xml:space="preserve"><value>¿Volver a pedir permiso a los demás usuarios de Windows antes de compartir su pantalla?</value></data>
   <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows no pudo guardar este permiso. Inténtalo de nuevo con una cuenta de administrador local.</value></data>
   <data name="WindowsMaintenance" xml:space="preserve"><value>Mantenimiento admin.</value></data>
-  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Las tareas de administrador no están disponibles para este usuario.</value></data>
+  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Se ha iniciado sesión con una cuenta estándar de Windows. Las tareas de administrador no están disponibles.</value></data>
+  <data name="WindowsMaintenanceAdministrator" xml:space="preserve"><value>Un administrador de Windows ha iniciado sesión. Los controladores autorizados pueden realizar tareas de administrador durante la asistencia.</value></data>
+  <data name="WindowsMaintenanceShared" xml:space="preserve"><value>Hay un administrador conectado. Los controladores autorizados pueden comprobar o reparar Remote Debugger durante la asistencia.</value></data>
+  <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows muestra la pantalla de inicio de sesión. Conéctate para continuar.</value></data>
+  <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Ir al inicio de sesión</value></data>
 </root>

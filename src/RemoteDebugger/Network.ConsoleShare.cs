@@ -8,9 +8,42 @@ public sealed partial class AgentServer
     private volatile DesktopTransport? consentedDesktop;
     internal string? WindowsSharingScope => WindowsSharing.Scope(privateProfile, Fingerprint);
 
+    private WindowsConsolePosition? ConsolePosition()
+    {
+        if (privateProfile == null || UnattendedSupport.IsLockScreenOnly) return null;
+        uint session = InteractiveProcessLauncher.ActiveConsoleSessionId;
+        if (session is 0 or > int.MaxValue) return null;
+        if (!UnattendedSupport.IsPresence)
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            if (self.SessionId != session) return null;
+        }
+        if (UnattendedSupport.IsPresence && consentedDesktop is { } desktop &&
+            desktop.DesktopProcess.SessionId != session) return null;
+        long tick = Environment.TickCount64;
+        return new((int)session, tick, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - tick,
+            UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence);
+    }
+
+    internal static bool IsSignInOperation(string operation, bool restarting) =>
+        ConsoleShare.IsDesktopOperation(operation) || operation is "session.end" or "session.disconnect" or "revoke" or
+            "session.heartbeat" or "connection.candidates" or "status" or "maintenance.status" or "ui.input.open" ||
+        (restarting ? operation is "power.resume" or "power.preflight" or "power.cancelWait" : IsUpdateSessionOperation(operation));
+
     internal static bool AllowsPresenceRequest(string operation) => ConsoleShare.IsDesktopOperation(operation) ||
+        WindowsAdmin.IsInstallationTask(operation) || operation == "maintenance.status" ||
         operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
+
+    private bool CanMaintainInstallation() =>
+        !updateOnly && Session.Connected && Session.Ready && privateProfile != null && AccessCurrent(false) &&
+        (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
+        WindowsAdmin.ReceiverIsAdministrator();
+
+    private object SessionMaintenanceStatus() => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
+        CanMaintainInstallation()
+            ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. General commands require the registered desktop.")
+            : new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required);
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.
     private async Task<bool> RequestShareAsync(string? controller, string? mobileKey, CancellationToken ct)

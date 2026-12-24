@@ -11,7 +11,7 @@ public sealed partial class MainForm
     private bool layingOutAgent;
     internal string? WindowsSharingScope { get; set; }
     private readonly AgentMaintenanceSwitch allUsers = new() { Name = "allWindowsUsers", AutoCheck = false };
-    private bool changingSharing;
+    private bool changingSharing, windowsAdministrator;
 
     private async Task ChangeWindowsSharingAsync()
     {
@@ -85,9 +85,16 @@ public sealed partial class MainForm
         var adminIcon = UiGlyph.Icon(UiGlyph.Shield, 38, PrimaryText);
         var networkLabel = Label("agentNetworkLabel", () => PrivateInternet && !presenceView ? UiText.InternetLabel : UiText.PrivateNetwork, 13.5f);
         var sleepLabel = Label("agentSleepLabel", () => UiText.Sleep, 13.5f);
-        var adminLabel = Label("agentMaintenanceLabel", () => presenceView ? UiText.Get("WindowsMaintenance") : UiText.AdminMaintenance, 13.5f);
+        var adminLabel = Label("agentMaintenanceLabel", () => UiText.AdminMaintenance, 13.5f);
         var sleepHelp = Label("agentSleepHelp", () => UiText.Get("GiveSleepHelp"), 12, muted: true);
-        var adminHelp = Label("agentMaintenanceHelp", () => UiText.Get(presenceView ? "WindowsMaintenanceHelp" : "GiveMaintenanceHelp"), 12, muted: true);
+        var adminHelp = Label("agentMaintenanceHelp", () => UiText.Get("GiveMaintenanceHelp"), 12, muted: true);
+        bool showWindowsPermissions = presenceView || (!loopbackOnly && WindowsSharing.Installed);
+        windowsAdministrator = showWindowsPermissions && WindowsAdmin.CurrentUserIsAdministrator();
+        var maintenanceRule = new Forms.Panel { BackColor = Divider };
+        var maintenanceIcon = UiGlyph.Icon(UiGlyph.Shield, 38, PrimaryText);
+        var maintenanceLabel = Label("windowsMaintenanceLabel", () => UiText.Get("WindowsMaintenance"), 13.5f);
+        var maintenanceHelp = Label("windowsMaintenanceHelp", () => UiText.Get(!windowsAdministrator ? "WindowsMaintenanceHelp" :
+            presenceView ? "WindowsMaintenanceShared" : "WindowsMaintenanceAdministrator"), 12, muted: true);
         var usersRule = new Forms.Panel { BackColor = Divider };
         var usersIcon = UiGlyph.Icon(UiGlyph.Users, 38, PrimaryText);
         var usersLabel = Label("windowsSharingLabel", () => UiText.Get("WindowsSharing"), 13.5f);
@@ -97,16 +104,16 @@ public sealed partial class MainForm
         var networkRule = new Forms.Panel { BackColor = Divider }; var sleepRule = new Forms.Panel { BackColor = Divider }; var adminRule = new Forms.Panel { BackColor = Divider };
         foreach (var label in new[] { agentNetworkState, agentSleepState }) { label.Font = new Font("Segoe UI", 13.5f); label.ForeColor = PrimaryText; }
         agentMaintenanceState.Font = new Font("Segoe UI", 11.5f);
-        adminMaintenanceToggle.Visible = !presenceView;
         adminMaintenanceToggle.Font = new Font("Segoe UI", 13.5f); adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
         right.Controls.AddRange([settingsHeading, networkRule, networkIcon, networkLabel, networkDot, agentNetworkState, internetState,
             sleepRule, sleepIcon, sleepLabel, agentSleepState, sleepHelp, adminRule, adminIcon, adminLabel, adminMaintenanceToggle, adminHelp, agentMaintenanceState]);
-        if (presenceView || (!loopbackOnly && WindowsSharing.Installed))
+        if (showWindowsPermissions)
         {
             allUsers.Font = adminMaintenanceToggle.Font;
             allUsers.Click += async (_, _) => await ChangeWindowsSharingAsync();
             Activated += (_, _) => allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope);
-            right.Controls.AddRange([usersRule, usersIcon, usersLabel, allUsers, usersHelp]);
+            right.Controls.AddRange([maintenanceRule, maintenanceIcon, maintenanceLabel, maintenanceHelp,
+                usersRule, usersIcon, usersLabel, allUsers, usersHelp]);
         }
         foreach (var control in left.Controls.Cast<Forms.Control>().Concat(right.Controls.Cast<Forms.Control>()))
         {
@@ -188,17 +195,28 @@ public sealed partial class MainForm
                 TextAt(sleepLabel, labelX, y + HeaderPixels(33), valueX - labelX - HeaderPixels(12));
                 TextAt(agentSleepState, valueX, y + HeaderPixels(33), rw - valueX);
                 y = TextAt(sleepHelp, labelX, y + HeaderPixels(70), Math.Min(rw - labelX, HeaderPixels(280))) + HeaderPixels(19);
-                y = Math.Max(y, HeaderPixels(289)); adminRule.SetBounds(0, y, rw, HeaderPixels(1));
-                adminIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(23), HeaderPixels(38), HeaderPixels(38));
-                int adminLabelBottom = TextAt(adminLabel, labelX, y + HeaderPixels(33), presenceView ? rw - labelX : valueX - labelX - HeaderPixels(12));
-                adminMaintenanceToggle.SetBounds(valueX, y + HeaderPixels(26), rw - valueX, HeaderPixels(36));
-                y = TextAt(adminHelp, labelX, Math.Max(y + HeaderPixels(75), adminLabelBottom + HeaderPixels(14)), rw - labelX);
-                if (agentMaintenanceState.Visible) y = TextAt(agentMaintenanceState, labelX, y + HeaderPixels(8), rw - labelX);
+                y = Math.Max(y, HeaderPixels(289));
+                adminRule.Visible = adminIcon.Visible = adminLabel.Visible = adminMaintenanceToggle.Visible = adminHelp.Visible = isUpdateAdmin;
+                if (isUpdateAdmin)
+                {
+                    adminRule.SetBounds(0, y, rw, HeaderPixels(1));
+                    adminIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(23), HeaderPixels(38), HeaderPixels(38));
+                    int adminLabelBottom = TextAt(adminLabel, labelX, y + HeaderPixels(33), valueX - labelX - HeaderPixels(12));
+                    adminMaintenanceToggle.SetBounds(valueX, y + HeaderPixels(26), rw - valueX, HeaderPixels(36));
+                    y = TextAt(adminHelp, labelX, Math.Max(y + HeaderPixels(75), adminLabelBottom + HeaderPixels(14)), rw - labelX);
+                    if (agentMaintenanceState.Visible) y = TextAt(agentMaintenanceState, labelX, y + HeaderPixels(8), rw - labelX);
+                    y += HeaderPixels(20);
+                }
                 bool showSharing = allUsers.Parent != null && (presenceView || managedRoster);
+                maintenanceRule.Visible = maintenanceIcon.Visible = maintenanceLabel.Visible = maintenanceHelp.Visible = showSharing;
                 usersRule.Visible = usersIcon.Visible = usersLabel.Visible = allUsers.Visible = usersHelp.Visible = showSharing;
                 if (showSharing)
                 {
-                    y += HeaderPixels(20);
+                    maintenanceRule.SetBounds(0, y, rw, HeaderPixels(1));
+                    maintenanceIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(23), HeaderPixels(38), HeaderPixels(38));
+                    y = TextAt(maintenanceLabel, labelX, y + HeaderPixels(30), rw - labelX);
+                    y = TextAt(maintenanceHelp, labelX, y + HeaderPixels(6), Math.Min(rw - labelX, HeaderPixels(390)));
+                    y += HeaderPixels(22);
                     usersRule.SetBounds(0, y, rw, HeaderPixels(1));
                     usersIcon.SetBounds(HeaderPixels(8), y + HeaderPixels(20), HeaderPixels(38), HeaderPixels(38));
                     int usersBottom = TextAt(usersLabel, labelX, y + HeaderPixels(30), valueX - labelX - HeaderPixels(12));
@@ -232,12 +250,12 @@ public sealed partial class MainForm
         agentInstructions.Visible = privateWaiting;
         agentState.Visible = !privateWaiting;
         agentPairCode.Visible = !PrivateInternet && !agentIdle && agent?.SupportEnabled != false;
-        agentMaintenanceState.Visible = adminMaintenanceEnabled;
+        agentMaintenanceState.Visible = isUpdateAdmin && adminMaintenanceEnabled;
         internetState.Visible = internetSetupError != null || agent?.Internet?.Error.Length > 0;
         if (agentNetworkState.Text == UiText.Ready) agentNetworkState.ForeColor = PrimaryText;
         agentSleepState.ForeColor = PrimaryText;
-        adminMaintenanceToggle.AccessibleName = presenceView ? UiText.Get("WindowsMaintenance") : UiText.AdminMaintenance;
-        adminMaintenanceToggle.AccessibleDescription = UiText.Get(presenceView ? "WindowsMaintenanceHelp" : "GiveMaintenanceHelp");
+        adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
+        adminMaintenanceToggle.AccessibleDescription = UiText.Get("GiveMaintenanceHelp");
         allUsers.Enabled = !changingSharing && AgentServer.ValidPrivateIdentity(WindowsSharingScope) &&
             (presenceView || agent?.Session.HasPaired != true && (agent?.SupportEnabled == true || allUsers.Checked));
         allUsers.AccessibleName = UiText.Get("WindowsSharing");

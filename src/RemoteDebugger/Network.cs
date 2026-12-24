@@ -845,6 +845,14 @@ public sealed partial class AgentServer : IDisposable
                     }
                     if (r.Operation == "pair.v2")
                     {
+                        string expected = r.Args.Str("consoleChangeId");
+                        bool StillCurrent() => expected.Length == 0 || mobile == null && privateProfile != null &&
+                            UnattendedSupport.ConsoleChange?.Id == expected;
+                        if (!StillCurrent())
+                        {
+                            await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "Windows changed sessions again."), timeout.Token);
+                            return;
+                        }
                         if (Session.HasPaired && !updateOnly)
                         {
                             await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_busy", "The device is already in use."), timeout.Token);
@@ -864,7 +872,7 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 lock (authLock)
                                 {
-                                    if (!SupportEnabled || Volatile.Read(ref terminating) != 0)
+                                    if (!StillCurrent() || !SupportEnabled || Volatile.Read(ref terminating) != 0)
                                         throw new AuthenticationException("Receiving support is disabled on this device.");
                                     if (Session.HasPaired && !updateOnly) throw new AuthenticationException("The device is already in use.");
                                     tokenHash = Safety.Hash(token); controllerBinaryHash = controllerHash; grantLifetime.Cancel(); grantLifetime = new();
@@ -953,10 +961,7 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (resumePending && r.Operation is not ("update.open" or "update.resume" or "update.cancel" or "update.status" or "power.resume" or "power.cancelWait" or "session.end" or "revoke"))
                             reply = Reply.Failure(r.Id, "resume_required", "Present the bounded reconnect ticket before resuming support.");
-                        else if (UnattendedSupport.IsWorker && restartAuthorization != null && r.Operation is not
-                            ("power.resume" or "power.preflight" or "power.cancelWait" or "session.end" or "session.disconnect" or "revoke" or
-                            "session.heartbeat" or "connection.candidates" or "status" or "monitors" or "screenshot" or "screen.stream" or
-                            "screen.refresh" or "ui.input.open" or "ui.input"))
+                        else if (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence && !IsSignInOperation(r.Operation, restartAuthorization != null))
                             reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
                         else if (lockRequested && (!CanLockScreen() || !await Native.TryLockScreenAsync(timeout.Token)))
                             reply = Reply.Failure(r.Id, "lock_failed", "Windows could not confirm the screen was locked. The session remains open.");
@@ -973,6 +978,8 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = await CallSharedDesktopAsync(r, share.Token);
                         }
+                        else if (r.Operation == "maintenance.status")
+                            reply = Reply.Success(r.Id, SessionMaintenanceStatus());
                         else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
                             reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false, signedOut = UnattendedSupport.IsLockScreenOnly });
                         else if (r.Operation == "screen.refresh")
@@ -989,7 +996,7 @@ public sealed partial class AgentServer : IDisposable
                             session.Observe();
                             reply = persistentHeartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
                                 ? Reply.Success(r.Id, new { ready = true })
-                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, screenShareOnly = UnattendedSupport.ScreenOnly, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = Operations.Maintenance.Status });
+                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat, screenShareOnly = UnattendedSupport.IsWorker, console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
@@ -1170,6 +1177,11 @@ public sealed partial class AgentServer : IDisposable
                             return;
                         }
                         else if (r.Operation == "cancel") { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
+                        else if (WindowsAdmin.IsInstallationTask(r.Operation) && !CanMaintainInstallation())
+                            reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
+                        else if ((r.Operation is "maintenance.session" or "maintenance.elevated") &&
+                            (UnattendedSupport.IsWorker || !WindowsAdmin.ReceiverIsAdministrator()))
+                            reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
                         else if ((r.Operation is "maintenance.session" or "maintenance.elevated") && !Operations.Maintenance.Enabled)
                             reply = Reply.Failure(r.Id, "maintenance_disabled", MaintenanceSession.DisabledMessage);
                         else if (!Guid.TryParse(r.Id, out _)) reply = Reply.Failure(r.Id, "invalid_id", "Request id must be a UUID.");
@@ -1575,7 +1587,14 @@ public sealed partial class AgentServer
             if (r.Operation == "ui.input" && r.Args.Str("kind") == "batch" &&
                 r.Args.TryGetProperty("events", out var events) && events.ValueKind == JsonValueKind.Array &&
                 events.GetArrayLength() == 2 && Operations.IsStationaryClick(events[0], events[1])) WakeCapture(false);
-            var result = await Operations.ExecuteAsync(r.Operation, r.Args, cts.Token);
+            object? result;
+            if (WindowsAdmin.IsInstallationTask(r.Operation))
+            {
+                if (!CanMaintainInstallation() || r.Args.ValueKind != JsonValueKind.Object || r.Args.EnumerateObject().Any())
+                    throw new UnauthorizedAccessException();
+                result = await SupportPlatform.BrokerCallAsync(r.Operation, new { }, cts.Token);
+            }
+            else result = await Operations.ExecuteAsync(r.Operation, r.Args, cts.Token);
             if (r.Operation == "ui.input") WanLatency.Input("applied", r.Args);
             reply = Reply.Success(r.Id, result);
             if (r.Operation.StartsWith("ui.", StringComparison.Ordinal) && !(r.Operation == "ui.input" && r.Args.Str("kind") is "pointer" or "pointerLeave")) WakeCapture(false);
@@ -1594,7 +1613,7 @@ public sealed partial class AgentServer
         try
         {
             await Operations.Maintenance.PrepareAsync(linked.Token);
-            if (Operations.Maintenance.Enabled) Status?.Invoke("Administrator support ready for authorized support sessions.");
+            if (Operations.Maintenance.CurrentStatus.Active) Status?.Invoke("Administrator support ready for authorized support sessions.");
         }
         catch (Exception ex) { if (!stop.IsCancellationRequested) Status?.Invoke("Administrator support unavailable: " + ex.Message); }
     }

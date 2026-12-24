@@ -19,7 +19,7 @@ public static class ExecutableIdentity
 internal static class PairingTransport
 {
     public static async Task<Connection> PairAsync(Connection target, string code, CancellationToken ct, string? controllerRoot = null,
-        Action<string, Exception>? routeFailed = null)
+        Action<string, Exception>? routeFailed = null, string? consoleChangeId = null)
     {
         controllerRoot ??= Vault.DefaultRoot;
         new UpdateAdminStore(controllerRoot).RequireController();
@@ -29,7 +29,7 @@ internal static class PairingTransport
             {
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attempt.CancelAfter(TimeSpan.FromSeconds(target.IsAndroid ? 60 : 5));
-                try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token, attempt).ConfigureAwait(false); }
+                try { return await PairOnceAsync(target with { DirectHost = endpoint.Host, DirectPort = endpoint.Port }, code, controllerRoot, attempt.Token, attempt, consoleChangeId).ConfigureAwait(false); }
                 catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or AuthenticationException or OperationCanceledException)
                 {
                     routeFailed?.Invoke(RemoteClient.DirectRouteName(endpoint.Host), ex);
@@ -37,11 +37,11 @@ internal static class PairingTransport
             }
             target = target with { DirectHost = "", DirectPort = 0 };
         }
-        return await PairOnceAsync(target, code, controllerRoot, ct).ConfigureAwait(false);
+        return await PairOnceAsync(target, code, controllerRoot, ct, consoleChangeId: consoleChangeId).ConfigureAwait(false);
     }
 
     private static async Task<Connection> PairOnceAsync(Connection target, string code, string controllerRoot, CancellationToken ct,
-        CancellationTokenSource? routeProbe = null)
+        CancellationTokenSource? routeProbe = null, string? consoleChangeId = null)
     {
         if (!PairingExchange.ValidSecret(code) && InternetSettings.Load(controllerRoot) == null)
             throw new ArgumentException("Invalid pairing code.");
@@ -75,8 +75,11 @@ internal static class PairingTransport
         using var exchange = new PairingExchange("controller", ticket ?? code, fingerprint, ExecutableIdentity.Sha256);
         string id = Guid.NewGuid().ToString();
         string binary = ExecutableIdentity.Sha256;
-        await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", Json.Element(new { protocol = PairingExchange.Protocol,
-            binarySha256 = binary, controllerName = Environment.MachineName, ticket, round = exchange.Round1() }), BinarySha256: binary), deadline.Token).ConfigureAwait(false);
+        var round = exchange.Round1();
+        var args = consoleChangeId == null
+            ? Json.Element(new { protocol = PairingExchange.Protocol, binarySha256 = binary, controllerName = Environment.MachineName, ticket, round })
+            : Json.Element(new { protocol = PairingExchange.Protocol, binarySha256 = binary, controllerName = Environment.MachineName, ticket, round, consoleChangeId });
+        await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", args, BinarySha256: binary), deadline.Token).ConfigureAwait(false);
         var one = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
         exchange.ReceiveRound1(one.Deserialize<PakeMessage>(Json.Options)!);
         await Wire.WriteAsync(tls, exchange.Round2(), deadline.Token).ConfigureAwait(false);

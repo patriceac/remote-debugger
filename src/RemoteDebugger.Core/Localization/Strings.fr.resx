@@ -1067,7 +1067,7 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="GivePermissions" xml:space="preserve"><value>État et autorisations</value></data>
   <data name="GiveSleepAllowed" xml:space="preserve"><value>Autorisée</value></data>
   <data name="GiveSleepHelp" xml:space="preserve"><value>La mise en veille est suspendue pendant une session d’assistance active.</value></data>
-  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Autorisez les contrôleurs habilités à assister cet appareil, y compris pour les tâches d’administration.</value></data>
+  <data name="GiveMaintenanceHelp" xml:space="preserve"><value>Autorisez les contrôleurs habilités à assister cet appareil.</value></data>
   <data name="GiveOn" xml:space="preserve"><value>Oui</value></data>
   <data name="GiveOff" xml:space="preserve"><value>Non</value></data>
   <data name="Settings" xml:space="preserve"><value>Paramètres</value></data>
@@ -1221,5 +1221,9 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="WindowsSharingDisable" xml:space="preserve"><value>Demander de nouveau l’accord des autres utilisateurs Windows avant de partager leur écran ?</value></data>
   <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows n’a pas pu enregistrer cette autorisation. Réessayez avec un compte administrateur local.</value></data>
   <data name="WindowsMaintenance" xml:space="preserve"><value>Maintenance admin</value></data>
-  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Les tâches d’administration sont indisponibles pour cet utilisateur.</value></data>
+  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Un compte Windows standard est connecté. Les tâches d’administration sont indisponibles.</value></data>
+  <data name="WindowsMaintenanceAdministrator" xml:space="preserve"><value>Un administrateur Windows est connecté. Les contrôleurs approuvés peuvent effectuer des tâches d’administration pendant l’assistance.</value></data>
+  <data name="WindowsMaintenanceShared" xml:space="preserve"><value>Un administrateur est connecté. Les contrôleurs approuvés peuvent vérifier ou réparer Remote Debugger pendant l’assistance.</value></data>
+  <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows affiche l’écran de connexion. Connectez-vous pour continuer.</value></data>
+  <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Accéder à l’écran de connexion</value></data>
 </root>

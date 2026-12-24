@@ -11,6 +11,19 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void SignInRequiresTheSameIdleSignedOutReceiver()
+    {
+        string id = new('A', 64);
+        bool Ready(string mode, bool busy = false, string? other = null) => MainForm.IsSignInReady(id,
+            Json.Element(new { fingerprint = other ?? id, receiverMode = mode, busy, updating = false }));
+        Assert.True(Ready("signedOut"));
+        Assert.False(Ready("lockScreen"));
+        Assert.False(Ready("presence"));
+        Assert.False(Ready("signedOut", true));
+        Assert.False(Ready("signedOut", other: new string('B', 64)));
+    }
+
+    [Fact]
     public void CaptureFailureRetriesWithoutRetryingAuthenticationFailures()
     {
         Assert.True(MainForm.IsRecoverableStreamFailure(new IOException()));
@@ -71,7 +84,9 @@ public sealed class UnattendedSupportTests
         Assert.True(AgentServer.AllowsPresenceRequest("admin.inspect"));
         Assert.True(AgentServer.AllowsPresenceRequest("admin.checkNow"));
         Assert.True(AgentServer.AllowsPresenceRequest("screen.stream"));
-        foreach (var operation in new[] { "admin.connect", "command", "maintenance.open", "power.issue", "update.begin", "file.download", "clipboard.read", "screen.lock" })
+        Assert.True(AgentServer.AllowsPresenceRequest("maintenance.verifyRD"));
+        Assert.True(AgentServer.AllowsPresenceRequest("maintenance.repairRD"));
+        foreach (var operation in new[] { "admin.connect", "command", "maintenance.open", "maintenance.command", "maintenance.session", "maintenance.elevated", "power.issue", "update.begin", "file.download", "clipboard.read", "screen.lock" })
             Assert.False(AgentServer.AllowsPresenceRequest(operation));
         using var buffer = new CaptureBuffer(allowPrivileged: false);
         Assert.Throws<InputBlockedException>(() => buffer.CapturePrivileged(0, null));

@@ -50,10 +50,15 @@ internal sealed partial class LabForm
             form.ActivateExistingWindow(); await Task.Delay(150, stop.Token);
             Require(form.Visible && Find("agentHeading").Text == UiText.GiveReady && !Find("enableSupport").Visible &&
                 !Find("roleController").Enabled && Get<AgentServer?>("agent") == null, "give.alternate_user_opens_existing_receiver");
-            Require(!Find("adminMaintenanceToggle").Visible && Find("agentMaintenanceHelp").Visible &&
-                Find("agentMaintenanceHelp").Text == UiText.Get("WindowsMaintenanceHelp"), "give.maintenance_status_without_switch");
+            var help = Find("windowsMaintenanceHelp");
+            Set("windowsAdministrator", false); LiveText.Refresh(help);
+            Require(!Find("adminMaintenanceToggle").Visible && help.Visible &&
+                help.Text == UiText.Get("WindowsMaintenanceHelp"), "give.maintenance_status_without_switch");
             Require(Find("allWindowsUsers") is Forms.CheckBox { Visible: true, Enabled: true, Checked: false, AutoCheck: false },
                 "give.sharing_requires_administrator_choice");
+            Set("windowsAdministrator", true); LiveText.Refresh(help);
+            Require(!Find("adminMaintenanceToggle").Visible && help.Text == UiText.Get("WindowsMaintenanceShared"),
+                "give.administrator_maintenance_status_without_switch");
             form.ClientSize = new(1584 * form.DeviceDpi / 96, 960 * form.DeviceDpi / 96);
             await Task.Delay(150, stop.Token);
             Require(Find("agentWorkspace").RectangleToScreen(Find("agentWorkspace").ClientRectangle)
@@ -97,6 +102,9 @@ internal sealed partial class LabForm
                 return;
             }
             var toggle = Get<Forms.CheckBox>("adminMaintenanceToggle");
+            // This preference belongs only to a controller receiving support.
+            toggle.Checked = false; toggle.Enabled = true;
+            Set("adminMaintenanceEnabled", false); Set("isUpdateAdmin", true); Set("nextRoleCheck", long.MaxValue);
             var language = Get<Forms.ComboBox>("languageSelector");
             foreach (var size in new[] { new Size(1584, 992), new Size(1280, 860), new Size(1060, 720) })
             {

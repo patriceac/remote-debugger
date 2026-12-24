@@ -202,6 +202,21 @@ internal sealed partial class LabForm
             Call("RefreshAdvancedTools", true);
             Get<Forms.Control>("roleController").Enabled = true; Call("SelectControllerPage", 0);
             Get<RememberedListView>("peers").Items[1].Selected = true; Call("SelectPeerFromList");
+            if (scope == "sign-in")
+            {
+                var record = Activator.CreateInstance(type, selected, "0.9.50", "", true, "current", 0, "")!;
+                type.GetProperty("SignInReady", flags)!.SetValue(record, true);
+                Call("RecordDevice", record, null);
+                Call("RefreshControllerControls");
+                await Task.Delay(150, stop.Token);
+                var connect = Get<Forms.Button>("pairButton");
+                Require(connect.Visible && connect.Enabled && connect.Text == UiText.Get("ConnectionConnectSignIn") &&
+                    Get<Forms.Label>("connectionState").Text == UiText.Get("ConnectionSignInReady"), "connection.sign_in_ready");
+                using var bitmap = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
+                bitmap.Save(Path.Combine(output, "sign-in.png"));
+                await FinishAsync(); Close(); return;
+            }
             if (scope == "update-spinner")
             {
                 var list = Get<RememberedListView>("peers");
