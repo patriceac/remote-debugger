@@ -7,6 +7,28 @@ public sealed class ReleaseInstallerTests : IDisposable
 {
     private readonly string root = Directory.CreateTempSubdirectory("rd-journal-").FullName;
 
+    [Fact]
+    public void PollReusesOnlyUnchangedImagesAndRecoveryReadsAgain()
+    {
+        string path = Path.Combine(root, "image");
+        File.WriteAllText(path, "old");
+        var image = new PollHash(path);
+        string initial = image.Read();
+        Assert.Same(initial, image.Read());
+        Assert.NotSame(initial, image.Read(force: true));
+
+        var written = File.GetLastWriteTimeUtc(path);
+        File.WriteAllText(path + ".new", "new");
+        File.SetLastWriteTimeUtc(path + ".new", written);
+        File.Move(path + ".new", path, true);
+        Assert.Equal(Package.Hash(path), image.Read());
+        File.WriteAllText(path, "bad");
+        File.SetLastWriteTimeUtc(path, written.AddMinutes(1));
+        Assert.Equal(Package.Hash(path), image.Read());
+        File.Delete(path);
+        Assert.Throws<FileNotFoundException>(() => image.Read());
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

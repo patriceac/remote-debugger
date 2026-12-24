@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger.Updater;
@@ -32,18 +34,55 @@ internal sealed record Manifest(string Product, string Version, string Sha256, i
         Sha256 != failed && UpdatePolicy.ReleaseVersion(Version) > UpdatePolicy.ReleaseVersion(installed);
 }
 
+// Only for reporting installed state. Installation and recovery always verify the actual bytes.
+internal sealed class PollHash(string path)
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInfo { public long Created, Accessed, Written, Changed; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct FileId(ulong Volume, Guid Id);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out BasicInfo info, int size);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileId id, int size);
+
+    private (FileId Id, long Length, long Written, long Changed) previous;
+    private string? hash;
+
+    internal string Read(bool force = false)
+    {
+        // Hold one read-only handle across the metadata check and any required hash.
+        using var file = File.OpenRead(path);
+        const int fileBasicInfo = 0, fileIdInfo = 18;
+        if (!GetFileInformationByHandleEx(file.SafeFileHandle, fileBasicInfo, out BasicInfo info, Marshal.SizeOf<BasicInfo>()) ||
+            !GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out FileId id, Marshal.SizeOf<FileId>()) ||
+            info.Changed == 0 || id.Id == Guid.Empty)
+        {
+            hash = null;
+            return Package.Hash(file);
+        }
+        var current = (id, file.Length, info.Written, info.Changed);
+        if (!force && hash != null && previous == current) return hash;
+        hash = Package.Hash(file);
+        previous = current;
+        return hash;
+    }
+}
+
 internal static class Package
 {
+    internal static string Hash(Stream file) => Convert.ToHexString(SHA256.HashData(file));
+
     internal static string Hash(string path)
     {
         using var file = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(file));
+        return Hash(file);
     }
 
     internal static void Verify(string path, string version, string sha256, string publisher)
     {
         using var held = File.OpenRead(path);
-        if (!UpdatePolicy.FixedHexEquals(Convert.ToHexString(SHA256.HashData(held)), sha256))
+        if (!UpdatePolicy.FixedHexEquals(Hash(held), sha256))
             throw new InvalidDataException("Unexpected release bytes.");
         AuthenticodeVerifier.VerifyPinnedTrusted(path, publisher);
         var info = FileVersionInfo.GetVersionInfo(path);

@@ -33,8 +33,6 @@ internal static class SupportService
             lifetime = new CancellationTokenSource();
             host = new SupportBrokerHost(lifetime.Token);
             host.Start();
-            var token = lifetime.Token;
-            _ = Task.Run(() => RuntimeCache.AfterServiceStartAsync(token), token);
         }
 
         protected override void OnStop() => StopHost();
@@ -87,6 +85,17 @@ internal sealed class SupportBrokerHost : IDisposable
         power.Start();
         server = Task.Run(AcceptAsync);
         unattended.Start();
+        _ = Task.Run(AfterServiceStartAsync, lifetime);
+    }
+
+    private async Task AfterServiceStartAsync()
+    {
+        // The updater starts this service before committing its journal.
+        for (int i = 0; i < 30 && File.Exists(WindowsFeed.Pending); i++) await Task.Delay(1000, lifetime);
+        if (lifetime.IsCancellationRequested || File.Exists(WindowsFeed.Pending)) return;
+        RuntimeCache.AfterUpdate(null);
+        try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
     }
 
     internal void SessionChanged(SessionChangeDescription change) => power.SessionChanged(change);

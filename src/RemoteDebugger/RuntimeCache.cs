@@ -11,15 +11,9 @@ internal static class RuntimeCache
         "avutil-61.dll", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll", "swresample-7.dll",
         "swscale-10.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
 
-    // The updater starts the service before committing its journal. The desktop starts after commit.
-    internal static async Task AfterServiceStartAsync(CancellationToken ct)
-    {
-        for (int i = 0; i < 30 && File.Exists(WindowsFeed.Pending); i++) await Task.Delay(1000, ct);
-        if (!ct.IsCancellationRequested) AfterUpdate(null);
-    }
-
     internal static void AfterUpdate(string? root)
     {
+        using var background = BackgroundWork.ForThread();
         try
         {
             bool service = root == null;

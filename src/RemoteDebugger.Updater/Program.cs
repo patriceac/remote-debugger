@@ -10,6 +10,7 @@ namespace RemoteDebugger.Updater;
 internal sealed class UpdateService : ServiceBase
 {
     private readonly CancellationTokenSource stop = new();
+    private readonly PollHash application = new(Paths.Application), service = new(Paths.Service);
     private Task? worker;
 
     public static void Main()
@@ -31,7 +32,7 @@ internal sealed class UpdateService : ServiceBase
         }
     }
 
-    private static async Task RunAsync(CancellationToken ct)
+    private async Task RunAsync(CancellationToken ct)
     {
         int failures = 0;
         while (!ct.IsCancellationRequested)
@@ -69,9 +70,10 @@ internal sealed class UpdateService : ServiceBase
 
     private sealed record Installed(string Version, string Sha256);
 
-    private static async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
+    private async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
         string pin, bool recovered, CancellationToken ct)
     {
+        using var preparation = BackgroundWork.ForProcess();
         var baselinePath = Path.Combine(Paths.Data, "baseline.json");
         var baseline = JsonSerializer.Deserialize<Installed>(File.ReadAllBytes(baselinePath), Durable.Json)
             ?? throw new InvalidDataException();
@@ -83,8 +85,8 @@ internal sealed class UpdateService : ServiceBase
         // installation must still be able to receive the next signed release.
         try
         {
-            string hash = Package.Hash(Paths.Application);
-            if (Package.Hash(Paths.Service) != hash) state = "failed";
+            string hash = application.Read(recovered);
+            if (service.Read(recovered) != hash) state = "failed";
             else if (hash != baseline.Sha256)
             {
                 var version = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(Paths.Application).FileVersion);
@@ -107,6 +109,12 @@ internal sealed class UpdateService : ServiceBase
             throw new InvalidDataException("Waiting for the enrolled release.");
         try
         {
+            // Avoid repeatedly reading a staged package throughout a support session.
+            if (!first && newer && ReleaseInstaller.Busy())
+            {
+                await ReportAsync("deferred");
+                return;
+            }
             if (first || newer)
             {
                 if (!File.Exists(staged) || Package.Hash(staged) != release.Sha256)
@@ -124,9 +132,13 @@ internal sealed class UpdateService : ServiceBase
             {
                 await feed.ReportAsync("installing", release.Version, release.Sha256, ct);
                 ct.ThrowIfCancellationRequested();
-                state = installer.Apply(staged, release.Version, release.Sha256);
+                state = installer.Apply(staged, release.Version, release.Sha256, preparation);
                 if (state == "installed") baseline = new(release.Version, release.Sha256);
-                if (state != "deferred") File.Delete(staged);
+                if (state != "deferred")
+                {
+                    using var cleanup = BackgroundWork.ForProcess();
+                    File.Delete(staged);
+                }
             }
             else if (release.Sha256 == installer.FailedSha256) state = recovered ? "recovered" : "failed";
             await ReportAsync(state);

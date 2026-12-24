@@ -109,7 +109,7 @@ internal sealed class ReleaseInstaller(string publisher)
         return new FileStream(Paths.Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    private static bool Busy()
+    internal static bool Busy()
     {
         if (File.Exists(Path.Combine(Paths.Install, "removing")) ||
             File.Exists(Path.Combine(Paths.Product, "Support", "pending-update.json"))) return true;
@@ -165,7 +165,7 @@ internal sealed class ReleaseInstaller(string publisher)
         throw new InvalidDataException("No protected support registration is available.");
     }
 
-    internal string Apply(string stagedPath, string version, string sha256)
+    internal string Apply(string stagedPath, string version, string sha256, BackgroundWork preparation)
     {
         FileStream held;
         try { held = Lock(); }
@@ -194,6 +194,7 @@ internal sealed class ReleaseInstaller(string publisher)
             }
             journal.Begin(version, sha256, broker.Status != ServiceControllerStatus.Stopped, relaunch);
             if (Busy()) { journal.DeferBeforeSwap(); return "deferred"; }
+            preparation.Dispose(); // The service and desktop must be back up promptly.
             try
             {
                 Stop(broker);

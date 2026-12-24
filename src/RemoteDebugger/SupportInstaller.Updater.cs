@@ -37,14 +37,10 @@ internal static partial class SupportInstaller
         if (!File.Exists(executable))
         {
             string next = executable + ".new";
-            using var resource = typeof(SupportInstaller).Assembly.GetManifestResourceStream(WindowsFeed.FileName)
-                ?? throw new InvalidOperationException("This build does not carry a signed updater.");
-            using (var output = File.Create(next)) { resource.CopyTo(output); output.Flush(true); }
-            Verify(next);
+            StageUpdater(next, config);
             UpdateTrial.Replace(next, executable);
         }
-        // Never replace an installed updater as part of a desktop release.
-        Verify(executable);
+        VerifyUpdater(executable, config);
         string baseline = Path.Combine(WindowsFeed.Data, "baseline.json");
         if (!File.Exists(baseline) || !File.Exists(WindowsFeed.Receipt))
         {
@@ -73,13 +69,78 @@ internal static partial class SupportInstaller
         if (controller.Status == ServiceControllerStatus.Stopped) controller.Start();
         controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
         return new { running = true };
+    }
 
-        void Verify(string path)
+    private static Version VerifyUpdater(string path, SupportConfiguration config)
+    {
+        AuthenticodeVerifier.VerifyPinnedTrusted(path, config.PublisherThumbprint);
+        var info = FileVersionInfo.GetVersionInfo(path);
+        if (info.OriginalFilename != "RemoteDebugger.Updater.dll") throw new InvalidDataException("Wrong updater product.");
+        return UpdatePolicy.ReleaseVersion(info.FileVersion);
+    }
+
+    private static Version StageUpdater(string next, SupportConfiguration config)
+    {
+        PrivilegedPathSafety.RequireUnderNonReparseRoot(next, WindowsFeed.Install);
+        using var resource = typeof(SupportInstaller).Assembly.GetManifestResourceStream(WindowsFeed.FileName)
+            ?? throw new InvalidOperationException("This build does not carry a signed updater.");
+        using (var output = File.Create(next)) { resource.CopyTo(output); output.Flush(true); }
+        return VerifyUpdater(next, config);
+    }
+
+    // Explicit, one-time migration. Normal app upgrades leave the independent updater alone.
+    internal static void MigrateUpdater(SupportConfiguration config, CancellationToken ct)
+    {
+        var old = new Version(1, 0, 0, 0);
+        string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
+        if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested ||
+            UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion) != old) return;
+        using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
+        if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
+        RequireNoActiveUpdate();
+        string next = exe + ".new", backup = exe + ".previous";
+        foreach (var target in new[] { exe, next, backup }) PrivilegedPathSafety.RequireUnderNonReparseRoot(target, ProductDirectory);
+        const string name = WindowsFeed.ServiceName;
+        using var registration = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name);
+        if (!string.Equals(registration?.GetValue("ImagePath") as string, $"\"{exe}\"", StringComparison.OrdinalIgnoreCase)) return;
+        using var updater = new ServiceController(name);
+        if (updater.Status != ServiceControllerStatus.Running) return;
+        try
         {
-            AuthenticodeVerifier.VerifyPinnedTrusted(path, config.PublisherThumbprint);
-            if (FileVersionInfo.GetVersionInfo(path).OriginalFilename != "RemoteDebugger.Updater.dll")
-                throw new InvalidDataException("Wrong updater product.");
+            using (BackgroundWork.ForThread())
+            {
+                if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != new Version(1, 0, 1, 0)) return;
+            }
+            ct.ThrowIfCancellationRequested();
+            updater.Stop(false);
+            updater.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));
+            bool replaced = false;
+            try
+            {
+                // SCM can report Stopped just before Windows releases the running image.
+                for (int attempt = 0; ; attempt++)
+                {
+                    try { File.Replace(next, exe, backup); break; }
+                    catch (Exception ex) when (attempt < 30 && (ex.HResult & 0xffff) is 5 or 32)
+                    { Thread.Sleep(100); }
+                }
+                replaced = true;
+                updater.Start();
+                updater.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+            }
+            catch
+            {
+                updater.Refresh();
+                if (updater.Status == ServiceControllerStatus.Stopped)
+                {
+                    if (replaced || (!File.Exists(exe) && VerifyUpdater(backup, config) == old)) UpdateTrial.Replace(backup, exe);
+                    updater.Start();
+                }
+                throw;
+            }
+            File.Delete(backup);
         }
+        finally { File.Delete(next); }
     }
 
     private static void RemoveUpdater()
