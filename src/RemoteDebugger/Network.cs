@@ -1281,7 +1281,7 @@ public sealed partial class AgentServer : IDisposable
                     {
                         var size = H264Dimensions(first, maxWidth);
                         state.Encoder = new H264Encoder(first.Bitmap.Width, first.Bitmap.Height, size.Width, size.Height, fps, quality); state.Codec = "h264";
-                        state.RegionsEnabled = interactive && first.CaptureMethod == "WGC" && size == (first.Bitmap.Width, first.Bitmap.Height) &&
+                        state.RegionsEnabled = interactive && CanPatchDesktop(first.CaptureMethod, first.Bitmap.Size, size) &&
                             request.Args.TryGetProperty("jpegRegions", out var patches) && patches.ValueKind == JsonValueKind.True;
                     }
                     catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
@@ -1320,7 +1320,7 @@ public sealed partial class AgentServer : IDisposable
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
-                captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.Method == "WGC" && Environment.TickCount64 < state.InteractiveUntil;
+                captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.UsesGpu && Environment.TickCount64 < state.InteractiveUntil;
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (UnattendedSupport.IsWorker && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -1411,7 +1411,7 @@ public sealed partial class AgentServer : IDisposable
         WanLatency.Frame("encodeStart", sequence, capture.CapturedUtc);
         byte[]? bytes = null; StreamPacketKind kind = StreamPacketKind.Jpeg; double encodeMs = capture.TotalCaptureMs;
         // Compare against the last transmitted desktop, including full H.264 frames.
-        // A small repaint can skip a full conversion and hardware encode on LAN.
+        // A small repaint can skip a full conversion and hardware encode.
         Rectangle? region = null;
         if (state.RegionsEnabled && capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
         {
@@ -1487,6 +1487,9 @@ public sealed partial class AgentServer : IDisposable
         if (ack.Long("sequence", 0) != -1) throw new InvalidDataException("Invalid stream control acknowledgement.");
         session.Observe();
     }
+
+    internal static bool CanPatchDesktop(string method, Size source, (int Width, int Height) encoded) =>
+        method is "WGC" or "DXGI" && encoded == (source.Width, source.Height);
 
     private static (int Width, int Height) H264Dimensions(CapturedDesktop capture, int maxWidth)
     {
@@ -2078,11 +2081,10 @@ public sealed partial class RemoteClient
     }
 
     internal async Task StreamAdaptiveAsync(Func<DecodedStreamFrame, Task> present, Action<string, string?>? codecChanged, int fps = StreamPolicy.MaximumFps,
-        int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null,
-        int relayWidth = 1920)
+        int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null)
     {
         await LatestFrameStream.RunAsync<DecodedStreamFrame>(
-            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching, relayWidth), present, ct);
+            (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
     }
 
     private static bool WindowsStreamRoute(string route) => route is "Direct LAN" or "Direct WAN" or "Relay";
@@ -2092,7 +2094,7 @@ public sealed partial class RemoteClient
         (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : WindowsStreamRoute(route));
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
-        CancellationToken ct, bool relayEconomy, Action? desktopSwitching, int relayWidth)
+        CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         string openedRoute = "";
@@ -2102,8 +2104,6 @@ public sealed partial class RemoteClient
         bool economy = relayEconomy && openedRoute == "Relay";
         bool liveDesktop = !Connection.IsAndroid && WindowsStreamRoute(openedRoute);
         var settings = StreamPolicy.ViewingSettings(economy);
-        if (liveDesktop && openedRoute == "Relay" && !economy)
-            settings.MaxWidth = Math.Clamp(relayWidth, 1280, settings.MaxWidth);
         int requestedFps = Math.Min(fps, settings.Fps);
         bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
         string transportId = Guid.NewGuid().ToString("N");

@@ -277,7 +277,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
-        renderTimer.Tick += (_, _) => { RefreshUiState(); RefreshDiscoveryIfDue(); RefreshRelaySize(); };
+        renderTimer.Tick += (_, _) => { RefreshUiState(); RefreshDiscoveryIfDue(); };
         Load += (_, _) =>
         {
             RestoreWindowPlacement();
@@ -555,7 +555,6 @@ public sealed partial class MainForm : Forms.Form
         InitializeChat();
         liveBadge.BringToFront(); streamOverlay.BringToFront(); resumeStreamButton.BringToFront(); liveBadge.Location = new Point(16, 14);
         screen.Resize += CenterStreamOverlay;
-        screen.Resize += (_, _) => relayResizeDue = Environment.TickCount64 + 500;
         streamOverlay.SizeChanged += CenterStreamOverlay;
         resumeStreamButton.SizeChanged += CenterStreamOverlay;
         resumeStreamButton.VisibleChanged += CenterStreamOverlay;
@@ -1945,7 +1944,6 @@ public sealed partial class MainForm : Forms.Form
                 try
                 {
                     bool presentedSignIn = false, firstFrame = true;
-                    requestedRelayWidth = RelayWidth();
                     await target.StreamAdaptiveAsync(frame =>
                     {
                         if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && generation == sessionGeneration &&
@@ -1989,7 +1987,7 @@ public sealed partial class MainForm : Forms.Form
                             ReleaseHeldInputForCurrentSession();
                             RefreshInputStatus();
                             diagnostics.Record("desktop_handoff_started", DiagnosticContext());
-                        }), relayWidth: requestedRelayWidth);
+                        }));
                 }
                 catch (Exception ex) when (!lifetime.IsCancellationRequested && IsRecoverableStreamFailure(ex))
                 {

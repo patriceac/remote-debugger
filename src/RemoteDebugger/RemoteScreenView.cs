@@ -13,15 +13,6 @@ internal sealed class RemoteScreenView : PictureBox
     private readonly SharedCursor peerCursor = new();
     private DesktopGeometry? cursorGeometry;
 
-    // Round up to a video block so the encoded desktop covers the visible pixels.
-    internal static int VideoWidth(Size view, DesktopGeometry? desktop)
-    {
-        if (view.Width <= 0 || view.Height <= 0) return 1920;
-        double width = desktop is { Width: > 0, Height: > 0 }
-            ? Math.Min(view.Width, (double)view.Height * desktop.Width / desktop.Height) : view.Width;
-        return Math.Clamp((int)Math.Ceiling(width / 32) * 32, 1280, 1920);
-    }
-
     internal void UpdateCursor(CursorPosition? cursor, DesktopGeometry? geometry)
     {
         bool geometryChanged = cursorGeometry != geometry;

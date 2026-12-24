@@ -9,6 +9,14 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopCaptureTests
 {
     [Theory]
+    [InlineData("DXGI", 1920, 1080, true)]
+    [InlineData("WGC", 1920, 1080, true)]
+    [InlineData("DXGI", 1408, 792, false)]
+    [InlineData("GDI", 1920, 1080, false)]
+    public void DesktopPatchesRequireNativeGpuFrames(string method, int width, int height, bool expected) =>
+        Assert.Equal(expected, AgentServer.CanPatchDesktop(method, new Size(1920, 1080), (width, height)));
+
+    [Theory]
     [InlineData(0, 65, 49)]
     [InlineData(320, 640, 98)]
     public void GdiStreamDetectsSinglePixelChangesOnReusedFramesAndLayoutChanges(int jpegWidth, int width, int height)

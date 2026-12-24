@@ -52,20 +52,6 @@ public sealed partial class MainForm
     private BitmapLease? displayedFrame;
     private (long Sequence, DateTimeOffset Source)? pendingPaint;
     private long lastStreamStatistics;
-    private long relayResizeDue;
-    private int requestedRelayWidth;
-
-    private int RelayWidth() => fullScreenHost != null ? 1920 : RemoteScreenView.VideoWidth(screen.ClientSize, geometry);
-
-    private void RefreshRelaySize()
-    {
-        if (relayResizeDue == 0 || Environment.TickCount64 < relayResizeDue || Forms.Control.MouseButtons != Forms.MouseButtons.None) return;
-        relayResizeDue = 0;
-        if (liveStream == null || !liveFrameFresh || economyPreferred || chatOpen || WindowState == Forms.FormWindowState.Minimized ||
-            client is not { ScreenRoute: "Relay", Connection.IsAndroid: false } || RelayWidth() == requestedRelayWidth) return;
-        StopStream(() => UiText.ConnectingStream);
-        _ = StartStreamAsync();
-    }
 
     private void ShowFrame(BitmapLease image, DecodedStreamFrame? frame = null)
     {
