@@ -21,6 +21,13 @@ public sealed partial class Operations
     public IncidentLog Diagnostics { get; }
     internal ResourceSampling Resources { get; } = new();
     public Operations(string root, MaintenanceSession? maintenance = null) { Root = root; Maintenance = maintenance ?? new(root); Diagnostics = new(root); Directory.CreateDirectory(Workspace); Directory.CreateDirectory(Transfers); PruneHistory(); }
+
+    internal static bool IsStationaryClick(JsonElement down, JsonElement up) =>
+        down.Str("kind") == "down" && up.Str("kind") == "up" &&
+        down.TryGetProperty("sharedPointer", out var d) && d.ValueKind == JsonValueKind.True &&
+        up.TryGetProperty("sharedPointer", out var u) && u.ValueKind == JsonValueKind.True &&
+        down.Str("button", "left") == up.Str("button", "left") && down.Str("layoutId") == up.Str("layoutId") &&
+        down.Int("x") == up.Int("x") && down.Int("y") == up.Int("y");
     public void Record(string id, string operation, DateTimeOffset start, bool ok, string? error, JsonElement data)
     {
         Diagnostics.Record(operation, new(Environment.MachineName, "agent", Version), error, incident: !ok && error != "cancelled_or_timeout");
@@ -122,6 +129,12 @@ public sealed partial class Operations
                     if (events.ValueKind != JsonValueKind.Array || events.GetArrayLength() is < 1 or > 16 ||
                         events.EnumerateArray().Any(e => e.Str("kind") is "batch" or "release" or "secureAttention"))
                         throw new ArgumentException("Invalid input batch.");
+                    if (!UnattendedSupport.IsWorker && events.GetArrayLength() == 2 && IsStationaryClick(events[0], events[1]))
+                    {
+                        var d = events[0];
+                        return await ExecuteAsync("ui.input", Json.Element(new { kind = "click", sharedPointer = true, x = d.Int("x"), y = d.Int("y"),
+                            button = d.Str("button", "left"), layoutId = d.Str("layoutId"), pointerName = d.Str("pointerName") }), ct);
+                    }
                     bool applied = true;
                     foreach (var item in events.EnumerateArray())
                     {

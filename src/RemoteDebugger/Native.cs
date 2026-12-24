@@ -197,7 +197,7 @@ public static class Native
             var pointer = SignedOutDesktop.Pointer();
             return new SharedPointerReply(true, true, new(pointer.X, pointer.Y, CursorUserName.Current, true, 0, 0));
         }
-        if (kind is "pointer" or "pointerLeave" || a.TryGetProperty("sharedPointer", out var shared) && shared.ValueKind == JsonValueKind.True && kind is "move" or "down" or "up" or "wheel")
+        if (kind is "pointer" or "pointerLeave" || a.TryGetProperty("sharedPointer", out var shared) && shared.ValueKind == JsonValueKind.True && kind is "move" or "down" or "up" or "click" or "wheel")
         {
             lock (InputLock)
             {
@@ -219,8 +219,13 @@ public static class Native
         var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
         var move = new INPUT { data = new UNION { mouse = new MOUSE { x = (int)((((long)point.X - bounds.Left) * 65536 + 32768) / bounds.Width), y = (int)((((long)point.Y - bounds.Top) * 65536 + 32768) / bounds.Height), flags = 0xC001 } } };
         if (kind == "move") { Input(move); return; }
-        uint flags = (button, kind) switch { ("left", "down") => 2, ("left", "up") => 4, ("right", "down") => 8, ("right", "up") => 16, ("middle", "down") => 32, ("middle", "up") => 64, (_, "wheel") => 0x800, _ => throw new ArgumentException("Invalid mouse button.") };
-        Input(move, new INPUT { data = new UNION { mouse = new MOUSE { flags = flags, data = unchecked((uint)Math.Clamp(delta, -1200, 1200)) } } });
+        uint flags = (button, kind == "click" ? "down" : kind) switch { ("left", "down") => 2, ("left", "up") => 4, ("right", "down") => 8, ("right", "up") => 16, ("middle", "down") => 32, ("middle", "up") => 64, (_, "wheel") => 0x800, _ => throw new ArgumentException("Invalid mouse button.") };
+        var action = new INPUT { data = new UNION { mouse = new MOUSE { flags = flags, data = unchecked((uint)Math.Clamp(delta, -1200, 1200)) } } };
+        if (kind != "click") { Input(move, action); return; }
+        // Keep both button transitions in one SendInput call, with no broker round trip between them.
+        var up = action;
+        up.data.mouse.flags = flags << 1;
+        Input(move, action, up);
     }
     public static void HandleInput(JsonElement a)
     {

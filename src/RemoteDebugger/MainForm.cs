@@ -2301,13 +2301,15 @@ public sealed partial class MainForm : Forms.Form
     private async Task PumpInputAsync()
     {
         var inFlight = new Queue<Task>();
-        await foreach (QueuedInput item in inputQueue.ReadAllAsync())
+        static bool PairClicks(QueuedInput item) => !item.Client.Connection.IsAndroid && !item.SignInDesktop;
+        await foreach (QueuedInput item in inputQueue.ReadAllAsync(PairClicks))
         {
             string kind = Json.Element(item.Payload).Str("kind");
             var batch = new List<QueuedInput> { item };
             if (kind is not ("release" or "secureAttention"))
-                batch.AddRange(inputQueue.TakePending(15, next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
-                    ReferenceEquals(next.Client, item.Client)));
+                batch.AddRange(inputQueue.TakePending(kind == "down" && PairClicks(item) ? 1 : 15,
+                    next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
+                    ReferenceEquals(next.Client, item.Client) && (!PairClicks(next) || Json.Element(next.Payload).Str("kind") != "down")));
             bool pipeline = batch.All(value => CanPipelineInput(Json.Element(value.Payload).Str("kind")));
             if (!pipeline) { await Task.WhenAll(inFlight); inFlight.Clear(); }
             while (inFlight.TryPeek(out var completed) && completed.IsCompleted) { await inFlight.Dequeue(); }

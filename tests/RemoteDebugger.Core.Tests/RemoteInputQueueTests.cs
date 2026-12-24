@@ -6,6 +6,27 @@ namespace RemoteDebugger.Core.Tests;
 public sealed class RemoteInputQueueTests
 {
     [Fact]
+    public async Task ShortClickPairsWithoutLosingFocusResetOrHeldPress()
+    {
+        var queue = new RemoteInputQueue<string>();
+        await using var reader = queue.ReadAllAsync(_ => true).GetAsyncEnumerator();
+        queue.TryWrite("down", "down");
+        var click = reader.MoveNextAsync();
+        queue.TryWrite("up", "up");
+        Assert.True(await click);
+        Assert.Equal("down", reader.Current);
+        Assert.Equal(["up"], queue.TakePending(1, _ => true));
+        queue.TryWrite("down", "cancelled");
+        var pending = reader.MoveNextAsync();
+        queue.Reset("release");
+        Assert.True(await pending);
+        Assert.Equal("release", reader.Current);
+        queue.TryWrite("down", "held");
+        Assert.True(await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("held", reader.Current);
+    }
+
+    [Fact]
     public async Task PointerBurstKeepsLatestPositionAndPreservesClickOrdering()
     {
         var queue = new RemoteInputQueue<string>(4);

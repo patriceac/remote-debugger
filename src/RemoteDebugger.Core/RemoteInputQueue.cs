@@ -38,10 +38,20 @@ public sealed class RemoteInputQueue<T>(int capacity = 128)
         }
     }
 
-    public async IAsyncEnumerable<T> ReadAllAsync()
+    public async IAsyncEnumerable<T> ReadAllAsync(Func<T, bool>? pairClicks = null)
     {
         await foreach (bool _ in ready.Reader.ReadAllAsync())
         {
+            // Leave a stationary press in the queue until the next event or a short deadline.
+            // Movement wakes us immediately and a focus reset can still discard the press.
+            bool wait;
+            lock (sync) wait = pending.Count == 1 && pending.First is { Value.Kind: "down" } down && pairClicks?.Invoke(down.Value.Value) == true;
+            if (wait)
+            {
+                using var deadline = new CancellationTokenSource(32);
+                try { await ready.Reader.WaitToReadAsync(deadline.Token); }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+            }
             T value;
             lock (sync)
             {

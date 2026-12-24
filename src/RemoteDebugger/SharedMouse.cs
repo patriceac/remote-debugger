@@ -20,7 +20,7 @@ internal sealed class SharedMouse
     private Point local, remote;
     private int overlayDpi;
     private string name = "";
-    private long activity, click, remoteActivity, remoteClick, contact, dragOverlayAt;
+    private long activity, click, remoteActivity, remoteClick, contact;
     private bool visible;
     private int dragging;
     internal static bool Dragging => instance.IsValueCreated && Volatile.Read(ref instance.Value.dragging) != 0;
@@ -71,21 +71,21 @@ internal sealed class SharedMouse
         else if (kind != "pointer")
         {
             var point = new Point(args.Int("x"), args.Int("y"));
-            if (!visible || remote != point) { remoteActivity++; dragOverlayAt = 0; }
+            if (!visible || remote != point) remoteActivity++;
             remote = point; visible = true;
             string label = args.Str("pointerName");
             if (label.Length > 0) name = new string(label.Where(c => !char.IsControl(c)).Take(128).ToArray());
             string button = args.Str("button", "left");
-            if (kind == "down") { remoteClick++; remoteActivity++; }
+            if (kind is "down" or "click") { remoteClick++; remoteActivity++; }
             // A drag belongs to its starter until release. Contending presses are dropped, never queued for later.
-            if (localButtons.Count == 0)
+            if (localButtons.Count == 0 && (kind != "click" || remoteButtons.Count == 0))
             {
-                if (kind == "down")
+                if (kind == "click")
                 {
                     Native.InjectPointer(remote, kind, button, 0);
-                    if (remoteButtons.Count == 0) dragOverlayAt = Environment.TickCount64 + 64;
-                    remoteButtons.Add(button);
+                    Native.InjectPointer(local, "move", "left", 0);
                 }
+                else if (kind == "down") { Native.InjectPointer(remote, kind, button, 0); remoteButtons.Add(button); }
                 else if (kind == "up" && remoteButtons.Contains(button))
                 {
                     Native.InjectPointer(remote, kind, button, 0);
@@ -99,13 +99,13 @@ internal sealed class SharedMouse
                     Native.InjectPointer(local, "move", "left", 0);
                 }
             }
-            else if (kind is "down" or "up" or "wheel") applied = false;
+            else if (kind is "down" or "up" or "click" or "wheel") applied = false;
         }
         Volatile.Write(ref dragging, remoteButtons.Count);
         overlay.Pointer.Update(new(remote.X, remote.Y, name, visible, remoteActivity, remoteClick), contact);
         // Warm DirectComposition on the viewer's idle pointer poll. If input wins
         // the race, the existing timer draws the first frame after we reply.
-        if (kind == "pointer" && !overlay.HasSurface && remoteButtons.Count == 0)
+        if (kind == "pointer" && !overlay.HasSurface)
         {
             overlay.Size = cursorSize;
             overlay.Redraw();
@@ -127,7 +127,6 @@ internal sealed class SharedMouse
         {
             if (id == 0x200)
             {
-                dragOverlayAt = 0;
                 GetCursorPos(out var current);
                 var bounds = Forms.SystemInformation.VirtualScreen;
                 local = new(Math.Clamp(local.X + input.Position.X - current.X, bounds.Left, bounds.Right - 1),
@@ -147,9 +146,6 @@ internal sealed class SharedMouse
     {
         if (hook == IntPtr.Zero) return;
         if (Environment.TickCount64 - contact > 3000) { End(); return; }
-        // Resizing the cursor surface on the input thread can stall a queued mouse-up.
-        // A short click paints on release. Movement or a sustained press shows both pointers.
-        if (remoteButtons.Count != 0 && Environment.TickCount64 < dragOverlayAt) return;
         overlay.Tip = remote;
         var previousLocalTip = overlay.LocalTip;
         overlay.LocalTip = remoteButtons.Count > 0 ? local : null;
