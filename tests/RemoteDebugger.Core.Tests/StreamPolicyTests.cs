@@ -48,6 +48,20 @@ public sealed class StreamPolicyTests
     }
 
     [Fact]
+    public void InteractiveRefreshOnlyShortensTheWaitWhenThereIsHeadroom()
+    {
+        var pacing = new AdaptiveFrameRate(30);
+        var work = TimeSpan.FromMilliseconds(20);
+        pacing.Observe(TimeSpan.FromMilliseconds(5));
+        Assert.Equal(TimeSpan.Zero, pacing.DelayAfter(work, interactive: true));
+        Assert.True(pacing.DelayAfter(work) > TimeSpan.Zero);
+        pacing.Observe(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(pacing.DelayAfter(work), pacing.DelayAfter(work, interactive: true));
+        var limited = new AdaptiveFrameRate(15);
+        Assert.Equal(limited.DelayAfter(work), limited.DelayAfter(work, interactive: true));
+    }
+
+    [Fact]
     public void RelayEconomyRemainsBoundedEvenWhenTheMachineCouldRenderFaster()
     {
         var settings = StreamPolicy.ViewingSettings(true);

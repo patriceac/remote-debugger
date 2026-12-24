@@ -66,6 +66,26 @@ internal sealed class RemoteScreenView : PictureBox
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
+        if (Image is { } frame && frame.PixelFormat == BitmapPool.FrameFormat && SizeMode == PictureBoxSizeMode.Zoom)
+        {
+            // Only the margins need a background. Keep a pixel around the zoomed image for interpolation.
+            if (frame.Size == ClientSize) return;
+            float zoom = Math.Min((float)ClientSize.Width / frame.Width, (float)ClientSize.Height / frame.Height);
+            int width = (int)(frame.Width * zoom), height = (int)(frame.Height * zoom);
+            if (width > 2 && height > 2)
+            {
+                var state = e.Graphics.Save();
+                e.Graphics.ExcludeClip(new Rectangle((ClientSize.Width - width) / 2 + 1, (ClientSize.Height - height) / 2 + 1, width - 2, height - 2));
+                try { PaintMargins(e); }
+                finally { e.Graphics.Restore(state); }
+                return;
+            }
+        }
+        PaintMargins(e);
+    }
+
+    private void PaintMargins(PaintEventArgs e)
+    {
         base.OnPaintBackground(e);
         if (Image == null) return;
         float scale = DeviceDpi / 96f;
@@ -77,7 +97,6 @@ internal sealed class RemoteScreenView : PictureBox
         using var pen = new Pen(color, scale);
         using var stripes = new GraphicsPath();
         int spacing = Math.Max(1, (int)Math.Round(28 * scale));
-        // The opaque screen image paints over this, leaving stripes only in its margins.
         for (int x = -Height; x < Width; x += spacing)
         {
             stripes.StartFigure();

@@ -206,6 +206,7 @@ public sealed class SavedConnectionResumeTests
         Assert.Equal(target.Token, screen.Request.Token);
         bool economy = economyEnabled && !lanRecovers;
         Assert.Equal(lanRecovers, screen.Request.Args.GetProperty("streamIdle").GetBoolean());
+        Assert.Equal(lanRecovers ? 60 : 0, screen.Request.Args.Int("interactiveFps"));
         Assert.Equal(lanRecovers ? StreamPolicy.LiveStreamSeconds : 300, screen.Request.TimeoutSeconds);
         Assert.Equal(economy, screen.Request.Args.GetProperty("relayEconomy").GetBoolean());
         Assert.Equal(economy ? 3 : 30, screen.Request.Args.Int("fps"));

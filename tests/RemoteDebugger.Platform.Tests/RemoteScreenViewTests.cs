@@ -110,7 +110,7 @@ public sealed class RemoteScreenViewTests
     [InlineData(240, 240, 0, 0)]
     public void StripesMarkOnlyUnusedMargins(int imageWidth, int imageHeight, int left, int top)
     {
-        using var frame = new Bitmap(imageWidth, imageHeight);
+        using var frame = new Bitmap(imageWidth, imageHeight, BitmapPool.FrameFormat);
         using (var graphics = Graphics.FromImage(frame)) graphics.Clear(Color.CornflowerBlue);
         using var view = new RemoteScreenView { Size = new(240, 240), BackColor = Color.LightGray, SizeMode = PictureBoxSizeMode.Zoom, Image = frame };
         using var rendered = new Bitmap(240, 240);

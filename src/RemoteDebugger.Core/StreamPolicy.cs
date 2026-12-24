@@ -3,6 +3,7 @@ namespace RemoteDebugger.Core;
 public static class StreamPolicy
 {
     public const int MaximumFps = 30;
+    public const int InteractiveFps = 60;
     public const int LiveStreamSeconds = 12 * 3600;
     public const int H264SlowFrameCount = 3;
     public const double H264EncodeBudgetRatio = 0.75;
@@ -55,5 +56,10 @@ public sealed class AdaptiveFrameRate(int maximumFps)
         else if (sustainable == FramesPerSecond) recoveryFrames = 0;
     }
 
-    public TimeSpan DelayAfter(TimeSpan work) => TimeSpan.FromMilliseconds(Math.Max(0, 1000d / FramesPerSecond - work.TotalMilliseconds));
+    public TimeSpan DelayAfter(TimeSpan work, bool interactive = false)
+    {
+        int rate = interactive && FramesPerSecond == StreamPolicy.MaximumFps && averageWorkMs <= 750d / StreamPolicy.InteractiveFps
+            ? StreamPolicy.InteractiveFps : FramesPerSecond;
+        return TimeSpan.FromMilliseconds(Math.Max(0, 1000d / rate - work.TotalMilliseconds));
+    }
 }

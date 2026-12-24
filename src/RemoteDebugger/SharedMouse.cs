@@ -110,7 +110,9 @@ internal sealed class SharedMouse
             overlay.Size = cursorSize;
             overlay.Redraw();
         }
-        if (overlay.HasSurface || !visible) Refresh();
+        // The click is already injected. Let the overlay timer draw its pulse so
+        // the capture loop can wake without waiting for a composition present.
+        if (kind != "click" && (overlay.HasSurface || !visible)) Refresh();
         return new(true, applied, new(local.X, local.Y, CursorUserName.Current, true, activity, click));
     }
 

@@ -25,7 +25,8 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
     private Bitmap? bitmap;
     private Bitmap? preview;
     private DxgiCapture? gpu;
-    private readonly JpegRegions gdiChanges = new();
+    private Bitmap? previousGdi;
+    private string? gdiLayout;
     private string gdiFrame = "";
     private long nextGpuAttempt;
     private int gpuRetries;
@@ -56,12 +57,38 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
         finally { source.UnlockBits(src); }
         return half;
     }
-    // The stream only needs to know whether any pixels changed since the previous capture.
+    // Keep the captured bitmap for comparison and reuse the older one for the next
+    // capture. No dirty rectangle or pixel copy is needed to detect a changed frame.
     internal string TrackGdiFrame(Bitmap image, string layoutId)
     {
-        if (gdiChanges.Update(image, layoutId) != Rectangle.Empty)
+        if (previousGdi?.Size != image.Size) { previousGdi?.Dispose(); previousGdi = null; }
+        if (previousGdi == null || gdiLayout != layoutId || !SamePixels(image, previousGdi))
             gdiFrame = "gdi:" + Guid.NewGuid().ToString("N");
+        gdiLayout = layoutId;
+        if (image == preview) preview = previousGdi;
+        else bitmap = previousGdi;
+        previousGdi = image;
         return gdiFrame;
+    }
+    private static unsafe bool SamePixels(Bitmap current, Bitmap previous)
+    {
+        var area = new Rectangle(Point.Empty, current.Size);
+        var a = current.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var b = previous.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < area.Height; y++)
+                {
+                    var row = new ReadOnlySpan<uint>((void*)(a.Scan0 + y * a.Stride), area.Width);
+                    if (!row.SequenceEqual(new ReadOnlySpan<uint>((void*)(b.Scan0 + y * b.Stride), area.Width))) return false;
+                }
+                return true;
+            }
+            finally { previous.UnlockBits(b); }
+        }
+        finally { current.UnlockBits(a); }
     }
     // Sum adjacent BGRA pixels in 16-bit lanes. Round only once, after summing both rows.
     private static unsafe Vector256<short> PairSums(uint* pixels)
@@ -145,7 +172,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0) : IDisposable
         return new(new CapturedDesktop(new Bitmap(image), frame.CapturedUtc, frame.Geometry, result.Fingerprint, frame.CopyMs,
             CaptureMs: frame.CaptureEncodeMs, CaptureMethod: "GDI/service"), result.Fingerprint);
     }
-    public void Dispose() { privileged?.End(); gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); }
+    public void Dispose() { privileged?.End(); gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
 }
 internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fingerprint);
 internal sealed record EncodedJpeg(ScreenFrame Frame, byte[] Bytes);

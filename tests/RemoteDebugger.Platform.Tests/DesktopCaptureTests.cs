@@ -8,18 +8,27 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class DesktopCaptureTests
 {
-    [Fact]
-    public void GdiStreamDetectsSinglePixelChangesOnReusedFramesAndLayoutChanges()
+    [Theory]
+    [InlineData(0, 65, 49)]
+    [InlineData(320, 640, 98)]
+    public void GdiStreamDetectsSinglePixelChangesOnReusedFramesAndLayoutChanges(int jpegWidth, int width, int height)
     {
-        using var buffer = new CaptureBuffer();
-        var frame = buffer.Get(new Size(65, 49));
-        var first = buffer.TrackGdiFrame(frame, "one");
-        Assert.Equal(first, buffer.TrackGdiFrame(frame, "one"));
-        frame.SetPixel(64, 48, Color.FromArgb(0, 0, 1));
-        var changed = buffer.TrackGdiFrame(frame, "one");
+        using var buffer = new CaptureBuffer(jpegWidth);
+        string Capture(Color color, string layout = "one")
+        {
+            var frame = buffer.Get(new Size(width, height));
+            frame.SetPixel(width - 1, height - 1, color);
+            return buffer.TrackGdiFrame(buffer.PrepareJpeg(frame), layout);
+        }
+        var first = Capture(Color.Black);
+        Assert.Equal(first, Capture(Color.Black));
+        var pixel = Color.FromArgb(0, 0, jpegWidth == 0 ? 1 : 4);
+        var changed = Capture(pixel);
         Assert.NotEqual(first, changed);
-        Assert.Equal(changed, buffer.TrackGdiFrame(frame, "one"));
-        Assert.NotEqual(changed, buffer.TrackGdiFrame(frame, "two"));
+        Assert.Equal(changed, Capture(pixel));
+        var remapped = Capture(pixel, "two");
+        Assert.NotEqual(changed, remapped);
+        Assert.NotEqual(remapped, Capture(Color.Black, "two"));
     }
 
     [Fact]

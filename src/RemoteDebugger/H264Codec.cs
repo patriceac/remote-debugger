@@ -247,8 +247,9 @@ internal sealed unsafe class H264Decoder : IDisposable
             sourceWidth = width; sourceHeight = height; sourceFormat = format;
         }
 
-        var bitmap = bitmapPool?.Rent(width, height) ?? new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        // H.264 has no alpha, so swscale's opaque BGRA is already premultiplied.
+        var bitmap = bitmapPool?.Rent(width, height) ?? new Bitmap(width, height, BitmapPool.FrameFormat);
+        var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, BitmapPool.FrameFormat);
         bool converted = false;
         try
         {

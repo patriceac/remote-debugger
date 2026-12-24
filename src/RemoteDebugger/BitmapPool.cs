@@ -5,6 +5,8 @@ namespace RemoteDebugger;
 // Retain at most three spare frames; a displayed bitmap is never reused until released.
 internal sealed class BitmapPool : IDisposable
 {
+    // Opaque desktop frames can use GDI+'s native premultiplied format without a conversion on every zoomed paint.
+    internal const PixelFormat FrameFormat = PixelFormat.Format32bppPArgb;
     private readonly object gate = new();
     private readonly Stack<Bitmap> available = new();
     private bool disposed;
@@ -18,7 +20,7 @@ internal sealed class BitmapPool : IDisposable
                 if (bitmap.Width == width && bitmap.Height == height) return bitmap;
                 bitmap.Dispose();
             }
-            return new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            return new Bitmap(width, height, FrameFormat);
         }
     }
     public void Return(Bitmap bitmap)

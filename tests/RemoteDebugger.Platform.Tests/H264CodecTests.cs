@@ -22,10 +22,13 @@ public sealed class H264CodecTests
         using var encoder = new H264Encoder(320, 240, 320, 240, 5, 65);
         var encoded = encoder.Encode(bitmap, 0);
         Assert.NotEmpty(encoded.Data);
-        using var decoder = new H264Decoder();
+        using var pool = new BitmapPool();
+        using var decoder = new H264Decoder(pool);
         using var decoded = decoder.Decode(encoded.Data);
         Assert.NotNull(decoded);
         Assert.Equal(320, decoded!.Width);
         Assert.Equal(240, decoded.Height);
+        Assert.Equal(PixelFormat.Format32bppPArgb, decoded.PixelFormat);
+        Assert.Equal(255, decoded.GetPixel(60, 60).A);
     }
 }

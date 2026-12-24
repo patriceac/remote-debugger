@@ -1223,6 +1223,9 @@ public sealed partial class AgentServer : IDisposable
         };
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0);
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
+        bool interactive = idleNotices && !mobileWan && !UnattendedSupport.IsWorker && fps == StreamPolicy.MaximumFps &&
+            request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
+        long interactiveUntil = 0;
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1230,6 +1233,7 @@ public sealed partial class AgentServer : IDisposable
             // after input may still predate the repaint, so resume at the requested cap.
             if (pacing.FramesPerSecond < fps) pacing = new(fps);
             repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
+            if (interactive && state.Encoder != null) interactiveUntil = Environment.TickCount64 + 150;
         }
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
@@ -1348,12 +1352,15 @@ public sealed partial class AgentServer : IDisposable
                 // frame interval, without adding another CPU/network cooldown for it.
                 double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" } gdi ? gdi.CopyMs : 0;
                 pacing.Observe(started.Elapsed - TimeSpan.FromMilliseconds(copyMs));
-                TimeSpan wait = pacing.DelayAfter(started.Elapsed);
-                if (pacing.FramesPerSecond < fps && wait > TimeSpan.Zero)
+                // Input can arrive while a moving desktop is already at 30 fps.
+                // Interrupt that wait and sample the next few repaints at display cadence.
+                bool canBurst = interactive && state.Encoder != null;
+                TimeSpan wait = pacing.DelayAfter(started.Elapsed, canBurst && Environment.TickCount64 < interactiveUntil);
+                if ((canBurst || pacing.FramesPerSecond < fps) && wait > TimeSpan.Zero)
                 {
                     if (!await captureWake.WaitAsync(wait, ct)) continue;
                     ResumeOnInput();
-                    wait = pacing.DelayAfter(started.Elapsed);
+                    wait = pacing.DelayAfter(started.Elapsed, canBurst);
                 }
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
             }
@@ -2072,7 +2079,8 @@ public sealed partial class RemoteClient
         await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
         {
             codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = Math.Min(fps, settings.Fps), monitor,
-            interactiveFps = Connection.IsAndroid && openedRoute == "Direct WAN" && fps >= 30 ? 60 : 0,
+            interactiveFps = fps >= StreamPolicy.MaximumFps && (Connection.IsAndroid ? openedRoute == "Direct WAN" : openedRoute == "Direct LAN")
+                ? StreamPolicy.InteractiveFps : 0,
             maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop
         }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256), ct);
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
