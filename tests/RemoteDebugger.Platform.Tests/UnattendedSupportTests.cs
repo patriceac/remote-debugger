@@ -11,6 +11,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void OnlyTheConfirmedLockedConsoleCanRequestDisplayPower()
+    {
+        Assert.True(SignedOutDesktop.CanWakeLockedDisplay(2, 2, true));
+        Assert.False(SignedOutDesktop.CanWakeLockedDisplay(2, 3, true));
+        Assert.False(SignedOutDesktop.CanWakeLockedDisplay(2, 2, null));
+        Assert.False(SignedOutDesktop.CanWakeLockedDisplay(2, 2, false));
+        Assert.False(SignedOutDesktop.CanWakeLockedDisplay(null, 2, true));
+    }
+
+    [Fact]
     public void ShowLockScreenHintOnlyWhileWaitingForWindows()
     {
         var delay = TimeSpan.FromSeconds(3);

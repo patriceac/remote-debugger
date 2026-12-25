@@ -11,6 +11,22 @@ internal static class SignedOutDesktop
     // Reset the display idle timer once. No simulated input or persistent power hold.
     internal static void WakeDisplay() => _ = SetThreadExecutionState(0x00000002 /* ES_DISPLAY_REQUIRED */);
     [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW")]
+    private static extern nint DefWindowProc(nint window, uint message, nuint command, nint parameter);
+    [DllImport("user32.dll")] private static extern nint GetDesktopWindow();
+
+    internal static bool CanWakeLockedDisplay(int? session, uint active, bool? locked) =>
+        session is > 0 && session == active && locked == true;
+
+    internal static void WakeLockedDisplay()
+    {
+        if (UnattendedSupport.LockScreenSession is not { } session ||
+            !CanWakeLockedDisplay(session, InteractiveProcessLauncher.ActiveConsoleSessionId,
+                InteractiveProcessLauncher.SessionLocked(session))) return;
+        WakeDisplay();
+        // Ask Windows to power on the monitor. Never send input or switch desktops.
+        _ = DefWindowProc(GetDesktopWindow(), 0x0112 /* WM_SYSCOMMAND */, 0xF170 /* SC_MONITORPOWER */, -1);
+    }
     internal static bool IsPrivileged => UnattendedSupport.IsWorker || IsHelper;
     internal static bool NeedsDispatch => IsPrivileged && !bound && (UnattendedSupport.IsWorker || !DesktopCapture.IsAvailable);
     internal static bool UsesSystemPointer => UnattendedSupport.IsWorker || IsHelper && !DesktopCapture.IsDefaultDesktop;

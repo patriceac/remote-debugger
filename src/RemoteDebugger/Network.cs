@@ -1066,7 +1066,8 @@ public sealed partial class AgentServer : IDisposable
                         else if (r.Operation == "maintenance.status")
                             reply = Reply.Success(r.Id, SessionMaintenanceStatus());
                         else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
-                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false, signedOut = UnattendedSupport.IsLockScreenOnly });
+                            reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false,
+                                signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null });
                         else if (r.Operation == "screen.refresh")
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
@@ -1424,10 +1425,16 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
-            if (locked) SignedOutDesktop.WakeDisplay();
+            if (locked) SignedOutDesktop.WakeLockedDisplay();
+            long wakeAgain = Environment.TickCount64 + 3000;
             while (SignedOut && !DesktopCapture.SignInDesktopIsActive)
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }
+                if (locked && Environment.TickCount64 >= wakeAgain)
+                {
+                    SignedOutDesktop.WakeLockedDisplay();
+                    wakeAgain = long.MaxValue;
+                }
                 await Task.Delay(100, ct);
             }
             while (WaitingForRestart && !DesktopCapture.UserDesktopIsActive)
