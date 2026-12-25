@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
@@ -24,6 +25,20 @@ public sealed partial class MainForm
         directUpdateTimer.Start();
     }
 
+    internal static async Task<(FleetDevice Device, JsonElement Inspection)> InspectDirectUpdateAsync(
+        FleetDevice device, Func<Peer, Task<JsonElement>> inspect, Lazy<Task<List<Peer>>> nearby, CancellationToken ct)
+    {
+        var saved = device.DirectPeer;
+        try { return (device, await inspect(saved)); }
+        catch (IOException) when (!ct.IsCancellationRequested && device.KnownDirectAddress != null)
+        {
+            var peer = PeerDiscovery.Rebind(saved, await nearby.Value);
+            if (peer == null || (peer.Host == saved.Host && peer.Port == saved.Port)) throw;
+            var inspection = await inspect(peer);
+            return (device.Observe(peer with { Name = device.Peer.Name, Platform = device.Peer.Platform }), inspection);
+        }
+    }
+
     private async Task RunDirectUpdatesAsync()
     {
         directUpdateTimer.Stop();
@@ -36,23 +51,6 @@ public sealed partial class MainForm
                 FleetBusy || fleetRefreshing || RosterBusy || pairingBusy || clientUpdateBusy || action != null) return;
             var pending = PendingDirectUpdates();
             if (pending.Length == 0) return;
-            if (pending.Any(device => device.KnownDirectAddress != null))
-            {
-                // Refresh changing LAN addresses, retaining only identities already awaiting an update.
-                fleetRefreshing = true;
-                RefreshControllerControls();
-                try
-                {
-                    var nearby = await Discovery.FindAsync(1000, lifetime.Token, root);
-                    foreach (var device in pending)
-                        if (nearby.FirstOrDefault(peer => string.Equals(peer.Fingerprint, device.Peer.Fingerprint, StringComparison.OrdinalIgnoreCase)) is { } peer)
-                            fleet[DeviceKey(peer)] = fleet[DeviceKey(peer)].Observe(managedRoster
-                                ? peer with { Name = device.Peer.Name, Platform = device.Peer.Platform } : peer);
-                    pending = PendingDirectUpdates();
-                }
-                catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException) { }
-                finally { fleetRefreshing = false; }
-            }
             await RefreshFleetVersionsAsync(lifetime.Token, pending);
             lifetime.Token.ThrowIfCancellationRequested();
             await (fleetUpdateTask = UpdateAllDevicesAsync(pending.Select(device => fleet[DeviceKey(device.Peer)]).ToArray()));

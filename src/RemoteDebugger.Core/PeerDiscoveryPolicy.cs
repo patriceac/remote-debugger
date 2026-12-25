@@ -5,9 +5,11 @@ namespace RemoteDebugger.Core;
 public static class PeerDiscoveryPolicy
 {
     // Display names are not machine identities: cloned PCs may share a name.
-    public static bool IsRemoteAddress(string host, IEnumerable<IPAddress> localAddresses)
+    public static bool IsRemoteAddress(string host, IEnumerable<IPAddress> localAddresses) =>
+        IPAddress.TryParse(host, out var address) && IsRemoteAddress(address, localAddresses);
+
+    public static bool IsRemoteAddress(IPAddress address, IEnumerable<IPAddress> localAddresses)
     {
-        if (!IPAddress.TryParse(host, out var address)) return false;
         address = Normalize(address);
         if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) return false;
         return !localAddresses.Any(local => Normalize(local).Equals(address));

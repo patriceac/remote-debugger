@@ -285,6 +285,10 @@ public sealed partial class MainForm
         {
             var controller = await (controllerSnapshot ??= SupportPlatform.GetCurrentVersionAsync(CancellationToken.None)).WaitAsync(ct);
             var reports = new Lazy<Task<JsonElement>>(() => UpdaterEnrollment.StatusAsync(root, ct));
+            // Share one LAN scan across failed saved routes. Successful direct probes never need a discovery ticket.
+            var nearby = new Lazy<Task<List<Peer>>>(() => Discovery.FindAsync(1000, ct, root));
+            Task<JsonElement> Inspect(Peer peer) => RemoteClient.ForDiscoveredPeer(peer, root, directOnly: directTargets != null)
+                .AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
             await RunFleetOperationsAsync(targets, async device =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -299,9 +303,11 @@ public sealed partial class MainForm
                     else
                     {
                         // Older clients ignore this optional flag and return their full snapshot.
-                        if (inspections == null || !inspections.TryGetValue(device.Peer.Fingerprint, out var inspected))
-                            inspected = await RemoteClient.ForDiscoveredPeer(directTargets != null ? device.DirectPeer : device.Peer, root,
-                                directOnly: directTargets != null).AdminRequestAsync("admin.inspect", ct, new { versionOnly = true });
+                        JsonElement inspected;
+                        if (directTargets != null)
+                            (device, inspected) = await InspectDirectUpdateAsync(device, Inspect, nearby, ct);
+                        else if (inspections == null || !inspections.TryGetValue(device.Peer.Fingerprint, out inspected))
+                            inspected = await Inspect(device.Peer);
                         snapshot = inspected.GetProperty("snapshot"); busy = inspected.GetProperty("busy").GetBoolean();
                         device = device with { SignInReady = IsSignInReady(device.Peer.Fingerprint, inspected) };
                         canCheckNow = inspected.TryGetProperty("canCheckNow", out var check) && check.ValueKind == JsonValueKind.True;

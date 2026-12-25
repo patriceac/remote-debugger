@@ -24,22 +24,22 @@ internal sealed class ControllerAccess(Func<InternetSettings, string, bool, Canc
             {
                 if (PrivateAccess.IsRemoved(root, settings) || !PairingExchange.ValidHash(fingerprint)) throw Denied();
                 var self = AgentServer.StoredFingerprint(root) ?? throw Denied();
-                await CheckAsync(self, true).ConfigureAwait(false);
-                await CheckAsync(fingerprint, false).ConfigureAwait(false);
-
-                async Task CheckAsync(string id, bool local)
+                // A signed receiver lookup checks both memberships. Only 410 needs disambiguation.
+                Task<HttpStatusCode> CheckAsync(string id) => check == null
+                    ? PrivateAccess.CheckAsync(root, settings, id, null, ct)
+                    : check(settings, id, false, ct);
+                var status = await CheckAsync(fingerprint).ConfigureAwait(false);
+                if (status == HttpStatusCode.Gone)
                 {
-                    var status = check == null
-                        ? await PrivateAccess.CheckAsync(root, settings, id, null, ct).ConfigureAwait(false)
-                        : await check(settings, id, false, ct).ConfigureAwait(false);
-                    if (status == HttpStatusCode.NoContent) return;
-                    if (status == HttpStatusCode.Forbidden) throw Denied();
-                    if (status != HttpStatusCode.Gone) throw new IOException(UiText.InternetUnavailable);
                     revoked = true;
-                    if (local) PrivateAccess.MarkRemoved(root, settings, id);
-                    else RemoteClient.ForgetGrant(root, saved => saved.Fingerprint.Equals(id, StringComparison.OrdinalIgnoreCase));
+                    var local = await CheckAsync(self).ConfigureAwait(false);
+                    if (local == HttpStatusCode.Gone) PrivateAccess.MarkRemoved(root, settings, self);
+                    else if (local == HttpStatusCode.NoContent)
+                        RemoteClient.ForgetGrant(root, saved => saved.Fingerprint.Equals(fingerprint, StringComparison.OrdinalIgnoreCase));
                     throw Denied();
                 }
+                if (status == HttpStatusCode.Forbidden) throw Denied();
+                if (status != HttpStatusCode.NoContent) throw new IOException(UiText.InternetUnavailable);
             }
             authorized = fingerprint;
             validUntil = Environment.TickCount64 + 10_000;

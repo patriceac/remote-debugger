@@ -23,6 +23,14 @@ public sealed class PeerDiscoveryPolicyTests
         Assert.False(PeerDiscoveryPolicy.IsRemoteAddress(host, [IPAddress.Parse(local)]));
 
     [Fact]
+    public void DiscoveryChallengesExcludeAllLocalAdaptersButKeepLanPeers()
+    {
+        IPAddress[] local = [IPAddress.Parse("10.5.0.2"), IPAddress.Parse("192.168.1.20")];
+        Assert.All(local, address => Assert.False(PeerDiscoveryPolicy.IsRemoteAddress(address, local)));
+        Assert.True(PeerDiscoveryPolicy.IsRemoteAddress(IPAddress.Parse("192.168.1.21"), local));
+    }
+
+    [Fact]
     public void AnotherPcOnTheSameSubnetRemainsDiscoverable() =>
         Assert.True(PeerDiscoveryPolicy.IsRemoteAddress("10.254.0.3", [IPAddress.Parse("10.254.0.2")]));
 

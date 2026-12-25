@@ -359,10 +359,13 @@ describe("certificate-bound private relay", () => {
     const results = await Promise.all([acceptGrant(ticket), acceptGrant(ticket)]);
     expect(results.map(r => r.status).sort()).toEqual([200, 403]);
     expect(await results.find(r => r.ok)!.json()).toEqual({ controllerFingerprint: pc.fingerprint });
+    const checkBoth = () => access(pc, { fingerprint: receiver.fingerprint, mobile: false }, true);
+    expect((await checkBoth()).status).toBe(204);
     const monitor = { fingerprint: receiver.fingerprint, controllerFingerprint: pc.fingerprint };
     expect((await access(receiver, monitor)).status).toBe(204);
     const other = await issue();
     await roster({ remove: receiver.fingerprint });
+    expect((await checkBoth()).status).toBe(410);
     expect((await acceptGrant(other)).status).toBe(410);
     expect((await grant(receiver)).status).toBe(410);
     await roster({ controllerFingerprint: pc.fingerprint, approve: seed[2] });
@@ -374,6 +377,7 @@ describe("certificate-bound private relay", () => {
     const fresh = await newPhone();
     expect((await pair("start", fresh)).status).toBe(200);
     await roster({ remove: pc.fingerprint }, phone);
+    expect((await checkBoth()).status).toBe(410);
     expect((await acceptGrant(pending)).status).toBe(403);
     expect((await access(receiver, monitor)).status).toBe(403);
     expect((await access(receiver)).status).toBe(204);

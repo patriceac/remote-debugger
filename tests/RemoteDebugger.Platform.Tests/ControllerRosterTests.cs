@@ -46,7 +46,19 @@ public sealed class ControllerRosterTests
             Assert.False(File.Exists(path));
             status = HttpStatusCode.NoContent;
             await Assert.ThrowsAsync<RemoteOperationException>(() => session.RequireAsync(root, id, default));
-            await Client().RequireAsync(root, id, default);
+            var checks = new List<string>();
+            var allowed = new ControllerAccess((_, fp, _, _) =>
+            {
+                checks.Add(fp);
+                return Task.FromResult(HttpStatusCode.NoContent);
+            });
+            await allowed.RequireAsync(root, id, default);
+            Assert.Equal(id, Assert.Single(checks));
+            Assert.False(PrivateAccess.IsRemoved(root, InternetSettings.Load(root)!));
+
+            var removed = new ControllerAccess((_, _, _, _) => Task.FromResult(HttpStatusCode.Gone));
+            await Assert.ThrowsAsync<RemoteOperationException>(() => removed.RequireAsync(root, id, default));
+            Assert.True(PrivateAccess.IsRemoved(root, InternetSettings.Load(root)!));
         }
         finally { Directory.Delete(root, true); }
     }

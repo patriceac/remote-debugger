@@ -86,6 +86,26 @@ public sealed class DirectUpdateTests
         Assert.False((relayOnly with { Peer = relay with { Fingerprint = "" } }).NeedsDirectUpdate(hash, new("wan.example", 45832)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackgroundUpdateDiscoversOnlyAfterSavedRouteFails(bool reachable)
+    {
+        var saved = new Peer("PC", "192.0.2.1", 45832, Safety.Hash("PC"));
+        var moved = saved with { Host = "192.0.2.2" };
+        var nearby = new Lazy<Task<List<Peer>>>(() => Task.FromResult(new List<Peer> { moved }));
+        var calls = new List<Peer>();
+        var result = await MainForm.InspectDirectUpdateAsync(new(saved), peer =>
+        {
+            calls.Add(peer);
+            if (peer == saved && !reachable) throw new IOException();
+            return Task.FromResult(Json.Element(new { }));
+        }, nearby, default);
+        Assert.Equal(!reachable, nearby.IsValueCreated);
+        Assert.Equal(reachable ? new[] { saved } : new[] { saved, moved }, calls);
+        Assert.Equal(reachable ? saved : moved, result.Device.DirectPeer);
+    }
+
     [Fact]
     public async Task DirectOnlyFallsBackToConfiguredWanOnEveryNewConnection()
     {

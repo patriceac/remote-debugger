@@ -83,9 +83,11 @@ public static class Discovery
         using var udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
         udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
         var endpoints = new HashSet<string> { "255.255.255.255" };
+        var localAddresses = new HashSet<IPAddress>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(x => x.OperationalStatus == OperationalStatus.Up))
         foreach (var u in nic.GetIPProperties().UnicastAddresses.Where(x => x.Address.AddressFamily == AddressFamily.InterNetwork))
         {
+            localAddresses.Add(u.Address);
             var ip = u.Address.GetAddressBytes(); var mask = u.IPv4Mask.GetAddressBytes();
             endpoints.Add(new IPAddress(ip.Zip(mask, (a, b) => (byte)(a | ~b)).ToArray()).ToString());
         }
@@ -99,7 +101,8 @@ public static class Discovery
             try
             {
                 var r = await udp.ReceiveAsync(timeout.Token);
-                if (r.Buffer.Length > 2048) continue;
+                // Answering our own challenge would make the local receiver redeem a discovery ticket.
+                if (r.Buffer.Length > 2048 || !PeerDiscoveryPolicy.IsRemoteAddress(r.RemoteEndPoint.Address, localAddresses)) continue;
                 try
                 {
                     using var message = JsonDocument.Parse(r.Buffer);

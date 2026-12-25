@@ -21,7 +21,7 @@ Copy-Item -LiteralPath $SignedHelper -Destination $exe
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $user = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
 $action = New-ScheduledTaskAction -Execute $exe -Argument '--run' -WorkingDirectory $directory
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 25) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $name -Principal $user -Action $action -Trigger $trigger -Settings $settings -Description 'Verify and update the four approved Remote Debugger PCs, then retire this task.' | Out-Null
 try {
