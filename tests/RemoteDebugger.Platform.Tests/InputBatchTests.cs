@@ -15,6 +15,10 @@ public sealed class InputBatchTests
         var down = new { kind = "down", button = "left", x = 10, y = 20, layoutId = "screen", sharedPointer = true };
         var up = down with { kind = "up" };
         Assert.True(Operations.IsStationaryClick(Json.Element(down), Json.Element(up)));
+        var click = Operations.StationaryClick(Json.Element(down));
+        Assert.Equal("click", click.Str("kind"));
+        Assert.Equal("screen", click.Str("layoutId"));
+        Assert.Equal((10, 20), (click.Int("x"), click.Int("y")));
         foreach (var other in new[] { down, up with { x = 11 }, up with { button = "right" }, up with { layoutId = "other" }, up with { sharedPointer = false } })
             Assert.False(Operations.IsStationaryClick(Json.Element(down), Json.Element(other)));
     }

@@ -2440,6 +2440,7 @@ public sealed partial class MainForm : Forms.Form
     private async Task PumpInputAsync()
     {
         var inFlight = new Queue<Task>();
+        int confirmedPointerGeneration = -1;
         static bool PairClicks(QueuedInput item) => !item.Client.Connection.IsAndroid && !item.SignInDesktop;
         await foreach (QueuedInput item in inputQueue.ReadAllAsync(PairClicks))
         {
@@ -2471,6 +2472,12 @@ public sealed partial class MainForm : Forms.Form
                 object payload = batch.Count == 1 ? item.Payload : new { kind = "batch", events = batch.Select(value => value.Payload).ToArray() };
                 var reply = RemoteClient.Require(await target.SendInputAsync(payload, fromSignInDesktop: item.SignInDesktop));
                 bool applied = !reply.TryGetProperty("applied", out var accepted) || accepted.ValueKind != JsonValueKind.False;
+                if (item.Generation == sessionGeneration && (confirmedPointerGeneration != item.Generation || !applied) &&
+                    batch.Any(q => Json.Element(q.Payload).Str("kind") == "down"))
+                {
+                    if (applied) confirmedPointerGeneration = item.Generation;
+                    diagnostics.Record(applied ? "pointer_accepted" : "pointer_declined", DiagnosticContext());
+                }
                 foreach (var queued in batch) queued.Applied?.TrySetResult(applied);
                 if (!release) inputBlockMessage = null;
                 if (release && item.Generation == sessionGeneration && ReferenceEquals(target, client))

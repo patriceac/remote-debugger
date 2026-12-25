@@ -196,8 +196,13 @@ internal static class ConsoleShare
             var events = args.GetProperty("events");
             if (events.GetArrayLength() is < 1 or > 16 || events.EnumerateArray().Any(e => e.Str("kind") is "batch" or "release"))
                 throw new ArgumentException("Invalid input batch.");
-            foreach (var item in events.EnumerateArray()) Input(item);
-            return new { sent = true, applied = true };
+            if (events.GetArrayLength() == 2 && Operations.IsStationaryClick(events[0], events[1]) &&
+                !events[0].TryGetProperty("focusedPasswordField", out _) && !events[1].TryGetProperty("focusedPasswordField", out _))
+                return Input(Operations.StationaryClick(events[0]));
+            bool applied = true;
+            foreach (var item in events.EnumerateArray())
+                if (Input(item) is SharedPointerReply { Applied: false }) applied = false;
+            return new { sent = true, applied };
         }
         if (args.Str("kind") is not ("move" or "down" or "up" or "click" or "wheel" or "pointer" or "pointerLeave" or
             "keyDown" or "keyUp" or "text" or "keepAlive" or "release") || args.TryGetProperty("focusedPasswordField", out _))

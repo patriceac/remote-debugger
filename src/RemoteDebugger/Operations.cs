@@ -28,6 +28,10 @@ public sealed partial class Operations
         up.TryGetProperty("sharedPointer", out var u) && u.ValueKind == JsonValueKind.True &&
         down.Str("button", "left") == up.Str("button", "left") && down.Str("layoutId") == up.Str("layoutId") &&
         down.Int("x") == up.Int("x") && down.Int("y") == up.Int("y");
+
+    internal static JsonElement StationaryClick(JsonElement d) =>
+        Json.Element(new { kind = "click", sharedPointer = true, x = d.Int("x"), y = d.Int("y"),
+            button = d.Str("button", "left"), layoutId = d.Str("layoutId"), pointerName = d.Str("pointerName") });
     public void Record(string id, string operation, DateTimeOffset start, bool ok, string? error, JsonElement data)
     {
         Diagnostics.Record(operation, new(Environment.MachineName, "agent", Version), error, incident: !ok && error != "cancelled_or_timeout");
@@ -130,11 +134,7 @@ public sealed partial class Operations
                         events.EnumerateArray().Any(e => e.Str("kind") is "batch" or "release" or "secureAttention"))
                         throw new ArgumentException("Invalid input batch.");
                     if (!UnattendedSupport.IsWorker && events.GetArrayLength() == 2 && IsStationaryClick(events[0], events[1]))
-                    {
-                        var d = events[0];
-                        return await ExecuteAsync("ui.input", Json.Element(new { kind = "click", sharedPointer = true, x = d.Int("x"), y = d.Int("y"),
-                            button = d.Str("button", "left"), layoutId = d.Str("layoutId"), pointerName = d.Str("pointerName") }), ct);
-                    }
+                        return await ExecuteAsync("ui.input", StationaryClick(events[0]), ct);
                     bool applied = true;
                     foreach (var item in events.EnumerateArray())
                     {

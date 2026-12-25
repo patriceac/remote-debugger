@@ -80,6 +80,9 @@ internal sealed class SharedMouse
             if (label.Length > 0) name = new string(label.Where(c => !char.IsControl(c)).Take(128).ToArray());
             string button = args.Str("button", "left");
             if (kind is "down" or "click") { remoteClick++; remoteActivity++; }
+            // A release can occur on a different desktop while this hook is inactive.
+            if (kind is "down" or "click" && localButtons.Count > 0 && DesktopCapture.UserDesktopIsActive)
+                localButtons.RemoveWhere(b => (GetAsyncKeyState(b switch { "left" => 1, "right" => 2, _ => 4 }) & 0x8000) == 0);
             // A drag belongs to its starter until release. Contending presses are dropped, never queued for later.
             if (localButtons.Count == 0 && (kind != "click" || remoteButtons.Count == 0))
             {
