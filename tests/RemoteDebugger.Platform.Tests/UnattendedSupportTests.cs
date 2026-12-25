@@ -11,6 +11,15 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void ClockDismissalRequiresTheWindowsImageInTheSameSession()
+    {
+        Assert.True(SignedOutDesktop.IsClock(2, 2, SignedOutDesktop.ClockImage));
+        Assert.False(SignedOutDesktop.IsClock(2, 3, SignedOutDesktop.ClockImage));
+        Assert.False(SignedOutDesktop.IsClock(2, 2, @"C:\Temp\LockApp.exe"));
+        Assert.False(SignedOutDesktop.IsClock(2, 2, null));
+    }
+
+    [Fact]
     public void OnlyTheConfirmedLockedConsoleCanRequestDisplayPower()
     {
         Assert.True(SignedOutDesktop.CanWakeLockedDisplay(2, 2, true));

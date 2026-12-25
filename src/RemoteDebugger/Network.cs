@@ -342,7 +342,7 @@ public sealed partial class AgentServer : IDisposable
         session = new(updating: () => updateOnly || resumed != null || UpdateProgress.Stage is not ("idle" or "complete"),
             activity: loopbackOnly ? null : receiverActivity.Set);
         streamSender = new(session.Observe, text => Status?.Invoke(text),
-            () => desktopTransport != null && restartAuthorization != null, ContinueDesktopScreenAsync);
+            () => desktopTransport != null && restartAuthorization != null, ContinueDesktopScreenAsync, () => Session);
         securityRoot = root;
         var settings = InternetSettings.Load(root);
         privateProfile = settings?.IsProtected == true ? settings : null;
@@ -1313,7 +1313,8 @@ public sealed partial class AgentServer : IDisposable
 
 // The consenting user process supplies only a stream and has no broker or desktop handoff.
 internal sealed class DesktopStreamSender(Action? activity = null, Action<string>? status = null,
-    Func<bool>? waitingForRestart = null, Func<Stream, Request, StreamAcknowledgements?, CancellationToken, Task>? handoff = null)
+    Func<bool>? waitingForRestart = null, Func<Stream, Request, StreamAcknowledgements?, CancellationToken, Task>? handoff = null,
+    Func<SupportSessionSnapshot>? sessionSnapshot = null)
 {
     private readonly Action observe = activity ?? (() => { });
     private bool SignedOut => handoff != null && UnattendedSupport.IsWorker;
@@ -1433,6 +1434,8 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 if (locked && Environment.TickCount64 >= wakeAgain)
                 {
                     SignedOutDesktop.WakeLockedDisplay();
+                    if (!ct.IsCancellationRequested && sessionSnapshot?.Invoke() is { Connected: true, StartedUtc: { } startedAt })
+                        SignedOutDesktop.DismissClock(startedAt.UtcTicks);
                     wakeAgain = long.MaxValue;
                 }
                 await Task.Delay(100, ct);

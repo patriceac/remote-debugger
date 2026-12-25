@@ -14,6 +14,36 @@ internal static class SignedOutDesktop
     [DllImport("user32.dll", EntryPoint = "DefWindowProcW")]
     private static extern nint DefWindowProc(nint window, uint message, nuint command, nint parameter);
     [DllImport("user32.dll")] private static extern nint GetDesktopWindow();
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(nint window, uint message, nuint key, nint flags);
+    internal static readonly string ClockImage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+        "SystemApps", "Microsoft.LockApp_cw5n1h2txyewy", "LockApp.exe");
+    internal static bool IsClock(int session, int owner, string? image) =>
+        session > 0 && session == owner && ClockImage.Equals(image, StringComparison.OrdinalIgnoreCase);
+
+    private static long dismissedSession;
+    internal static void DismissClock(long started)
+    {
+        if (UnattendedSupport.LockScreenSession is not { } session || started <= 0 ||
+            !DesktopCapture.UserDesktopIsActive) return;
+        var window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return;
+        try
+        {
+            using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
+            if (!IsClock(session, owner.SessionId, owner.MainModule?.FileName) ||
+                !CanWakeLockedDisplay(session, InteractiveProcessLauncher.ActiveConsoleSessionId,
+                    InteractiveProcessLauncher.SessionLocked(session)) ||
+                !DesktopCapture.UserDesktopIsActive || window != GetForegroundWindow() ||
+                GetWindowThreadProcessId(window, out var current) == 0 || current != pid || owner.HasExited ||
+                Interlocked.Exchange(ref dismissedSession, started) == started) return;
+            // Address only LockApp. Never queue Space globally where a focus change could redirect it.
+            if (PostMessage(window, 0x0100, 0x20, 0x00390001))
+                PostMessage(window, 0x0101, 0x20, unchecked((int)0xC0390001));
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException) { }
+    }
 
     internal static bool CanWakeLockedDisplay(int? session, uint active, bool? locked) =>
         session is > 0 && session == active && locked == true;
