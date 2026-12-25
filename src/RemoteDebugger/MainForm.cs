@@ -898,7 +898,7 @@ public sealed partial class MainForm : Forms.Form
         long now = Environment.TickCount64;
         bool ready = isUpdateAdmin && discoverButton.Enabled && !quitting && !RosterBusy;
         if (discoveryRefreshGate.ShouldRefresh(visible, ready, now))
-            _ = DiscoverAsync(true, automatic: true);
+            _ = DiscoverAsync(true);
     }
 
     private void OnManagedRelaunchRequested()
@@ -1481,7 +1481,7 @@ public sealed partial class MainForm : Forms.Form
         if (index == 3 && fileRows.Count == 0 && supportSession && heartbeatHealthy) _ = BrowseFilesAsync();
     }
 
-    private async Task DiscoverAsync(bool explicitRefresh, bool automatic = false)
+    private async Task DiscoverAsync(bool explicitRefresh)
     {
         if (!new UpdateAdminStore(root).CanControl) return;
         if (RosterBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
@@ -1491,7 +1491,7 @@ public sealed partial class MainForm : Forms.Form
         {
             discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
             discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
-            var inspections = automatic && managedRoster ? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase) : null;
+            var inspections = explicitRefresh && managedRoster ? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase) : null;
             var result = await FindDevicesAsync(2500, discoveryLifetime.Token, inspections);
             if (pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting || IsDisposed || !isUpdateAdmin) return;
             if (result.Members != null) ApplyRoster(result.Members, save: false);

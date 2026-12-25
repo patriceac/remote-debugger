@@ -236,7 +236,7 @@ public sealed class InternetTransportTests
     [InlineData(0, "")]
     [InlineData(1, "lan")]
     [InlineData(2, "lan,relay")]
-    public async Task IdleDiscoveryStopsWhenAllApprovedDevicesAreFound(int missing, string expected)
+    public async Task RosterDiscoveryStopsWhenAllApprovedDevicesAreFound(int missing, string expected)
     {
         var pc = new Peer("PC", "192.168.1.20", 45832, new string('A', 64));
         var phone = new Peer("Phone", "192.168.1.21", 45832, new string('B', 64));
@@ -251,7 +251,19 @@ public sealed class InternetTransportTests
     }
 
     [Fact]
-    public async Task CancelledIdleDiscoveryDoesNotTryRelay()
+    public async Task RosterDiscoveryFindsNewlyApprovedDeviceWithoutSavedAddress()
+    {
+        var phone = new Peer("Phone", "192.168.1.21", 45832, new string('B', 64));
+        bool relay = false;
+        var result = await PeerDiscovery.FindKnownAsync([phone.Fingerprint], [],
+            _ => Task.FromResult(new List<Peer> { phone }),
+            _ => { relay = true; return Task.FromResult(new List<Peer>()); }, default);
+        Assert.Equal(phone, Assert.Single(result.Peers));
+        Assert.False(relay);
+    }
+
+    [Fact]
+    public async Task CancelledRosterDiscoveryDoesNotTryRelay()
     {
         using var stop = new CancellationTokenSource();
         bool relay = false;
