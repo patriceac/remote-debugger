@@ -101,17 +101,19 @@ public sealed partial class AgentServer
         { timing.State = "no_matching_change"; return false; }
         if (!ending) timing.Event ??= change!.At - lost;
         TransitionReply reply;
+        var stage = "connect";
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(400);
             await using var local = await OpenDesktopAsync(pipe, timeout.Token);
+            stage = "capture";
             await Wire.WriteAsync(local, new { transition = ending ? "ending" : change!.Id, session = video.LostSession, lost }, timeout.Token);
             reply = await Wire.ReadAsync<TransitionReply>(local, timeout.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or OperationCanceledException or
             UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
-        { timing.State = ex is OperationCanceledException ? "timeout" : "pipe_closed"; return false; }
+        { timing.State = ex is OperationCanceledException ? stage + "_timeout" : "pipe_closed"; return false; }
         timing.State = reply.State;
         if (reply.Image is not { } jpeg || !WatchingConsoleVideo || serviceDesktop is { Ready: true, Available: true } ||
             UnattendedSupport.TransitionTransport != pipe || UnattendedSupport.TransitionChange != change ||

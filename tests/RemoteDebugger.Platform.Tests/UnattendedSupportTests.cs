@@ -31,6 +31,17 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
+    public void OnlyAnAbsentSignInSourceWakesSupervisionWithoutAConsoleChange()
+    {
+        foreach (var mode in Enum.GetValues<ReceiverMode>())
+        {
+            Assert.False(UnattendedSupportHost.NeedsSignInHelper(mode, running: true));
+            Assert.Equal(mode is ReceiverMode.LockScreen or ReceiverMode.SignedOut,
+                UnattendedSupportHost.NeedsSignInHelper(mode, running: false));
+        }
+    }
+
+    [Fact]
     public void WarmSignInHelperRequiresTheSamePositiveConsoleAndAnUnexpiredViewerLease()
     {
         Assert.True(UnattendedSupportHost.VideoLeaseCurrent(2, 2, 5000, 4999));

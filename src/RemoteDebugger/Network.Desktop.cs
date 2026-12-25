@@ -69,6 +69,9 @@ public sealed partial class AgentServer
                     var message = await Wire.ReadAsync<JsonElement>(pipe, setup.Token);
                     if (message.ValueKind == JsonValueKind.Object)
                     {
+                        // A synchronous capture can block during a display change. Keep the
+                        // bounded pipe listener available for the next desktop in the meantime.
+                        await Task.Yield();
                         await ReplyWithTransitionFrameAsync(pipe, transport, message, setup.Token);
                         return;
                     }

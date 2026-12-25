@@ -69,8 +69,9 @@ internal static class ConsoleShare
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
             using var tray = Tray(icon, UiText.SupportActive);
-            if (!incoming.IsCompleted)
+            void PrepareStandby()
             {
+                PrepareNotice();
                 foreach (var type in new[] { typeof(ConsoleShareRequest), typeof(Request), typeof(Reply), typeof(DesktopGeometry), typeof(bool) })
                     _ = Json.Options.GetTypeInfo(type);
                 // Compile only. Do not invoke the pipe or capture methods here.
@@ -78,6 +79,8 @@ internal static class ConsoleShare
                 RuntimeHelpers.PrepareDelegate((Func<int, string?, CaptureBuffer?, bool, BitmapCaptureResult>)DesktopCapture.CaptureBitmap);
                 RuntimeHelpers.PrepareDelegate((Func<CapturedDesktop, int, int, long, bool, EncodedJpeg>)DesktopCapture.EncodeJpeg);
             }
+            bool prepared = !incoming.IsCompleted;
+            if (prepared) PrepareStandby();
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
@@ -98,9 +101,10 @@ internal static class ConsoleShare
                 _ = notice.Handle;
                 foreach (Forms.Control child in notice.Controls) _ = child.Handle;
             }
+            // A cold login can deliver the request immediately. Use Welcome for the same preparation.
             bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
             var waiting = prepareDuringUnlock ? Task.Run(WaitForDesktop, ct) : null;
-            if (prepareDuringUnlock) PrepareNotice();
+            if (prepareDuringUnlock && !prepared) PrepareStandby();
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
             using var timer = new Forms.Timer { Interval = 250 };
@@ -124,7 +128,7 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            if (!prepareDuringUnlock) PrepareNotice();
+            if (!prepared && !prepareDuringUnlock) PrepareNotice();
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();

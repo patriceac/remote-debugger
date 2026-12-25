@@ -86,7 +86,7 @@ internal sealed partial class UnattendedSupportHost
         if (worker == null) LaunchWorker(0, ["--unattended-agent", "--console-presence"]);
         ObserveConsole(console, mode);
         SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
-        if (mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen) || signInHelper != null) return;
+        if (!NeedsSignInHelper(mode, signInHelper != null)) return;
         var helper = Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(console.Id,
             ["--unattended-agent", "--service-desktop"]));
         try
@@ -156,7 +156,8 @@ internal sealed partial class UnattendedSupportHost
         if (signInHelper == null) return;
         try
         {
-            if (signInHelper.HasExited) videoSource = "worker_exit_" + signInHelper.ExitCode;
+            // A process opened by PID may already have lost its exit-code handle.
+            if (signInHelper.HasExited) videoSource = "worker_exited";
             else
             {
                 videoSource = videoSession == 0 ? "lease_ended" : "source_retired";
@@ -181,6 +182,9 @@ internal sealed partial class UnattendedSupportHost
         }
     }
 
+    internal static bool NeedsSignInHelper(ReceiverMode mode, bool running) =>
+        !running && mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
+
     private object AttachConnection(VerifiedProcessIdentity caller, JsonElement args)
     {
         // StopWorker waits for the process while holding sync. Let it see the stop immediately.
@@ -196,7 +200,8 @@ internal sealed partial class UnattendedSupportHost
                 bool? watching = caller.SessionId == 0
                     ? args.TryGetProperty("watchVideo", out var video) && video.ValueKind == JsonValueKind.True : null;
                 bool leased = ObserveConsole(console, mode, watching);
-                if (previous != serviceConsole) RequestConsoleScan();
+                if (previous != serviceConsole || NeedsSignInHelper(mode, signInHelper != null))
+                    RequestConsoleScan();
                 var change = Volatile.Read(ref consoleChange);
                 var transitionTransport = leased ? signInTransport : null;
                 var transitionChange = transitionTransport != null && change != null && change.SessionId == console.Id &&
