@@ -8,6 +8,8 @@ public sealed partial class RemoteClient
     internal bool DesktopReady { get; private set; } = true;
     internal bool FollowsDesktop { get; private set; }
     private long desktopObservations;
+    private readonly object desktopGate = new();
+    private TaskCompletionSource? desktopObserved;
     internal readonly SemaphoreSlim DesktopChanged = new(0, 1);
     internal void SignalDesktopChange()
     {
@@ -33,6 +35,17 @@ public sealed partial class RemoteClient
     }
 
     internal (bool Changed, bool Resume) ObserveDesktopHeartbeat(JsonElement heartbeat)
+    {
+        lock (desktopGate)
+        {
+            var result = ApplyDesktopHeartbeat(heartbeat);
+            desktopObserved?.TrySetResult();
+            desktopObserved = null;
+            return result;
+        }
+    }
+
+    private (bool Changed, bool Resume) ApplyDesktopHeartbeat(JsonElement heartbeat)
     {
         if (heartbeat.TryGetProperty("screenShareOnly", out var sharing))
             ScreenShareOnly = sharing.ValueKind == JsonValueKind.True;

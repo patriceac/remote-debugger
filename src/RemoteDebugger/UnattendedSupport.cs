@@ -183,7 +183,9 @@ internal static class UnattendedSupport
             agent.Start();
             while (!lifetime.IsCancellationRequested)
             {
-                await Task.Delay(IsPresence && agent.Session.Connected ? 250 : 1000, lifetime.Token);
+                if (IsPresence && agent.Session.Connected)
+                    await agent.CaptureLost.WaitAsync(agent.AwaitingDesktop ? 50 : 250, lifetime.Token);
+                else await Task.Delay(1000, lifetime.Token);
                 // Let the service replace an idle worker whose accept loop ended.
                 if (IsPresence && !agent.IsListening && !agent.Paired) break;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -321,6 +323,11 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                 change.Reason == SessionChangeReason.SessionLogoff, Guid.NewGuid().ToString("N")));
         else if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
             Volatile.Write(ref consoleChange, null);
+        RequestConsoleScan();
+    }
+
+    private void RequestConsoleScan()
+    {
         try { consoleChanged.Release(); }
         catch (SemaphoreFullException) { } // A rescan is already pending.
     }

@@ -294,6 +294,8 @@ public sealed partial class AgentServer
                         await streamSender.SendStreamControlAsync(network, video.Acks, config, ct);
                     }
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
+                    try { CaptureLost.Release(); }
+                    catch (SemaphoreFullException) { } // A broker check is already pending.
                     await streamSender.SendStreamControlAsync(network, video.Acks,
                         new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
                     return true;

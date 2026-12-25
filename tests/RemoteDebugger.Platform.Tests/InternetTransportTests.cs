@@ -993,7 +993,7 @@ public sealed class InternetTransportTests
                     await ControlAsync(new { type = "stream_geometry", serviceVideo = true, desktopGeneration = 5, codec = resumedCodec,
                         geometry = desktop, signedOut = false, jpegRegions = false });
                     Assert.True(client.ScreenSwitchingDesktop);
-                    Observe(5, true);
+                    Observe(5, false);
                 }
                 else if (serviceOwned)
                 {
@@ -1022,6 +1022,16 @@ public sealed class InternetTransportTests
                     await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
                 }
                 await FrameAsync(desktop);
+                if (continuous)
+                {
+                    // This is the only frame on a static screen. ACKs must continue
+                    // while a slow heartbeat confirms that the new desktop is ready.
+                    await ControlAsync(new { type = "stream_idle" });
+                    await Task.Delay(350, ct);
+                    Assert.False(desktopPresented.Task.IsCompleted);
+                    Assert.True(client.ScreenSwitchingDesktop);
+                    Observe(5, true);
+                }
                 await desktopPresented.Task.WaitAsync(ct);
 
                 async Task ControlAsync(object value)

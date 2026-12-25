@@ -21,6 +21,8 @@ public sealed partial class AgentServer
     }
 
     private volatile DesktopBinding? serviceDesktop;
+    internal readonly SemaphoreSlim CaptureLost = new(0, 1);
+    internal bool AwaitingDesktop => serviceDesktop is not { Ready: true };
     private long initialDesktop;
     internal bool IsServiceDesktop => desktopTransport?.ServiceOwned == true;
     internal bool RelayConnected => IsServiceDesktop ? serviceRelay : Internet?.Connected == true;

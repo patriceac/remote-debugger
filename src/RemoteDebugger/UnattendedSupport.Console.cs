@@ -115,7 +115,9 @@ internal sealed partial class UnattendedSupportHost
                 if (!Owns(caller) || !Enabled) break;
                 var console = ReadServiceConsole();
                 var mode = ReceiverFor(console);
+                var previous = serviceConsole;
                 ObserveConsole(console, mode);
+                if (previous != serviceConsole) RequestConsoleScan();
                 if (caller.SessionId != 0)
                 {
                     if (mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen) ||

@@ -1972,7 +1972,7 @@ public sealed partial class MainForm : Forms.Form
                         if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                         if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
                     }
-                    if (liveStream != null && streamStartedUtc is { } started &&
+                    if (!target.FollowsDesktop && liveStream != null && streamStartedUtc is { } started &&
                         WaitingForSignInFrame(target.SignInDesktopInput, liveFrameFresh, DateTimeOffset.UtcNow - started))
                     {
                         streamOverlay.SetText(() => UiText.Get("WaitingForLockScreen"));
@@ -2121,7 +2121,7 @@ public sealed partial class MainForm : Forms.Form
                         desktopSwitching: () => PostUi(() =>
                         {
                             if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
-                            WaitForDesktopFrame();
+                            if (target.ScreenSwitchingDesktop) WaitForDesktopFrame();
                             ReleaseHeldInputForCurrentSession();
                         }));
                 }
