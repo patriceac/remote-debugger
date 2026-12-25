@@ -509,7 +509,8 @@ public sealed class InternetTransportTests
                 ? new Connection("RD-0123-4567-89AB-CDEF", 443, server.Fingerprint, "", "https://relay.example",
                     "127.0.0.1", ReserveTcpPort(), new(directHost, port))
                 : new Connection("127.0.0.1", port, server.Fingerprint, "");
-            var paired = await PairingTransport.PairAsync(pairTarget, code, CancellationToken.None);
+            string controllerRoot = ControllerRoot(root);
+            var paired = await PairingTransport.PairAsync(pairTarget, code, CancellationToken.None, controllerRoot);
             if (directHost == "localhost") Assert.Equal(directHost, paired.DirectHost);
             var client = new RemoteClient(new Connection(
                 "RD-0123-4567-89AB-CDEF",
@@ -517,7 +518,7 @@ public sealed class InternetTransportTests
                 paired.Fingerprint,
                 paired.Token,
                 "https://relay.example",
-                WanEndpoint: directHost == "localhost" ? new(directHost, port) : null));
+                WanEndpoint: directHost == "localhost" ? new(directHost, port) : null)) { AdminRoot = controllerRoot };
 
             Assert.True(await client.TryPreferDirectAsync([new DirectEndpoint(directHost, port)]));
             Assert.True(client.UsesDirectTransport);
@@ -527,7 +528,7 @@ public sealed class InternetTransportTests
             Assert.Equal(client.Connection, JsonSerializer.Deserialize<Connection>(
                 JsonSerializer.SerializeToUtf8Bytes(client.Connection, Json.Options), Json.Options));
             Assert.True((await client.HeartbeatAsync()).GetProperty("session").GetProperty("connected").GetBoolean());
-            var wrongIdentity = new RemoteClient(client.Connection with { Fingerprint = new string('f', 64), DirectHost = "", DirectPort = 0 });
+            var wrongIdentity = new RemoteClient(client.Connection with { Fingerprint = new string('f', 64), DirectHost = "", DirectPort = 0 }) { AdminRoot = controllerRoot };
             Assert.False(await wrongIdentity.TryPreferDirectAsync([new DirectEndpoint(directHost, port)]));
         }
         finally
@@ -896,6 +897,17 @@ public sealed class InternetTransportTests
         finally { await client.CloseUpdateChannelAsync(); }
     }
 
+    private static string ControllerRoot(string root)
+    {
+#if REMOTEDEBUGGER_UPDATE_ACCEPTANCE
+        string controller = Path.Combine(root, "controller");
+        RemoteDebugger.Testing.UpdateAcceptanceAuthority.Enroll(controller);
+        return controller;
+#else
+        return Vault.DefaultRoot;
+#endif
+    }
+
     [Fact]
     public async Task AgentKeepsPersistentUpdateChannelOpenForSubsequentRequests()
     {
@@ -908,11 +920,7 @@ public sealed class InternetTransportTests
             server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false);
             server.Start();
             string code = server.Pairing.CurrentCode ?? throw new InvalidOperationException("Agent did not expose a pairing code.");
-            string controllerRoot = Vault.DefaultRoot;
-#if REMOTEDEBUGGER_UPDATE_ACCEPTANCE
-            controllerRoot = Path.Combine(root, "controller");
-            RemoteDebugger.Testing.UpdateAcceptanceAuthority.Enroll(controllerRoot);
-#endif
+            string controllerRoot = ControllerRoot(root);
             var paired = await PairingTransport.PairAsync(new Connection("127.0.0.1", port, server.Fingerprint, ""), code, CancellationToken.None, controllerRoot);
             var client = new RemoteClient(paired, new string('A', 64)) { AdminRoot = controllerRoot, SavedRoutesOnly = true };
             try
