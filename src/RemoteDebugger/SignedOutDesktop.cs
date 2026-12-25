@@ -22,6 +22,29 @@ internal static class SignedOutDesktop
     internal static bool IsClock(int session, int owner, string? image) =>
         session > 0 && session == owner && ClockImage.Equals(image, StringComparison.OrdinalIgnoreCase);
 
+    // The Winlogon desktop can also contain elevation prompts. Only the Windows
+    // sign-in UI in the active physical session may supply a transition picture.
+    internal static bool IsLogonUi(int session, int owner, string? image) =>
+        session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
+            StringComparison.OrdinalIgnoreCase);
+
+    internal static EncodedJpeg? CaptureLogonUi(int session)
+    {
+        bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session && DesktopCapture.SignInDesktopIsActive;
+        if (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !Current()) return null;
+        return Invoke<EncodedJpeg?>(() =>
+        {
+            var window = GetForegroundWindow();
+            if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return null;
+            using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
+            if (!IsLogonUi(session, owner.SessionId, owner.MainModule?.FileName) || !Current()) return null;
+            using var image = DesktopCapture.CaptureBitmap(0, null, trackChanges: false).Capture;
+            if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
+                GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;
+            return DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
+        });
+    }
+
     internal sealed class ClockGuard
     {
         private long dismissed;

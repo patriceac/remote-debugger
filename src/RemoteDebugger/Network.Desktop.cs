@@ -66,13 +66,19 @@ public sealed partial class AgentServer
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                     setup.CancelAfter(TimeSpan.FromSeconds(5));
-                    if (await Wire.ReadAsync<bool>(pipe, setup.Token))
+                    var message = await Wire.ReadAsync<JsonElement>(pipe, setup.Token);
+                    if (message.ValueKind == JsonValueKind.Object)
+                    {
+                        await ReplyWithTransitionFrameAsync(pipe, transport, message, setup.Token);
+                        return;
+                    }
+                    if (message.ValueKind == JsonValueKind.True)
                     {
                         var handoff = await Wire.ReadAsync<DesktopHandoff>(pipe, setup.Token);
                         await ControlDesktopAsync(pipe, transport, handoff);
                         return;
                     }
-                    if (!DesktopIsCurrent(transport)) return;
+                    if (message.ValueKind != JsonValueKind.False || !DesktopIsCurrent(transport)) return;
                     lock (authLock)
                     {
                         if (attachedGeneration == 0 || !Session.Connected || !SupportEnabled || tokenHash.Length == 0) return;
@@ -88,14 +94,14 @@ public sealed partial class AgentServer
         }
     }
 
-    private static bool DesktopIsCurrent(DesktopTransport transport)
+    private static bool DesktopIsCurrent(DesktopTransport transport, bool? expectedLock = null)
     {
         var desktop = transport.DesktopProcess;
         if (desktop.SessionId <= 0 || desktop.SessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return false;
         if (!UnattendedSupport.IsWorker) return desktop.UserSid != UnattendedSupport.SystemSid;
         if (UnattendedSupport.IsPresence || desktop.UserSid != UnattendedSupport.SystemSid) return false;
         var console = InteractiveProcessLauncher.ConsoleSession();
-        return console.Id == desktop.SessionId && (UnattendedSupport.IsLockScreenOnly
+        return console.Id == desktop.SessionId && ((expectedLock ?? UnattendedSupport.IsLockScreenOnly)
             ? console.UserSid != null && InteractiveProcessLauncher.SessionLocked(console.Id) == true
             : console.UserSid == null);
     }
@@ -111,13 +117,15 @@ public sealed partial class AgentServer
     private async Task ControlDesktopAsync(Stream pipe, DesktopTransport transport, DesktopHandoff grant)
     {
         if (privateProfile == null || PrivateAccess.IsRemoved(securityRoot, privateProfile) ||
-            ProcessIdentity.Capture(Environment.ProcessId) != transport.DesktopProcess || !DesktopIsCurrent(transport) ||
+            ProcessIdentity.Capture(Environment.ProcessId) != transport.DesktopProcess || !DesktopIsCurrent(transport, grant.LockScreenOnly) ||
             !ValidDesktopGrant(grant, Fingerprint, ExecutableIdentity.Sha256, UnattendedSupport.IsWorker, DateTimeOffset.UtcNow)) return;
         CancellationToken lifetime;
         lock (authLock)
         {
             if (attachedGeneration != 0 || !SupportEnabled || privateRemoved != 0 || terminating != 0 || disposed != 0 ||
                 tokenHash.Length != 0 || Session.HasPaired) return;
+            if (UnattendedSupport.IsWorker)
+                UnattendedSupport.SetLockScreenSession(grant.LockScreenOnly ? transport.DesktopProcess.SessionId : null);
             Volatile.Write(ref attachedGeneration, grant.DesktopGeneration);
             tokenHash = grant.GrantHash;
             controllerBinaryHash = grant.ControllerHash;
@@ -155,6 +163,7 @@ public sealed partial class AgentServer
                 lock (authLock)
                 {
                     if (terminating == 0) session.ResetForPairing();
+                    if (UnattendedSupport.IsWorker) UnattendedSupport.SetLockScreenSession(null);
                     Volatile.Write(ref attachedGeneration, 0);
                 }
             }
@@ -222,9 +231,19 @@ public sealed partial class AgentServer
         internal bool Started;
         internal long Sequence;
         internal long? LostAt;
+        internal bool FromSignIn, ShowingTransition;
+        internal readonly TransitionTiming Transition = new();
     }
 
     private async Task StreamConsoleAsync(Stream network, Request request, CancellationToken ct)
+    {
+        bool preview = request.Args.TryGetProperty("transitionVideo", out var enabled) && enabled.ValueKind == JsonValueKind.True;
+        if (preview) Interlocked.Increment(ref consoleVideos);
+        try { await FollowConsoleVideoAsync(network, request, preview, ct); }
+        finally { if (preview) Interlocked.Decrement(ref consoleVideos); }
+    }
+
+    private async Task FollowConsoleVideoAsync(Stream network, Request request, bool preview, CancellationToken ct)
     {
         await using var acks = new StreamAcknowledgements(network, ct, session.Observe, interactive: true);
         var video = new ConsoleVideo(acks);
@@ -247,6 +266,17 @@ public sealed partial class AgentServer
                 if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
                 if (previousLoss != video.LostAt) idleAt = Environment.TickCount64 + 1000;
                 if (source != serviceDesktop) continue;
+            }
+            if (video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, ct))
+            {
+                idleAt = Environment.TickCount64 + 1000;
+                await captureReady.WaitAsync(35, ct);
+                continue;
+            }
+            if (video.ShowingTransition)
+            {
+                video.ShowingTransition = false;
+                await streamSender.SendStreamControlAsync(network, acks, new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
             }
             if (video.Started && Environment.TickCount64 >= idleAt)
             {
@@ -293,7 +323,8 @@ public sealed partial class AgentServer
                     config["desktopTiming"] = Json.Element(new DesktopHandoffTiming(binding.State.Generation,
                         video.LostAt is { } lost ? Math.Max(0, binding.ObservedAt - lost) : null,
                         binding.ReadyAt - binding.ObservedAt, Math.Max(0, repliedAt - binding.ReadyAt - afterCapture),
-                        UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs")));
+                        UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs"), Transition: video.Transition.Snapshot()));
+                    video.ShowingTransition = false;
                     if (!video.Started)
                     {
                         await Wire.WriteAsync(network, Reply.Success(request.Id, config), ct);
@@ -306,6 +337,8 @@ public sealed partial class AgentServer
                     }
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
                     video.LostAt = Environment.TickCount64;
+                    video.FromSignIn = binding.SignIn;
+                    video.Transition.Reset();
                     await streamSender.SendStreamControlAsync(network, video.Acks,
                         new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
                     return true;

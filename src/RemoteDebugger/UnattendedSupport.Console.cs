@@ -10,9 +10,53 @@ internal sealed partial class UnattendedSupportHost
     private string? consoleSid;
     private int loggedOffSession;
     private Process? signInHelper;
+    private DesktopTransport? signInTransport;
+    private int videoSession;
+    private long videoDeadline;
+    private string? videoScope;
+    private (long Generation, int Session, string Sid)? prepared;
     private VerifiedProcessIdentity? signInIdentity, previousDesktop, directDesktop;
     private long previousEndDeadline;
     private bool ownerRelayConnected;
+
+    internal static bool VideoLeaseCurrent(int session, int active, long deadline, long now) =>
+        session > 0 && session == active && now < deadline;
+
+    private void ClearVideoLease()
+    {
+        videoSession = 0;
+        CancelPreparation();
+    }
+
+    private void CancelPreparation()
+    {
+        if (prepared == null) return;
+        prepared = null;
+        shares.PrepareForUnlock(0, null, configuration.PublisherThumbprint, lifetime);
+    }
+
+    // Only the authenticated session-zero owner renews this lease. Keeping the process
+    // warm never makes it the active user desktop or carries a grant to another login.
+    private bool RefreshVideoLease((int Id, string? UserSid) console, ReceiverMode mode, bool? watching)
+    {
+        long now = Environment.TickCount64;
+        if (videoSession != 0 && !VideoLeaseCurrent(videoSession, console.Id, videoDeadline, now))
+        {
+            ClearVideoLease();
+            if (serviceConsole.Mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen)) StopSignInHelper();
+        }
+        if (watching == false || mode == ReceiverMode.Disabled || console.Id <= 0 ||
+            workerIdentity?.SessionId != 0 || worker is not { HasExited: false } ||
+            (watching != true && videoSession == 0) || !WindowsSharing.Enabled(videoScope ??= SharingScope))
+        {
+            ClearVideoLease();
+            return false;
+        }
+        if (watching == true) { videoSession = console.Id; videoDeadline = now + 5000; }
+        if (prepared is { } pending && (pending.Session != console.Id || pending.Sid != console.UserSid ||
+            mode is not (ReceiverMode.LockScreen or ReceiverMode.Presence))) CancelPreparation();
+        return true;
+    }
 
     private static (int Id, string? UserSid) ReadServiceConsole()
     {
@@ -51,7 +95,8 @@ internal sealed partial class UnattendedSupportHost
                 identity.StartTicks != helper.StartTime.ToUniversalTime().Ticks ||
                 !string.Equals(identity.ExecutablePath, configuration.RegisteredApplicationPath, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Unexpected sign-in helper identity.");
-            serviceConsole = serviceConsole with { Transport = CreateServiceTransport(identity) };
+            signInTransport = CreateServiceTransport(identity);
+            serviceConsole = serviceConsole with { Transport = signInTransport };
             signInHelper = helper;
             Volatile.Write(ref signInIdentity, identity);
             NotifyDesktopChange();
@@ -60,21 +105,35 @@ internal sealed partial class UnattendedSupportHost
     }
 
     // Called under sync both on the polling path and at each authenticated worker attach.
-    private void ObserveConsole((int Id, string? UserSid) console, ReceiverMode mode)
+    private bool ObserveConsole((int Id, string? UserSid) console, ReceiverMode mode, bool? watching = null)
     {
         int signedOut = Interlocked.Exchange(ref loggedOffSession, 0);
+        if (signedOut > 0) CancelPreparation();
+        bool leased = RefreshVideoLease(console, mode, watching);
+        bool signIn = mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
+        bool reuse = leased && signInTransport is { } saved && saved.NetworkProcessId == workerIdentity?.ProcessId &&
+            saved.DesktopProcess.SessionId == console.Id && signInHelper is { HasExited: false };
         var current = serviceConsole.Observe(mode, console.Id, signedOut > 0 && signedOut == console.Id || consoleSid != console.UserSid);
         if (current != serviceConsole)
         {
-            DetachDesktop();
+            DetachDesktop(keepSignIn: reuse);
+            if (signIn && reuse) current = current with { Transport = signInTransport };
             consoleSid = console.UserSid;
             Volatile.Write(ref serviceConsole, current);
             NotifyDesktopChange();
         }
         else if (current.Transport != null && !DesktopIsAlive(current.Transport.DesktopProcess)) DetachDesktop();
+        if (!signIn && !reuse && signInHelper != null) StopSignInHelper();
+        if (leased && mode == ReceiverMode.LockScreen && console.UserSid is { Length: > 0 } sid &&
+            prepared?.Generation != current.Generation && signedOut == 0)
+        {
+            prepared = (current.Generation, console.Id, sid);
+            shares.PrepareForUnlock(console.Id, sid, configuration.PublisherThumbprint, lifetime);
+        }
+        return leased;
     }
 
-    private void DetachDesktop()
+    private void DetachDesktop(bool keepSignIn = false)
     {
         if (serviceConsole.Transport is { } transport)
         {
@@ -85,6 +144,12 @@ internal sealed partial class UnattendedSupportHost
             }
             serviceConsole = serviceConsole with { Transport = null };
         }
+        if (!keepSignIn) StopSignInHelper();
+    }
+
+    private void StopSignInHelper()
+    {
+        signInTransport = null;
         Volatile.Write(ref signInIdentity, null);
         if (signInHelper == null) return;
         try { if (!signInHelper.HasExited) signInHelper.Kill(); }
@@ -118,14 +183,20 @@ internal sealed partial class UnattendedSupportHost
                 var console = ReadServiceConsole();
                 var mode = ReceiverFor(console);
                 var previous = serviceConsole;
-                ObserveConsole(console, mode);
+                bool? watching = caller.SessionId == 0
+                    ? args.TryGetProperty("watchVideo", out var video) && video.ValueKind == JsonValueKind.True : null;
+                bool leased = ObserveConsole(console, mode, watching);
                 if (previous != serviceConsole) RequestConsoleScan();
+                var change = Volatile.Read(ref consoleChange);
+                var transitionTransport = leased ? signInTransport : null;
+                var transitionChange = transitionTransport != null && change != null && change.SessionId == console.Id &&
+                    change.IsFresh(Environment.TickCount64) ? change : null;
                 if (caller.SessionId != 0)
                 {
-                    if (mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen) ||
-                        caller != serviceConsole.Transport?.DesktopProcess || caller.SessionId != console.Id) break;
-                    return new { active = true, lockScreenOnly = mode == ReceiverMode.LockScreen,
-                        desktopTransport = serviceConsole.Transport };
+                    if (caller.SessionId != console.Id || caller != signInTransport?.DesktopProcess ||
+                        (mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen) && !leased)) break;
+                    return new { active = true, lockScreenOnly = mode != ReceiverMode.SignedOut,
+                        desktopTransport = signInTransport, transitionChange };
                 }
                 if (args.TryGetProperty("ready", out var ready))
                 {
@@ -133,8 +204,8 @@ internal sealed partial class UnattendedSupportHost
                     idleReceiver = ready.ValueKind == JsonValueKind.True ? caller : null;
                 }
                 ownerRelayConnected = args.TryGetProperty("relayConnected", out var relay) && relay.ValueKind == JsonValueKind.True;
-                var change = Volatile.Read(ref consoleChange);
-                return new { active = true, serviceConsole, consoleChange = change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
+                return new { active = true, serviceConsole, transitionTransport, transitionChange,
+                    consoleChange = change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
                     (mode == ReceiverMode.SignedOut || InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!)) ? change : null };
             }
             finally { Monitor.Exit(sync); }

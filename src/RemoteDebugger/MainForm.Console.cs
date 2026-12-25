@@ -19,7 +19,7 @@ public sealed partial class MainForm
                 WaitForDesktopFrame();
             else StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
             InvalidateInputSession(releaseInput: false);
-            ClearControllerDesktop();
+            ClearControllerDesktop(keepTransition: TransitionVisible);
             LoadDiagnosticTemplate();
             transferWindow?.Hide();
             refreshingMonitorLabels = true;
@@ -39,11 +39,36 @@ public sealed partial class MainForm
         RefreshControllerControls();
     }
 
+    private object? displayedTransition;
+    private long transitionExpires;
+    private bool TransitionVisible => displayedTransition != null && Environment.TickCount64 < transitionExpires &&
+        heartbeatHealthy && supportSession && liveStream is { IsCancellationRequested: false } &&
+        client is { FollowsDesktop: true, ScreenSwitchingDesktop: true } owner && displayedTransition == owner.TransitionSource;
+
+    private async Task ExpireTransitionAsync(object source)
+    {
+        while (displayedTransition == source && !IsDisposed)
+        {
+            if (!TransitionVisible) { ClearTransition(); return; }
+            await Task.Delay(50);
+        }
+    }
+
+    private void ClearTransition()
+    {
+        if (displayedTransition == null) return;
+        displayedTransition = null;
+        ClearDisplayedFrame();
+        streamOverlay.Visible = true;
+    }
+
     private void WaitForDesktopFrame()
     {
         if (liveFrameFresh) diagnostics.Record("desktop_handoff_started", DiagnosticContext());
         liveFrameFresh = liveBadge.Visible = false;
         ClearReconnectWarning();
+        if (TransitionVisible) return;
+        displayedTransition = null;
         ClearDisplayedFrame();
         streamOverlay.SetText(() => UiText.WaitingFreshFrame);
         streamOverlay.Visible = true;

@@ -7,6 +7,7 @@ public sealed partial class RemoteClient
 {
     internal bool DesktopReady { get; private set; } = true;
     internal bool FollowsDesktop { get; private set; }
+    internal volatile object? TransitionSource;
     private long desktopObservations;
     private readonly object desktopGate = new();
     private TaskCompletionSource? desktopObserved;

@@ -5,6 +5,22 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopGrantTests
 {
     [Fact]
+    public void LiveTransitionIsBoundToOneRecentWindowsChangeAndLogonUi()
+    {
+        var login = new WindowsConsoleChange(3, 10000, false, Guid.NewGuid().ToString("N"));
+        Assert.True(AgentServer.MatchesTransition(login, 3, true, 9950, 10050));
+        Assert.False(AgentServer.MatchesTransition(login, 4, true, 9950, 10050));
+        Assert.False(AgentServer.MatchesTransition(login, 3, false, 9950, 10050));
+        Assert.False(AgentServer.MatchesTransition(login, 3, true, 14000, 14005));
+        Assert.False(AgentServer.MatchesTransition(login, 3, true, 9950, 23000));
+        string image = Path.Combine(Environment.SystemDirectory, "LogonUI.exe");
+        Assert.True(SignedOutDesktop.IsLogonUi(3, 3, image));
+        Assert.False(SignedOutDesktop.IsLogonUi(3, 4, image));
+        Assert.False(SignedOutDesktop.IsLogonUi(3, 3, Path.Combine(Environment.SystemDirectory, "consent.exe")));
+        Assert.False(SignedOutDesktop.IsLogonUi(3, 3, @"C:\Temp\LogonUI.exe"));
+    }
+
+    [Fact]
     public void FirstRegisteredPipeCanArriveAfterLogonButCannotReplaceALostGrant()
     {
         var login = new ServiceConsole(3, ReceiverMode.Registered, 1, null);

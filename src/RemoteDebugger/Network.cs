@@ -2392,7 +2392,7 @@ public sealed partial class RemoteClient
             await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
             {
                 codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
-                serviceVideo = followDesktop,
+                serviceVideo = followDesktop, transitionVideo = followDesktop,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
                 jpegRegions = liveDesktop && interactive
@@ -2444,6 +2444,10 @@ public sealed partial class RemoteClient
         // A static desktop may only send one frame. Keep the latest candidate until
         // its heartbeat arrives, without holding up ACKs or a subsequent switch.
         DecodedStreamFrame? pending = null;
+        bool betweenSources = false;
+        DesktopGeometry? previewGeometry = null;
+        object? previewSource = null;
+        long lastSequence = -1;
         Task? PublishWhenReady()
         {
             if (pending == null) return null;
@@ -2471,6 +2475,7 @@ public sealed partial class RemoteClient
                 while (!read.IsCompleted && PublishWhenReady() is { } observed)
                     await Task.WhenAny(read, observed).ConfigureAwait(false);
                 var packet = await read;
+                long receivedAt = Environment.TickCount64;
                 if (packet.Kind == StreamPacketKind.Control)
                 {
                     var control = JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options);
@@ -2483,16 +2488,36 @@ public sealed partial class RemoteClient
                     if (type == "desktop_switching")
                     {
                         pending?.Dispose(); pending = null;
+                        TransitionSource = previewSource = null;
+                        previewGeometry = null;
+                        betweenSources = serviceVideo;
                         SignalDesktopChange();
                         desktopSwitching?.Invoke();
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
                         if (control.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True) return;
                         continue;
                     }
+                    if (type == "transition_video")
+                    {
+                        if (!betweenSources || !ScreenSwitchingDesktop || !FollowsDesktop || previewSource != null)
+                            throw new InvalidDataException("Unexpected transition video.");
+                        previewGeometry = control.GetProperty("geometry").Deserialize<DesktopGeometry>(Json.Options)
+                            ?? throw new InvalidDataException("Missing transition geometry.");
+                        TransitionSource = previewSource = new object();
+                        await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
+                        continue;
+                    }
                     if (type is "codec_changed" or "stream_geometry")
                     {
                         bool replacement = type == "stream_geometry" && serviceVideo &&
                             control.TryGetProperty("serviceVideo", out var source) && source.ValueKind == JsonValueKind.True;
+                        if (betweenSources && !replacement) throw new InvalidDataException("Missing replacement source.");
+                        if (replacement)
+                        {
+                            betweenSources = false;
+                            TransitionSource = previewSource = null;
+                            previewGeometry = null;
+                        }
                         if (type == "stream_geometry")
                         {
                             pending?.Dispose(); pending = null;
@@ -2521,6 +2546,9 @@ public sealed partial class RemoteClient
 
                 if (packet.Sequence < 0 || packet.Payload.Length == 0)
                     throw new InvalidDataException("Invalid adaptive stream frame.");
+                if (betweenSources && (previewSource == null || !ScreenSwitchingDesktop || packet.Kind != StreamPacketKind.Jpeg ||
+                    packet.Sequence <= lastSequence)) throw new InvalidDataException("Invalid transition frame.");
+                lastSequence = packet.Sequence;
                 if (packet.Kind == StreamPacketKind.H264 && decoder == null)
                     throw new InvalidDataException("H.264 packet received without a decoder.");
                 WanLatency.Frame("receive", packet.Sequence, packet.CapturedUtc);
@@ -2542,12 +2570,23 @@ public sealed partial class RemoteClient
                     else if (packet.Kind == StreamPacketKind.H264) image = decoder!.Decode(packet.Payload);
                     else if (packet.Kind == StreamPacketKind.JpegRegion && canvas != null) image = JpegRegions.Apply(canvas, packet.Payload);
                     else throw new InvalidDataException("Unknown adaptive stream frame packet.");
-                    if (regions && image != null && packet.Kind != StreamPacketKind.JpegRegion)
+                    if (!betweenSources && regions && image != null && packet.Kind != StreamPacketKind.JpegRegion)
                     {
                         canvas?.Dispose();
                         canvas = (Bitmap)image.Clone();
                     }
                     WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
+                    if (betweenSources && image != null)
+                    {
+                        if (FollowsDesktop && !ct.IsCancellationRequested && Environment.TickCount64 - receivedAt < 500)
+                        {
+                            publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, previewGeometry!, "jpeg", image,
+                                packet.CaptureEncodeMs, packet.Payload.Length, bitmapPool)
+                                { SignedOut = true, TransitionSource = previewSource, ReceivedAt = receivedAt });
+                            image = null;
+                        }
+                        continue;
+                    }
                     if (image != null)
                     {
                         if (packet.Sequence == 0 && WanLatency.Enabled)
@@ -2573,7 +2612,11 @@ public sealed partial class RemoteClient
                 finally { if (image != null) bitmapPool.Return(image); }
             }
         }
-        finally { pending?.Dispose(); canvas?.Dispose(); decoder?.Dispose(); }
+        finally
+        {
+            if (previewSource != null) Interlocked.CompareExchange(ref TransitionSource, null, previewSource);
+            pending?.Dispose(); canvas?.Dispose(); decoder?.Dispose();
+        }
     }
 
     private async Task ReceiveFramesAsync(Action<ScreenFrame> publish, int fps, int monitor, int seconds, CancellationToken ct)

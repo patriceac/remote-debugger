@@ -55,11 +55,15 @@ internal static class ConsoleShare
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
             if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
+            // The broker can start us during a lock. Prepare the form, but wait for
+            // a new, verified share request before showing it or opening a desktop pipe.
+            using var notice = new SupportConnectionNotice();
+            lifetime.CancelAfter(TimeSpan.FromSeconds(130));
             var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
+            lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;
             // Windows can unlock the console just before the user's desktop becomes active.
-            using var notice = new SupportConnectionNotice();
             long waiting = Environment.TickCount64;
             long deadline = waiting + (request.MachineScope != null ? 15000 : 4000);
             while (Environment.TickCount64 < deadline && !ct.IsCancellationRequested && !Active() &&

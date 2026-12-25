@@ -16,6 +16,77 @@ internal sealed class ConsoleShareBroker
     private (int Session, string Sid, string Controller)? approved;
     private VerifiedProcessIdentity? sharedDesktop;
     private int generation;
+    private sealed record Bootstrap(NamedPipeServerStream Pipe, Process Helper, long Started) : IDisposable
+    {
+        public void Dispose() { Pipe.Dispose(); Helper.Dispose(); }
+    }
+
+    private sealed record Pending(int Session, string Sid, CancellationTokenSource Stop)
+    {
+        internal Bootstrap? Ready;
+    }
+    private Pending? pending;
+
+    internal static bool MatchesLockedConsole(int session, string? sid, (int Id, string? UserSid) console, bool? locked) =>
+        session > 0 && !string.IsNullOrEmpty(sid) && session == console.Id && sid == console.UserSid && locked == true;
+
+    // Warm only the ordinary user process. No request, grant or sharing scope crosses the pipe here.
+    internal void PrepareForUnlock(int session, string? userSid, string publisher, CancellationToken lifetime)
+    {
+        lock (sync)
+        {
+            if (pending != null && pending.Session == session && pending.Sid == userSid && !lifetime.IsCancellationRequested) return;
+            DiscardPending();
+            if (session <= 0 || string.IsNullOrEmpty(userSid) || lifetime.IsCancellationRequested) return;
+            var next = pending = new Pending(session, userSid, CancellationTokenSource.CreateLinkedTokenSource(lifetime));
+            next.Stop.CancelAfter(TimeSpan.FromMinutes(2));
+            var ct = next.Stop.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (!MatchesLockedConsole(session, userSid, InteractiveProcessLauncher.ConsoleSession(),
+                        InteractiveProcessLauncher.SessionLocked(session))) return;
+                    Bootstrap helper;
+                    using (var image = OpenInteractiveApplication(publisher, repair: false))
+                        helper = await LaunchAsync(session, userSid, image.Name, ct);
+                    lock (sync)
+                    {
+                        if (pending != next || ct.IsCancellationRequested) { helper.Dispose(); return; }
+                        next.Ready = helper;
+                    }
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception ex) { Trace.WriteLine("Desktop preparation stopped: " + ex.GetType().Name); }
+                finally { lock (sync) { next.Ready?.Dispose(); next.Ready = null; } }
+            });
+        }
+    }
+
+    private void DiscardPending()
+    {
+        if (pending == null) return;
+        pending.Stop.Cancel();
+        pending.Stop.Dispose();
+        pending = null;
+    }
+
+    private Bootstrap? TakeReady(int session, string sid, bool enabled)
+    {
+        lock (sync)
+        {
+            Bootstrap? result = null;
+            if (enabled && pending is { Ready: { } ready } p && p.Session == session && p.Sid == sid &&
+                !p.Stop.IsCancellationRequested && !ready.Helper.HasExited && ready.Pipe.IsConnected)
+            {
+                result = ready;
+                p.Ready = null;
+            }
+            DiscardPending();
+            return result;
+        }
+    }
 
     internal bool Reset()
     {
@@ -80,20 +151,16 @@ internal sealed class ConsoleShareBroker
         ct.ThrowIfCancellationRequested();
         using var image = OpenInteractiveApplication(config.PublisherThumbprint);
         string application = image.Name;
-        string name = Prefix + Guid.NewGuid().ToString("N");
-        using var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(userSid));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         deadline.Token.ThrowIfCancellationRequested();
-        using var helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, userSid, application,
-            ["--share-desktop", name], Environment.SystemDirectory));
-        long startTicks = helper.StartTime.ToUniversalTime().Ticks;
-        await pipe.WaitForConnectionAsync(deadline.Token);
+        using var bootstrap = TakeReady(session, userSid, WindowsSharing.Enabled(scope)) ??
+            await LaunchAsync(session, userSid, application, deadline.Token);
+        var (pipe, helper, startTicks) = bootstrap;
         if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != helper.Id || helper.HasExited)
             throw new UnauthorizedAccessException("Unexpected desktop share helper.");
         var desktop = ProcessIdentity.Capture(helper.Id);
-        if (desktop.StartTicks != startTicks || desktop.SessionId != session || desktop.UserSid != userSid ||
+        if (Volatile.Read(ref generation) != started || desktop.StartTicks != startTicks || desktop.SessionId != session || desktop.UserSid != userSid ||
             !string.Equals(desktop.ExecutablePath, application, StringComparison.OrdinalIgnoreCase) ||
             ProcessIdentity.Capture(caller.ProcessId) != caller || !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("The desktop share process or console changed.");
@@ -109,7 +176,25 @@ internal sealed class ConsoleShareBroker
         return transport;
     }
 
-    internal static FileStream OpenInteractiveApplication(string publisher)
+    private static async Task<Bootstrap> LaunchAsync(int session, string sid, string application, CancellationToken ct)
+    {
+        string name = Prefix + Guid.NewGuid().ToString("N");
+        var pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous, 0, 0, SupportPipeSecurity.Create(sid));
+        Process? helper = null;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            helper = Process.GetProcessById(InteractiveProcessLauncher.Start(session, sid, application,
+                ["--share-desktop", name], Environment.SystemDirectory));
+            long startTicks = helper.StartTime.ToUniversalTime().Ticks;
+            await pipe.WaitForConnectionAsync(ct);
+            return new(pipe, helper, startTicks);
+        }
+        catch { pipe.Dispose(); helper?.Dispose(); throw; }
+    }
+
+    internal static FileStream OpenInteractiveApplication(string publisher, bool repair = true)
     {
         string application = PrivilegedPathSafety.RequireUnderNonReparseRoot(SupportPlatformPaths.ApplicationExecutable,
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
@@ -122,6 +207,7 @@ internal sealed class ConsoleShareBroker
             var fileAcl = file.GetAccessControl(AccessControlSections.Access);
             bool directoryChanged = AllowInteractiveLaunch(directoryAcl);
             bool fileChanged = AllowInteractiveLaunch(fileAcl);
+            if (!repair && (directoryChanged || fileChanged)) throw new UnauthorizedAccessException("Interactive launch unavailable.");
             if (directoryChanged || fileChanged) AuthenticodeVerifier.VerifyPinnedTrusted(application, publisher);
             if (directoryChanged) folder.SetAccessControl(directoryAcl);
             if (fileChanged) file.SetAccessControl(fileAcl);

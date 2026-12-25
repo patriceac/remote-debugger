@@ -72,7 +72,7 @@ internal sealed class SupportBrokerHost : IDisposable
             throw new InvalidDataException("Support service configuration protocol is incompatible.");
         if (!string.Equals(Path.GetFullPath(Environment.ProcessPath!), Path.GetFullPath(SupportPlatformPaths.ServiceExecutable), StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Support service executable is not running from its protected provisioned path.");
-        unattended = new UnattendedSupportHost(configuration, lifetime);
+        unattended = new UnattendedSupportHost(configuration, lifetime, shares);
         unattended.Initialize();
         FinalizeUnattendedProfile();
         updates = new PrivilegedUpdateManager(configuration, lifetime, unattended.LaunchReplacement);
@@ -161,8 +161,9 @@ internal sealed class SupportBrokerHost : IDisposable
                     if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
                         request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
                         throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
-                    if (unattended.IsLockScreenWorker(caller) && request.Operation is not
-                        ("unattended.attach" or "update.status" or "updater.checkNow" or "unattended.secureAttention"))
+                    if (unattended.IsLockScreenWorker(caller) && request.Operation != "unattended.attach" &&
+                        (!unattended.IsCurrentSignInHelper(caller) || request.Operation is not
+                        ("update.status" or "updater.checkNow" or "unattended.secureAttention")))
                         throw new UnauthorizedAccessException("This connection is limited to Windows sign-in.");
                     if (request.Operation == "firewall.wan.open")
                     {

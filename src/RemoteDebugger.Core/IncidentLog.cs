@@ -4,7 +4,9 @@ using System.Text.Json;
 namespace RemoteDebugger.Core;
 
 public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedMs, long ObservedToReadyMs,
-    long ReadyToCaptureMs, long? GeometryToDisplayMs = null, long UserDesktopWaitMs = 0);
+    long ReadyToCaptureMs, long? GeometryToDisplayMs = null, long UserDesktopWaitMs = 0, TransitionVideoTiming? Transition = null);
+
+public sealed record TransitionVideoTiming(string State, long? EventMs, long? FirstMs, long? LastMs, int Frames);
 
 public sealed record SupportDiagnosticContext(string Machine, string Role, string Version, string Session = "",
     string Route = "", bool Connected = false, bool FreshFrame = false, bool InputEnabled = false,

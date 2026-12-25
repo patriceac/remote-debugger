@@ -11,6 +11,15 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void WarmSignInHelperRequiresTheSamePositiveConsoleAndAnUnexpiredViewerLease()
+    {
+        Assert.True(UnattendedSupportHost.VideoLeaseCurrent(2, 2, 5000, 4999));
+        Assert.False(UnattendedSupportHost.VideoLeaseCurrent(2, 2, 5000, 5000));
+        Assert.False(UnattendedSupportHost.VideoLeaseCurrent(2, 3, 5000, 4999));
+        Assert.False(UnattendedSupportHost.VideoLeaseCurrent(0, 0, 5000, 4999));
+    }
+
+    [Fact]
     public void OnlyServiceDesktopAndPresenceCanAcceptWindowsLogoffWithoutEndingSupport()
     {
         const System.Windows.Forms.CloseReason logoff = System.Windows.Forms.CloseReason.WindowsShutDown;

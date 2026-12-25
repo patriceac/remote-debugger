@@ -33,7 +33,7 @@ internal sealed record UnattendedProfile(bool Enabled, byte[]? Certificate = nul
 
 internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, string ControllerHash, string BinaryHash,
     DateTimeOffset ExpiresUtc, bool UpdateOnly, string? AcceptedRestartTicketHash = null, DateTimeOffset? StartedUtc = null,
-    string? ControllerFingerprint = null, string? MobileKey = null, long DesktopGeneration = 0);
+    string? ControllerFingerprint = null, string? MobileKey = null, long DesktopGeneration = 0, bool LockScreenOnly = false);
 
 internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess,
     string? BootId = null, bool ServiceOwned = false);
@@ -51,15 +51,27 @@ internal static class UnattendedSupport
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
     internal static bool IsPresence { get; private set; }
-    internal static int? LockScreenSession { get; private set; }
+    private static int lockScreenSession;
+    internal static int? LockScreenSession => Volatile.Read(ref lockScreenSession) is > 0 and var id ? id : null;
+    internal static void SetLockScreenSession(int? session) => Volatile.Write(ref lockScreenSession, session ?? 0);
     internal static bool IsLockScreenOnly => LockScreenSession.HasValue;
     internal static bool ScreenOnly => IsPresence || IsLockScreenOnly;
     private static WindowsConsoleChange? consoleChange;
     internal static WindowsConsoleChange? ConsoleChange => Volatile.Read(ref consoleChange) is { } change &&
         change.IsFresh(Environment.TickCount64) ? change : null;
-    private static void ReadConsoleChange(JsonElement state) => Volatile.Write(ref consoleChange,
-        state.TryGetProperty("consoleChange", out var value) && value.ValueKind == JsonValueKind.Object
-            ? value.Deserialize<WindowsConsoleChange>(Json.Options) : null);
+    private static WindowsConsoleChange? transitionChange;
+    private static DesktopTransport? transitionTransport;
+    internal static DesktopTransport? TransitionTransport => Volatile.Read(ref transitionTransport);
+    internal static WindowsConsoleChange? TransitionChange => Volatile.Read(ref transitionChange) is { } change &&
+        change.IsFresh(Environment.TickCount64) ? change : null;
+    private static void ReadConsoleChange(JsonElement state)
+    {
+        T? Read<T>(string key) where T : class => state.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Object
+            ? value.Deserialize<T>(Json.Options) : null;
+        Volatile.Write(ref consoleChange, Read<WindowsConsoleChange>("consoleChange"));
+        Volatile.Write(ref transitionChange, Read<WindowsConsoleChange>("transitionChange"));
+        Volatile.Write(ref transitionTransport, IsPresence ? Read<DesktopTransport>("transitionTransport") : null);
+    }
     internal static DesktopHandoff? PendingHandoff { get; private set; }
     private static DesktopTransport? pendingTransport;
     private static DesktopTransport? desktop;
@@ -166,7 +178,7 @@ internal static class UnattendedSupport
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
-            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) LockScreenSession = self.SessionId;
+            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(self.SessionId);
             if (Environment.GetCommandLineArgs().Contains("--service-desktop"))
             {
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
@@ -225,6 +237,7 @@ internal static class UnattendedSupport
             handoff = ScreenOnly || agent.UsesDesktopTransport ? null : agent.DesktopHandoff(),
             relayConnected = agent.Internet?.Connected == true,
             ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired),
+            watchVideo = IsPresence && watch && agent.WatchingConsoleVideo,
             watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : 0
         }, ct);
         ReadConsoleChange(state);
@@ -246,7 +259,7 @@ internal static class UnattendedSupport
 
 internal enum ReceiverMode { Disabled, Registered, SignedOut, Presence, LockScreen }
 
-internal sealed partial class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime) : IDisposable
+internal sealed partial class UnattendedSupportHost(SupportConfiguration configuration, CancellationToken lifetime, ConsoleShareBroker shares) : IDisposable
 {
     private readonly object sync = new();
     private Process? worker;
@@ -357,6 +370,10 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     // Both kinds of pipe-only sign-in helper have the same strict broker allowlist.
     internal bool IsLockScreenWorker(VerifiedProcessIdentity caller) => caller.SessionId > 0 &&
         caller.UserSid == UnattendedSupport.SystemSid && !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity));
+
+    internal bool IsCurrentSignInHelper(VerifiedProcessIdentity caller) =>
+        Volatile.Read(ref serviceConsole) is { Mode: ReceiverMode.SignedOut or ReceiverMode.LockScreen, Transport: { } active } &&
+        active.DesktopProcess == caller && caller.SessionId == InteractiveProcessLauncher.ActiveConsoleSessionId;
 
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
         expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
@@ -659,6 +676,8 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     private void StopWorker()
     {
+        videoScope = null; // The enrollment identity can change only after stopping its owner.
+        ClearVideoLease();
         DetachDesktop();
         previousDesktop = null;
         ownerRelayConnected = false;

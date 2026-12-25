@@ -2087,6 +2087,12 @@ public sealed partial class MainForm : Forms.Form
                     bool presentedSignIn = false, firstFrame = true;
                     await target.StreamAdaptiveAsync(frame =>
                     {
+                        if (frame.TransitionSource != null)
+                        {
+                            if (ReferenceEquals(target, client)) Present(frame, lifetime, sessionGeneration);
+                            else frame.Dispose();
+                            return Task.CompletedTask;
+                        }
                         if (target.FollowsDesktop)
                         {
                             if (!target.DesktopReady || target.ScreenSwitchingDesktop || frame.DesktopGeneration != target.DesktopGeneration)
@@ -2137,6 +2143,7 @@ public sealed partial class MainForm : Forms.Form
                 {
                     if (ex is not OperationCanceledException) RecordIncident("stream_interrupted", ex);
                     // Renew expired or interrupted streams inside the same authenticated session.
+                    ClearTransition();
                     liveFrameFresh = false; liveBadge.Visible = false;
                     DelayReconnectWarning(() => UiText.ReconnectingStream);
                     streamStatus.SetText(() => UiText.WaitingFreshFrame); RefreshInputStatus();
@@ -2160,6 +2167,7 @@ public sealed partial class MainForm : Forms.Form
             if (ReferenceEquals(liveStream, lifetime))
             {
                 liveStream = null;
+                ClearTransition();
                 monitor.Enabled = true;
                 liveFrameFresh = false;
                 liveBadge.Visible = false;
@@ -2178,6 +2186,7 @@ public sealed partial class MainForm : Forms.Form
         var target = client;
         var running = liveStream;
         liveStream = null;
+        ClearTransition();
         running?.Cancel();
         streamFailed = resumeStreamButton.Visible = false; monitor.Enabled = true;
         liveFrameFresh = false; liveBadge.Visible = false; streamOverlay.Visible = true; streamOverlay.SetText(message); streamStatus.SetText(message); RefreshInputStatus();
@@ -2226,8 +2235,26 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             // A decoded frame can still be queued on the UI thread after switching devices.
-            if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested ||
-                client is { FollowsDesktop: true } owner && (owner.ScreenSwitchingDesktop || !owner.DesktopReady || frame.DesktopGeneration != owner.DesktopGeneration)) return;
+            if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested) return;
+            if (frame.TransitionSource is { } source)
+            {
+                if (!heartbeatHealthy || !supportSession || client is not { FollowsDesktop: true, ScreenSwitchingDesktop: true } target ||
+                    target.TransitionSource != source || Environment.TickCount64 - frame.ReceivedAt >= 500) return;
+                if (liveFrameFresh) WaitForDesktopFrame();
+                geometry = null;
+                ShowFrame(frame.TakeImage(), frame);
+                streamOverlay.Visible = false;
+                transitionExpires = frame.ReceivedAt + 500;
+                if (displayedTransition != source)
+                {
+                    displayedTransition = source;
+                    diagnostics.Record("transition_video_started", DiagnosticContext());
+                    _ = ExpireTransitionAsync(source);
+                }
+                return;
+            }
+            if (client is { FollowsDesktop: true } owner && (owner.ScreenSwitchingDesktop || !owner.DesktopReady || frame.DesktopGeneration != owner.DesktopGeneration)) return;
+            displayedTransition = null;
             geometry = frame.Geometry;
             ClearReconnectWarning();
             bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
@@ -2848,7 +2875,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void ClearControllerSession() => ReplaceControllerClient(null);
 
-    private void ClearControllerDesktop()
+    private void ClearControllerDesktop(bool keepTransition = false)
     {
         action?.Cancel();
         ClearFileCopyQueue();
@@ -2857,7 +2884,8 @@ public sealed partial class MainForm : Forms.Form
         fileTransferStatus.SetText(() => UiText.FileTransfers); fileTransferDetails.SetText(() => UiText.FileTransferReady);
         geometry = null; inputBlockMessage = null; inputState.Released(); inputRecoveryTimer.Stop();
         processRows.Clear(); fileRows.Clear(); processList.Items.Clear(); fileList.Items.Clear();
-        ClearDisplayedFrame(); currentDirectory = ""; fileDirectory.Clear(); remotePath.SetText("");
+        if (!keepTransition) { displayedTransition = null; ClearDisplayedFrame(); }
+        currentDirectory = ""; fileDirectory.Clear(); remotePath.SetText("");
         cpuSummary.SetText(ramSummary.SetText(processSummary.SetText(resourceMeasuredAt.SetText("—"))));
         lastMeasurementUtc = null;
         resourceState.SetText(() => ConnectToContinue); fileState.SetText(() => ConnectToContinue); diagnosticState.SetText(() => ConnectToContinue);

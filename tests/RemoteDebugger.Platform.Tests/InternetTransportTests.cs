@@ -963,6 +963,7 @@ public sealed class InternetTransportTests
                 return tcp.GetStream();
             });
             var signInPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var transitionPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var desktopPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var signIn = new DesktopGeometry(0, 0, 32, 32, "sign-in");
             var desktop = new DesktopGeometry(0, 0, 48, 32, "desktop");
@@ -980,6 +981,7 @@ public sealed class InternetTransportTests
                 Assert.True(request.Args.GetProperty("streamIdle").GetBoolean());
                 Assert.Equal(StreamPolicy.LiveStreamSeconds, request.TimeoutSeconds);
                 Assert.Equal(serviceOwned, request.Args.GetProperty("serviceVideo").GetBoolean());
+                Assert.Equal(serviceOwned, request.Args.GetProperty("transitionVideo").GetBoolean());
                 await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true, streamIdle = true,
                     serviceVideo = continuous, desktopGeneration = 2 }), ct);
                 await FrameAsync(signIn);
@@ -990,6 +992,13 @@ public sealed class InternetTransportTests
                     Observe(3, false);
                     await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
                     await ControlAsync(new { type = "stream_idle" });
+                    await ControlAsync(new { type = "transition_video", geometry = signIn });
+                    await FrameAsync(signIn, 1);
+                    await transitionPresented.Task.WaitAsync(ct);
+                    Observe(4, true);
+                    Assert.True(client.ScreenSwitchingDesktop);
+                    await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
+                    Assert.Null(client.TransitionSource);
                     await ControlAsync(new { type = "stream_geometry", serviceVideo = true, desktopGeneration = 5, codec = resumedCodec,
                         desktopTiming = new DesktopHandoffTiming(5, 12, 45, 70),
                         geometry = desktop, signedOut = false, jpegRegions = false });
@@ -1022,7 +1031,7 @@ public sealed class InternetTransportTests
                     await ControlAsync(new { type = "desktop_switching" });
                     await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
                 }
-                await FrameAsync(desktop);
+                await FrameAsync(desktop, continuous ? 2 : 0);
                 if (continuous)
                 {
                     // This is the only frame on a static screen. ACKs must continue
@@ -1041,7 +1050,7 @@ public sealed class InternetTransportTests
                         JsonSerializer.SerializeToUtf8Bytes(value, Json.Options)), ct);
                     Assert.Equal(-1, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence"));
                 }
-                async Task FrameAsync(DesktopGeometry geometry)
+                async Task FrameAsync(DesktopGeometry geometry, int sequence = 0)
                 {
                     using var image = new System.Drawing.Bitmap(geometry.Width, geometry.Height);
                     if (geometry == desktop && resumedCodec == "h264")
@@ -1053,9 +1062,9 @@ public sealed class InternetTransportTests
                     {
                         using var bytes = new MemoryStream();
                         image.Save(bytes, System.Drawing.Imaging.ImageFormat.Jpeg);
-                        await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Jpeg, 0, DateTimeOffset.UtcNow, 0, bytes.ToArray()), ct);
+                        await Wire.WriteStreamPacketAsync(stream, new(StreamPacketKind.Jpeg, sequence, DateTimeOffset.UtcNow, 0, bytes.ToArray()), ct);
                     }
-                    Assert.Equal(0, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence", -1));
+                    Assert.Equal(sequence, (await Wire.ReadAsync<JsonElement>(stream, ct)).Long("sequence", -1));
                 }
             }
 
@@ -1064,7 +1073,15 @@ public sealed class InternetTransportTests
             {
                 using (frame)
                 {
-                    if (frame.SignedOut)
+                    if (frame.TransitionSource != null)
+                    {
+                        Assert.Same(client.TransitionSource, frame.TransitionSource);
+                        Assert.True(client.ScreenSwitchingDesktop);
+                        Assert.True(frame.SignedOut);
+                        Assert.Equal(0, frame.DesktopGeneration);
+                        transitionPresented.SetResult();
+                    }
+                    else if (frame.SignedOut)
                     {
                         Assert.Equal(signIn, frame.Geometry);
                         id = client.ScreenTransportId;

@@ -5,6 +5,17 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConsoleReceiverTests
 {
     [Fact]
+    public void UnlockPreparationRequiresTheExactLockedConsole()
+    {
+        Assert.True(ConsoleShareBroker.MatchesLockedConsole(2, "user", (2, "user"), true));
+        Assert.False(ConsoleShareBroker.MatchesLockedConsole(2, "user", (2, "other"), true));
+        Assert.False(ConsoleShareBroker.MatchesLockedConsole(2, "user", (3, "user"), true));
+        Assert.False(ConsoleShareBroker.MatchesLockedConsole(2, "user", (2, "user"), null));
+        Assert.False(ConsoleShareBroker.MatchesLockedConsole(2, "user", (2, "user"), false));
+        Assert.False(ConsoleShareBroker.MatchesLockedConsole(0, null, (0, null), true));
+    }
+
+    [Fact]
     public void EnrolledLoginWithoutAUsableProfileStartsTheAppWithoutDuplicatingTheMachineTray()
     {
         Assert.True(UnattendedSupportHost.NeedsDesktop(ReceiverMode.Registered, true, true));

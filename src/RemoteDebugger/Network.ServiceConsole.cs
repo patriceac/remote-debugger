@@ -93,7 +93,7 @@ public sealed partial class AgentServer
             grant = grantLifetime.Token;
             handoff = new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddSeconds(35),
                 false, StartedUtc: Session.StartedUtc, ControllerFingerprint: controllerFingerprint, MobileKey: controllerMobileKey,
-                DesktopGeneration: desktop.State.Generation);
+                DesktopGeneration: desktop.State.Generation, LockScreenOnly: desktop.State.Mode == ReceiverMode.LockScreen);
         }
         _ = AttachServiceDesktopAsync(desktop, grant, handoff);
     }
