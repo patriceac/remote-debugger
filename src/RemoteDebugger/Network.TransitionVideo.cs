@@ -15,8 +15,9 @@ public sealed partial class AgentServer
         internal string? State;
         internal long? Event, First, Last;
         internal int Count;
-        internal TransitionVideoTiming? Snapshot() => State == null ? null : new(State, Event, First, Last, Count);
-        internal void Reset() { State = null; Event = First = Last = null; Count = 0; }
+        internal long MaxGap;
+        internal TransitionVideoTiming? Snapshot() => State == null ? null : new(State, Event, First, Last, Count, MaxGap);
+        internal void Reset() { State = null; Event = First = Last = null; Count = 0; MaxGap = 0; }
     }
 
     internal static bool MatchesTransition(WindowsConsoleChange? change, int session, bool fromSignIn, long lostAt, long now) =>
@@ -87,7 +88,9 @@ public sealed partial class AgentServer
         await Wire.WriteStreamPacketAsync(network, new(StreamPacketKind.Jpeg, video.Sequence, jpeg.Frame.CapturedUtc,
             jpeg.Frame.CaptureEncodeMs, jpeg.Bytes), ct);
         await video.Acks.AddAsync(video.Sequence++);
-        timing.Last = Environment.TickCount64 - lost;
+        long offset = Environment.TickCount64 - lost;
+        if (timing.Last is { } last) timing.MaxGap = Math.Max(timing.MaxGap, offset - last);
+        timing.Last = offset;
         timing.First ??= timing.Last;
         timing.Count++;
         return true;

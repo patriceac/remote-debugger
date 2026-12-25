@@ -1,9 +1,29 @@
+using System.IO.Pipes;
+using RemoteDebugger.Core;
 using Xunit;
 
 namespace RemoteDebugger.Platform.Tests;
 
 public sealed class ConsoleReceiverTests
 {
+    [Fact]
+    public async Task ShareHandshakeDoesNotRequireTheNoticeMessageLoop()
+    {
+        using var limit = new CancellationTokenSource(3000);
+        string name = Guid.NewGuid().ToString("N");
+        using var service = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var helper = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);
+        await Task.WhenAll(service.WaitForConnectionAsync(limit.Token), helper.ConnectAsync(limit.Token));
+        var saved = SynchronizationContext.Current;
+        using var ui = new System.Windows.Forms.WindowsFormsSynchronizationContext();
+        Task<ConsoleShareRequest> incoming;
+        try { SynchronizationContext.SetSynchronizationContext(ui); incoming = ConsoleShare.ReadRequestAsync(helper, limit.Token); }
+        finally { SynchronizationContext.SetSynchronizationContext(saved); }
+        var request = new ConsoleShareRequest(new("pipe", "proof", 4, new(5, 6, 1, "sid", "rd")), false, null);
+        await Wire.WriteAsync(service, request, limit.Token);
+        Assert.Equal(request, await incoming.WaitAsync(limit.Token));
+    }
+
     [Fact]
     public void UnlockPreparationRequiresTheExactLockedConsole()
     {

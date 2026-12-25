@@ -37,6 +37,10 @@ internal static class ConsoleShare
         return 0;
     }
 
+    // The form's thread has no message pump until after this handshake.
+    internal static Task<ConsoleShareRequest> ReadRequestAsync(Stream stream, CancellationToken ct) =>
+        Task.Run(() => Wire.ReadAsync<ConsoleShareRequest>(stream, ct), ct);
+
     internal static int Run(string name, bool presenceTray = false)
     {
         const string prefix = ConsoleShareBroker.Prefix;
@@ -55,11 +59,10 @@ internal static class ConsoleShare
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
             if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
-            // The broker can start us during a lock. Prepare the form, but wait for
-            // a new, verified share request before showing it or opening a desktop pipe.
-            using var notice = new SupportConnectionNotice();
             lifetime.CancelAfter(TimeSpan.FromSeconds(130));
-            var request = Wire.ReadAsync<ConsoleShareRequest>(bootstrap, ct).GetAwaiter().GetResult();
+            var incoming = ReadRequestAsync(bootstrap, ct);
+            using var notice = new SupportConnectionNotice();
+            var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;

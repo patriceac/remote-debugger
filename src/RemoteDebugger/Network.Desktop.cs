@@ -238,6 +238,11 @@ public sealed partial class AgentServer
     private async Task StreamConsoleAsync(Stream network, Request request, CancellationToken ct)
     {
         bool preview = request.Args.TryGetProperty("transitionVideo", out var enabled) && enabled.ValueKind == JsonValueKind.True;
+        // The service-owned stream can outlive every tray process that held the PC awake.
+        PowerHold? active = null;
+        try { if (PowerHoldPolicy.ShouldHoldForAgent(Session)) active = PowerHold.Acquire(); }
+        catch (System.ComponentModel.Win32Exception) { }
+        using var hold = active;
         if (preview) Interlocked.Increment(ref consoleVideos);
         try { await FollowConsoleVideoAsync(network, request, preview, ct); }
         finally { if (preview) Interlocked.Decrement(ref consoleVideos); }
