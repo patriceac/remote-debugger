@@ -180,6 +180,7 @@
   <data name="Connecting" xml:space="preserve">
     <value>Connexion…</value>
   </data>
+  <data name="WaitingForLockScreen" xml:space="preserve"><value>En attente de Windows. Si l’écran de verrouillage affiche l’heure, appuyez sur Espace sur le PC distant.</value></data>
   <data name="ConnectingStream" xml:space="preserve">
     <value>Connexion au flux…</value>
   </data>

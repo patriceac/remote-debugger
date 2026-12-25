@@ -5,6 +5,9 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
+    internal static bool WaitingForSignInFrame(bool signingIn, bool fresh, TimeSpan elapsed) =>
+        signingIn && !fresh && elapsed >= TimeSpan.FromSeconds(3);
+
     internal static bool IsRecoverableStreamFailure(Exception error) =>
         error is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException { Code: "stream_failed" or "session_changed" };
 

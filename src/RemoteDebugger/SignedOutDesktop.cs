@@ -8,6 +8,9 @@ internal static class SignedOutDesktop
 {
     [ThreadStatic] private static bool bound;
     internal static bool IsHelper { get; set; }
+    // Reset the display idle timer once. No simulated input or persistent power hold.
+    internal static void WakeDisplay() => _ = SetThreadExecutionState(0x00000002 /* ES_DISPLAY_REQUIRED */);
+    [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
     internal static bool IsPrivileged => UnattendedSupport.IsWorker || IsHelper;
     internal static bool NeedsDispatch => IsPrivileged && !bound && (UnattendedSupport.IsWorker || !DesktopCapture.IsAvailable);
     internal static bool UsesSystemPointer => UnattendedSupport.IsWorker || IsHelper && !DesktopCapture.IsDefaultDesktop;

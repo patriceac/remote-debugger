@@ -1415,6 +1415,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
+            if (SignedOut && UnattendedSupport.IsLockScreenOnly) SignedOutDesktop.WakeDisplay();
             while (SignedOut && !DesktopCapture.SignInDesktopIsActive)
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }

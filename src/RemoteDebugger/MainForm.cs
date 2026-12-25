@@ -1972,7 +1972,13 @@ public sealed partial class MainForm : Forms.Form
                         if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                         if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
                     }
-                    if (target.DesktopReady && !target.ScreenSwitchingDesktop && !liveFrameFresh && liveStream != null)
+                    if (liveStream != null && streamStartedUtc is { } started &&
+                        WaitingForSignInFrame(target.SignInDesktopInput, liveFrameFresh, DateTimeOffset.UtcNow - started))
+                    {
+                        streamOverlay.SetText(() => UiText.Get("WaitingForLockScreen"));
+                        streamOverlay.Visible = true;
+                    }
+                    else if (target.DesktopReady && !target.ScreenSwitchingDesktop && !liveFrameFresh && liveStream != null)
                     {
                         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(heartbeatToken);
                         if (target.DesktopGeneration > 0) refresh.CancelAfter(750);
@@ -2393,7 +2399,7 @@ public sealed partial class MainForm : Forms.Form
             return;
         }
 
-        if (!supportSession || client == null || !heartbeatHealthy)
+        if (!supportSession || client == null || !heartbeatHealthy || client.SignInDesktopInput && !liveFrameFresh)
         {
             inputRecoveryTimer.Stop();
             return;
@@ -2406,7 +2412,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void RetryInputRecovery()
     {
-        if (!supportSession || client == null || !inputState.Suspended || !heartbeatHealthy)
+        if (!supportSession || client == null || !inputState.Suspended || !heartbeatHealthy || client.SignInDesktopInput && !liveFrameFresh)
         {
             inputRecoveryTimer.Stop();
             return;

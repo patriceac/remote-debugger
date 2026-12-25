@@ -180,6 +180,7 @@
   <data name="Connecting" xml:space="preserve">
     <value>Connecting…</value>
   </data>
+  <data name="WaitingForLockScreen" xml:space="preserve"><value>Waiting for Windows. If the lock screen shows a clock, press Space on the remote PC.</value></data>
   <data name="ConnectingStream" xml:space="preserve">
     <value>Connecting to stream…</value>
   </data>

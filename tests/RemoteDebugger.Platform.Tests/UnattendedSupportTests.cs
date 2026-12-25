@@ -11,6 +11,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void ShowLockScreenHintOnlyWhileWaitingForWindows()
+    {
+        var delay = TimeSpan.FromSeconds(3);
+        Assert.False(MainForm.WaitingForSignInFrame(true, false, TimeSpan.Zero));
+        Assert.True(MainForm.WaitingForSignInFrame(true, false, delay));
+        Assert.False(MainForm.WaitingForSignInFrame(true, true, delay));
+        Assert.False(MainForm.WaitingForSignInFrame(false, false, delay));
+    }
+
+    [Fact]
     public void SignInRequiresTheSameIdleSignedOutReceiver()
     {
         string id = new('A', 64);
