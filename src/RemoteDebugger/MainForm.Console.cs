@@ -15,14 +15,19 @@ public sealed partial class MainForm
         {
             // Only the desktop changed. Keep the authenticated session and its heartbeat.
             operationGeneration++;
-            StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
+            if (target.FollowsDesktop && liveStream != null)
+                WaitForDesktopFrame();
+            else StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
             InvalidateInputSession(releaseInput: false);
             ClearControllerDesktop();
             LoadDiagnosticTemplate();
             transferWindow?.Hide();
-            monitor.Items.Clear();
+            refreshingMonitorLabels = true;
+            try { monitor.Items.Clear(); }
+            finally { refreshingMonitorLabels = false; }
             headerCharts.Reset(); fullScreenCharts.Reset();
-            await target.ClearDesktopChannelsAsync();
+            var closing = target.ClearDesktopChannelsAsync();
+            if (!closing.IsCompleted) await Task.WhenAny(closing, Task.Delay(500, ct));
         }
         if (ct.IsCancellationRequested || terminating || !supportSession || !ReferenceEquals(client, target)) return;
         if (controllerPages.SelectedIndex > 1 && !DesktopToolsAvailable) SelectControllerPage(1);
@@ -32,6 +37,17 @@ public sealed partial class MainForm
             _ = LoadMonitorsAsync(operationGeneration);
         }
         RefreshControllerControls();
+    }
+
+    private void WaitForDesktopFrame()
+    {
+        liveFrameFresh = liveBadge.Visible = false;
+        ClearReconnectWarning();
+        ClearDisplayedFrame();
+        streamOverlay.SetText(() => UiText.WaitingFreshFrame);
+        streamOverlay.Visible = true;
+        streamStatus.SetText(() => UiText.WaitingFreshFrame);
+        RefreshInputStatus();
     }
 
     private async Task<bool> FollowConsoleAsync(RemoteClient old, Peer peer, WindowsConsolePosition previous, CancellationToken ct)

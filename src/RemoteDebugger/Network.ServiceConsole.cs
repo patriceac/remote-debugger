@@ -12,7 +12,7 @@ public sealed partial class AgentServer
         internal readonly CancellationTokenSource Stop = new();
         internal volatile bool Ready;
         internal volatile MaintenanceSessionStatus? Maintenance;
-        internal int Started;
+        internal bool Started; // guarded by authLock
         internal bool SignIn => State.Mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
         internal bool Available => !Stop.IsCancellationRequested && State.SessionId > 0 &&
             InteractiveProcessLauncher.ActiveConsoleSessionId == State.SessionId &&
@@ -42,42 +42,51 @@ public sealed partial class AgentServer
         lock (authLock)
         {
             old = serviceDesktop;
-            if (old?.State == state || old?.State.Generation > state.Generation) return;
+            if (old?.State.Generation > state.Generation) return;
+            if (old != null && old.State == state)
+            {
+                // WTS or the private access lease may not have been ready on the first observation.
+                if (!old.Started && Paired && controllerMobileKey == null) StartServiceDesktop(old);
+                return;
+            }
             serviceDesktop = next = new(state);
             consentedDesktop = null;
+            // A login can be observed before the registered app claims its first pipe.
+            // Check for a prior loss before retiring the old snapshot ourselves.
+            if (Paired && old != null && RejectRegisteredRebind(old.State, old.Stop.IsCancellationRequested, state))
+                _ = DesktopLostAsync(next);
         }
         old?.Stop.Cancel();
         if (!Paired) return;
         // A phone's consent never follows a Windows session change.
         if (controllerMobileKey != null) { _ = TerminateAsync(); return; }
-        if (state.Mode == ReceiverMode.Registered && old?.State.Generation == state.Generation &&
-            (old.State.Transport != null || old.Stop.IsCancellationRequested))
-        {
-            _ = DesktopLostAsync(next);
-            return;
-        }
         StartServiceDesktop(next);
     }
 
-    private void StartServiceDesktop(DesktopBinding desktop)
-    {
-        if (!desktop.Available || Interlocked.Exchange(ref desktop.Started, 1) != 0) return;
-        if (desktop.State.Mode == ReceiverMode.Presence && consentedDesktop != null) { desktop.Ready = true; return; }
-        _ = AttachServiceDesktopAsync(desktop);
-    }
+    internal static bool RejectRegisteredRebind(ServiceConsole previous, bool lost, ServiceConsole next) =>
+        next.Mode == ReceiverMode.Registered && previous.Generation == next.Generation &&
+        (previous.Transport != null || lost);
 
-    private async Task AttachServiceDesktopAsync(DesktopBinding desktop)
+    private void StartServiceDesktop(DesktopBinding desktop)
     {
         CancellationToken grant;
         DesktopHandoff handoff;
         lock (authLock)
         {
-            if (serviceDesktop != desktop || !Session.Connected || !AccessCurrent(controllerMobileKey != null) || updateOnly) return;
+            if (desktop.Started || serviceDesktop != desktop || !desktop.Available ||
+                !Session.Connected || !AccessCurrent(controllerMobileKey != null) || updateOnly) return;
+            desktop.Started = true;
+            if (desktop.State.Mode == ReceiverMode.Presence && consentedDesktop != null) { desktop.Ready = true; return; }
             grant = grantLifetime.Token;
             handoff = new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddSeconds(35),
                 false, StartedUtc: Session.StartedUtc, ControllerFingerprint: controllerFingerprint, MobileKey: controllerMobileKey,
                 DesktopGeneration: desktop.State.Generation);
         }
+        _ = AttachServiceDesktopAsync(desktop, grant, handoff);
+    }
+
+    private async Task AttachServiceDesktopAsync(DesktopBinding desktop, CancellationToken grant, DesktopHandoff handoff)
+    {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, grant, desktop.Stop.Token);
         var ct = lifetime.Token;
         try
@@ -124,7 +133,10 @@ public sealed partial class AgentServer
         // Fail closed immediately. Only a different broker-confirmed console may resume.
         try { await Task.Delay(30000, stop.Token); }
         catch (OperationCanceledException) { return; }
-        if (serviceDesktop?.State.Generation == lost.State.Generation && Paired) await TerminateAsync();
+        // A replacement sign-in helper may belong to the same console generation.
+        Task end;
+        lock (authLock) end = serviceDesktop == lost && Paired ? TerminateAsync() : Task.CompletedTask;
+        await end;
     }
 
     internal static bool OwnerOperation(string operation) => operation is

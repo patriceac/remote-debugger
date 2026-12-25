@@ -59,9 +59,10 @@ internal static class ConsoleShare
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;
             // Windows can unlock the console just before the user's desktop becomes active.
-            for (int i = 0; i < 40 && !Active() && InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId; i++)
+            int attempts = request.MachineScope != null ? 150 : 40;
+            for (int i = 0; i < attempts && !Active() && InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId; i++)
                 Thread.Sleep(100);
-            if (!Active()) return 3;
+            if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
             using var timer = new Forms.Timer { Interval = 250 };
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
@@ -113,7 +114,8 @@ internal static class ConsoleShare
             timer.Tick += (_, _) =>
             {
                 if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) CloseShare();
-                else if (!Authorized()) EndSupport(null, EventArgs.Empty);
+                else if (request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope))
+                    EndSupport(null, EventArgs.Empty);
             };
             timer.Start();
             notice.Shown += (_, _) =>

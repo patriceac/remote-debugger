@@ -6,6 +6,17 @@ namespace RemoteDebugger;
 public sealed partial class RemoteClient
 {
     internal bool DesktopReady { get; private set; } = true;
+    internal bool FollowsDesktop { get; private set; }
+    private long desktopObservations;
+
+    private async Task WaitForDesktopAsync(long previous, CancellationToken ct)
+    {
+        // A pipe can close before the broker reports logoff. Wait for a ready
+        // heartbeat, including when Windows replaces a helper on the same desktop.
+        long observed = Volatile.Read(ref desktopObservations);
+        while (!DesktopReady || DesktopGeneration == previous && Volatile.Read(ref desktopObservations) == observed)
+            await Task.Delay(50, ct).ConfigureAwait(false);
+    }
 
     internal async Task ClearDesktopChannelsAsync()
     {
@@ -27,7 +38,9 @@ public sealed partial class RemoteClient
         bool resume = ready && (changed || !DesktopReady);
         DesktopGeneration = next;
         DesktopReady = ready;
+        FollowsDesktop = heartbeat.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
         SignInDesktopInput = heartbeat.TryGetProperty("signedOut", out var signedOut) && signedOut.ValueKind == JsonValueKind.True;
+        Interlocked.Increment(ref desktopObservations);
         return (changed, resume);
     }
 }

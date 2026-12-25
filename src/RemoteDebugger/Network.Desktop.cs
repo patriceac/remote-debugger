@@ -208,6 +208,25 @@ public sealed partial class AgentServer
         await RelayDesktopAsync(network, desktop, ct);
     }
 
+    private async Task<bool> StreamServiceDesktopAsync(Stream network, Request request, DesktopBinding binding, CancellationToken ct)
+    {
+        using var local = CancellationTokenSource.CreateLinkedTokenSource(binding.Stop.Token, ct);
+        bool shared = binding.State.Mode == ReceiverMode.Presence;
+        await using var pipe = shared ? await OpenShareAsync(request, local.Token) :
+            await OpenDesktopAsync(binding.State.Transport!, local.Token);
+        if (!shared)
+        {
+            await Wire.WriteAsync(pipe, false, local.Token);
+            await Wire.WriteAsync(pipe, request, local.Token);
+        }
+        var start = await Wire.ReadAsync<Reply>(pipe, local.Token);
+        local.Token.ThrowIfCancellationRequested();
+        await Wire.WriteAsync(network, start, ct);
+        if (!start.Ok) return false;
+        await streamSender.RelayScreenPacketsAsync(network, pipe, local.Token, ct);
+        return true;
+    }
+
     private static async Task RelayDesktopAsync(Stream network, Stream desktop, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);

@@ -28,6 +28,7 @@ public sealed class UnattendedSupportTests
     {
         Assert.True(MainForm.IsRecoverableStreamFailure(new IOException()));
         Assert.True(MainForm.IsRecoverableStreamFailure(new RemoteOperationException("stream_failed", "Desktop switching")));
+        Assert.True(MainForm.IsRecoverableStreamFailure(new RemoteOperationException("session_changed", "Desktop switching")));
         Assert.False(MainForm.IsRecoverableStreamFailure(new RemoteOperationException("access_denied", "Session ended")));
         Assert.False(MainForm.IsRecoverableStreamFailure(new InvalidOperationException()));
     }

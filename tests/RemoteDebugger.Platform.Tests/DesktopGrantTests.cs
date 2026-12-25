@@ -5,6 +5,18 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopGrantTests
 {
     [Fact]
+    public void FirstRegisteredPipeCanArriveAfterLogonButCannotReplaceALostGrant()
+    {
+        var login = new ServiceConsole(3, ReceiverMode.Registered, 1, null);
+        var owner = new VerifiedProcessIdentity(125, 10000, 1, "S-1-5-21-1001", @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe");
+        var attached = login with { Transport = new DesktopTransport("desktop", "proof", 123, owner, ServiceOwned: true) };
+        Assert.False(AgentServer.RejectRegisteredRebind(login, false, attached));
+        Assert.True(AgentServer.RejectRegisteredRebind(login, true, attached));
+        Assert.True(AgentServer.RejectRegisteredRebind(attached, false, login));
+        Assert.False(AgentServer.RejectRegisteredRebind(attached, true, login with { Generation = 4 }));
+    }
+
+    [Fact]
     public void OnlyTheCurrentDesktopMayHandleInputAndTheOwnerAlwaysHandlesEnd()
     {
         Assert.True(AgentServer.MatchesDesktop(0, 3, 3)); // An older controller before the first switch.

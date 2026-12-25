@@ -942,9 +942,10 @@ public sealed class InternetTransportTests
     }
 
     [Theory]
-    [InlineData("jpeg")]
-    [InlineData("h264")]
-    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel(string resumedCodec)
+    [InlineData("jpeg", false)]
+    [InlineData("h264", false)]
+    [InlineData("jpeg", true)]
+    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel(string resumedCodec, bool serviceOwned)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -966,6 +967,9 @@ public sealed class InternetTransportTests
             var desktop = new DesktopGeometry(0, 0, 48, 32, "desktop");
             string id = "";
             bool switching = false;
+            void Observe(int generation, bool ready) => client.ObserveDesktopHeartbeat(Json.Element(new
+                { desktopGeneration = generation, desktopReady = ready, signedOut = generation == 2, followDesktop = true }));
+            if (serviceOwned) Observe(2, true);
 
             async Task ServeAsync()
             {
@@ -978,8 +982,25 @@ public sealed class InternetTransportTests
                 await FrameAsync(signIn);
                 await signInPresented.Task.WaitAsync(ct);
                 await ControlAsync(new { type = "stream_idle" });
-                await ControlAsync(new { type = "desktop_switching" });
-                await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
+                if (serviceOwned)
+                {
+                    Assert.True(request.Args.GetProperty("followDesktop").GetBoolean());
+                    Assert.Equal(2, request.DesktopGeneration);
+                    Observe(3, false);
+                    // Windows terminated the old helper partway through its next frame.
+                    using var partial = new MemoryStream([0, 0, 0, 32, 1, 0]);
+                    await new DesktopStreamSender().RelayScreenPacketsAsync(stream, partial, ct, ct);
+                    Observe(4, true);
+                    var next = await Wire.ReadAsync<Request>(stream, ct);
+                    Assert.Equal(request.Id, next.Id);
+                    Assert.Equal(4, next.DesktopGeneration);
+                    await Wire.WriteAsync(stream, Reply.Success(next.Id, new { type = "stream_started", codec = resumedCodec, geometry = desktop, signedOut = false }), ct);
+                }
+                else
+                {
+                    await ControlAsync(new { type = "desktop_switching" });
+                    await ControlAsync(new { type = "stream_geometry", codec = resumedCodec, geometry = desktop, signedOut = false });
+                }
                 await FrameAsync(desktop);
                 await desktopPresented.Task.WaitAsync(ct);
 
@@ -1023,6 +1044,7 @@ public sealed class InternetTransportTests
                     {
                         Assert.True(switching);
                         Assert.Equal(desktop, frame.Geometry);
+                        if (serviceOwned) Assert.Equal(4, frame.DesktopGeneration);
                         Assert.Equal(resumedCodec, frame.Codec);
                         Assert.Equal(id, client.ScreenTransportId);
                         Assert.Equal("Direct LAN", client.ScreenRoute);

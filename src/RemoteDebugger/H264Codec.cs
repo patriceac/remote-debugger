@@ -298,6 +298,7 @@ internal sealed class DecodedStreamFrame : IDisposable
     public double CaptureEncodeMs { get; }
     public int Bytes { get; }
     public bool SignedOut { get; init; }
+    public long DesktopGeneration { get; init; }
     public BitmapLease TakeImage()
     {
         var result = image ?? throw new ObjectDisposedException(nameof(DecodedStreamFrame));

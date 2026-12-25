@@ -1026,6 +1026,18 @@ public sealed partial class AgentServer : IDisposable
                             };
                         else if (binding != null && !OwnerOperation(r.Operation) && !DesktopRequestAllowed(binding.State.Mode, r.Operation))
                             reply = Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user.");
+                        else if (binding != null && mobileKey == null && r.Operation == "screen.stream" && r.DesktopGeneration > 0 &&
+                            r.Args.Str("codec") == "auto" && r.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True)
+                        {
+                            using var screen = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
+                            timeout.CancelAfter(TimeSpan.FromHours(12));
+                            if (!await StreamServiceDesktopAsync(tls, r, binding, screen.Token)) return;
+                            // Reauthorize the next screen request, including the new desktop generation.
+                            timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                            r = await Wire.ReadAsync<Request>(tls, screen.Token);
+                            if (r.Operation != "screen.stream" || r.DesktopGeneration <= 0) return;
+                            continue;
+                        }
                         else if (binding != null && !OwnerOperation(r.Operation) && binding.State.Mode != ReceiverMode.Presence)
                         {
                             timeout.CancelAfter(TimeSpan.FromHours(12));
@@ -1068,6 +1080,7 @@ public sealed partial class AgentServer : IDisposable
                                 ? Reply.Success(r.Id, new { ready = true })
                                 : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat,
                                     desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
+                                    followDesktop = binding != null && mobileKey == null,
                                     screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered,
                                     console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
                         }
@@ -1620,6 +1633,27 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
 
     private async Task SendCodecChangeAsync(Stream tls, AdaptiveStreamState state, CancellationToken ct)
         => await SendStreamControlAsync(tls, state.Acknowledgements, new { type = "codec_changed", codec = state.Codec, reason = state.FallbackReason }, ct);
+
+    // A helper can exit halfway through a frame. Only put whole packets on the
+    // service socket, and finish its outstanding ACKs before switching desktops.
+    internal async Task RelayScreenPacketsAsync(Stream network, Stream desktop, CancellationToken local, CancellationToken ct)
+    {
+        await using var acks = new StreamAcknowledgements(network, ct, observe, interactive: true);
+        while (!local.IsCancellationRequested)
+        {
+            StreamPacket packet;
+            try { packet = await Wire.ReadStreamPacketAsync(desktop, local); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
+            if (local.IsCancellationRequested || packet.Kind == StreamPacketKind.Control &&
+                JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options).Str("type") == "stream_error") break;
+            await Wire.WriteStreamPacketAsync(network, packet, ct);
+            await acks.AddAsync(packet.Sequence);
+            try { await Wire.WriteAsync(desktop, new { sequence = packet.Sequence }, local); }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
+        }
+        ct.ThrowIfCancellationRequested();
+        await SendStreamControlAsync(network, acks, new { type = "desktop_switching", followDesktop = true }, ct);
+    }
 
     internal async Task SendStreamControlAsync(Stream tls, StreamAcknowledgements acknowledgements, object control, CancellationToken ct)
     {
@@ -2270,22 +2304,37 @@ public sealed partial class RemoteClient
         int requestedFps = Math.Min(fps, settings.Fps);
         bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
         string transportId = Guid.NewGuid().ToString("N");
-        ScreenSwitchingDesktop = false;
-        await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
+        bool followDesktop = liveDesktop && FollowsDesktop && desktopSwitching != null;
+        while (true)
         {
-            codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor,
-            interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
-            maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
-            jpegRegions = liveDesktop && interactive
-        }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256, DesktopGeneration: DesktopGeneration), ct);
+            long desktop = DesktopGeneration;
+            await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
+            {
+                codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop,
+                interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
+                maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
+                jpegRegions = liveDesktop && interactive
+            }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256, DesktopGeneration: desktop), ct);
+            await ReadAdaptiveDesktopAsync(tls, transportId, openedRoute, desktop, liveDesktop, interactive, publish, codecChanged, desktopSwitching, ct);
+            ct.ThrowIfCancellationRequested();
+            if (!followDesktop) return;
+            await WaitForDesktopAsync(desktop, ct);
+            monitor = 0;
+        }
+    }
+
+    private async Task ReadAdaptiveDesktopAsync(Stream tls, string transportId, string openedRoute, long desktop, bool liveDesktop,
+        bool interactive, Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, Action? desktopSwitching, CancellationToken ct)
+    {
         var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
+        ScreenSwitchingDesktop = false;
         StreamNegotiation = start.Data.Clone();
         bool idleNotices = liveDesktop && start.Data.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         using var videoDeadline = idleNotices ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         bool signedOut = start.Data.TryGetProperty("signedOut", out var signedOutValue) && signedOutValue.ValueKind == JsonValueKind.True;
-        if (signedOut) SignInDesktopInput = true;
+        if (signedOut && desktop == DesktopGeneration) SignInDesktopInput = true;
         string codec = start.Data.Str("codec", "jpeg");
         var geometry = start.Data.TryGetProperty("geometry", out var geometryValue) ? geometryValue.Deserialize<DesktopGeometry>(Json.Options) : null;
         if (geometry == null) throw new InvalidDataException("Missing stream geometry.");
@@ -2315,6 +2364,7 @@ public sealed partial class RemoteClient
                         ScreenSwitchingDesktop = true;
                         desktopSwitching?.Invoke();
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
+                        if (control.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True) return;
                         continue;
                     }
                     if (type is "codec_changed" or "stream_geometry")
@@ -2375,7 +2425,7 @@ public sealed partial class RemoteClient
                                 WanLatency.Frame(start.Data.Str("capture"), 0, packet.CapturedUtc);
                         }
                         publish(new DecodedStreamFrame(packet.Sequence, packet.CapturedUtc, geometry, codec, image, packet.CaptureEncodeMs,
-                            packet.Payload.Length, bitmapPool) { SignedOut = signedOut });
+                            packet.Payload.Length, bitmapPool) { SignedOut = signedOut, DesktopGeneration = desktop });
                         image = null;
                     }
                     if (!acknowledged) await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);

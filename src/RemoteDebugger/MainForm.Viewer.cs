@@ -6,7 +6,7 @@ namespace RemoteDebugger;
 public sealed partial class MainForm
 {
     internal static bool IsRecoverableStreamFailure(Exception error) =>
-        error is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException { Code: "stream_failed" };
+        error is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException { Code: "stream_failed" or "session_changed" };
 
     private bool streamFailed;
     internal static bool ShouldOfferStreamResume(bool failed, bool running, bool healthySession, bool busy) =>

@@ -1972,9 +1972,11 @@ public sealed partial class MainForm : Forms.Form
                         if (ct.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                         if (!powerBusy && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
                     }
-                    if (target.DesktopReady && !liveFrameFresh && liveStream != null)
+                    if (target.DesktopReady && !target.ScreenSwitchingDesktop && !liveFrameFresh && liveStream != null)
                     {
-                        try { RemoteClient.Require(await target.CallAsync("screen.refresh", ct: heartbeatToken, seconds: 5)); }
+                        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(heartbeatToken);
+                        if (target.DesktopGeneration > 0) refresh.CancelAfter(750);
+                        try { RemoteClient.Require(await target.CallAsync("screen.refresh", ct: refresh.Token, seconds: 5)); }
                         catch (Exception ex) when (target.DesktopGeneration > 0 && !heartbeatToken.IsCancellationRequested &&
                             ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException or RemoteOperationException)
                         { /* A desktop pipe can close independently of the authenticated heartbeat. */ }
@@ -2061,14 +2063,21 @@ public sealed partial class MainForm : Forms.Form
         liveStream = lifetime; streamStartedUtc = DateTimeOffset.UtcNow; streamFrames = 0; streamBytes = 0; streamCodec = ""; streamOverlay.Visible = true; streamOverlay.SetText(() => UiText.ConnectingStream);
         try
         {
-            while (!lifetime.IsCancellationRequested && generation == sessionGeneration && ReferenceEquals(target, client))
+            while (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && ReferenceEquals(target, client) &&
+                (generation == sessionGeneration || target.FollowsDesktop))
             {
-                if (!heartbeatHealthy) { await Task.Delay(250, lifetime.Token); continue; }
+                if (!heartbeatHealthy || !target.DesktopReady) { await Task.Delay(250, lifetime.Token); continue; }
                 try
                 {
                     bool presentedSignIn = false, firstFrame = true;
                     await target.StreamAdaptiveAsync(frame =>
                     {
+                        if (target.FollowsDesktop)
+                        {
+                            if (!target.DesktopReady || target.ScreenSwitchingDesktop || frame.DesktopGeneration != target.DesktopGeneration)
+                            { frame.Dispose(); return Task.CompletedTask; }
+                            generation = sessionGeneration;
+                        }
                         if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime) && generation == sessionGeneration &&
                             ReferenceEquals(target, client) && supportSession && (!frame.SignedOut || !target.ScreenSwitchingDesktop))
                         {
@@ -2105,10 +2114,8 @@ public sealed partial class MainForm : Forms.Form
                         desktopSwitching: () => PostUi(() =>
                         {
                             if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
-                            liveFrameFresh = false;
-                            liveBadge.Visible = false;
+                            WaitForDesktopFrame();
                             ReleaseHeldInputForCurrentSession();
-                            RefreshInputStatus();
                             diagnostics.Record("desktop_handoff_started", DiagnosticContext());
                         }));
                 }
@@ -2205,7 +2212,8 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             // A decoded frame can still be queued on the UI thread after switching devices.
-            if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested) return;
+            if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested ||
+                client is { FollowsDesktop: true } owner && (owner.ScreenSwitchingDesktop || !owner.DesktopReady || frame.DesktopGeneration != owner.DesktopGeneration)) return;
             geometry = frame.Geometry;
             ClearReconnectWarning();
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
