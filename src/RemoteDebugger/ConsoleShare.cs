@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Security.Principal;
 using System.Text.Json;
 using RemoteDebugger.Core;
@@ -60,20 +61,48 @@ internal static class ConsoleShare
             SupportPipeIdentity.VerifyServer(bootstrap);
             if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
             lifetime.CancelAfter(TimeSpan.FromSeconds(130));
+            Json.Options.MakeReadOnly(populateMissingResolver: true);
             var incoming = ReadRequestAsync(bootstrap, ct);
+            // Only local resources and protocol metadata. The verified standby can
+            // prepare these while idle, without a desktop grant or any screen reads.
             using var notice = new SupportConnectionNotice();
+            using var context = new Forms.ApplicationContext();
+            using var icon = MainForm.LoadApplicationIcon();
+            using var tray = Tray(icon, UiText.SupportActive);
+            if (!incoming.IsCompleted)
+            {
+                foreach (var type in new[] { typeof(ConsoleShareRequest), typeof(Request), typeof(Reply), typeof(DesktopGeometry), typeof(bool) })
+                    _ = Json.Options.GetTypeInfo(type);
+                // Compile only. Do not invoke the pipe or capture methods here.
+                RuntimeHelpers.PrepareDelegate((Func<DesktopTransport, NamedPipeServerStream>)AgentServer.CreateDesktopPipe);
+                RuntimeHelpers.PrepareDelegate((Func<int, string?, CaptureBuffer?, bool, BitmapCaptureResult>)DesktopCapture.CaptureBitmap);
+                RuntimeHelpers.PrepareDelegate((Func<CapturedDesktop, int, int, long, bool, EncodedJpeg>)DesktopCapture.EncodeJpeg);
+            }
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;
-            // Windows can unlock the console just before the user's desktop becomes active.
-            long waiting = Environment.TickCount64;
-            long deadline = waiting + (request.MachineScope != null ? 15000 : 4000);
-            while (Environment.TickCount64 < deadline && !ct.IsCancellationRequested && !Active() &&
-                InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId)
-                Thread.Sleep(25);
+            // Check the actual desktop independently of preparing the hidden notice.
+            // Keep the STA check below and never acknowledge a share during Welcome.
+            long WaitForDesktop()
+            {
+                long started = Environment.TickCount64;
+                long deadline = started + (request.MachineScope != null ? 15000 : 4000);
+                while (Environment.TickCount64 < deadline && !ct.IsCancellationRequested && !Active() &&
+                    InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId)
+                    Thread.Sleep(10);
+                return Environment.TickCount64 - started;
+            }
+            void PrepareNotice()
+            {
+                _ = notice.Handle;
+                foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+            }
+            bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
+            var waiting = prepareDuringUnlock ? Task.Run(WaitForDesktop, ct) : null;
+            if (prepareDuringUnlock) PrepareNotice();
+            long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
-            long desktopWaitMs = Environment.TickCount64 - waiting;
             using var timer = new Forms.Timer { Interval = 250 };
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
@@ -95,13 +124,7 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            // Build the hidden controls while the broker verifies the pipe. Nothing is
-            // shown or served until the handshake completes and authorization is current.
-            using var context = new Forms.ApplicationContext();
-            using var icon = MainForm.LoadApplicationIcon();
-            using var tray = Tray(icon, UiText.SupportActive);
-            _ = notice.Handle;
-            foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+            if (!prepareDuringUnlock) PrepareNotice();
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();

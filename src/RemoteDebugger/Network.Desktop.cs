@@ -329,7 +329,7 @@ public sealed partial class AgentServer
                     config["desktopTiming"] = Json.Element(new DesktopHandoffTiming(binding.State.Generation,
                         video.LostAt is { } lost ? Math.Max(0, binding.ObservedAt - lost) : null,
                         binding.ReadyAt - binding.ObservedAt, Math.Max(0, repliedAt - binding.ReadyAt - afterCapture),
-                        UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs"), Transition: video.Transition.Snapshot()));
+                        UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs"), Transition: video.Transition.Snapshot(), Setup: binding.Setup));
                     video.ShowingTransition = false;
                     if (!video.Started)
                     {

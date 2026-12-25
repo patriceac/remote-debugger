@@ -105,7 +105,7 @@ internal static class ProcessIdentity
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out SafeAccessTokenHandle tokenHandle);
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool ProcessIdToSessionId(int processId, out int sessionId);
+    internal static extern bool ProcessIdToSessionId(int processId, out int sessionId);
 }
 
 internal static class SupportPipeSecurity

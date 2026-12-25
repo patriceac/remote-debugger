@@ -12,7 +12,9 @@ public sealed partial class AgentServer
         // The helper pipe can arrive after the initial observation of this generation.
         internal readonly long ObservedAt = previous != null && previous.State.Generation == state.Generation
             ? previous.ObservedAt : Environment.TickCount64;
-        internal long ReadyAt;
+        internal long RequestAt, PipeAt, ReadyAt;
+        internal DesktopSetupTiming? Setup => PipeAt == 0 ? null :
+            new(RequestAt - ObservedAt, PipeAt - RequestAt, ReadyAt - PipeAt);
         internal readonly CancellationTokenSource Stop = new();
         internal volatile bool Ready;
         internal volatile MaintenanceSessionStatus? Maintenance;
@@ -111,13 +113,16 @@ public sealed partial class AgentServer
                 while (InteractiveProcessLauncher.SessionLocked(desktop.State.SessionId) != false)
                     await Task.Delay(25, ct);
                 lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+                desktop.RequestAt = Environment.TickCount64;
                 if (await RequestShareAsync(handoff.ControllerFingerprint, handoff.MobileKey, ct, desktop))
                 { MarkReady(desktop); return; }
                 if (!ct.IsCancellationRequested) await TerminateAsync();
                 return;
             }
             lifetime.CancelAfter(TimeSpan.FromSeconds(15));
+            desktop.RequestAt = Environment.TickCount64;
             await using var control = await OpenDesktopAsync(desktop.State.Transport!, ct);
+            desktop.PipeAt = Environment.TickCount64;
             await Wire.WriteAsync(control, true, ct);
             await Wire.WriteAsync(control, handoff, ct);
             if (!await Wire.ReadAsync<bool>(control, ct)) throw new UnauthorizedAccessException();

@@ -10,6 +10,26 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class UnattendedSupportTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyDesktopHelperDefersHistoryPruningUntilFirstRecord(bool defer)
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string path = Path.Combine(root, "history.jsonl");
+            File.WriteAllText(path, "{\"end\":\"2000-01-01T00:00:00Z\"}\n");
+            using var maintenance = new MaintenanceSession(root);
+            var operations = defer ? new Operations(root, maintenance, deferHistoryPrune: true) : new Operations(root, maintenance);
+            using var resources = operations.Resources;
+            Assert.Equal(defer, File.ReadAllText(path).Contains("2000-01-01"));
+            operations.Record("new", "test", DateTimeOffset.UtcNow, true, null, Json.Element(null));
+            Assert.Contains("\"new\"", Assert.Single(File.ReadAllLines(path)));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void WarmSignInHelperRequiresTheSamePositiveConsoleAndAnUnexpiredViewerLease()
     {

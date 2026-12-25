@@ -408,7 +408,9 @@ public sealed partial class AgentServer : IDisposable
         }
         else { resumeStore.Clear(); restartStore.Clear(); }
         ownsMaintenance = maintenance == null;
-        Operations = new Operations(root, maintenance);
+        // The session-zero owner already pruned this shared history. A sign-in
+        // helper still enforces retention on its first record.
+        Operations = new Operations(root, maintenance, deferHistoryPrune: UnattendedSupport.IsWorker && desktopTransport is { ServiceOwned: true });
         if (!UnattendedSupport.IsWorker)
             Operations.Clipboard = new DesktopClipboard(() => Session.Connected && Session.Ready && !stop.IsCancellationRequested);
         Operations.Maintenance.SetEnabled(supportEnabled && !UnattendedSupport.ScreenOnly);

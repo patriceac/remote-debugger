@@ -59,6 +59,7 @@ public sealed partial class AgentServer
             var result = await SupportPlatform.BrokerCallAsync("console.share", new { controller = scope, windows = mobileKey == null }, wait.Token);
             var transport = result.Deserialize<DesktopTransport>(Json.Options) ?? throw new InvalidDataException();
             var control = await OpenDesktopAsync(transport, wait.Token);
+            if (desktop != null) desktop.PipeAt = Environment.TickCount64;
             bool accepted = false;
             try
             {

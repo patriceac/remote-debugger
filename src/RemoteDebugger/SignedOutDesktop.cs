@@ -39,8 +39,12 @@ internal static class SignedOutDesktop
             var window = GetForegroundWindow();
             if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return null;
             using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
-            if (!IsLogonUi(session, owner.SessionId, owner.MainModule?.FileName) || !Current()) return null;
-            using var image = DesktopCapture.CaptureBitmap(0, null, trackChanges: false).Capture;
+            if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
+                !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
+            // Use the existing SIMD downsampler on 2560-wide displays. Every
+            // preview still starts with a new capture and owns its own buffer.
+            using var buffer = new CaptureBuffer(jpegWidth: 1280);
+            using var image = DesktopCapture.CaptureBitmap(0, null, buffer, trackChanges: false).Capture;
             if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
                 GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;
             return DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);

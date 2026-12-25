@@ -64,6 +64,7 @@ internal static class UnattendedSupport
     private static long transitionDeadline;
     internal static long TransitionDeadline => Volatile.Read(ref transitionDeadline);
     internal static DesktopTransport? TransitionTransport => Volatile.Read(ref transitionTransport);
+    internal static volatile string VideoSource = "starting";
     internal static WindowsConsoleChange? TransitionChange => Volatile.Read(ref transitionChange) is { } change &&
         change.IsFresh(Environment.TickCount64) ? change : null;
     private static void ReadConsoleChange(JsonElement state)
@@ -74,6 +75,7 @@ internal static class UnattendedSupport
         Volatile.Write(ref transitionChange, Read<WindowsConsoleChange>("transitionChange"));
         Volatile.Write(ref transitionDeadline, state.Long("transitionDeadline"));
         Volatile.Write(ref transitionTransport, IsPresence ? Read<DesktopTransport>("transitionTransport") : null);
+        if (IsPresence) VideoSource = state.Str("videoSource", "unknown");
     }
     internal static DesktopHandoff? PendingHandoff { get; private set; }
     private static DesktopTransport? pendingTransport;

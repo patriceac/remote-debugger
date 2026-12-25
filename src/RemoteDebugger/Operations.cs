@@ -20,7 +20,13 @@ public sealed partial class Operations
     public MaintenanceSession Maintenance { get; }
     public IncidentLog Diagnostics { get; }
     internal ResourceSampling Resources { get; } = new();
-    public Operations(string root, MaintenanceSession? maintenance = null) { Root = root; Maintenance = maintenance ?? new(root); Diagnostics = new(root); Directory.CreateDirectory(Workspace); Directory.CreateDirectory(Transfers); PruneHistory(); }
+    public Operations(string root, MaintenanceSession? maintenance = null) : this(root, maintenance, deferHistoryPrune: false) { }
+    internal Operations(string root, MaintenanceSession? maintenance, bool deferHistoryPrune)
+    {
+        Root = root; Maintenance = maintenance ?? new(root); Diagnostics = new(root);
+        Directory.CreateDirectory(Workspace); Directory.CreateDirectory(Transfers);
+        if (!deferHistoryPrune) PruneHistory();
+    }
 
     internal static bool IsStationaryClick(JsonElement down, JsonElement up) =>
         down.Str("kind") == "down" && up.Str("kind") == "up" &&

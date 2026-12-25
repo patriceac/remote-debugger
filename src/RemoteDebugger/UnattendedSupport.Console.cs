@@ -11,6 +11,7 @@ internal sealed partial class UnattendedSupportHost
     private int loggedOffSession;
     private Process? signInHelper;
     private DesktopTransport? signInTransport;
+    private string videoSource = "not_started";
     private int videoSession;
     private long videoDeadline;
     private string? videoScope;
@@ -96,6 +97,7 @@ internal sealed partial class UnattendedSupportHost
                 !string.Equals(identity.ExecutablePath, configuration.RegisteredApplicationPath, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Unexpected sign-in helper identity.");
             signInTransport = CreateServiceTransport(identity);
+            videoSource = "attached";
             serviceConsole = serviceConsole with { Transport = signInTransport };
             signInHelper = helper;
             Volatile.Write(ref signInIdentity, identity);
@@ -152,7 +154,15 @@ internal sealed partial class UnattendedSupportHost
         signInTransport = null;
         Volatile.Write(ref signInIdentity, null);
         if (signInHelper == null) return;
-        try { if (!signInHelper.HasExited) signInHelper.Kill(); }
+        try
+        {
+            if (signInHelper.HasExited) videoSource = "worker_exit_" + signInHelper.ExitCode;
+            else
+            {
+                videoSource = videoSession == 0 ? "lease_ended" : "source_retired";
+                signInHelper.Kill();
+            }
+        }
         catch (InvalidOperationException) { }
         finally { signInHelper.Dispose(); signInHelper = null; }
     }
@@ -204,7 +214,7 @@ internal sealed partial class UnattendedSupportHost
                     idleReceiver = ready.ValueKind == JsonValueKind.True ? caller : null;
                 }
                 ownerRelayConnected = args.TryGetProperty("relayConnected", out var relay) && relay.ValueKind == JsonValueKind.True;
-                return new { active = true, serviceConsole, transitionTransport, transitionChange,
+                return new { active = true, serviceConsole, transitionTransport, transitionChange, videoSource,
                     consoleChange = change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
                     (mode == ReceiverMode.SignedOut || InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!)) ? change : null };
             }

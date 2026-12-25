@@ -85,11 +85,15 @@ public sealed partial class AgentServer
     private async Task<bool> SendTransitionFrameAsync(Stream network, ConsoleVideo video, CancellationToken ct)
     {
         var timing = video.Transition;
-        if (video.LostAt is not { } lost || !WatchingConsoleVideo ||
-            UnattendedSupport.TransitionTransport is not { ServiceOwned: true } pipe ||
+        if (video.LostAt is not { } lost || !WatchingConsoleVideo)
+        { timing.State = "inactive"; return false; }
+        uint active = InteractiveProcessLauncher.ActiveConsoleSessionId;
+        if (active is 0 or uint.MaxValue)
+        { timing.State = "console_detached"; return false; }
+        if (UnattendedSupport.TransitionTransport is not { ServiceOwned: true } pipe ||
             pipe.NetworkProcessId != Environment.ProcessId || pipe.DesktopProcess.UserSid != UnattendedSupport.SystemSid ||
-            pipe.DesktopProcess.SessionId != InteractiveProcessLauncher.ActiveConsoleSessionId)
-        { timing.State = "no_source"; return false; }
+            pipe.DesktopProcess.SessionId != active)
+        { timing.State = active != video.LostSession ? "new_console" : serviceDesktop?.State.Mode + "_" + UnattendedSupport.VideoSource; return false; }
         var change = UnattendedSupport.TransitionChange;
         long now = Environment.TickCount64;
         bool ending = !MatchesTransition(change, pipe.DesktopProcess.SessionId, video.FromSignIn, lost, now);
