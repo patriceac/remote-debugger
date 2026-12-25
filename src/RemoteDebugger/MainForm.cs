@@ -2038,7 +2038,8 @@ public sealed partial class MainForm : Forms.Form
                     DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
                 });
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(target.DesktopGeneration > 0 ? 1 : 5), heartbeatToken); } catch (OperationCanceledException) { break; }
+            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 200 : 1000;
+            try { await Task.Delay(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
         }
         if (phoneDeadline?.IsCancellationRequested == true && !ct.IsCancellationRequested && ReferenceEquals(target, client))
             await TerminateControllerSessionAsync(remoteSessionEnded: true);

@@ -208,22 +208,44 @@ public sealed partial class AgentServer
         await RelayDesktopAsync(network, desktop, ct);
     }
 
+    private static bool CanRetryDesktopStart(Request r) =>
+        r.Operation == "screen.stream" && r.DesktopGeneration > 0 && r.Args.Str("codec") == "auto" &&
+        r.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == System.Text.Json.JsonValueKind.True &&
+        r.Args.TryGetProperty("retryDesktopStart", out var retry) && retry.ValueKind == System.Text.Json.JsonValueKind.True;
+
     private async Task<bool> StreamServiceDesktopAsync(Stream network, Request request, DesktopBinding binding, CancellationToken ct)
     {
         using var local = CancellationTokenSource.CreateLinkedTokenSource(binding.Stop.Token, ct);
-        bool shared = binding.State.Mode == ReceiverMode.Presence;
-        await using var pipe = shared ? await OpenShareAsync(request, local.Token) :
-            await OpenDesktopAsync(binding.State.Transport!, local.Token);
-        if (!shared)
+        // A disappearing helper can interrupt negotiation before there is a packet stream to switch.
+        // Never retry after beginning a network write, or after the controller grant is cancelled.
+        bool negotiating = true;
+        try
         {
-            await Wire.WriteAsync(pipe, false, local.Token);
-            await Wire.WriteAsync(pipe, request, local.Token);
+            if (binding.Ready && binding.Available && MatchesDesktop(request.DesktopGeneration, binding.State.Generation, initialDesktop))
+            {
+                bool shared = binding.State.Mode == ReceiverMode.Presence;
+                await using var pipe = shared ? await OpenShareAsync(request, local.Token) :
+                    await OpenDesktopAsync(binding.State.Transport!, local.Token);
+                if (!shared)
+                {
+                    await Wire.WriteAsync(pipe, false, local.Token);
+                    await Wire.WriteAsync(pipe, request, local.Token);
+                }
+                var start = await Wire.ReadAsync<Reply>(pipe, local.Token);
+                local.Token.ThrowIfCancellationRequested();
+                negotiating = false;
+                if (!start.Ok && start.Error == "session_changed" && CanRetryDesktopStart(request))
+                    start = start with { KeepAlive = true };
+                await Wire.WriteAsync(network, start, ct);
+                if (!start.Ok) return start.KeepAlive;
+                await streamSender.RelayScreenPacketsAsync(network, pipe, local.Token, ct);
+                return true;
+            }
         }
-        var start = await Wire.ReadAsync<Reply>(pipe, local.Token);
-        local.Token.ThrowIfCancellationRequested();
-        await Wire.WriteAsync(network, start, ct);
-        if (!start.Ok) return false;
-        await streamSender.RelayScreenPacketsAsync(network, pipe, local.Token, ct);
+        catch (Exception ex) when (negotiating && !ct.IsCancellationRequested &&
+            (ex is IOException || ex is OperationCanceledException && binding.Stop.IsCancellationRequested)) { }
+        if (!CanRetryDesktopStart(request)) return false;
+        await Wire.WriteAsync(network, Reply.Failure(request.Id, "session_changed", "Windows is switching desktops.") with { KeepAlive = true }, ct);
         return true;
     }
 

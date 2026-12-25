@@ -183,7 +183,7 @@ internal static class UnattendedSupport
             agent.Start();
             while (!lifetime.IsCancellationRequested)
             {
-                await Task.Delay(1000, lifetime.Token);
+                await Task.Delay(IsPresence && agent.Session.Connected ? 250 : 1000, lifetime.Token);
                 // Let the service replace an idle worker whose accept loop ended.
                 if (IsPresence && !agent.IsListening && !agent.Paired) break;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -308,6 +308,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     internal void Start() => _ = Task.Run(WatchAsync);
 
+    private readonly SemaphoreSlim consoleChanged = new(0, 1);
     internal void NoteSessionChange(SessionChangeDescription change)
     {
         if (change.SessionId <= 0) return;
@@ -320,6 +321,8 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                 change.Reason == SessionChangeReason.SessionLogoff, Guid.NewGuid().ToString("N")));
         else if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
             Volatile.Write(ref consoleChange, null);
+        try { consoleChanged.Release(); }
+        catch (SemaphoreFullException) { } // A rescan is already pending.
     }
 
     internal static ReceiverMode ReceiverFor(bool enabled, int session, string? user, string owner, bool isPrivate, bool? locked)
@@ -556,7 +559,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                     }
                 }
                 catch (Exception ex) { Trace.WriteLine("Unattended supervision: " + ex.GetType().Name); }
-                await Task.Delay(1000, lifetime);
+                await consoleChanged.WaitAsync(1000, lifetime);
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }

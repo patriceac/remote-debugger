@@ -22,7 +22,13 @@ internal static class SignedOutDesktop
     internal static bool IsClock(int session, int owner, string? image) =>
         session > 0 && session == owner && ClockImage.Equals(image, StringComparison.OrdinalIgnoreCase);
 
-    private static long dismissedSession;
+    internal sealed class ClockGuard
+    {
+        private long dismissed;
+        internal bool Take(long session) => session > 0 && Interlocked.Exchange(ref dismissed, session) != session;
+        internal void FrameCaptured(long session) => Interlocked.CompareExchange(ref dismissed, 0, session);
+    }
+    internal static readonly ClockGuard Clock = new();
     internal static void DismissClock(long started)
     {
         if (UnattendedSupport.LockScreenSession is not { } session || started <= 0 ||
@@ -40,7 +46,7 @@ internal static class SignedOutDesktop
                     InteractiveProcessLauncher.SessionLocked(session)) ||
                 !DesktopCapture.UserDesktopIsActive || window != GetForegroundWindow() ||
                 GetWindowThreadProcessId(window, out var current) == 0 || current != pid || owner.HasExited ||
-                Interlocked.Exchange(ref dismissedSession, started) == started) return;
+                !Clock.Take(started)) return;
             Native.PressClockSpace();
             ClockState = "space sent";
         }

@@ -1020,7 +1020,8 @@ public sealed partial class AgentServer : IDisposable
                         else if (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence && !IsSignInOperation(r.Operation, restartAuthorization != null))
                             reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
                         else if (binding != null && !OwnerOperation(r.Operation) &&
-                            (!binding.Ready || !binding.Available || !MatchesDesktop(r.DesktopGeneration, binding.State.Generation, initialDesktop)))
+                            (!binding.Ready || !binding.Available || !MatchesDesktop(r.DesktopGeneration, binding.State.Generation, initialDesktop)) &&
+                            !(mobileKey == null && CanRetryDesktopStart(r) && DesktopRequestAllowed(binding.State.Mode, r.Operation)))
                             reply = r.Operation switch
                             {
                                 "screen.refresh" => Reply.Success(r.Id, new { requested = false }),
@@ -1384,6 +1385,15 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
+        long sessionStart = locked ? sessionSnapshot?.Invoke().StartedUtc?.UtcTicks ?? 0 : 0;
+        long nextClockCheck = 0;
+        void CheckClock()
+        {
+            if (!locked || Environment.TickCount64 < nextClockCheck || ct.IsCancellationRequested ||
+                sessionSnapshot?.Invoke() is not { Connected: true, StartedUtc: { } active } || active.UtcTicks != sessionStart) return;
+            nextClockCheck = Environment.TickCount64 + 250;
+            SignedOutDesktop.DismissClock(sessionStart);
+        }
         long nextWake = Environment.TickCount64 + 15000;
         void OnAcknowledgement()
         {
@@ -1428,17 +1438,10 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         try
         {
             if (locked) SignedOutDesktop.WakeLockedDisplay();
-            long wakeAgain = Environment.TickCount64 + 3000;
             while (SignedOut && !DesktopCapture.SignInDesktopIsActive)
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }
-                if (locked && Environment.TickCount64 >= wakeAgain)
-                {
-                    SignedOutDesktop.WakeLockedDisplay();
-                    if (!ct.IsCancellationRequested && sessionSnapshot?.Invoke() is { Connected: true, StartedUtc: { } startedAt })
-                        SignedOutDesktop.DismissClock(startedAt.UtcTicks);
-                    wakeAgain = long.MaxValue;
-                }
+                CheckClock();
                 await Task.Delay(100, ct);
             }
             while (WaitingForRestart && !DesktopCapture.UserDesktopIsActive)
@@ -1456,6 +1459,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
 
             using (first)
             {
+                if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
                 if (controllerCanH264)
                 {
                     try
@@ -1485,6 +1489,8 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 }
                 if (SignedOut && !DesktopCapture.SignInDesktopIsActive)
                 {
+                    CheckClock();
+                    previousFingerprint = null;
                     await Task.Delay(100, ct);
                     continue;
                 }
@@ -1509,6 +1515,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                     continue;
                 }
                 previousFingerprint = capture.Fingerprint;
+                if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
                 bool sent = false;
                 if (capture.Capture is { } current)
                 {
@@ -2334,7 +2341,7 @@ public sealed partial class RemoteClient
             long desktop = DesktopGeneration;
             await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
             {
-                codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop,
+                codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
                 jpegRegions = liveDesktop && interactive
@@ -2350,7 +2357,14 @@ public sealed partial class RemoteClient
     private async Task ReadAdaptiveDesktopAsync(Stream tls, string transportId, string openedRoute, long desktop, bool liveDesktop,
         bool interactive, Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, Action? desktopSwitching, CancellationToken ct)
     {
-        var start = await Wire.ReadAsync<Reply>(tls, ct); Require(start);
+        var start = await Wire.ReadAsync<Reply>(tls, ct);
+        if (start is { Ok: false, KeepAlive: true, Error: "session_changed" } && liveDesktop && FollowsDesktop && desktopSwitching != null)
+        {
+            ScreenSwitchingDesktop = true;
+            desktopSwitching();
+            return;
+        }
+        Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
         ScreenSwitchingDesktop = false;

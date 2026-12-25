@@ -11,6 +11,18 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void ClockCanReturnOnlyAfterAnInterveningSignInFrame()
+    {
+        var clock = new SignedOutDesktop.ClockGuard();
+        Assert.False(clock.Take(0));
+        Assert.True(clock.Take(42));
+        clock.FrameCaptured(41);
+        Assert.False(clock.Take(42));
+        clock.FrameCaptured(42);
+        Assert.True(clock.Take(42));
+    }
+
+    [Fact]
     public void ClockDismissalRequiresTheWindowsImageInTheSameSession()
     {
         Assert.True(SignedOutDesktop.IsClock(2, 2, SignedOutDesktop.ClockImage));

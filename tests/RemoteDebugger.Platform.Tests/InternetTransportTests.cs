@@ -994,6 +994,12 @@ public sealed class InternetTransportTests
                     var next = await Wire.ReadAsync<Request>(stream, ct);
                     Assert.Equal(request.Id, next.Id);
                     Assert.Equal(4, next.DesktopGeneration);
+                    Assert.True(next.Args.GetProperty("retryDesktopStart").GetBoolean());
+                    Observe(5, true);
+                    await Wire.WriteAsync(stream, Reply.Failure(next.Id, "session_changed", "Desktop replaced") with { KeepAlive = true }, ct);
+                    next = await Wire.ReadAsync<Request>(stream, ct);
+                    Assert.Equal(request.Id, next.Id);
+                    Assert.Equal(5, next.DesktopGeneration);
                     await Wire.WriteAsync(stream, Reply.Success(next.Id, new { type = "stream_started", codec = resumedCodec, geometry = desktop, signedOut = false }), ct);
                 }
                 else
@@ -1044,7 +1050,7 @@ public sealed class InternetTransportTests
                     {
                         Assert.True(switching);
                         Assert.Equal(desktop, frame.Geometry);
-                        if (serviceOwned) Assert.Equal(4, frame.DesktopGeneration);
+                        if (serviceOwned) Assert.Equal(5, frame.DesktopGeneration);
                         Assert.Equal(resumedCodec, frame.Codec);
                         Assert.Equal(id, client.ScreenTransportId);
                         Assert.Equal("Direct LAN", client.ScreenRoute);
