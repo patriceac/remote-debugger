@@ -30,7 +30,7 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session)
+    internal static EncodedJpeg? CaptureLogonUi(int session, CaptureBuffer buffer)
     {
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session && DesktopCapture.SignInDesktopIsActive;
         if (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !Current()) return null;
@@ -41,9 +41,7 @@ internal static class SignedOutDesktop
             using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
             if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
                 !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
-            // Use the existing SIMD downsampler on 2560-wide displays. Every
-            // preview still starts with a new capture and owns its own buffer.
-            using var buffer = new CaptureBuffer(jpegWidth: 1280);
+            // Only reuse the allocation. Read the entire display on every service pull.
             using var image = DesktopCapture.CaptureBitmap(0, null, buffer, trackChanges: false).Capture;
             if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
                 GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;

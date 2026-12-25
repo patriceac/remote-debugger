@@ -42,6 +42,24 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
+    public void VideoLeaseAllowsOneColdStartAndOneReplacementOnlyAfterExit()
+    {
+        var lease = new UnattendedSupportHost.VideoWarmup(cold: true);
+        Assert.False(lease.Needed(ReceiverMode.Disabled, false));
+        Assert.False(lease.Needed(ReceiverMode.SignedOut, false));
+        Assert.False(lease.Needed(ReceiverMode.LockScreen, false));
+        Assert.False(lease.Needed(ReceiverMode.Presence, true));
+        Assert.True(lease.Needed(ReceiverMode.Presence, false));
+        lease.Consume();
+        Assert.False(lease.Needed(ReceiverMode.Registered, false));
+        lease.Exited();
+        Assert.True(lease.Needed(ReceiverMode.Registered, false));
+        lease.Consume();
+        lease.Exited();
+        Assert.False(lease.Needed(ReceiverMode.Presence, false));
+    }
+
+    [Fact]
     public void WarmSignInHelperRequiresTheSamePositiveConsoleAndAnUnexpiredViewerLease()
     {
         Assert.True(UnattendedSupportHost.VideoLeaseCurrent(2, 2, 5000, 4999));

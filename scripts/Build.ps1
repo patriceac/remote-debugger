@@ -15,7 +15,8 @@ if ($Sign) {
     & "$PSScriptRoot\Sign-Release.ps1" -ExecutablePath $updater
     $payload = @('-p:UpdaterPayload=' + $updater)
 }
-& dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ('-p:Version=' + $Version) @payload -o (Join-Path $artifactRoot 'release')
+# Precompile the individual assemblies so a new console can start its capture helper quickly.
+& dotnet publish (Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none ('-p:Version=' + $Version) @payload -o (Join-Path $artifactRoot 'release')
 if ($LASTEXITCODE -ne 0) { throw 'Release publish failed.' }
 if ($Sign) { & (Join-Path $PSScriptRoot 'Sign-Release.ps1') }
 $sourceCommit = & git -C $projectRoot rev-parse HEAD

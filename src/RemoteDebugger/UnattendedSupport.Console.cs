@@ -15,6 +15,7 @@ internal sealed partial class UnattendedSupportHost
     private int videoSession;
     private long videoDeadline;
     private string? videoScope;
+    private VideoWarmup? warmup;
     private (long Generation, int Session, string Sid)? prepared;
     private VerifiedProcessIdentity? signInIdentity, previousDesktop, directDesktop;
     private long previousEndDeadline;
@@ -23,9 +24,25 @@ internal sealed partial class UnattendedSupportHost
     internal static bool VideoLeaseCurrent(int session, int active, long deadline, long now) =>
         session > 0 && session == active && now < deadline;
 
+    // One cold start and at most one observed exit per lease. A failed
+    // launch consumes its attempt before starting the process.
+    internal sealed class VideoWarmup(bool cold)
+    {
+        private bool pending = cold, replaced;
+        internal bool Needed(ReceiverMode mode, bool running) =>
+            pending && !running && mode is ReceiverMode.Presence or ReceiverMode.Registered;
+        internal void Consume() => pending = false;
+        internal void Exited()
+        {
+            if (replaced) return;
+            replaced = pending = true;
+        }
+    }
+
     private void ClearVideoLease()
     {
         videoSession = 0;
+        warmup = null;
         CancelPreparation();
     }
 
@@ -53,7 +70,12 @@ internal sealed partial class UnattendedSupportHost
             ClearVideoLease();
             return false;
         }
-        if (watching == true) { videoSession = console.Id; videoDeadline = now + 5000; }
+        if (watching == true)
+        {
+            warmup ??= new(signInHelper == null && mode is (ReceiverMode.Presence or ReceiverMode.Registered));
+            videoSession = console.Id;
+            videoDeadline = now + 5000;
+        }
         if (prepared is { } pending && (pending.Session != console.Id || pending.Sid != console.UserSid ||
             mode is not (ReceiverMode.LockScreen or ReceiverMode.Presence))) CancelPreparation();
         return true;
@@ -84,9 +106,13 @@ internal sealed partial class UnattendedSupportHost
         if (worker != null && (worker.HasExited || workerIdentity?.SessionId != 0 ||
             PresenceStartupTimedOut(Volatile.Read(ref presenceStartupDeadline), Environment.TickCount64))) StopWorker();
         if (worker == null) LaunchWorker(0, ["--unattended-agent", "--console-presence"]);
-        ObserveConsole(console, mode);
+        bool leased = ObserveConsole(console, mode);
         SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
-        if (!NeedsSignInHelper(mode, signInHelper != null)) return;
+        bool signIn = NeedsSignInHelper(mode, signInHelper != null);
+        if (!signIn && (!leased || warmup?.Needed(mode, signInHelper != null) != true ||
+            !VideoLeaseCurrent(videoSession, console.Id, videoDeadline, Environment.TickCount64) ||
+            InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || !WindowsSharing.Enabled(videoScope))) return;
+        warmup?.Consume();
         var helper = Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(console.Id,
             ["--unattended-agent", "--service-desktop"]));
         try
@@ -96,9 +122,12 @@ internal sealed partial class UnattendedSupportHost
                 identity.StartTicks != helper.StartTime.ToUniversalTime().Ticks ||
                 !string.Equals(identity.ExecutablePath, configuration.RegisteredApplicationPath, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Unexpected sign-in helper identity.");
+            // Retain a handle so Windows can report the exit code after logoff.
+            try { _ = helper.Handle; }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
             signInTransport = CreateServiceTransport(identity);
             videoSource = "attached";
-            serviceConsole = serviceConsole with { Transport = signInTransport };
+            if (signIn) serviceConsole = serviceConsole with { Transport = signInTransport };
             signInHelper = helper;
             Volatile.Write(ref signInIdentity, identity);
             NotifyDesktopChange();
@@ -151,13 +180,19 @@ internal sealed partial class UnattendedSupportHost
 
     private void StopSignInHelper()
     {
+        bool leasedConsole = signInTransport?.DesktopProcess.SessionId == videoSession && videoSession > 0;
         signInTransport = null;
         Volatile.Write(ref signInIdentity, null);
         if (signInHelper == null) return;
         try
         {
-            // A process opened by PID may already have lost its exit-code handle.
-            if (signInHelper.HasExited) videoSource = "worker_exited";
+            if (signInHelper.HasExited)
+            {
+                videoSource = "worker_exited";
+                if (leasedConsole) warmup?.Exited();
+                try { videoSource += "_" + signInHelper.ExitCode; }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
             else
             {
                 videoSource = videoSession == 0 ? "lease_ended" : "source_retired";
@@ -200,7 +235,8 @@ internal sealed partial class UnattendedSupportHost
                 bool? watching = caller.SessionId == 0
                     ? args.TryGetProperty("watchVideo", out var video) && video.ValueKind == JsonValueKind.True : null;
                 bool leased = ObserveConsole(console, mode, watching);
-                if (previous != serviceConsole || NeedsSignInHelper(mode, signInHelper != null))
+                if (previous != serviceConsole || NeedsSignInHelper(mode, signInHelper != null) ||
+                    warmup?.Needed(mode, signInHelper != null) == true)
                     RequestConsoleScan();
                 var change = Volatile.Read(ref consoleChange);
                 var transitionTransport = leased ? signInTransport : null;

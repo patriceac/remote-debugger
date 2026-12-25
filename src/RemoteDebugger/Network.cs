@@ -1409,7 +1409,17 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             SignedOutDesktop.WakeDisplay();
             nextWake = Environment.TickCount64 + 15000;
         }
-        await using var acknowledgements = new StreamAcknowledgements(tls, ct, OnAcknowledgement, interactive);
+        // Only the verified desktop pipe may opt into service-driven sampling.
+        long generation = tls is System.IO.Pipes.NamedPipeServerStream && request.DesktopGeneration > 0 &&
+            request.Args.TryGetProperty("servicePull", out var pull) && pull.ValueKind == JsonValueKind.True
+            ? request.DesktopGeneration : 0;
+        await using var acknowledgements = new StreamAcknowledgements(tls, ct, OnAcknowledgement, interactive, generation);
+        async Task NoSampleAsync()
+        {
+            await Wire.WriteStreamPacketAsync(tls, new(StreamPacketKind.Control, StreamAcknowledgements.NoSample,
+                DateTimeOffset.UtcNow, 0, []), ct);
+            await acknowledgements.AddAsync(StreamAcknowledgements.NoSample);
+        }
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements)
         {
             RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
@@ -1431,6 +1441,9 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         }
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
+            ct.ThrowIfCancellationRequested();
+            if (generation > 0 && tls is System.IO.Pipes.NamedPipeServerStream { IsConnected: false })
+                throw new IOException("Desktop pipe closed.");
             long start = WanLatency.Timestamp();
             var result = DesktopCapture.CaptureBitmap(monitor, fingerprint, buffer);
             if (start != 0 && result.Capture is { } desktop)
@@ -1481,6 +1494,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                         jpegRegions = preview ? patchesAllowed : state.RegionsEnabled, streamIdle = idleNotices });
                     await Wire.WriteAsync(tls, start, ct);
                     if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
+                    else if (generation > 0) await NoSampleAsync();
                 }
                 // The new desktop has already been authorized. Show it before cold GPU/codec startup.
                 if (preview) await SendFirstAsync();
@@ -1529,6 +1543,9 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                     await acknowledgements.AddAsync(-1);
                     state.LastSend = Environment.TickCount64;
                 }
+                // screen.stream requests the first capture. Each subsequent attempt requires
+                // the service's generation-bound reply, even after an unchanged sample.
+                if (generation > 0) await acknowledgements.DrainAsync();
                 long currentEpoch = Volatile.Read(ref captureEpoch);
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
@@ -1536,6 +1553,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (SignedOut && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
+                    if (generation > 0) await NoSampleAsync();
                     await Task.Delay(100, ct);
                     continue;
                 }
@@ -1550,6 +1568,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 }
                 if (!sent)
                 {
+                    if (generation > 0) await NoSampleAsync();
                     // DXGI can wake before the repaint, even with an identical JPEG region.
                     // Only a transmitted frame should consume the input wake-up.
                     if (repaintRetries > 0)
@@ -1701,20 +1720,35 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
     }
 
     internal static async Task<long> ForwardFramesAsync(Stream network, Stream desktop, StreamAcknowledgements acks,
-        CancellationToken local, CancellationToken ct, long? next = null)
+        CancellationToken local, CancellationToken ct, long? next = null, long captureGeneration = 0, Func<bool>? current = null)
     {
         while (!local.IsCancellationRequested)
         {
             StreamPacket packet;
             try { packet = await Wire.ReadStreamPacketAsync(desktop, local); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
-            if (local.IsCancellationRequested || packet.Kind == StreamPacketKind.Control &&
-                JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options).Str("type") == "stream_error") break;
-            var output = next.HasValue && packet.Sequence >= 0 ? packet with { Sequence = next.Value } : packet;
-            if (next.HasValue && packet.Sequence >= 0) next++;
-            await Wire.WriteStreamPacketAsync(network, output, ct);
-            await acks.AddAsync(output.Sequence);
-            try { await Wire.WriteAsync(desktop, new { sequence = packet.Sequence }, local); }
+            if (local.IsCancellationRequested || ct.IsCancellationRequested || current?.Invoke() == false) break;
+            if (packet.Sequence == StreamAcknowledgements.NoSample)
+            {
+                if (captureGeneration <= 0 || packet.Kind != StreamPacketKind.Control || packet.Payload.Length != 0) break;
+                await acks.ObserveAsync();
+            }
+            else
+            {
+                if (packet.Kind == StreamPacketKind.Control &&
+                    JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options).Str("type") == "stream_error") break;
+                var output = next.HasValue && packet.Sequence >= 0 ? packet with { Sequence = next.Value } : packet;
+                if (next.HasValue && packet.Sequence >= 0) next++;
+                await Wire.WriteStreamPacketAsync(network, output, ct);
+                await acks.AddAsync(output.Sequence);
+            }
+            if (local.IsCancellationRequested || ct.IsCancellationRequested || current?.Invoke() == false) break;
+            try
+            {
+                if (captureGeneration > 0 && packet.Sequence != -1)
+                    await Wire.WriteAsync(desktop, new { sequence = packet.Sequence, capture = captureGeneration }, local);
+                else await Wire.WriteAsync(desktop, new { sequence = packet.Sequence }, local);
+            }
             catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
         }
         ct.ThrowIfCancellationRequested();

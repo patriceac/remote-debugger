@@ -3,8 +3,10 @@ using System.Text.Json;
 namespace RemoteDebugger.Core;
 
 /// <summary>Bound outstanding frames while the viewer acknowledges them in order.</summary>
-public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, Action activity, bool interactive = false) : IAsyncDisposable
+public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, Action activity, bool interactive = false,
+    long captureGeneration = 0) : IAsyncDisposable
 {
+    public const long NoSample = -2; // Local service pipe only. No viewer sequence is consumed.
     private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
     private readonly Queue<long> sequences = new();
     private Task<JsonElement>? pending;
@@ -30,8 +32,11 @@ public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, 
     private async Task CompleteAsync()
     {
         var ack = await pending!;
-        if (ack.Long("sequence", -1) != sequences.Dequeue()) throw new InvalidDataException("Invalid stream acknowledgement.");
-        activity();
+        long sequence = sequences.Dequeue();
+        if (ack.Long("sequence", -1) != sequence ||
+            captureGeneration > 0 && sequence != -1 && ack.Long("capture") != captureGeneration)
+            throw new InvalidDataException("Invalid stream acknowledgement.");
+        if (sequence != NoSample) activity();
         pending = sequences.Count == 0 ? null : ReadAsync();
     }
 

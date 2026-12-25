@@ -16,6 +16,8 @@ public sealed partial class AgentServer
         internal DesktopSetupTiming? Setup => PipeAt == 0 ? null :
             new(RequestAt - ObservedAt, PipeAt - RequestAt, ReadyAt - PipeAt);
         internal readonly CancellationTokenSource Stop = new();
+        // Interrupt only a pending local read when a better source becomes available.
+        internal readonly CancellationTokenSource CaptureChanged = new();
         internal volatile bool Ready;
         internal volatile MaintenanceSessionStatus? Maintenance;
         internal bool Started; // guarded by authLock
@@ -32,6 +34,7 @@ public sealed partial class AgentServer
     {
         desktop.ReadyAt = Environment.TickCount64;
         desktop.Ready = true;
+        desktop.CaptureChanged.Cancel();
         try { captureReady.Release(); }
         catch (SemaphoreFullException) { } // One wake is enough to recheck the current source.
     }
@@ -72,6 +75,7 @@ public sealed partial class AgentServer
                 _ = DesktopLostAsync(next);
         }
         old?.Stop.Cancel();
+        old?.CaptureChanged.Cancel();
         if (!Paired) return;
         // A phone's consent never follows a Windows session change.
         if (controllerMobileKey != null) { _ = TerminateAsync(); return; }

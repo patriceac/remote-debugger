@@ -72,7 +72,12 @@ public sealed partial class AgentServer
                         // A synchronous capture can block during a display change. Keep the
                         // bounded pipe listener available for the next desktop in the meantime.
                         await Task.Yield();
-                        await ReplyWithTransitionFrameAsync(pipe, transport, message, setup.Token);
+                        using var pixels = new CaptureBuffer(jpegWidth: 1280);
+                        while (await ReplyWithTransitionFrameAsync(pipe, transport, message, pixels, setup.Token))
+                        {
+                            setup.CancelAfter(TimeSpan.FromSeconds(2));
+                            message = await Wire.ReadAsync<JsonElement>(pipe, setup.Token);
+                        }
                         return;
                     }
                     if (message.ValueKind == JsonValueKind.True)
@@ -228,7 +233,7 @@ public sealed partial class AgentServer
 
     // A single service-side stream owns the viewer's negotiation, frame sequence and
     // ACK window. Replacing a capture pipe never requires another viewer request.
-    private sealed class ConsoleVideo(StreamAcknowledgements acks)
+    private sealed class ConsoleVideo(StreamAcknowledgements acks) : IDisposable
     {
         internal readonly StreamAcknowledgements Acks = acks;
         internal bool Started;
@@ -237,6 +242,15 @@ public sealed partial class AgentServer
         internal int LostSession;
         internal bool FromSignIn, ShowingTransition;
         internal readonly TransitionTiming Transition = new();
+        internal DesktopTransport? Source;
+        internal Stream? Reader;
+        internal void ReleaseSource()
+        {
+            Reader?.Dispose();
+            Reader = null;
+            Source = null;
+        }
+        public void Dispose() => ReleaseSource();
     }
 
     private async Task StreamConsoleAsync(Stream network, Request request, CancellationToken ct)
@@ -255,7 +269,7 @@ public sealed partial class AgentServer
     private async Task FollowConsoleVideoAsync(Stream network, Request request, bool preview, CancellationToken ct)
     {
         await using var acks = new StreamAcknowledgements(network, ct, session.Observe, interactive: true);
-        var video = new ConsoleVideo(acks);
+        using var video = new ConsoleVideo(acks);
         long idleAt = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -264,24 +278,29 @@ public sealed partial class AgentServer
             {
                 if (!Session.Ready || !SupportEnabled || updateOnly || controllerMobileKey != null ||
                     !await PermitPrivateRequestAsync(request.Operation, false, ct)) return;
+                video.ReleaseSource();
+                var args = request.Args.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
+                args["servicePull"] = Json.Element(true);
                 var current = request with { DesktopGeneration = source.State.Generation };
                 if (current.DesktopGeneration != request.DesktopGeneration && request.Args.Int("monitor") != 0)
-                {
-                    var args = request.Args.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
                     args["monitor"] = Json.Element(0);
-                    current = current with { Args = Json.Element(args) };
-                }
+                current = current with { Args = Json.Element(args) };
                 var previousLoss = video.LostAt;
                 if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
                 if (previousLoss != video.LostAt) idleAt = Environment.TickCount64 + 1000;
                 if (source != serviceDesktop) continue;
             }
-            if (video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, ct))
+            long tick = Environment.TickCount64;
+            bool waiting = source is not { Ready: true, Available: true };
+            if (waiting && video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, source, ct))
             {
                 idleAt = Environment.TickCount64 + 1000;
-                await captureReady.WaitAsync(35, ct);
+                int remaining = (int)Math.Max(0, 35 - (Environment.TickCount64 - tick));
+                if (remaining > 0) await captureReady.WaitAsync(remaining, ct);
                 continue;
             }
+            if (waiting && serviceDesktop is { Ready: true, Available: true }) continue;
+            video.ReleaseSource();
             if (video.ShowingTransition)
             {
                 video.ShowingTransition = false;
@@ -344,7 +363,11 @@ public sealed partial class AgentServer
                         config["type"] = Json.Element("stream_geometry");
                         await streamSender.SendStreamControlAsync(network, video.Acks, config, ct);
                     }
-                    video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
+                    bool Current() => serviceDesktop == binding && binding.Ready && binding.Available &&
+                        SupportEnabled && !updateOnly && privateRemoved == 0 && Session is { Connected: true, Ready: true } &&
+                        AccessCurrent(false) && (!shared || consentedDesktop != null);
+                    video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct,
+                        video.Sequence, binding.State.Generation, Current);
                     video.LostAt = Environment.TickCount64;
                     video.LostSession = binding.State.SessionId;
                     video.FromSignIn = binding.SignIn;
