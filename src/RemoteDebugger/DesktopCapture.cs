@@ -20,7 +20,7 @@ internal sealed record CapturedDesktop(Bitmap Bitmap, DateTimeOffset CapturedUtc
     public double TotalCaptureMs => CaptureMs > 0 ? CaptureMs : CopyMs;
     public void Dispose() { if (OwnsBitmap) Bitmap.Dispose(); }
 }
-internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false, bool allowPrivileged = true) : IDisposable
+internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false, bool allowPrivileged = true, bool deferGpu = false) : IDisposable
 {
     private Bitmap? bitmap;
     private Bitmap? preview;
@@ -136,6 +136,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     }
     public string? CaptureGpu(string device, ref Bitmap target)
     {
+        if (deferGpu) { deferGpu = false; return null; }
         try
         {
             if (gpu == null && Environment.TickCount64 >= nextGpuAttempt)

@@ -8,6 +8,13 @@ public sealed partial class RemoteClient
     internal bool DesktopReady { get; private set; } = true;
     internal bool FollowsDesktop { get; private set; }
     private long desktopObservations;
+    internal readonly SemaphoreSlim DesktopChanged = new(0, 1);
+    internal void SignalDesktopChange()
+    {
+        ScreenSwitchingDesktop = true;
+        try { DesktopChanged.Release(); }
+        catch (SemaphoreFullException) { } // A heartbeat is already pending.
+    }
 
     private async Task WaitForDesktopAsync(long previous, CancellationToken ct)
     {

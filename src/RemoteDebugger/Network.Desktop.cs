@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipes;
 using System.Security.Principal;
+using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -213,7 +214,47 @@ public sealed partial class AgentServer
         r.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == System.Text.Json.JsonValueKind.True &&
         r.Args.TryGetProperty("retryDesktopStart", out var retry) && retry.ValueKind == System.Text.Json.JsonValueKind.True;
 
-    private async Task<bool> StreamServiceDesktopAsync(Stream network, Request request, DesktopBinding binding, CancellationToken ct)
+    // A single service-side stream owns the viewer's negotiation, frame sequence and
+    // ACK window. Replacing a capture pipe never requires another viewer request.
+    private sealed class ConsoleVideo(StreamAcknowledgements acks)
+    {
+        internal readonly StreamAcknowledgements Acks = acks;
+        internal bool Started;
+        internal long Sequence;
+    }
+
+    private async Task StreamConsoleAsync(Stream network, Request request, CancellationToken ct)
+    {
+        await using var acks = new StreamAcknowledgements(network, ct, session.Observe, interactive: true);
+        var video = new ConsoleVideo(acks);
+        long idleAt = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            var source = serviceDesktop;
+            if (source is { Ready: true, Available: true } && DesktopRequestAllowed(source.State.Mode, request.Operation))
+            {
+                if (!Session.Ready || !SupportEnabled || updateOnly || controllerMobileKey != null ||
+                    !await PermitPrivateRequestAsync(request.Operation, false, ct)) return;
+                var current = request with { DesktopGeneration = source.State.Generation };
+                if (current.DesktopGeneration != request.DesktopGeneration && request.Args.Int("monitor") != 0)
+                {
+                    var args = request.Args.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
+                    args["monitor"] = Json.Element(0);
+                    current = current with { Args = Json.Element(args) };
+                }
+                if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
+            }
+            if (video.Started && Environment.TickCount64 >= idleAt)
+            {
+                await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
+                idleAt = Environment.TickCount64 + 1000;
+            }
+            await Task.Delay(25, ct);
+        }
+    }
+
+    private async Task<bool> StreamServiceDesktopAsync(Stream network, Request request, DesktopBinding binding, CancellationToken ct,
+        ConsoleVideo? video = null)
     {
         using var local = CancellationTokenSource.CreateLinkedTokenSource(binding.Stop.Token, ct);
         // A disappearing helper can interrupt negotiation before there is a packet stream to switch.
@@ -233,6 +274,30 @@ public sealed partial class AgentServer
                 }
                 var start = await Wire.ReadAsync<Reply>(pipe, local.Token);
                 local.Token.ThrowIfCancellationRequested();
+                if (video != null)
+                {
+                    if (serviceDesktop != binding || !binding.Ready || !binding.Available) return true;
+                    if (!start.Ok && start.Error is "session_changed" or "stream_failed") return true;
+                    negotiating = false;
+                    if (!start.Ok || start.Data.Str("type") != "stream_started") return false;
+                    var config = start.Data.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
+                    config["serviceVideo"] = Json.Element(true);
+                    config["desktopGeneration"] = Json.Element(binding.State.Generation);
+                    if (!video.Started)
+                    {
+                        await Wire.WriteAsync(network, Reply.Success(request.Id, config), ct);
+                        video.Started = true;
+                    }
+                    else
+                    {
+                        config["type"] = Json.Element("stream_geometry");
+                        await streamSender.SendStreamControlAsync(network, video.Acks, config, ct);
+                    }
+                    video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
+                    await streamSender.SendStreamControlAsync(network, video.Acks,
+                        new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
+                    return true;
+                }
                 negotiating = false;
                 if (!start.Ok && start.Error == "session_changed" && CanRetryDesktopStart(request))
                     start = start with { KeepAlive = true };
@@ -244,6 +309,7 @@ public sealed partial class AgentServer
         }
         catch (Exception ex) when (negotiating && !ct.IsCancellationRequested &&
             (ex is IOException || ex is OperationCanceledException && binding.Stop.IsCancellationRequested)) { }
+        if (video != null) return true;
         if (!CanRetryDesktopStart(request)) return false;
         await Wire.WriteAsync(network, Reply.Failure(request.Id, "session_changed", "Windows is switching desktops.") with { KeepAlive = true }, ct);
         return true;

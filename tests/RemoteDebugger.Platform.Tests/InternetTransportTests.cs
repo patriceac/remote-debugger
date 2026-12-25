@@ -942,10 +942,11 @@ public sealed class InternetTransportTests
     }
 
     [Theory]
-    [InlineData("jpeg", false)]
-    [InlineData("h264", false)]
-    [InlineData("jpeg", true)]
-    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel(string resumedCodec, bool serviceOwned)
+    [InlineData("jpeg", false, false)]
+    [InlineData("h264", false, false)]
+    [InlineData("jpeg", true, false)]
+    [InlineData("jpeg", true, true)]
+    public async Task DesktopHandoffReconfiguresTheOpenScreenChannel(string resumedCodec, bool serviceOwned, bool continuous)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -978,11 +979,23 @@ public sealed class InternetTransportTests
                 var request = await Wire.ReadAsync<Request>(stream, ct);
                 Assert.True(request.Args.GetProperty("streamIdle").GetBoolean());
                 Assert.Equal(StreamPolicy.LiveStreamSeconds, request.TimeoutSeconds);
-                await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true, streamIdle = true }), ct);
+                Assert.Equal(serviceOwned, request.Args.GetProperty("serviceVideo").GetBoolean());
+                await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true, streamIdle = true,
+                    serviceVideo = continuous, desktopGeneration = 2 }), ct);
                 await FrameAsync(signIn);
                 await signInPresented.Task.WaitAsync(ct);
                 await ControlAsync(new { type = "stream_idle" });
-                if (serviceOwned)
+                if (continuous)
+                {
+                    Observe(3, false);
+                    await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
+                    await ControlAsync(new { type = "stream_idle" });
+                    await ControlAsync(new { type = "stream_geometry", serviceVideo = true, desktopGeneration = 5, codec = resumedCodec,
+                        geometry = desktop, signedOut = false, jpegRegions = false });
+                    Assert.True(client.ScreenSwitchingDesktop);
+                    Observe(5, true);
+                }
+                else if (serviceOwned)
                 {
                     Assert.True(request.Args.GetProperty("followDesktop").GetBoolean());
                     Assert.Equal(2, request.DesktopGeneration);
@@ -995,6 +1008,7 @@ public sealed class InternetTransportTests
                     Assert.Equal(request.Id, next.Id);
                     Assert.Equal(4, next.DesktopGeneration);
                     Assert.True(next.Args.GetProperty("retryDesktopStart").GetBoolean());
+                    Assert.True(client.DesktopChanged.Wait(0));
                     Observe(5, true);
                     await Wire.WriteAsync(stream, Reply.Failure(next.Id, "session_changed", "Desktop replaced") with { KeepAlive = true }, ct);
                     next = await Wire.ReadAsync<Request>(stream, ct);
@@ -1049,6 +1063,7 @@ public sealed class InternetTransportTests
                     else
                     {
                         Assert.True(switching);
+                        if (continuous) Assert.False(client.ScreenSwitchingDesktop);
                         Assert.Equal(desktop, frame.Geometry);
                         if (serviceOwned) Assert.Equal(5, frame.DesktopGeneration);
                         Assert.Equal(resumedCodec, frame.Codec);

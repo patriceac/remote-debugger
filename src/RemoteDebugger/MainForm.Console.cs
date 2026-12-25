@@ -41,6 +41,7 @@ public sealed partial class MainForm
 
     private void WaitForDesktopFrame()
     {
+        if (liveFrameFresh) diagnostics.Record("desktop_handoff_started", DiagnosticContext());
         liveFrameFresh = liveBadge.Visible = false;
         ClearReconnectWarning();
         ClearDisplayedFrame();

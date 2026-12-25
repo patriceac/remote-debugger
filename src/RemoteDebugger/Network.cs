@@ -358,7 +358,7 @@ public sealed partial class AgentServer : IDisposable
         restartStore = desktopTransport?.BootId is { } bootId ? new(root, () => bootId) : new(root);
         Directory.CreateDirectory(root); Port = port; authPath = Path.Combine(root, "agent.auth");
         EnsureIdentity(root);
-        certificate = LoadIdentity(root, forTls: true);
+        certificate = LoadIdentity(root, forTls: desktopTransport == null);
         // A normal launch always starts a new support session. Persisted grants from
         // older versions must never silently grant access on a fresh launch.
         if (File.Exists(authPath)) Vault.Save(authPath, []);
@@ -1035,6 +1035,11 @@ public sealed partial class AgentServer : IDisposable
                         {
                             using var screen = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             timeout.CancelAfter(TimeSpan.FromHours(12));
+                            if (r.Args.TryGetProperty("serviceVideo", out var video) && video.ValueKind == JsonValueKind.True)
+                            {
+                                await StreamConsoleAsync(tls, r, screen.Token);
+                                return;
+                            }
                             if (!await StreamServiceDesktopAsync(tls, r, binding, screen.Token)) return;
                             // Reauthorize the next screen request, including the new desktop generation.
                             timeout.CancelAfter(TimeSpan.FromMinutes(2));
@@ -1408,8 +1413,10 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
                 request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
         };
+        bool preview = controllerCanH264 && request.DesktopGeneration > 0 &&
+            request.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, liveDesktop && controllerCanH264,
-            allowPrivileged: handoff != null);
+            allowPrivileged: handoff != null, deferGpu: preview);
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1460,23 +1467,37 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             using (first)
             {
                 if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
+                var size = H264Dimensions(first, maxWidth);
+                bool patchesAllowed = interactive && request.Args.TryGetProperty("jpegRegions", out var patches) &&
+                    patches.ValueKind == JsonValueKind.True && size == (first.Bitmap.Width, first.Bitmap.Height);
+                async Task SendFirstAsync()
+                {
+                    var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
+                        capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = SignedOut,
+                        jpegRegions = preview ? patchesAllowed : state.RegionsEnabled, streamIdle = idleNotices });
+                    await Wire.WriteAsync(tls, start, ct);
+                    if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
+                }
+                // The new desktop has already been authorized. Show it before cold GPU/codec startup.
+                if (preview) await SendFirstAsync();
                 if (controllerCanH264)
                 {
                     try
                     {
-                        var size = H264Dimensions(first, maxWidth);
-                        state.Encoder = new H264Encoder(first.Bitmap.Width, first.Bitmap.Height, size.Width, size.Height, fps, quality); state.Codec = "h264";
-                        state.RegionsEnabled = interactive && CanPatchDesktop(first.CaptureMethod, first.Bitmap.Size, size) &&
-                            request.Args.TryGetProperty("jpegRegions", out var patches) && patches.ValueKind == JsonValueKind.True;
+                        state.Encoder = new H264Encoder(first.Bitmap.Width, first.Bitmap.Height, size.Width, size.Height, fps, quality, preferHardware: !SignedOut);
+                        state.Codec = "h264";
+                        state.RegionsEnabled = patchesAllowed && CanPatchDesktop(first.CaptureMethod, first.Bitmap.Size, size);
                     }
                     catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
                 }
-                var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
-                    capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = SignedOut,
-                    jpegRegions = state.RegionsEnabled, streamIdle = idleNotices });
-                await Wire.WriteAsync(tls, start, ct);
+                if (!preview) await SendFirstAsync();
+                else if (state.Encoder != null)
+                {
+                    previousFingerprint = null;
+                    state.RegionsEnabled = patchesAllowed;
+                    await SendCodecChangeAsync(tls, state, ct);
+                }
                 status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
-                if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
                 double firstWait = 1000.0 / fps; if (firstWait > 0) await Task.Delay(TimeSpan.FromMilliseconds(firstWait), ct);
             }
 
@@ -1601,7 +1622,8 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         // Compare against the last transmitted desktop, including full H.264 frames.
         // A small repaint can skip a full conversion and hardware encode.
         Rectangle? region = null;
-        if (state.RegionsEnabled && capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
+        if (state.RegionsEnabled && (state.Codec != "h264" || capture.CaptureMethod is "WGC" or "DXGI") &&
+            capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
         {
             region = (state.Regions ??= new JpegRegions()).Update(capture.Bitmap, capture.Geometry.LayoutId);
             if (region is { IsEmpty: true }) return false;
@@ -1670,6 +1692,13 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
     internal async Task RelayScreenPacketsAsync(Stream network, Stream desktop, CancellationToken local, CancellationToken ct)
     {
         await using var acks = new StreamAcknowledgements(network, ct, observe, interactive: true);
+        await ForwardFramesAsync(network, desktop, acks, local, ct);
+        await SendStreamControlAsync(network, acks, new { type = "desktop_switching", followDesktop = true }, ct);
+    }
+
+    internal static async Task<long> ForwardFramesAsync(Stream network, Stream desktop, StreamAcknowledgements acks,
+        CancellationToken local, CancellationToken ct, long? next = null)
+    {
         while (!local.IsCancellationRequested)
         {
             StreamPacket packet;
@@ -1677,13 +1706,15 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
             if (local.IsCancellationRequested || packet.Kind == StreamPacketKind.Control &&
                 JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options).Str("type") == "stream_error") break;
-            await Wire.WriteStreamPacketAsync(network, packet, ct);
-            await acks.AddAsync(packet.Sequence);
+            var output = next.HasValue && packet.Sequence >= 0 ? packet with { Sequence = next.Value } : packet;
+            if (next.HasValue && packet.Sequence >= 0) next++;
+            await Wire.WriteStreamPacketAsync(network, output, ct);
+            await acks.AddAsync(output.Sequence);
             try { await Wire.WriteAsync(desktop, new { sequence = packet.Sequence }, local); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
         }
         ct.ThrowIfCancellationRequested();
-        await SendStreamControlAsync(network, acks, new { type = "desktop_switching", followDesktop = true }, ct);
+        return next ?? 0;
     }
 
     internal async Task SendStreamControlAsync(Stream tls, StreamAcknowledgements acknowledgements, object control, CancellationToken ct)
@@ -2342,6 +2373,7 @@ public sealed partial class RemoteClient
             await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
             {
                 codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
+                serviceVideo = followDesktop,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
                 jpegRegions = liveDesktop && interactive
@@ -2360,19 +2392,28 @@ public sealed partial class RemoteClient
         var start = await Wire.ReadAsync<Reply>(tls, ct);
         if (start is { Ok: false, KeepAlive: true, Error: "session_changed" } && liveDesktop && FollowsDesktop && desktopSwitching != null)
         {
-            ScreenSwitchingDesktop = true;
+            SignalDesktopChange();
             desktopSwitching();
             return;
         }
         Require(start);
         if (start.Data.Str("type") != "stream_started") throw new InvalidDataException("Missing stream negotiation.");
         ScreenTransportId = transportId;
-        ScreenSwitchingDesktop = false;
+        bool serviceVideo = liveDesktop && FollowsDesktop && desktopSwitching != null &&
+            start.Data.TryGetProperty("serviceVideo", out var continuous) && continuous.ValueKind == JsonValueKind.True;
+        bool firstSourceFrame = serviceVideo;
+        if (serviceVideo)
+        {
+            desktop = start.Data.Long("desktopGeneration");
+            if (desktop <= 0) throw new InvalidDataException("Missing desktop generation.");
+            if (desktop != DesktopGeneration || !DesktopReady) SignalDesktopChange();
+        }
+        else ScreenSwitchingDesktop = false;
         StreamNegotiation = start.Data.Clone();
         bool idleNotices = liveDesktop && start.Data.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         using var videoDeadline = idleNotices ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         bool signedOut = start.Data.TryGetProperty("signedOut", out var signedOutValue) && signedOutValue.ValueKind == JsonValueKind.True;
-        if (signedOut && desktop == DesktopGeneration) SignInDesktopInput = true;
+        if (!serviceVideo && signedOut && desktop == DesktopGeneration) SignInDesktopInput = true;
         string codec = start.Data.Str("codec", "jpeg");
         var geometry = start.Data.TryGetProperty("geometry", out var geometryValue) ? geometryValue.Deserialize<DesktopGeometry>(Json.Options) : null;
         if (geometry == null) throw new InvalidDataException("Missing stream geometry.");
@@ -2399,7 +2440,7 @@ public sealed partial class RemoteClient
                     }
                     if (type == "desktop_switching")
                     {
-                        ScreenSwitchingDesktop = true;
+                        SignalDesktopChange();
                         desktopSwitching?.Invoke();
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
                         if (control.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True) return;
@@ -2407,17 +2448,30 @@ public sealed partial class RemoteClient
                     }
                     if (type is "codec_changed" or "stream_geometry")
                     {
+                        bool replacement = type == "stream_geometry" && serviceVideo &&
+                            control.TryGetProperty("serviceVideo", out var source) && source.ValueKind == JsonValueKind.True;
                         if (type == "stream_geometry")
                         {
                             geometry = control.GetProperty("geometry").Deserialize<DesktopGeometry>(Json.Options)
                                 ?? throw new InvalidDataException("Missing replacement desktop geometry.");
                             signedOut = control.GetProperty("signedOut").GetBoolean();
+                            if (replacement)
+                            {
+                                desktop = control.Long("desktopGeneration");
+                                if (desktop <= 0) throw new InvalidDataException("Missing desktop generation.");
+                                regions = interactive && control.TryGetProperty("jpegRegions", out var patches) && patches.ValueKind == JsonValueKind.True;
+                            }
                         }
                         codec = control.Str("codec", "jpeg");
                         canvas?.Dispose(); canvas = null;
                         decoder?.Dispose(); decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
                         codecChanged?.Invoke(codec, control.Str("reason"));
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
+                        if (replacement)
+                        {
+                            firstSourceFrame = true;
+                            if (desktop != DesktopGeneration || !DesktopReady) SignalDesktopChange();
+                        }
                         continue;
                     }
                     if (type == "stream_error") throw new IOException(control.Str("message", "Remote stream failed."));
@@ -2453,6 +2507,21 @@ public sealed partial class RemoteClient
                         canvas = (Bitmap)image.Clone();
                     }
                     WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
+                    if (serviceVideo && image != null)
+                    {
+                        // Only hold an already acknowledged first frame. A short-lived desktop
+                        // can disappear before its heartbeat, so never block the next switch.
+                        if (firstSourceFrame && acknowledged)
+                            for (int i = 0; i < 30 && (desktop > DesktopGeneration || desktop == DesktopGeneration && !DesktopReady); i++)
+                                await Task.Delay(10, ct).ConfigureAwait(false);
+                        firstSourceFrame = false;
+                        if (desktop != DesktopGeneration || !DesktopReady || SignInDesktopInput != signedOut)
+                        {
+                            if (!acknowledged) await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
+                            continue;
+                        }
+                        ScreenSwitchingDesktop = false;
+                    }
                     if (image != null)
                     {
                         if (packet.Sequence == 0 && WanLatency.Enabled)

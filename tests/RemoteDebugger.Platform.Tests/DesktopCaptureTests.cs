@@ -8,6 +8,16 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class DesktopCaptureTests
 {
+    [Fact]
+    public void FirstSharedFrameDefersGpuWithoutDroppingTheConsoleGuard()
+    {
+        using var buffer = new CaptureBuffer(allowPrivileged: false, deferGpu: true);
+        var bitmap = buffer.Get(new Size(32, 32));
+        Assert.NotNull(buffer.RequiredConsoleSession);
+        Assert.Null(buffer.CaptureGpu("first frame", ref bitmap));
+        Assert.False(buffer.UsesGpu);
+    }
+
     [Theory]
     [InlineData("DXGI", 1920, 1080, true)]
     [InlineData("WGC", 1920, 1080, true)]

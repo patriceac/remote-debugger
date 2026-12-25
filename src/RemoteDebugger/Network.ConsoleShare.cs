@@ -113,7 +113,7 @@ public sealed partial class AgentServer
         var pipe = await OpenDesktopAsync(target, ct);
         try
         {
-            await Wire.WriteAsync(pipe, new Request(r.Id, "", r.Operation, r.Args, r.TimeoutSeconds), ct);
+            await Wire.WriteAsync(pipe, new Request(r.Id, "", r.Operation, r.Args, r.TimeoutSeconds, DesktopGeneration: r.DesktopGeneration), ct);
             return pipe;
         }
         catch { pipe.Dispose(); throw; }

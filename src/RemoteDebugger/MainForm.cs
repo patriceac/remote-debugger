@@ -2038,8 +2038,8 @@ public sealed partial class MainForm : Forms.Form
                     DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
                 });
             }
-            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 200 : 1000;
-            try { await Task.Delay(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
+            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 100 : 1000;
+            try { await target.DesktopChanged.WaitAsync(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
         }
         if (phoneDeadline?.IsCancellationRequested == true && !ct.IsCancellationRequested && ReferenceEquals(target, client))
             await TerminateControllerSessionAsync(remoteSessionEnded: true);
@@ -2123,7 +2123,6 @@ public sealed partial class MainForm : Forms.Form
                             if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
                             WaitForDesktopFrame();
                             ReleaseHeldInputForCurrentSession();
-                            diagnostics.Record("desktop_handoff_started", DiagnosticContext());
                         }));
                 }
                 catch (Exception ex) when (!lifetime.IsCancellationRequested && IsRecoverableStreamFailure(ex))
@@ -2223,7 +2222,9 @@ public sealed partial class MainForm : Forms.Form
                 client is { FollowsDesktop: true } owner && (owner.ScreenSwitchingDesktop || !owner.DesktopReady || frame.DesktopGeneration != owner.DesktopGeneration)) return;
             geometry = frame.Geometry;
             ClearReconnectWarning();
+            bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
+            if (firstDesktopFrame) diagnostics.Record("desktop_frame_presented", DiagnosticContext());
             if (string.IsNullOrEmpty(streamCodec)) streamCodec = frame.Codec.Equals("h264", StringComparison.OrdinalIgnoreCase) ? "H.264" : "JPEG";
             if (liveStream != null && streamStartedUtc is { } started)
             {

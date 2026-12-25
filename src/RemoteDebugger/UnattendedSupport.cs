@@ -177,7 +177,7 @@ internal static class UnattendedSupport
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
             IsWorker = true;
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
-            agent = new AgentServer(Root, reuseInvitation: true);
+            agent = new AgentServer(Root, enableInternet: pendingTransport == null, reuseInvitation: true);
             agent.TerminationRequested += _ => lifetime.Cancel();
             ReadServiceConsole(initial, agent);
             agent.Start();
