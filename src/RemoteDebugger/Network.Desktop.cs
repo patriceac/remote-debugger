@@ -221,6 +221,7 @@ public sealed partial class AgentServer
         internal readonly StreamAcknowledgements Acks = acks;
         internal bool Started;
         internal long Sequence;
+        internal long? LostAt;
     }
 
     private async Task StreamConsoleAsync(Stream network, Request request, CancellationToken ct)
@@ -242,14 +243,17 @@ public sealed partial class AgentServer
                     args["monitor"] = Json.Element(0);
                     current = current with { Args = Json.Element(args) };
                 }
+                var previousLoss = video.LostAt;
                 if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
+                if (previousLoss != video.LostAt) idleAt = Environment.TickCount64 + 1000;
+                if (source != serviceDesktop) continue;
             }
             if (video.Started && Environment.TickCount64 >= idleAt)
             {
                 await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
                 idleAt = Environment.TickCount64 + 1000;
             }
-            await Task.Delay(25, ct);
+            await captureReady.WaitAsync(25, ct);
         }
     }
 
@@ -273,6 +277,7 @@ public sealed partial class AgentServer
                     await Wire.WriteAsync(pipe, request, local.Token);
                 }
                 var start = await Wire.ReadAsync<Reply>(pipe, local.Token);
+                long repliedAt = Environment.TickCount64;
                 local.Token.ThrowIfCancellationRequested();
                 if (video != null)
                 {
@@ -283,6 +288,12 @@ public sealed partial class AgentServer
                     var config = start.Data.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
                     config["serviceVideo"] = Json.Element(true);
                     config["desktopGeneration"] = Json.Element(binding.State.Generation);
+                    // Measure locally, including the pipe transit, never the offset between PCs.
+                    long afterCapture = Math.Max(0, start.Data.Long("captureToReplyMs"));
+                    config["desktopTiming"] = Json.Element(new DesktopHandoffTiming(binding.State.Generation,
+                        video.LostAt is { } lost ? Math.Max(0, binding.ObservedAt - lost) : null,
+                        binding.ReadyAt - binding.ObservedAt, Math.Max(0, repliedAt - binding.ReadyAt - afterCapture),
+                        UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs")));
                     if (!video.Started)
                     {
                         await Wire.WriteAsync(network, Reply.Success(request.Id, config), ct);
@@ -294,8 +305,7 @@ public sealed partial class AgentServer
                         await streamSender.SendStreamControlAsync(network, video.Acks, config, ct);
                     }
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
-                    try { CaptureLost.Release(); }
-                    catch (SemaphoreFullException) { } // A broker check is already pending.
+                    video.LostAt = Environment.TickCount64;
                     await streamSender.SendStreamControlAsync(network, video.Acks,
                         new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
                     return true;

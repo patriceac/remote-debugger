@@ -6,9 +6,13 @@ public sealed partial class AgentServer
 {
     // One network owner for the life of the service worker. Only the local
     // desktop pipes are disposable when Windows replaces the active console.
-    private sealed class DesktopBinding(ServiceConsole state)
+    private sealed class DesktopBinding(ServiceConsole state, DesktopBinding? previous)
     {
         internal readonly ServiceConsole State = state;
+        // The helper pipe can arrive after the initial observation of this generation.
+        internal readonly long ObservedAt = previous != null && previous.State.Generation == state.Generation
+            ? previous.ObservedAt : Environment.TickCount64;
+        internal long ReadyAt;
         internal readonly CancellationTokenSource Stop = new();
         internal volatile bool Ready;
         internal volatile MaintenanceSessionStatus? Maintenance;
@@ -21,7 +25,14 @@ public sealed partial class AgentServer
     }
 
     private volatile DesktopBinding? serviceDesktop;
-    internal readonly SemaphoreSlim CaptureLost = new(0, 1);
+    private readonly SemaphoreSlim captureReady = new(0, 1);
+    private void MarkReady(DesktopBinding desktop)
+    {
+        desktop.ReadyAt = Environment.TickCount64;
+        desktop.Ready = true;
+        try { captureReady.Release(); }
+        catch (SemaphoreFullException) { } // One wake is enough to recheck the current source.
+    }
     internal bool AwaitingDesktop => serviceDesktop is not { Ready: true };
     private long initialDesktop;
     internal bool IsServiceDesktop => desktopTransport?.ServiceOwned == true;
@@ -51,7 +62,7 @@ public sealed partial class AgentServer
                 if (!old.Started && Paired && controllerMobileKey == null) StartServiceDesktop(old);
                 return;
             }
-            serviceDesktop = next = new(state);
+            serviceDesktop = next = new(state, old);
             consentedDesktop = null;
             // A login can be observed before the registered app claims its first pipe.
             // Check for a prior loss before retiring the old snapshot ourselves.
@@ -78,7 +89,7 @@ public sealed partial class AgentServer
             if (desktop.Started || serviceDesktop != desktop || !desktop.Available ||
                 !Session.Connected || !AccessCurrent(controllerMobileKey != null) || updateOnly) return;
             desktop.Started = true;
-            if (desktop.State.Mode == ReceiverMode.Presence && consentedDesktop != null) { desktop.Ready = true; return; }
+            if (desktop.State.Mode == ReceiverMode.Presence && consentedDesktop != null) { MarkReady(desktop); return; }
             grant = grantLifetime.Token;
             handoff = new(Fingerprint, tokenHash, controllerBinaryHash, ExecutableIdentity.Sha256, DateTimeOffset.UtcNow.AddSeconds(35),
                 false, StartedUtc: Session.StartedUtc, ControllerFingerprint: controllerFingerprint, MobileKey: controllerMobileKey,
@@ -98,10 +109,10 @@ public sealed partial class AgentServer
                 // Logon can be reported while Windows is still bringing up the user desktop.
                 lifetime.CancelAfter(TimeSpan.FromSeconds(15));
                 while (InteractiveProcessLauncher.SessionLocked(desktop.State.SessionId) != false)
-                    await Task.Delay(250, ct);
+                    await Task.Delay(25, ct);
                 lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
                 if (await RequestShareAsync(handoff.ControllerFingerprint, handoff.MobileKey, ct, desktop))
-                { desktop.Ready = true; return; }
+                { MarkReady(desktop); return; }
                 if (!ct.IsCancellationRequested) await TerminateAsync();
                 return;
             }
@@ -110,7 +121,7 @@ public sealed partial class AgentServer
             await Wire.WriteAsync(control, true, ct);
             await Wire.WriteAsync(control, handoff, ct);
             if (!await Wire.ReadAsync<bool>(control, ct)) throw new UnauthorizedAccessException();
-            desktop.Ready = true;
+            MarkReady(desktop);
             while (!ct.IsCancellationRequested)
             {
                 lifetime.CancelAfter(TimeSpan.FromSeconds(5));

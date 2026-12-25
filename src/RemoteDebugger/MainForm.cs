@@ -292,7 +292,15 @@ public sealed partial class MainForm : Forms.Form
         Shown += MainFormShown;
         if (!presenceView) Shown += (_, _) => { diagnostics.BeginRun(DiagnosticContext()); diagnosticRunStarted = true; };
         FormClosing += MainFormClosing;
-        FormClosed += (_, _) => DisposeResources();
+        FormClosed += (_, e) =>
+        {
+            if (e.CloseReason == Forms.CloseReason.WindowsShutDown && agent is { IsServiceDesktop: true } desktop)
+            {
+                desktop.Dispose();
+                agent = null;
+            }
+            DisposeResources();
+        };
         Resize += (_, _) => { RefreshIdlePriority(); UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
         VisibleChanged += (_, _) => { RefreshIdlePriority(); RefreshDiscoveryIfDue(); };
         ResumeLayout(true);
@@ -2224,7 +2232,8 @@ public sealed partial class MainForm : Forms.Form
             ClearReconnectWarning();
             bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
-            if (firstDesktopFrame) diagnostics.Record("desktop_frame_presented", DiagnosticContext());
+            if (firstDesktopFrame) diagnostics.Record("desktop_frame_presented",
+                DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
             if (string.IsNullOrEmpty(streamCodec)) streamCodec = frame.Codec.Equals("h264", StringComparison.OrdinalIgnoreCase) ? "H.264" : "JPEG";
             if (liveStream != null && streamStartedUtc is { } started)
             {
@@ -2877,6 +2886,9 @@ public sealed partial class MainForm : Forms.Form
         if (quitting) return; quitting = true; Close();
     }
 
+    internal static bool AllowDesktopLogoff(Forms.CloseReason reason, bool presence, bool serviceDesktop, bool controlling) =>
+        reason == Forms.CloseReason.WindowsShutDown && (presence || serviceDesktop) && !controlling;
+
     private async void MainFormClosing(object? sender, Forms.FormClosingEventArgs e)
     {
         SaveWindowPlacement();
@@ -2887,6 +2899,8 @@ public sealed partial class MainForm : Forms.Form
             powerAgent.Dispose(); agent = null; shutdownStarted = true;
             return;
         }
+        // Windows may cancel the logoff. Only detach this desktop when FormClosed confirms it.
+        if (AllowDesktopLogoff(e.CloseReason, presenceView, agent?.IsServiceDesktop == true, supportSession || pairingBusy)) return;
         if (shutdownStarted) return;
         if (WindowLifetime.HideToTray(e.CloseReason, quitting))
         {

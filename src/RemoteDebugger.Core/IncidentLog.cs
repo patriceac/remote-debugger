@@ -3,11 +3,14 @@ using System.Text.Json;
 
 namespace RemoteDebugger.Core;
 
+public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedMs, long ObservedToReadyMs,
+    long ReadyToCaptureMs, long? GeometryToDisplayMs = null, long UserDesktopWaitMs = 0);
+
 public sealed record SupportDiagnosticContext(string Machine, string Role, string Version, string Session = "",
     string Route = "", bool Connected = false, bool FreshFrame = false, bool InputEnabled = false,
     bool InputSuspended = false, bool Focused = false, double? FrameAgeMs = null,
     string ScreenRoute = "", string ScreenTransport = "", string HeartbeatTransport = "",
-    string PeerFingerprint = "", bool SigningIn = false);
+    string PeerFingerprint = "", bool SigningIn = false, DesktopHandoffTiming? DesktopTiming = null);
 public sealed record DiagnosticEvent(DateTimeOffset At, string Name, SupportDiagnosticContext Context,
     string? ErrorCode = null, string? ExceptionType = null, int? HResult = null, string? StackTrace = null);
 public sealed record IncidentReport(string Id, DateTimeOffset FirstSeen, DateTimeOffset LastSeen, int Occurrences,

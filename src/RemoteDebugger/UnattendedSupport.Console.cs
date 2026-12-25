@@ -54,6 +54,7 @@ internal sealed partial class UnattendedSupportHost
             serviceConsole = serviceConsole with { Transport = CreateServiceTransport(identity) };
             signInHelper = helper;
             Volatile.Write(ref signInIdentity, identity);
+            NotifyDesktopChange();
         }
         catch { helper.Dispose(); throw; }
     }
@@ -68,6 +69,7 @@ internal sealed partial class UnattendedSupportHost
             DetachDesktop();
             consoleSid = console.UserSid;
             Volatile.Write(ref serviceConsole, current);
+            NotifyDesktopChange();
         }
         else if (current.Transport != null && !DesktopIsAlive(current.Transport.DesktopProcess)) DetachDesktop();
     }

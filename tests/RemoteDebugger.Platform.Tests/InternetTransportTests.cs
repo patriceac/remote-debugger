@@ -991,6 +991,7 @@ public sealed class InternetTransportTests
                     await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
                     await ControlAsync(new { type = "stream_idle" });
                     await ControlAsync(new { type = "stream_geometry", serviceVideo = true, desktopGeneration = 5, codec = resumedCodec,
+                        desktopTiming = new DesktopHandoffTiming(5, 12, 45, 70),
                         geometry = desktop, signedOut = false, jpegRegions = false });
                     Assert.True(client.ScreenSwitchingDesktop);
                     Observe(5, false);
@@ -1073,7 +1074,12 @@ public sealed class InternetTransportTests
                     else
                     {
                         Assert.True(switching);
-                        if (continuous) Assert.False(client.ScreenSwitchingDesktop);
+                        if (continuous)
+                        {
+                            Assert.False(client.ScreenSwitchingDesktop);
+                            Assert.Null(client.VideoTiming(2));
+                            Assert.True(client.VideoTiming(5) is { ObservedToReadyMs: 45, GeometryToDisplayMs: >= 0 });
+                        }
                         Assert.Equal(desktop, frame.Geometry);
                         if (serviceOwned) Assert.Equal(5, frame.DesktopGeneration);
                         Assert.Equal(resumedCodec, frame.Codec);

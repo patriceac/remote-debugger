@@ -183,14 +183,13 @@ internal static class UnattendedSupport
             agent.Start();
             while (!lifetime.IsCancellationRequested)
             {
-                if (IsPresence && agent.Session.Connected)
-                    await agent.CaptureLost.WaitAsync(agent.AwaitingDesktop ? 50 : 250, lifetime.Token);
-                else await Task.Delay(1000, lifetime.Token);
+                bool watch = IsPresence && agent.Session.Connected;
+                if (!watch) await Task.Delay(1000, lifetime.Token);
                 // Let the service replace an idle worker whose accept loop ended.
                 if (IsPresence && !agent.IsListening && !agent.Paired) break;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                if (!await PublishHandoffAsync(agent, timeout.Token)) break;
+                if (!await PublishHandoffAsync(agent, timeout.Token, watch)) break;
             }
             return 0;
         }
@@ -219,13 +218,14 @@ internal static class UnattendedSupport
             agent.ObserveServiceConsole(value.Deserialize<ServiceConsole>(Json.Options) ?? throw new InvalidDataException());
     }
 
-    internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct)
+    internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct, bool watch = false)
     {
         var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new
         {
             handoff = ScreenOnly || agent.UsesDesktopTransport ? null : agent.DesktopHandoff(),
             relayConnected = agent.Internet?.Connected == true,
-            ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired)
+            ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired),
+            watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : 0
         }, ct);
         ReadConsoleChange(state);
         if (IsPresence || agent.UsesDesktopTransport)
@@ -311,6 +311,12 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     internal void Start() => _ = Task.Run(WatchAsync);
 
     private readonly SemaphoreSlim consoleChanged = new(0, 1);
+    private readonly SemaphoreSlim desktopChanged = new(0, 1);
+    private void NotifyDesktopChange()
+    {
+        try { desktopChanged.Release(); }
+        catch (SemaphoreFullException) { } // The network worker already has a pending wake.
+    }
     internal void NoteSessionChange(SessionChangeDescription change)
     {
         if (change.SessionId <= 0) return;
@@ -324,6 +330,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         else if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
             Volatile.Write(ref consoleChange, null);
         RequestConsoleScan();
+        NotifyDesktopChange();
     }
 
     private void RequestConsoleScan()
@@ -427,6 +434,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                     throw new UnauthorizedAccessException("A different desktop process owns this connection.");
                 target ??= CreateServiceTransport(caller);
                 serviceConsole = serviceConsole with { Transport = target };
+                NotifyDesktopChange();
                 return new { released = false, desktopTransport = target, cancelledRestartId = cancelled?.OperationId };
             }
             var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
@@ -472,8 +480,12 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         }
     }
 
-    internal object Attach(VerifiedProcessIdentity caller, JsonElement args)
+    internal async Task<object> AttachAsync(VerifiedProcessIdentity caller, JsonElement args, CancellationToken ct)
     {
+        // Wait inside the existing authenticated pipe. WTS changes can now wake both
+        // supervision and the paired worker, with a bounded fallback for lost events.
+        if (caller.SessionId == 0 && args.Int("watchMs") is 25 or 150 && Owns(caller))
+            await desktopChanged.WaitAsync(args.Int("watchMs"), ct);
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
         if (caller.SessionId == 0 || !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity)))
             return AttachConnection(caller, args);

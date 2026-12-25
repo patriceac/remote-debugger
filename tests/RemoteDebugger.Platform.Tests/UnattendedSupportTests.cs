@@ -11,6 +11,17 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class UnattendedSupportTests
 {
     [Fact]
+    public void OnlyServiceDesktopAndPresenceCanAcceptWindowsLogoffWithoutEndingSupport()
+    {
+        const System.Windows.Forms.CloseReason logoff = System.Windows.Forms.CloseReason.WindowsShutDown;
+        Assert.True(MainForm.AllowDesktopLogoff(logoff, true, false, false));
+        Assert.True(MainForm.AllowDesktopLogoff(logoff, false, true, false));
+        Assert.False(MainForm.AllowDesktopLogoff(logoff, false, false, false));
+        Assert.False(MainForm.AllowDesktopLogoff(logoff, false, true, true));
+        Assert.False(MainForm.AllowDesktopLogoff(System.Windows.Forms.CloseReason.UserClosing, false, true, false));
+    }
+
+    [Fact]
     public void ClockCanReturnOnlyAfterAnInterveningSignInFrame()
     {
         var clock = new SignedOutDesktop.ClockGuard();

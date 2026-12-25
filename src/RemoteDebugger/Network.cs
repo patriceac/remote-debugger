@@ -1321,7 +1321,7 @@ public sealed partial class AgentServer : IDisposable
 // The consenting user process supplies only a stream and has no broker or desktop handoff.
 internal sealed class DesktopStreamSender(Action? activity = null, Action<string>? status = null,
     Func<bool>? waitingForRestart = null, Func<Stream, Request, StreamAcknowledgements?, CancellationToken, Task>? handoff = null,
-    Func<SupportSessionSnapshot>? sessionSnapshot = null)
+    Func<SupportSessionSnapshot>? sessionSnapshot = null, long userDesktopWaitMs = 0)
 {
     private readonly Action observe = activity ?? (() => { });
     private bool SignedOut => handoff != null && UnattendedSupport.IsWorker;
@@ -1449,7 +1449,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }
                 CheckClock();
-                await Task.Delay(100, ct);
+                await Task.Delay(25, ct);
             }
             while (WaitingForRestart && !DesktopCapture.UserDesktopIsActive)
                 await Task.Delay(100, ct);
@@ -1458,6 +1458,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             var firstBuffer = WaitingForRestart ? null : captureBuffer;
             try { firstResult = Capture(null, firstBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
+            long capturedAt = Environment.TickCount64;
             previousFingerprint = firstResult.Fingerprint;
             if (firstResult.Capture is not { } first)
             {
@@ -1473,6 +1474,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 async Task SendFirstAsync()
                 {
                     var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
+                        captureToReplyMs = Environment.TickCount64 - capturedAt, userDesktopWaitMs,
                         capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = SignedOut,
                         jpegRegions = preview ? patchesAllowed : state.RegionsEnabled, streamIdle = idleNotices });
                     await Wire.WriteAsync(tls, start, ct);
@@ -1831,6 +1833,23 @@ public sealed partial class RemoteClient
     private int legacyUpdateOperations;
     public Connection Connection { get; private set; }
     internal JsonElement StreamNegotiation { get; private set; }
+    private sealed record VideoStart(DesktopHandoffTiming Timing, long ReceivedAt);
+    private volatile VideoStart? videoStart;
+    private void ObserveVideoStart(JsonElement config, long generation)
+    {
+        videoStart = null;
+        if (!config.TryGetProperty("desktopTiming", out var value)) return;
+        try
+        {
+            if (value.Deserialize<DesktopHandoffTiming>(Json.Options) is { } timing && timing.Generation == generation)
+                videoStart = new(timing, Environment.TickCount64);
+        }
+        catch (JsonException) { } // Optional diagnostics must never interrupt video.
+    }
+
+    internal DesktopHandoffTiming? VideoTiming(long generation) =>
+        videoStart is { } start && start.Timing.Generation == generation
+            ? start.Timing with { GeometryToDisplayMs = Environment.TickCount64 - start.ReceivedAt } : null;
     internal bool SignInDesktopInput { get; set; }
     internal long DesktopGeneration { get; set; }
     internal bool ScreenShareOnly { get; set; }
@@ -2405,6 +2424,7 @@ public sealed partial class RemoteClient
         {
             desktop = start.Data.Long("desktopGeneration");
             if (desktop <= 0) throw new InvalidDataException("Missing desktop generation.");
+            ObserveVideoStart(start.Data, desktop);
             if (desktop != DesktopGeneration || !DesktopReady) SignalDesktopChange();
         }
         else ScreenSwitchingDesktop = false;
@@ -2483,6 +2503,7 @@ public sealed partial class RemoteClient
                             {
                                 desktop = control.Long("desktopGeneration");
                                 if (desktop <= 0) throw new InvalidDataException("Missing desktop generation.");
+                                ObserveVideoStart(control, desktop);
                                 regions = interactive && control.TryGetProperty("jpegRegions", out var patches) && patches.ValueKind == JsonValueKind.True;
                             }
                         }

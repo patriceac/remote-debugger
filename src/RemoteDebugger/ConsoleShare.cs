@@ -15,7 +15,7 @@ internal static class ConsoleShare
         operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";
 
     private static Forms.NotifyIcon Tray(Icon icon, string status) =>
-        new() { Icon = icon, Text = "Remote Debugger — " + status, Visible = true };
+        new() { Icon = icon, Text = "Remote Debugger — " + status };
 
     // The verified service holds the pipe open only while this user owns the console.
     private static int ShowReady(NamedPipeClientStream pipe, int session, string scope)
@@ -59,10 +59,14 @@ internal static class ConsoleShare
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;
             // Windows can unlock the console just before the user's desktop becomes active.
-            int attempts = request.MachineScope != null ? 150 : 40;
-            for (int i = 0; i < attempts && !Active() && InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId; i++)
-                Thread.Sleep(100);
+            using var notice = new SupportConnectionNotice();
+            long waiting = Environment.TickCount64;
+            long deadline = waiting + (request.MachineScope != null ? 15000 : 4000);
+            while (Environment.TickCount64 < deadline && !ct.IsCancellationRequested && !Active() &&
+                InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId)
+                Thread.Sleep(25);
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
+            long desktopWaitMs = Environment.TickCount64 - waiting;
             using var timer = new Forms.Timer { Interval = 250 };
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
@@ -91,7 +95,6 @@ internal static class ConsoleShare
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
             using var tray = Tray(icon, UiText.SupportActive);
-            using var notice = new SupportConnectionNotice();
             SupportConnectionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)
@@ -127,11 +130,13 @@ internal static class ConsoleShare
                     try
                     {
                         await Wire.WriteAsync(control, true, ct);
-                        await ServeAsync(transport, ct);
+                        await ServeAsync(transport, desktopWaitMs, ct);
                     }
                     catch (Exception) when (ct.IsCancellationRequested) { }
                     catch (Exception) { lifetime.Cancel(); }
                 });
+                // Explorer can still be starting. Show the notice and start the approved pipe first.
+                tray.Visible = true;
             };
             notice.Show();
             Forms.Application.Run(context);
@@ -142,9 +147,9 @@ internal static class ConsoleShare
         finally { lifetime.Cancel(); if (!presenceTray) Native.ReleaseAllInput(); }
     }
 
-    private static async Task ServeAsync(DesktopTransport transport, CancellationToken ct)
+    private static async Task ServeAsync(DesktopTransport transport, long desktopWaitMs, CancellationToken ct)
     {
-        var sender = new DesktopStreamSender();
+        var sender = new DesktopStreamSender(userDesktopWaitMs: desktopWaitMs);
         while (!ct.IsCancellationRequested)
         {
             var pipe = AgentServer.CreateDesktopPipe(transport);
