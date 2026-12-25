@@ -1380,7 +1380,16 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         bool liveDesktop = idleNotices && !mobileWan && !SignedOut;
         bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
-        await using var acknowledgements = new StreamAcknowledgements(tls, ct, observe, interactive);
+        bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
+        long nextWake = Environment.TickCount64 + 15000;
+        void OnAcknowledgement()
+        {
+            observe();
+            if (!locked || Environment.TickCount64 < nextWake || ct.IsCancellationRequested) return;
+            SignedOutDesktop.WakeDisplay();
+            nextWake = Environment.TickCount64 + 15000;
+        }
+        await using var acknowledgements = new StreamAcknowledgements(tls, ct, OnAcknowledgement, interactive);
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements)
         {
             RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
@@ -1415,7 +1424,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
-            if (SignedOut && UnattendedSupport.IsLockScreenOnly) SignedOutDesktop.WakeDisplay();
+            if (locked) SignedOutDesktop.WakeDisplay();
             while (SignedOut && !DesktopCapture.SignInDesktopIsActive)
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }
