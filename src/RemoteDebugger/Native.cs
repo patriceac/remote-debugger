@@ -273,6 +273,7 @@ public static class Native
             throw new ArgumentException("Unknown input kind.");
         }
     }
+    internal static void PressClockSpace() => PressSignInKey(32);
     private static void PressSignInKey(ushort key) => Input(
         new INPUT { type = 1, data = new UNION { key = new KEY { vk = key } } },
         new INPUT { type = 1, data = new UNION { key = new KEY { vk = key, flags = 2 } } });

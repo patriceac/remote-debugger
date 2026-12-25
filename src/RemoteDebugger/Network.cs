@@ -1067,7 +1067,8 @@ public sealed partial class AgentServer : IDisposable
                             reply = Reply.Success(r.Id, SessionMaintenanceStatus());
                         else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
                             reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false,
-                                signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null });
+                                signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null,
+                                clock = UnattendedSupport.IsLockScreenOnly ? SignedOutDesktop.ClockState : null });
                         else if (r.Operation == "screen.refresh")
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
