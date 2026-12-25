@@ -30,23 +30,25 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session, CaptureBuffer buffer)
+    internal static EncodedJpeg? CaptureLogonUi(int session, CaptureBuffer buffer, Action<string> stage)
     {
-        bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session && DesktopCapture.SignInDesktopIsActive;
-        if (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !Current()) return null;
-        return Invoke<EncodedJpeg?>(() =>
-        {
-            var window = GetForegroundWindow();
-            if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return null;
-            using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
-            if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
-                !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
-            // Only reuse the allocation. Read the entire display on every service pull.
-            using var image = DesktopCapture.CaptureBitmap(0, null, buffer, trackChanges: false).Capture;
-            if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
-                GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;
-            return DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
-        });
+        bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
+            DesktopCapture.SignInDesktopIsActive && DesktopCapture.IsAvailable &&
+            (UnattendedSupport.LockScreenSession is not { } locked ||
+                session == locked && InteractiveProcessLauncher.SessionLocked(locked) == true);
+        stage("foreground");
+        if (!bound || !UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !Current()) return null;
+        var window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return null;
+        using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
+        if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
+            !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
+        stage("read");
+        using var image = DesktopCapture.CaptureBitmap(0, null, buffer, trackChanges: false).Capture;
+        if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
+            GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;
+        stage("encode");
+        return DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
     }
 
     internal sealed class ClockGuard

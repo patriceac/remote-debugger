@@ -32,9 +32,10 @@ internal sealed partial class UnattendedSupportHost
         internal bool Needed(ReceiverMode mode, bool running) =>
             pending && !running && mode is ReceiverMode.Presence or ReceiverMode.Registered;
         internal void Consume() => pending = false;
-        internal void Exited()
+        internal void Exited(int code)
         {
-            if (replaced) return;
+            // Windows is terminating this session. Wait for the new console.
+            if (replaced || code == 0x40010004 /* DBG_TERMINATE_PROCESS */) return;
             replaced = pending = true;
         }
     }
@@ -189,8 +190,12 @@ internal sealed partial class UnattendedSupportHost
             if (signInHelper.HasExited)
             {
                 videoSource = "worker_exited";
-                if (leasedConsole) warmup?.Exited();
-                try { videoSource += "_" + signInHelper.ExitCode; }
+                try
+                {
+                    int code = signInHelper.ExitCode;
+                    videoSource += "_" + code;
+                    if (leasedConsole) warmup?.Exited(code);
+                }
                 catch (System.ComponentModel.Win32Exception) { }
             }
             else

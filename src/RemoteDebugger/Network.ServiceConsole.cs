@@ -13,7 +13,7 @@ public sealed partial class AgentServer
         internal readonly long ObservedAt = previous != null && previous.State.Generation == state.Generation
             ? previous.ObservedAt : Environment.TickCount64;
         internal long RequestAt, PipeAt, ReadyAt;
-        internal DesktopSetupTiming? Setup => PipeAt == 0 ? null :
+        internal DesktopSetupTiming? Setup => RequestAt == 0 || PipeAt == 0 ? null :
             new(RequestAt - ObservedAt, PipeAt - RequestAt, ReadyAt - PipeAt);
         internal readonly CancellationTokenSource Stop = new();
         // Interrupt only a pending local read when a better source becomes available.

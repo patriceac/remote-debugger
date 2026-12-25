@@ -72,12 +72,7 @@ public sealed partial class AgentServer
                         // A synchronous capture can block during a display change. Keep the
                         // bounded pipe listener available for the next desktop in the meantime.
                         await Task.Yield();
-                        using var pixels = new CaptureBuffer(jpegWidth: 1280);
-                        while (await ReplyWithTransitionFrameAsync(pipe, transport, message, pixels, setup.Token))
-                        {
-                            setup.CancelAfter(TimeSpan.FromSeconds(2));
-                            message = await Wire.ReadAsync<JsonElement>(pipe, setup.Token);
-                        }
+                        await ServeTransitionAsync(pipe, transport, message, setup);
                         return;
                     }
                     if (message.ValueKind == JsonValueKind.True)

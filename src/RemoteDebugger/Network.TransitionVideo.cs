@@ -45,23 +45,24 @@ public sealed partial class AgentServer
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
+    private string? sampling;
 
     // This request exists only on the attested local pipe. It has no controller
     // command, monitor selector, desktop grant, stored image, or input path.
-    private async Task<bool> ReplyWithTransitionFrameAsync(Stream pipe, DesktopTransport transport, JsonElement message,
-        CaptureBuffer pixels, CancellationToken ct)
+    private async Task ServeTransitionAsync(Stream pipe, DesktopTransport transport, JsonElement message, CancellationTokenSource setup)
     {
+        var ct = setup.Token;
         if (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !transport.ServiceOwned ||
             transport.DesktopProcess.UserSid != UnattendedSupport.SystemSid || !SupportEnabled || privateProfile == null ||
-            PrivateAccess.IsRemoved(securityRoot, privateProfile) || !WindowsSharing.Enabled(WindowsSharingScope)) return false;
+            PrivateAccess.IsRemoved(securityRoot, privateProfile) || !WindowsSharing.Enabled(WindowsSharingScope)) return;
         var id = message.Str("transition");
         int sessionId = transport.DesktopProcess.SessionId;
-        if (sessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return false;
+        if (sessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return;
         // Windows closes the user app before WTS sends SessionLogoff. Only a
         // positive OS shutdown signal in this exact leased console can bridge it.
         bool ending = id == "ending";
         if ((UnattendedSupport.TransitionDeadline <= Environment.TickCount64 || !ending && UnattendedSupport.TransitionChange?.Id != id)
-            && !await UnattendedSupport.PublishHandoffAsync(this, ct)) return false;
+            && !await UnattendedSupport.PublishHandoffAsync(this, ct)) return;
         var change = UnattendedSupport.TransitionChange;
         bool Current() => ending
             ? EndingWindow(message.Int("session"), sessionId, message.Long("lost"), Environment.TickCount64,
@@ -69,22 +70,50 @@ public sealed partial class AgentServer
             : Environment.TickCount64 < UnattendedSupport.TransitionDeadline &&
                 change != null && change.Id == id && change.SessionId == sessionId &&
                 Environment.TickCount64 - change.At <= 13500 && UnattendedSupport.TransitionChange == change;
-        var result = new TransitionReply("no_confirmed_logon_ui");
+        bool Allowed() => !ct.IsCancellationRequested && SupportEnabled && Current() &&
+            sessionId == InteractiveProcessLauncher.ActiveConsoleSessionId && !PrivateAccess.IsRemoved(securityRoot, privateProfile) &&
+            WindowsSharing.Enabled(WindowsSharingScope);
+        if (!Current()) { await Wire.WriteAsync(pipe, new TransitionReply(ending ? "not_ending" : "change_expired"), ct); return; }
+        // A blocked Windows read cannot be cancelled by closing the pipe. Never
+        // pile up more reads behind it or deliver a late reply on a different pipe.
+        if (Interlocked.CompareExchange(ref sampling, "desktop", null) is { } stage)
+        {
+            await Wire.WriteAsync(pipe, new TransitionReply("busy_" + stage), ct);
+            return;
+        }
         try
         {
-            if (!Current()) result = new(ending ? "not_ending" : "change_expired");
-            else if (!DesktopCapture.SignInDesktopIsActive) result = new("desktop_changed");
-            else if (SignedOutDesktop.CaptureLogonUi(sessionId, pixels) is { } image && Current() &&
-                sessionId == InteractiveProcessLauncher.ActiveConsoleSessionId && SupportEnabled &&
-                !PrivateAccess.IsRemoved(securityRoot, privateProfile) && WindowsSharing.Enabled(WindowsSharingScope))
-                result = new(ending ? "ending_live" : "live", image);
+            if (!DesktopCapture.SignInDesktopIsActive)
+            { await Wire.WriteAsync(pipe, new TransitionReply("desktop_changed"), ct); return; }
+            // Stay on one desktop-bound thread for this single Windows transition.
+            // Each new read still requires the service's next matching request.
+            var reason = SignedOutDesktop.Invoke(() =>
+            {
+                using var pixels = new CaptureBuffer(jpegWidth: 1280);
+                while (Allowed())
+                {
+                    if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, value => Volatile.Write(ref sampling, value));
+                    if (image == null || !Allowed()) return "no_confirmed_logon_ui";
+                    Volatile.Write(ref sampling, "pipe");
+                    Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : "live", image), ct).GetAwaiter().GetResult();
+                    setup.CancelAfter(TimeSpan.FromSeconds(2));
+                    var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
+                    if (!SameTransition(message, next)) return "change_expired";
+                }
+                return "change_expired";
+            });
+            await Wire.WriteAsync(pipe, new TransitionReply(reason), ct);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
             ArgumentException or InputBlockedException or System.Runtime.InteropServices.ExternalException)
-        { result = new("capture_blocked"); }
-        await Wire.WriteAsync(pipe, result, ct);
-        return result.Image != null;
+        { await Wire.WriteAsync(pipe, new TransitionReply("capture_blocked"), ct); }
+        finally { Volatile.Write(ref sampling, null); }
     }
+
+    internal static bool SameTransition(JsonElement first, JsonElement next) =>
+        first.Str("transition") == next.Str("transition") && first.Int("session") == next.Int("session") &&
+        first.Long("lost") == next.Long("lost");
 
     private async Task<bool> SendTransitionFrameAsync(Stream network, ConsoleVideo video, DesktopBinding? waiting, CancellationToken ct)
     {
