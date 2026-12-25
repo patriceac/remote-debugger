@@ -5,6 +5,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class DesktopGrantTests
 {
     [Fact]
+    public void EndingPreviewRequiresActiveLeaseAndPositiveShutdownInTheLostConsole()
+    {
+        Assert.True(AgentServer.EndingWindow(3, 3, 1000, 1100, 1200, true));
+        Assert.False(AgentServer.EndingWindow(3, 3, 1000, 1100, 1200, false));
+        Assert.False(AgentServer.EndingWindow(3, 4, 1000, 1100, 1200, true));
+        Assert.False(AgentServer.EndingWindow(3, 3, 1000, 1200, 1200, true));
+        Assert.False(AgentServer.EndingWindow(3, 3, 1000, 13000, 14000, true));
+    }
+
+    [Fact]
     public void LiveTransitionIsBoundToOneRecentWindowsChangeAndLogonUi()
     {
         var login = new WindowsConsoleChange(3, 10000, false, Guid.NewGuid().ToString("N"));

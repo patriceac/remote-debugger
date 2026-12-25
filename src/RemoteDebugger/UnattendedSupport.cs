@@ -61,6 +61,8 @@ internal static class UnattendedSupport
         change.IsFresh(Environment.TickCount64) ? change : null;
     private static WindowsConsoleChange? transitionChange;
     private static DesktopTransport? transitionTransport;
+    private static long transitionDeadline;
+    internal static long TransitionDeadline => Volatile.Read(ref transitionDeadline);
     internal static DesktopTransport? TransitionTransport => Volatile.Read(ref transitionTransport);
     internal static WindowsConsoleChange? TransitionChange => Volatile.Read(ref transitionChange) is { } change &&
         change.IsFresh(Environment.TickCount64) ? change : null;
@@ -70,6 +72,7 @@ internal static class UnattendedSupport
             ? value.Deserialize<T>(Json.Options) : null;
         Volatile.Write(ref consoleChange, Read<WindowsConsoleChange>("consoleChange"));
         Volatile.Write(ref transitionChange, Read<WindowsConsoleChange>("transitionChange"));
+        Volatile.Write(ref transitionDeadline, state.Long("transitionDeadline"));
         Volatile.Write(ref transitionTransport, IsPresence ? Read<DesktopTransport>("transitionTransport") : null);
     }
     internal static DesktopHandoff? PendingHandoff { get; private set; }

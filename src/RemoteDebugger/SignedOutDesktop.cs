@@ -15,6 +15,8 @@ internal static class SignedOutDesktop
     private static extern nint DefWindowProc(nint window, uint message, nuint command, nint parameter);
     [DllImport("user32.dll")] private static extern nint GetDesktopWindow();
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    internal static bool SessionEnding => GetSystemMetrics(0x2000 /* SM_SHUTTINGDOWN */) != 0;
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     internal static volatile string ClockState = "waiting";
     internal static readonly string ClockImage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),

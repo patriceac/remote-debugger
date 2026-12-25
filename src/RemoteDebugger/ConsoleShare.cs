@@ -88,20 +88,24 @@ internal static class ConsoleShare
                 if (!invitation.AccessApproved || !Active()) return 0;
             }
             using var control = AgentServer.CreateDesktopPipe(transport);
-            Task.Run(async () =>
+            var handshake = Task.Run(async () =>
             {
                 await Wire.WriteAsync(bootstrap, true, ct);
                 await control.WaitForConnectionAsync(ct);
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
-            }, ct).GetAwaiter().GetResult();
-            var closed = control.ReadAsync(new byte[1], ct).AsTask();
-            ct.ThrowIfCancellationRequested();
-            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+            }, ct);
 
-            // The notice can time out or be dismissed independently of the session.
+            // Build the hidden controls while the broker verifies the pipe. Nothing is
+            // shown or served until the handshake completes and authorization is current.
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
             using var tray = Tray(icon, UiText.SupportActive);
+            _ = notice.Handle;
+            foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+            handshake.GetAwaiter().GetResult();
+            var closed = control.ReadAsync(new byte[1], ct).AsTask();
+            ct.ThrowIfCancellationRequested();
+            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             SupportConnectionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)
@@ -145,6 +149,7 @@ internal static class ConsoleShare
                 // Explorer can still be starting. Show the notice and start the approved pipe first.
                 tray.Visible = true;
             };
+            if (!Authorized() || closed.IsCompleted) return 3;
             notice.Show();
             Forms.Application.Run(context);
             details?.Dispose();

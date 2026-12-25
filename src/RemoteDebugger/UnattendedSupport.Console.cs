@@ -196,7 +196,7 @@ internal sealed partial class UnattendedSupportHost
                     if (caller.SessionId != console.Id || caller != signInTransport?.DesktopProcess ||
                         (mode is not (ReceiverMode.SignedOut or ReceiverMode.LockScreen) && !leased)) break;
                     return new { active = true, lockScreenOnly = mode != ReceiverMode.SignedOut,
-                        desktopTransport = signInTransport, transitionChange };
+                        desktopTransport = signInTransport, transitionChange, transitionDeadline = leased ? videoDeadline : 0 };
                 }
                 if (args.TryGetProperty("ready", out var ready))
                 {

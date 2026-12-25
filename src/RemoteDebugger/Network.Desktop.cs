@@ -231,6 +231,7 @@ public sealed partial class AgentServer
         internal bool Started;
         internal long Sequence;
         internal long? LostAt;
+        internal int LostSession;
         internal bool FromSignIn, ShowingTransition;
         internal readonly TransitionTiming Transition = new();
     }
@@ -342,6 +343,7 @@ public sealed partial class AgentServer
                     }
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct, video.Sequence);
                     video.LostAt = Environment.TickCount64;
+                    video.LostSession = binding.State.SessionId;
                     video.FromSignIn = binding.SignIn;
                     video.Transition.Reset();
                     await streamSender.SendStreamControlAsync(network, video.Acks,

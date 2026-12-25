@@ -12,17 +12,37 @@ public sealed partial class AgentServer
 
     private sealed class TransitionTiming
     {
-        internal string? State;
+        private readonly Dictionary<string, long> waits = new();
+        private long lastCheck;
+        private string? state;
+        internal string State
+        {
+            set
+            {
+                var now = Environment.TickCount64;
+                if (state != null) waits[state] = waits.GetValueOrDefault(state) + now - lastCheck;
+                state = value;
+                lastCheck = now;
+            }
+        }
         internal long? Event, First, Last;
         internal int Count;
         internal long MaxGap;
-        internal TransitionVideoTiming? Snapshot() => State == null ? null : new(State, Event, First, Last, Count, MaxGap);
-        internal void Reset() { State = null; Event = First = Last = null; Count = 0; MaxGap = 0; }
+        internal TransitionVideoTiming? Snapshot()
+        {
+            if (state == null) return null;
+            State = state;
+            return new(state, Event, First, Last, Count, MaxGap, waits);
+        }
+        internal void Reset() { state = null; waits.Clear(); Event = First = Last = null; Count = 0; MaxGap = 0; }
     }
 
     internal static bool MatchesTransition(WindowsConsoleChange? change, int session, bool fromSignIn, long lostAt, long now) =>
         change != null && change.SessionId == session && change.IsFresh(now) && change.SignedOut != fromSignIn &&
         lostAt > 0 && now >= lostAt && now - lostAt < 12_000 && change.At >= lostAt - 1500;
+
+    internal static bool EndingWindow(int lostSession, int session, long lost, long now, long deadline, bool ending) =>
+        ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
 
@@ -35,19 +55,30 @@ public sealed partial class AgentServer
             PrivateAccess.IsRemoved(securityRoot, privateProfile) || !WindowsSharing.Enabled(WindowsSharingScope)) return;
         var id = message.Str("transition");
         int sessionId = transport.DesktopProcess.SessionId;
-        if (UnattendedSupport.TransitionChange?.Id != id && !await UnattendedSupport.PublishHandoffAsync(this, ct)) return;
-        if (UnattendedSupport.TransitionChange is not { } change || change.Id != id || change.SessionId != sessionId ||
-            Environment.TickCount64 - change.At > 13500 || sessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return;
+        if (sessionId != InteractiveProcessLauncher.ActiveConsoleSessionId) return;
+        // Windows closes the user app before WTS sends SessionLogoff. Only a
+        // positive OS shutdown signal in this exact leased console can bridge it.
+        bool ending = id == "ending";
+        if ((ending ? UnattendedSupport.TransitionDeadline <= Environment.TickCount64 : UnattendedSupport.TransitionChange?.Id != id)
+            && !await UnattendedSupport.PublishHandoffAsync(this, ct)) return;
+        var change = UnattendedSupport.TransitionChange;
+        bool Current() => ending
+            ? EndingWindow(message.Int("session"), sessionId, message.Long("lost"), Environment.TickCount64,
+                UnattendedSupport.TransitionDeadline, SignedOutDesktop.SessionEnding)
+            : change != null && change.Id == id && change.SessionId == sessionId &&
+                Environment.TickCount64 - change.At <= 13500 && UnattendedSupport.TransitionChange == change;
         var result = new TransitionReply("no_confirmed_logon_ui");
         try
         {
-            if (!DesktopCapture.SignInDesktopIsActive) result = new("desktop_changed");
-            else if (SignedOutDesktop.CaptureLogonUi(sessionId) is { } image &&
-                UnattendedSupport.TransitionChange == change && WindowsSharing.Enabled(WindowsSharingScope))
-                result = new("live", image);
+            if (!Current()) result = new(ending ? "not_ending" : "change_expired");
+            else if (!DesktopCapture.SignInDesktopIsActive) result = new("desktop_changed");
+            else if (SignedOutDesktop.CaptureLogonUi(sessionId) is { } image && Current() &&
+                sessionId == InteractiveProcessLauncher.ActiveConsoleSessionId && WindowsSharing.Enabled(WindowsSharingScope))
+                result = new(ending ? "ending_live" : "live", image);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
-            ArgumentException or InputBlockedException or System.Runtime.InteropServices.ExternalException) { }
+            ArgumentException or InputBlockedException or System.Runtime.InteropServices.ExternalException)
+        { result = new("capture_blocked"); }
         await Wire.WriteAsync(pipe, result, ct);
     }
 
@@ -58,23 +89,25 @@ public sealed partial class AgentServer
             UnattendedSupport.TransitionTransport is not { ServiceOwned: true } pipe ||
             pipe.NetworkProcessId != Environment.ProcessId || pipe.DesktopProcess.UserSid != UnattendedSupport.SystemSid ||
             pipe.DesktopProcess.SessionId != InteractiveProcessLauncher.ActiveConsoleSessionId)
-        { timing.State ??= "no_source"; return false; }
+        { timing.State = "no_source"; return false; }
         var change = UnattendedSupport.TransitionChange;
-        if (!MatchesTransition(change, pipe.DesktopProcess.SessionId, video.FromSignIn, lost, Environment.TickCount64))
-        { if (timing.Event == null) timing.State = "no_matching_change"; return false; }
-        timing.Event ??= change!.At - lost;
+        long now = Environment.TickCount64;
+        bool ending = !MatchesTransition(change, pipe.DesktopProcess.SessionId, video.FromSignIn, lost, now);
+        if (ending && (video.FromSignIn || video.LostSession != pipe.DesktopProcess.SessionId || now - lost >= 12_000))
+        { timing.State = "no_matching_change"; return false; }
+        if (!ending) timing.Event ??= change!.At - lost;
         TransitionReply reply;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(400);
             await using var local = await OpenDesktopAsync(pipe, timeout.Token);
-            await Wire.WriteAsync(local, new { transition = change!.Id }, timeout.Token);
+            await Wire.WriteAsync(local, new { transition = ending ? "ending" : change!.Id, session = video.LostSession, lost }, timeout.Token);
             reply = await Wire.ReadAsync<TransitionReply>(local, timeout.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or OperationCanceledException or
             UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
-        { timing.State = "pipe_closed"; return false; }
+        { timing.State = ex is OperationCanceledException ? "timeout" : "pipe_closed"; return false; }
         timing.State = reply.State;
         if (reply.Image is not { } jpeg || !WatchingConsoleVideo || serviceDesktop is { Ready: true, Available: true } ||
             UnattendedSupport.TransitionTransport != pipe || UnattendedSupport.TransitionChange != change ||

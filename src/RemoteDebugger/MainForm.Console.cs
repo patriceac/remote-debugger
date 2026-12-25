@@ -60,14 +60,20 @@ public sealed partial class MainForm
         displayedTransition = null;
         ClearDisplayedFrame();
         streamOverlay.Visible = true;
+        if (liveStream != null)
+        {
+            streamOverlay.SetText(() => UiText.WaitingFreshFrame);
+            streamStatus.SetText(() => UiText.WaitingFreshFrame);
+            RefreshInputStatus();
+        }
     }
 
-    private void WaitForDesktopFrame()
+    private void WaitForDesktopFrame(bool replacingNow = false)
     {
         if (liveFrameFresh) diagnostics.Record("desktop_handoff_started", DiagnosticContext());
         liveFrameFresh = liveBadge.Visible = false;
         ClearReconnectWarning();
-        if (TransitionVisible) return;
+        if (replacingNow || TransitionVisible) return;
         displayedTransition = null;
         ClearDisplayedFrame();
         streamOverlay.SetText(() => UiText.WaitingFreshFrame);

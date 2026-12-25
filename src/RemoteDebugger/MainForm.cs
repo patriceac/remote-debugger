@@ -2240,7 +2240,7 @@ public sealed partial class MainForm : Forms.Form
             {
                 if (!heartbeatHealthy || !supportSession || client is not { FollowsDesktop: true, ScreenSwitchingDesktop: true } target ||
                     target.TransitionSource != source || Environment.TickCount64 - frame.ReceivedAt >= 500) return;
-                if (liveFrameFresh) WaitForDesktopFrame();
+                if (liveFrameFresh) WaitForDesktopFrame(replacingNow: true);
                 geometry = null;
                 ShowFrame(frame.TakeImage(), frame);
                 streamOverlay.Visible = false;
@@ -2248,6 +2248,8 @@ public sealed partial class MainForm : Forms.Form
                 if (displayedTransition != source)
                 {
                     displayedTransition = source;
+                    streamStatus.SetText(() => StreamStatusWithRoute("JPEG"));
+                    RefreshInputStatus();
                     diagnostics.Record("transition_video_started", DiagnosticContext());
                     _ = ExpireTransitionAsync(source);
                 }
@@ -2259,6 +2261,7 @@ public sealed partial class MainForm : Forms.Form
             ClearReconnectWarning();
             bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
+            if (firstDesktopFrame) lastStreamStatistics = 0;
             if (firstDesktopFrame) diagnostics.Record("desktop_frame_presented",
                 DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
             if (string.IsNullOrEmpty(streamCodec)) streamCodec = frame.Codec.Equals("h264", StringComparison.OrdinalIgnoreCase) ? "H.264" : "JPEG";
@@ -2367,7 +2370,7 @@ public sealed partial class MainForm : Forms.Form
     private void RefreshInputStatus()
     {
         RefreshChatAccess();
-        inputStatus.SetText(() => !supportSession ? UiText.ConnectToControl : clientUpdateBusy ? UiText.Synchronizing : !inputState.Enabled ? UiText.ViewOnly : !heartbeatHealthy ? UiText.ControlAwaitingConnection : inputBlockMessage ?? (inputState.Suspended ? UiText.RestoringControl : !liveFrameFresh ? UiText.WaitingFreshFrame : ""));
+        inputStatus.SetText(() => !supportSession ? UiText.ConnectToControl : clientUpdateBusy ? UiText.Synchronizing : !inputState.Enabled || TransitionVisible ? UiText.ViewOnly : !heartbeatHealthy ? UiText.ControlAwaitingConnection : inputBlockMessage ?? (inputState.Suspended ? UiText.RestoringControl : !liveFrameFresh ? UiText.WaitingFreshFrame : ""));
         RefreshViewerInput();
     }
 
