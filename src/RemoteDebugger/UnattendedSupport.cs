@@ -186,7 +186,17 @@ internal static class UnattendedSupport
             // Overlap cold, read-only setup with the broker handshake. Only the exact
             // process started by the protected service may proceed past the checks below.
             bool serviceDesktop = Environment.GetCommandLineArgs().Contains("--service-desktop");
-            if (serviceDesktop) _ = Task.Run(() => ExecutableIdentity.Sha256);
+            if (serviceDesktop)
+            {
+                _ = Task.Run(() => ExecutableIdentity.Sha256);
+                Json.Options.MakeReadOnly(populateMissingResolver: true);
+                _ = Task.Run(() =>
+                {
+                    _ = Json.Options.GetTypeInfo(typeof(DesktopHandoff));
+                    _ = Json.Options.GetTypeInfo(typeof(Request));
+                    _ = Json.Options.GetTypeInfo(typeof(Reply));
+                });
+            }
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
@@ -197,14 +207,7 @@ internal static class UnattendedSupport
                 if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;
                 pendingTransport = target;
                 // Let ordinary apps finish first. Windows still controls logoff and terminates the helper.
-                _ = SetProcessShutdownParameters(0x1FF, 0);
-                // ControlDesktopAsync verifies the actual grant.
-                _ = Task.Run(() =>
-                {
-                    _ = Json.Options.GetTypeInfo(typeof(DesktopHandoff));
-                    _ = Json.Options.GetTypeInfo(typeof(Request));
-                    _ = Json.Options.GetTypeInfo(typeof(Reply));
-                });
+                _ = SetProcessShutdownParameters(0x100, 0); // Last application priority.
             }
             if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);

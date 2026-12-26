@@ -37,6 +37,12 @@ public static class Program
         if (args.Length == 2 && args[0] == "--elevated-job") return ElevatedJob.ExecuteAsync(args[1]).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--ui-job") { Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2); return UiAutomationJob.Execute(args[1]); }
         if (args.Length > 0 && args[0] == "cli") { Native.AttachConsole(uint.MaxValue); return CliAsync(args.Skip(1).ToArray()).GetAwaiter().GetResult(); }
+        return RunClient(args);
+    }
+
+    // Desktop workers return above without resolving the main window and installer UI.
+    private static int RunClient(string[] args)
+    {
         int languageIndex = Array.IndexOf(args, "--ui-language");
         string? languageOverride = languageIndex >= 0 && languageIndex + 1 < args.Length ? args[languageIndex + 1] : null;
         int rootIndex = Array.IndexOf(args, "--data-root");

@@ -33,7 +33,7 @@ internal static class SignedOutDesktop
     internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage)
     {
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
-            DesktopCapture.SignInDesktopIsActive && DesktopCapture.IsAvailable &&
+            DesktopCapture.OnSignInDesktop &&
             (UnattendedSupport.LockScreenSession is not { } locked ||
                 session == locked && InteractiveProcessLauncher.SessionLocked(locked) == true);
         stage("foreground");

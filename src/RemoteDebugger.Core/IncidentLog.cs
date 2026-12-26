@@ -10,7 +10,7 @@ public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedM
 public sealed record DesktopSetupTiming(long WaitMs, long PipeMs, long ConfirmMs);
 
 public sealed record TransitionVideoTiming(string State, long? EventMs, long? FirstMs, long? LastMs, int Frames, long MaxGapMs = 0,
-    IReadOnlyDictionary<string, long>? WaitMs = null);
+    IReadOnlyDictionary<string, long>? WaitMs = null, int BusyReplies = 0, long MaxPullMs = 0, long MaxBetweenPullsMs = 0);
 
 public sealed record SupportDiagnosticContext(string Machine, string Role, string Version, string Session = "",
     string Route = "", bool Connected = false, bool FreshFrame = false, bool InputEnabled = false,

@@ -39,7 +39,7 @@ internal sealed class ConsoleShareBroker
             DiscardPending();
             if (session <= 0 || string.IsNullOrEmpty(userSid) || lifetime.IsCancellationRequested) return;
             var next = pending = new Pending(session, userSid, CancellationTokenSource.CreateLinkedTokenSource(lifetime));
-            next.Stop.CancelAfter(TimeSpan.FromMinutes(2));
+            next.Stop.CancelAfter(TimeSpan.FromSeconds(20)); // Limit startup time while the service waits for the pipe.
             var ct = next.Stop.Token;
             _ = Task.Run(async () =>
             {
@@ -53,6 +53,8 @@ internal sealed class ConsoleShareBroker
                     lock (sync)
                     {
                         if (pending != next || ct.IsCancellationRequested) { helper.Dispose(); return; }
+                        // ClearVideoLease cancels this preparation on loss of the watched console.
+                        next.Stop.CancelAfter(Timeout.InfiniteTimeSpan);
                         next.Ready = helper;
                     }
                     await Task.Delay(Timeout.Infinite, ct);

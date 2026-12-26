@@ -25,6 +25,19 @@ public sealed class ConsoleReceiverTests
     }
 
     [Fact]
+    public async Task ClosingTheStandbyPipeNeverGrantsADesktop()
+    {
+        using var limit = new CancellationTokenSource(3000);
+        string name = Guid.NewGuid().ToString("N");
+        using var service = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var helper = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);
+        await Task.WhenAll(service.WaitForConnectionAsync(limit.Token), helper.ConnectAsync(limit.Token));
+        var pending = ConsoleShare.ReadRequestAsync(helper, CancellationToken.None);
+        service.Dispose();
+        await Assert.ThrowsAnyAsync<IOException>(() => pending.WaitAsync(limit.Token));
+    }
+
+    [Fact]
     public void UnlockPreparationRequiresTheExactLockedConsole()
     {
         Assert.True(ConsoleShareBroker.MatchesLockedConsole(2, "user", (2, "user"), true));

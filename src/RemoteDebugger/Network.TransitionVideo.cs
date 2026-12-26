@@ -28,13 +28,27 @@ public sealed partial class AgentServer
         internal long? Event, First, Last;
         internal int Count;
         internal long MaxGap;
+        private long lastPull, maxPull, maxBetweenPulls;
+        private int busyReplies;
+        internal void Pulled(long started, long finished, string? result)
+        {
+            if (lastPull != 0) maxBetweenPulls = Math.Max(maxBetweenPulls, started - lastPull);
+            maxPull = Math.Max(maxPull, finished - started);
+            lastPull = finished;
+            if (result?.StartsWith("busy_", StringComparison.Ordinal) == true) busyReplies++;
+        }
         internal TransitionVideoTiming? Snapshot()
         {
             if (state == null) return null;
             State = state;
-            return new(state, Event, First, Last, Count, MaxGap, waits);
+            return new(state, Event, First, Last, Count, MaxGap, waits, busyReplies, maxPull, maxBetweenPulls);
         }
-        internal void Reset() { state = null; waits.Clear(); Event = First = Last = null; Count = 0; MaxGap = 0; }
+        internal void Reset()
+        {
+            state = null; waits.Clear(); Event = First = Last = null;
+            Count = busyReplies = 0;
+            MaxGap = lastPull = maxPull = maxBetweenPulls = 0;
+        }
     }
 
     internal static bool MatchesTransition(WindowsConsoleChange? change, int session, bool fromSignIn, long lostAt, long now) =>
@@ -160,7 +174,7 @@ public sealed partial class AgentServer
         if (ending && (video.FromSignIn || video.LostSession != pipe.DesktopProcess.SessionId || now - lost >= 12_000))
         { timing.State = "no_matching_change"; return false; }
         if (!ending) timing.Event ??= change!.At - lost;
-        TransitionReply reply;
+        TransitionReply? reply = null;
         var stage = "connect";
         try
         {
@@ -185,6 +199,7 @@ public sealed partial class AgentServer
                 ex is OperationCanceledException ? stage + "_timeout" : "pipe_closed";
             return false;
         }
+        finally { timing.Pulled(now, Environment.TickCount64, reply?.State); }
         timing.State = reply.State;
         bool StillLive() => Environment.TickCount64 - now < 500 && WatchingConsoleVideo && serviceDesktop == waiting &&
             serviceDesktop is not { Ready: true, Available: true } && UnattendedSupport.TransitionTransport == pipe &&

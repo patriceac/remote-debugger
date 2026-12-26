@@ -60,18 +60,13 @@ internal static class ConsoleShare
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
             if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
-            lifetime.CancelAfter(TimeSpan.FromSeconds(130));
+            // The verified broker closes this ungranted pipe when the video lease or console ends.
+            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             Json.Options.MakeReadOnly(populateMissingResolver: true);
             var incoming = ReadRequestAsync(bootstrap, ct);
-            // Only local resources and protocol metadata. The verified standby can
-            // prepare these while idle, without a desktop grant or any screen reads.
-            using var notice = new SupportConnectionNotice();
-            using var context = new Forms.ApplicationContext();
-            using var icon = MainForm.LoadApplicationIcon();
-            using var tray = Tray(icon, UiText.SupportActive);
-            void PrepareStandby()
+            // No HWND on a blocked STA during Welcome or while waiting for unlock.
+            static void PrepareStandby()
             {
-                PrepareNotice();
                 foreach (var type in new[] { typeof(ConsoleShareRequest), typeof(Request), typeof(Reply), typeof(DesktopGeometry), typeof(bool) })
                     _ = Json.Options.GetTypeInfo(type);
                 // Compile only. Do not invoke the pipe or capture methods here.
@@ -85,8 +80,7 @@ internal static class ConsoleShare
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
             if (transport.DesktopProcess.ProcessId != self.Id) return 3;
-            // Check the actual desktop independently of preparing the hidden notice.
-            // Keep the STA check below and never acknowledge a share during Welcome.
+            // Never acknowledge a share during Welcome.
             long WaitForDesktop()
             {
                 long started = Environment.TickCount64;
@@ -95,11 +89,6 @@ internal static class ConsoleShare
                     InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId)
                     Thread.Sleep(10);
                 return Environment.TickCount64 - started;
-            }
-            void PrepareNotice()
-            {
-                _ = notice.Handle;
-                foreach (Forms.Control child in notice.Controls) _ = child.Handle;
             }
             // A cold login can deliver the request immediately. Use Welcome for the same preparation.
             bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
@@ -128,7 +117,12 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            if (!prepared && !prepareDuringUnlock) PrepareNotice();
+            using var notice = new SupportConnectionNotice();
+            using var context = new Forms.ApplicationContext();
+            using var icon = MainForm.LoadApplicationIcon();
+            using var tray = Tray(icon, UiText.SupportActive);
+            _ = notice.Handle;
+            foreach (Forms.Control child in notice.Controls) _ = child.Handle;
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();
