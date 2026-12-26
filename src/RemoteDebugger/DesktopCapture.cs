@@ -257,17 +257,27 @@ public static class DesktopCapture
             using var temporary = buffer == null ? new CaptureBuffer() : null;
             return (buffer ?? temporary!).CapturePrivileged(monitor, previousFingerprint);
         }
+        return CaptureBound(monitor, previousFingerprint, buffer, null, trackChanges);
+    }
+
+    internal static BitmapCaptureResult CaptureBound(int monitor, string? previousFingerprint, CaptureBuffer? buffer,
+        GdiFrameBuffer? surface, bool trackChanges = true)
+    {
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try
         {
-            var sw = Stopwatch.StartNew(); RequireDesktop(); var screens = Forms.Screen.AllScreens;
+            var sw = Stopwatch.StartNew();
+            if (surface == null) RequireDesktop();
+            else if (!SignedOutDesktop.IsPrivileged || !OnSignInDesktop || buffer == null)
+                throw new InputBlockedException("The Windows sign-in desktop changed.");
+            var screens = Forms.Screen.AllScreens;
             if (monitor < -1 || monitor >= screens.Length) throw new ArgumentException("Monitor index unavailable. Refresh monitors.");
             var r = monitor == -1 ? Forms.SystemInformation.VirtualScreen : screens[monitor].Bounds;
             string layoutId = LayoutId(); DateTimeOffset captured = DateTimeOffset.UtcNow;
             double copyStart = sw.Elapsed.TotalMilliseconds;
-            var bmp = buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
+            var bmp = surface?.Capture(r) ?? buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
             string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, ref bmp) : null;
-            if (fingerprint == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+            if (fingerprint == null && surface == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
             double copyMs = sw.Elapsed.TotalMilliseconds - copyStart;
             if (fingerprint != null) fingerprint = layoutId + "|" + fingerprint;
             else if (buffer != null)
@@ -305,6 +315,28 @@ public static class DesktopCapture
         if (ms.Length > 2 * 1024 * 1024) throw new IOException("Encoded image exceeds 2 MiB; lower maxWidth or quality.");
         byte[] bytes = ms.ToArray();
         return new EncodedJpeg(new ScreenFrame(sequence, capture.CapturedUtc, capture.Geometry, width, height, capture.TotalCaptureMs + sw.Elapsed.TotalMilliseconds, "image/jpeg", includeBase64 ? Convert.ToBase64String(bytes) : "", capture.CopyMs, jpegMs), bytes);
+    }
+
+    // A black Windows progress screen can have only a few thin white strokes
+    // between sample points. Check RGB across the whole surface, ignoring alpha.
+    internal static unsafe bool HasVisiblePixels(Bitmap image)
+    {
+        var area = new Rectangle(Point.Empty, image.Size);
+        var data = image.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < area.Height; y++)
+            {
+                var row = (uint*)((byte*)data.Scan0 + y * data.Stride);
+                for (int x = 0; x < area.Width; x++)
+                {
+                    uint rgb = row[x] & 0x00ffffff;
+                    if ((rgb & 255) > 16 || ((rgb >> 8) & 255) > 16 || (rgb >> 16) > 16) return true;
+                }
+            }
+            return false;
+        }
+        finally { image.UnlockBits(data); }
     }
 
     internal static unsafe string Fingerprint(Bitmap bitmap, Rectangle bounds, string layoutId)

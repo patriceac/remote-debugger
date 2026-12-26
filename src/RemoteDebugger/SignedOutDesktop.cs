@@ -30,8 +30,9 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage)
+    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage, out bool blank)
     {
+        blank = false;
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
             DesktopCapture.OnSignInDesktop &&
             (UnattendedSupport.LockScreenSession is not { } locked ||
@@ -65,6 +66,7 @@ internal static class SignedOutDesktop
         if (!SameWindow()) return null;
         stage("layout_check");
         if (layout != DesktopCapture.LayoutId()) return null;
+        if (!DesktopCapture.HasVisiblePixels(bitmap)) { blank = true; return null; }
         stage("encode");
         using var image = new CapturedDesktop(scaler.PrepareJpeg(bitmap), captured,
             new(bounds.X, bounds.Y, bounds.Width, bounds.Height, layout), "",
@@ -126,6 +128,79 @@ internal static class SignedOutDesktop
         return point;
     }
 
+    private static void Bind(ref nint desktop)
+    {
+        desktop = OpenInputDesktop(0, false, 0x01FF);
+        if (desktop == 0 || !SetThreadDesktop(desktop)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        bound = true;
+        CheckDesktop();
+    }
+
+    private static void CheckDesktop()
+    {
+        if (UnattendedSupport.IsWorker && (!DesktopCapture.OnSignInDesktop ||
+            UnattendedSupport.LockScreenSession is { } session && (InteractiveProcessLauncher.ActiveConsoleSessionId != session ||
+                InteractiveProcessLauncher.SessionLocked(session) != true)))
+            throw new InputBlockedException("Waiting for the registered Windows desktop agent.");
+    }
+
+    // One authenticated service stream owns one thread and DC. It never samples
+    // proactively: the next pull comes only after the previous frame is consumed.
+    internal sealed class Reader : IDisposable
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<Action<GdiFrameBuffer>> pulls = new(1);
+        private readonly Thread thread;
+        private readonly int session;
+        private readonly int? locked = UnattendedSupport.LockScreenSession;
+        private nint desktop;
+
+        internal Reader()
+        {
+            if (!UnattendedSupport.IsWorker || !UnattendedSupport.ServiceDesktopWorker || UnattendedSupport.IsPresence ||
+                !ProcessIdentity.ProcessIdToSessionId(Environment.ProcessId, out session) || session <= 0)
+                throw new InputBlockedException("Not a sign-in capture worker.");
+            thread = new Thread(() =>
+            {
+                using var surface = new GdiFrameBuffer();
+                foreach (var pull in pulls.GetConsumingEnumerable()) pull(surface);
+            }) { IsBackground = true, Name = "Remote Debugger sign-in video" };
+            thread.Start();
+        }
+
+        private void Validate()
+        {
+            if (session != InteractiveProcessLauncher.ActiveConsoleSessionId || locked != UnattendedSupport.LockScreenSession)
+                throw new InputBlockedException("The Windows console changed.");
+            CheckDesktop();
+        }
+
+        internal BitmapCaptureResult Capture(int monitor, string? previous, CaptureBuffer buffer)
+        {
+            var result = new TaskCompletionSource<BitmapCaptureResult>();
+            pulls.Add(surface =>
+            {
+                try
+                {
+                    if (!bound) Bind(ref desktop);
+                    Validate();
+                    var image = DesktopCapture.CaptureBound(monitor, previous, buffer, surface);
+                    Validate();
+                    result.SetResult(image);
+                }
+                catch (Exception ex) { result.SetException(ex); }
+            });
+            return result.Task.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            pulls.CompleteAdding();
+            thread.Join();
+            pulls.Dispose();
+            if (desktop != 0) CloseDesktop(desktop);
+        }
+    }
+
     internal static T Invoke<T>(Func<T> action)
     {
         if (!NeedsDispatch) return action();
@@ -138,13 +213,7 @@ internal static class SignedOutDesktop
         {
             try
             {
-                desktop = OpenInputDesktop(0, false, 0x01FF);
-                if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Win32Exception(Marshal.GetLastWin32Error());
-                bound = true;
-                if (UnattendedSupport.IsWorker && (!DesktopCapture.OnSignInDesktop ||
-                    UnattendedSupport.LockScreenSession is { } session && (InteractiveProcessLauncher.ActiveConsoleSessionId != session ||
-                        InteractiveProcessLauncher.SessionLocked(session) != true)))
-                    throw new InputBlockedException("Waiting for the registered Windows desktop agent.");
+                Bind(ref desktop);
                 result = action();
             }
             catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }

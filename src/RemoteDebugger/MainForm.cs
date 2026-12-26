@@ -2064,7 +2064,7 @@ public sealed partial class MainForm : Forms.Form
                     DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
                 });
             }
-            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 100 : 1000;
+            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 35 : 1000;
             try { await target.DesktopChanged.WaitAsync(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
         }
         if (deadline.IsCancellationRequested && !ct.IsCancellationRequested && ReferenceEquals(target, client))
@@ -2263,7 +2263,8 @@ public sealed partial class MainForm : Forms.Form
             if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested) return;
             // Keep the existing, view-only Windows picture until the new source has pixels.
             // A blank sample never extends its lifetime or counts as a fresh presentation.
-            if (frame.SignedOut && displayedTransition is { CanHold: true } && TransitionVisible && !HasSignInPaint(frame.Pixels)) return;
+            if (frame.SignedOut && (frame.TransitionSource is { CanHold: true } ||
+                displayedTransition is { CanHold: true } && TransitionVisible) && !DesktopCapture.HasVisiblePixels(frame.Pixels)) return;
             if (frame.TransitionSource is { } source)
             {
                 if (!frame.SignedOut || !heartbeatHealthy || !supportSession || client is not { FollowsDesktop: true, ScreenSwitchingDesktop: true } target ||
@@ -2296,7 +2297,7 @@ public sealed partial class MainForm : Forms.Form
                 diagnostics.Record("desktop_frame_presented",
                     DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
             }
-            if (awaitingSignInPaint && frame.SignedOut && displayedFrame is { } surface && HasSignInPaint(surface.Image))
+            if (awaitingSignInPaint && frame.SignedOut && displayedFrame is { } surface && DesktopCapture.HasVisiblePixels(surface.Image))
             {
                 awaitingSignInPaint = false;
                 diagnostics.Record("sign_in_nonblack_frame", DiagnosticContext());

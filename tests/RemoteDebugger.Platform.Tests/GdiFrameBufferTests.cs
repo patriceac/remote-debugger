@@ -43,9 +43,10 @@ public sealed class GdiFrameBufferTests
     public void ABlackLockFrameIsNotCountedAsTheWindowsPicture()
     {
         using var bitmap = new Bitmap(160, 100);
-        Assert.False(MainForm.HasSignInPaint(bitmap));
-        bitmap.SetPixel(80, 50, Color.White);
-        Assert.True(MainForm.HasSignInPaint(bitmap));
+        using (var graphics = Graphics.FromImage(bitmap)) graphics.Clear(Color.FromArgb(16, 16, 16));
+        Assert.False(DesktopCapture.HasVisiblePixels(bitmap));
+        bitmap.SetPixel(83, 53, Color.White); // A small glyph between the old grid points.
+        Assert.True(DesktopCapture.HasVisiblePixels(bitmap));
     }
 
     [Fact]

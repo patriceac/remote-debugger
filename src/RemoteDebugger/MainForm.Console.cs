@@ -43,17 +43,6 @@ public sealed partial class MainForm
 
     // Time the first non-black repaint separately. No pixels are logged or delayed.
     private bool awaitingSignInPaint;
-    internal static bool HasSignInPaint(Bitmap image)
-    {
-        for (int y = 1; y < 10; y++)
-            for (int x = 1; x < 16; x++)
-            {
-                var pixel = image.GetPixel(image.Width * x / 16, image.Height * y / 10);
-                if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) > 16) return true;
-            }
-        return false;
-    }
-
     // Measure only images drawn by the PictureBox. Replacements before Paint
     // supersede the pending sample, and window repaints never add a frame.
     private ViewerHandoff? viewerHandoff;
@@ -72,7 +61,7 @@ public sealed partial class MainForm
             // Count an actual empty paint, not a clear superseded before WM_PAINT.
             if (image == null) { pending = null; blackSince ??= elapsed; return null; }
             if (pending == null && blackSince == null) return null;
-            bool visible = HasSignInPaint(image);
+            bool visible = DesktopCapture.HasVisiblePixels(image);
             if (!visible) blackSince ??= elapsed;
             else if (blackSince is { } since) { maxBlack = Math.Max(maxBlack, elapsed - since); blackSince = null; }
             if (pending is not { } frame) return null;

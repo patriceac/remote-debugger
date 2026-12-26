@@ -1393,6 +1393,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         }
         catch (Exception ex) when (ex is not (IOException or OperationCanceledException)) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); }
     }
+    // Poll an initially black Winlogon surface at display cadence, including on low-FPS relays.
+    internal static TimeSpan? SignInRepaintDelay(bool awaitingPaint, long ageMs, TimeSpan work) =>
+        awaitingPaint && ageMs is >= 0 and < 3000
+            ? TimeSpan.FromMilliseconds(Math.Max(0, 1000d / StreamPolicy.InteractiveFps - work.TotalMilliseconds))
+            : null;
+
     private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps));
@@ -1441,6 +1447,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             request.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, liveDesktop && controllerCanH264,
             allowPrivileged: handoff != null, deferGpu: preview);
+        using var reader = generation > 0 && SignedOut && UnattendedSupport.ServiceDesktopWorker
+            ? new SignedOutDesktop.Reader() : null;
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1457,7 +1465,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             if (generation > 0 && tls is System.IO.Pipes.NamedPipeServerStream { IsConnected: false })
                 throw new IOException("Desktop pipe closed.");
             long start = WanLatency.Timestamp();
-            var result = DesktopCapture.CaptureBitmap(monitor, fingerprint, buffer);
+            var result = reader != null && buffer != null ? reader.Capture(monitor, fingerprint, buffer) :
+                DesktopCapture.CaptureBitmap(monitor, fingerprint, buffer);
             if (start != 0 && result.Capture is { } desktop)
             {
                 WanLatency.Frame("captureStart", sequence, desktop.CapturedUtc, start);
@@ -1469,6 +1478,17 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             return result;
         }
         Task<H264Encoder>? preparing = null;
+        bool awaitingPaint = false;
+        void PrepareSignInEncoder(CapturedDesktop picture)
+        {
+            // The first visible JPEG must already be on the pipe before loading the encoder.
+            awaitingPaint = generation > 0 && !DesktopCapture.HasVisiblePixels(picture.Bitmap);
+            if (awaitingPaint) return;
+            var source = picture.Bitmap.Size;
+            var target = H264Dimensions(picture, maxWidth);
+            preparing = Task.Run(() => new H264Encoder(source.Width, source.Height, target.Width, target.Height,
+                fps, quality, preferHardware: false));
+        }
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
@@ -1484,6 +1504,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             BitmapCaptureResult firstResult;
             // Hand off the first frame before initializing desktop duplication.
             var firstBuffer = WaitingForRestart ? null : captureBuffer;
+            var firstStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             try { firstResult = Capture(null, firstBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
             long capturedAt = Environment.TickCount64;
@@ -1511,14 +1532,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 }
                 // The new desktop has already been authorized. Show it before cold GPU/codec startup.
                 if (preview) await SendFirstAsync();
-                if (preview && SignedOut)
-                {
-                    // The lock surface may still be black. Send live JPEG repaints
-                    // while the software encoder and its DLLs initialize.
-                    var source = first.Bitmap.Size;
-                    preparing = Task.Run(() => new H264Encoder(source.Width, source.Height, size.Width, size.Height,
-                        fps, quality, preferHardware: false));
-                }
+                if (preview && SignedOut) PrepareSignInEncoder(first);
                 else if (controllerCanH264)
                 {
                     try
@@ -1537,7 +1551,9 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     await SendCodecChangeAsync(tls, state, ct);
                 }
                 status?.Invoke($"Live screen stream active ({state.Codec}). Target {fps} fps.");
-                double firstWait = 1000.0 / fps; if (firstWait > 0) await Task.Delay(TimeSpan.FromMilliseconds(firstWait), ct);
+                var firstWait = SignInRepaintDelay(awaitingPaint, Environment.TickCount64 - capturedAt,
+                    System.Diagnostics.Stopwatch.GetElapsedTime(firstStarted)) ?? TimeSpan.FromMilliseconds(1000d / fps);
+                if (firstWait > TimeSpan.Zero) await Task.Delay(firstWait, ct);
             }
 
             while (!ct.IsCancellationRequested)
@@ -1599,11 +1615,18 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                         else { state.Encoder?.Dispose(); state.Encoder = null; }
                     }
                     sent = await SendAdaptiveFrameAsync(tls, picture, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
+                    if (sent && awaitingPaint) PrepareSignInEncoder(picture);
                     unchanged = 0;
+                }
+                if (sent) sequence++;
+                else if (generation > 0) await NoSampleAsync();
+                if (SignInRepaintDelay(awaitingPaint, Environment.TickCount64 - capturedAt, started.Elapsed) is { } delay)
+                {
+                    if (await captureWake.WaitAsync(delay, ct)) ResumeOnInput();
+                    continue;
                 }
                 if (!sent)
                 {
-                    if (generation > 0) await NoSampleAsync();
                     // DXGI can wake before the repaint, even with an identical JPEG region.
                     // Only a transmitted frame should consume the input wake-up.
                     if (repaintRetries > 0)
@@ -1613,16 +1636,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     }
                     else
                     {
-                        // A new lock surface can be black while Windows paints the sign-in UI.
-                        // Keep sampling at the requested rate through that first repaint.
-                        if (SignedOut && preview && Environment.TickCount64 - capturedAt < 3000) unchanged = 0;
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
                         if (unchanged == 0) ResumeOnInput();
                     }
                     continue;
                 }
                 repaintRetries = 0;
-                sequence++;
                 // Compositor and frame-pool waits already count toward elapsed time.
                 // Don't penalize the CPU/network budget a second time for them.
                 double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" or "WGC" } screen ? screen.CopyMs : 0;

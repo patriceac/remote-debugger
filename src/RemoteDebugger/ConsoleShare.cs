@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Principal;
 using System.Text.Json;
@@ -50,6 +51,17 @@ internal static class ConsoleShare
 
     internal static void WarmLockedNotice(SupportConnectionNotice notice, Task incoming)
     {
+        // JIT the adaptive sender's async body without invoking it or reading the desktop.
+        try
+        {
+            const BindingFlags member = BindingFlags.Instance | BindingFlags.NonPublic;
+            var state = typeof(DesktopStreamSender).GetMethod("StreamAdaptiveAsync", member)
+                ?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
+            if (state?.GetMethod(nameof(IAsyncStateMachine.MoveNext), member | BindingFlags.Public) is { } body)
+                RuntimeHelpers.PrepareMethod(body.MethodHandle);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException or AmbiguousMatchException)
+        { Trace.WriteLine("Sender preparation deferred: " + ex.GetType().Name); }
         try
         {
             PrepareNotice(notice);
@@ -192,18 +204,17 @@ internal static class ConsoleShare
             timer.Start();
             notice.Shown += (_, _) =>
             {
-                notice.Refresh();
-                if (!Authorized() || closed.IsCompleted) { lifetime.Cancel(); return; }
+                // Build the first data pipe while painting. No handshake or requests until the notice is visible.
+                var visible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _ = Task.Run(async () =>
                 {
-                    try
-                    {
-                        await Wire.WriteAsync(control, true, ct);
-                        await ServeAsync(transport, sender, ct);
-                    }
+                    try { await ServeAsync(transport, sender, control, visible.Task, ct); }
                     catch (Exception) when (ct.IsCancellationRequested) { }
                     catch (Exception) { lifetime.Cancel(); }
                 });
+                notice.Refresh();
+                if (!Authorized() || closed.IsCompleted) { lifetime.Cancel(); return; }
+                visible.SetResult();
                 // Explorer can still be starting. Show the notice and start the approved pipe first.
                 tray.Visible = true;
             };
@@ -217,12 +228,19 @@ internal static class ConsoleShare
         finally { lifetime.Cancel(); if (!presenceTray) Native.ReleaseAllInput(); }
     }
 
-    private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
+    private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, Stream control,
+        Task? visible, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             var pipe = AgentServer.CreateDesktopPipe(transport);
-            try { await pipe.WaitForConnectionAsync(ct); }
+            try
+            {
+                if (visible != null) await visible.WaitAsync(ct);
+                var accepting = pipe.WaitForConnectionAsync(ct);
+                if (visible != null) { await Wire.WriteAsync(control, true, ct); visible = null; }
+                await accepting;
+            }
             catch { pipe.Dispose(); throw; }
             _ = ServeOneAsync(pipe, transport, sender, ct);
         }

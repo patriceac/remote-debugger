@@ -162,13 +162,13 @@ public sealed partial class AgentServer
                 {
                     read.Stage = "desktop_check";
                     if (!DesktopCapture.OnSignInDesktop) return "desktop_changed";
-                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value, out bool blank);
                     read.Stage = "lease";
                     if (!Allowed()) return "change_expired";
                     // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
                     if (!sampling.End(read)) return "superseded";
                     // Losing the foreground for a sample must not destroy the bound capture thread.
-                    var state = image == null ? "no_sample" : ending ? "ending_live" : "live";
+                    var state = blank ? "blank_surface" : image == null ? "no_sample" : ending ? "ending_live" : "live";
                     Wire.WriteAsync(pipe, new TransitionReply(state, image), ct).GetAwaiter().GetResult();
                     setup.CancelAfter(TimeSpan.FromSeconds(2));
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
@@ -272,7 +272,7 @@ public sealed partial class AgentServer
         timing.State = reply.State;
         bool Allowed() => CurrentSource() && WatchingConsoleVideo && WindowsSharing.Enabled(WindowsSharingScope);
         if (!Allowed()) return false;
-        if (reply.Image is not { } jpeg) return reply.State == "no_sample";
+        if (reply.Image is not { } jpeg) return reply.State is "no_sample" or "blank_surface";
         if (!FreshSample(requestedAt, Environment.TickCount64)) { timing.State = "late_sample"; return true; }
         // Only a confirmed progress screen on the outgoing console may span a source gap.
         // Never extend a credential screen from a freshly attached replacement console.
