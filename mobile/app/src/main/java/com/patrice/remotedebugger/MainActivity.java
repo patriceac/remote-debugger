@@ -901,7 +901,7 @@ public final class MainActivity extends Activity {
             refresh();
         else if (now - lastRosterRefresh >= ROSTER_REFRESH_INTERVAL_MS) pullRoster();
         if (phoneTarget() && !paused && !busy && now - lastSessionContact >= PhoneReceiver.IDLE_MS) {
-            finishPhoneSession(current);
+            finishRemoteSession(current);
         } else if (current != null && !heartbeatPending && !paused && !busy) {
             int epoch = heartbeatEpoch;
             heartbeatPending = true;
@@ -929,8 +929,9 @@ public final class MainActivity extends Activity {
             }, error -> {
                 if (epoch != heartbeatEpoch) return;
                 heartbeatPending = false;
+                if (shuttingDown(error)) { finishShutdown(current); return; }
                 if (session != current || !foreground || paused || busy) return;
-                if (phoneTarget() && phoneSessionEnded(error)) finishPhoneSession(current);
+                if (phoneTarget() && phoneSessionEnded(error)) finishRemoteSession(current);
                 else if (error instanceof SupportClient.Rejected r && ("access_denied".equals(r.code) || "mobile_unavailable".equals(r.code))) {
                     finishLeave(current, true);
                     toast(message(error));
@@ -1059,6 +1060,7 @@ public final class MainActivity extends Activity {
         }, error -> {
             busy = false;
             if (session != current) return;
+            if (shuttingDown(error)) { finishShutdown(current); return; }
             if (phoneSessionEnded(error)) {
                 finishLeave(current, true);
                 if (lock) showError(getString(R.string.lock_failed), error);
@@ -1107,7 +1109,8 @@ public final class MainActivity extends Activity {
             if (session == current) toast(getString(R.string.lock_sent, pcName));
         }, error -> {
             busy = false;
-            if (session == current) showError(getString(R.string.lock_failed), error);
+            if (shuttingDown(error)) finishShutdown(current);
+            else if (session == current) showError(getString(R.string.lock_failed), error);
         });
     }
 
@@ -1134,7 +1137,18 @@ public final class MainActivity extends Activity {
                 (PhoneReceiver.SESSION_ENDED.equals(refusal.code) || "access_denied".equals(refusal.code));
     }
 
-    private void finishPhoneSession(SupportClient.Session current) {
+    private static boolean shuttingDown(Exception error) {
+        return error instanceof SupportClient.Rejected refusal && PhoneReceiver.SHUTTING_DOWN.equals(refusal.code);
+    }
+
+    private void finishShutdown(SupportClient.Session current) {
+        if (session != current) return;
+        toast(getString(R.string.device_shutting_down, pcName));
+        recheckingPc = null;
+        finishRemoteSession(current);
+    }
+
+    private void finishRemoteSession(SupportClient.Session current) {
         if (session != current) return;
         var available = new ArrayList<>(peers);
         available.removeIf(peer -> peer.fingerprint().equals(current.peer().fingerprint()));
@@ -1251,8 +1265,10 @@ public final class MainActivity extends Activity {
                 var decoder = new JpegRegions();
                 target.stream(task, selected, limited, (packet, geometry, route) -> decodePreview(task, decoder, packet, geometry, route));
             } catch (Exception error) {
-                if (phoneSessionEnded(error)) main.post(() -> {
-                    if (viewerTask == task && phoneTarget()) finishPhoneSession(target);
+                if (shuttingDown(error) || phoneSessionEnded(error)) main.post(() -> {
+                    if (viewerTask != task) return;
+                    if (shuttingDown(error)) finishShutdown(target);
+                    else if (phoneTarget()) finishRemoteSession(target);
                 });
             } finally {
                 task.cancelled = true;
@@ -1393,6 +1409,9 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             long started = SystemClock.uptimeMillis();
             try { target.heartbeat.pulseDirect(); }
+            catch (SupportClient.Rejected error) {
+                if (shuttingDown(error)) main.post(() -> { if (epoch == inputEpoch) finishShutdown(target); });
+            }
             finally {
                 long resume = pulseBackoffUntil(started, SystemClock.uptimeMillis());
                 main.post(() -> {

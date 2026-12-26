@@ -7,8 +7,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.projection.MediaProjectionManager;
@@ -88,6 +90,26 @@ public final class PhoneReceiveService extends Service {
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    private final BroadcastReceiver shutdown = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            // Stopping a single Android user also sends ACTION_SHUTDOWN, without the foreground flag.
+            if (closed || !Intent.ACTION_SHUTDOWN.equals(intent.getAction()) ||
+                    (intent.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) == 0 ||
+                    intent.getBooleanExtra(Intent.EXTRA_SHUTDOWN_USERSPACE_ONLY, false)) return;
+            if (receiver != null) {
+                var pending = goAsync();
+                receiver.shuttingDown().orTimeout(750, TimeUnit.MILLISECONDS)
+                        .whenComplete((sent, error) -> pending.finish());
+            }
+            finish();
+        }
+    };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        registerReceiver(shutdown, new IntentFilter(Intent.ACTION_SHUTDOWN), RECEIVER_NOT_EXPORTED);
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || STOP.equals(intent.getAction())) finish();
@@ -274,6 +296,7 @@ public final class PhoneReceiveService extends Service {
     }
 
     @Override public void onDestroy() {
+        unregisterReceiver(shutdown);
         close();
         super.onDestroy();
     }

@@ -69,6 +69,7 @@
     <string name="disconnect_failed">Impossible de se déconnecter</string>
     <string name="paused_locally">En pause sur ce téléphone</string>
     <string name="ended_locally">Session terminée sur ce téléphone</string>
+    <string name="device_shutting_down">%1$s s’éteint. Assistance terminée.</string>
     <string name="disconnect_unconfirmed">L’appareil distant n’a pas confirmé la déconnexion. La session peut rester réservée jusqu’à son expiration.\n\n%1$s</string>
     <string name="disconnected_reconnect">En pause · Reprendre</string>
     <string name="dismiss_notice">Fermer l’avis</string>

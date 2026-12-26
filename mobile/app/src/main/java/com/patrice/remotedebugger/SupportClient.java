@@ -184,7 +184,9 @@ final class SupportClient {
 
         Reply request(DesktopTransport.Channel channel, String operation, JSONObject args, int seconds) throws Exception {
             requirePermission();
-            return exchange(channel, operation, args, token, seconds);
+            var reply = exchange(channel, operation, args, token, seconds);
+            if ("session.heartbeat".equals(operation) && reply.data() instanceof JSONObject status) checkShutdown(status);
+            return reply;
         }
 
         JSONObject saved() { return Wire.json("peer", peer.json(), "token", token, "binary", binary); }
@@ -386,7 +388,7 @@ final class SupportClient {
                 catch (Exception ignored) { close(); } // Real input can reopen or use the relay.
             }
 
-            synchronized void pulseDirect() {
+            synchronized void pulseDirect() throws Rejected {
                 var active = channel;
                 if (active == null || active.route != ConnectionRoute.WAN || preferred != null) return;
                 try {
@@ -394,6 +396,7 @@ final class SupportClient {
                     request(active, "session.heartbeat", Wire.json("interactive", true), 3);
                     LatencyTrace.mark("pulseUs", -1, (System.nanoTime() - started) / 1000);
                 }
+                catch (Rejected refused) { close(); throw refused; }
                 catch (Exception unavailable) { close(); }
             }
 
@@ -441,8 +444,15 @@ final class SupportClient {
         }
     }
 
+    static void checkShutdown(JSONObject status) throws Rejected {
+        if (Boolean.TRUE.equals(status.opt("shuttingDown")) || PhoneReceiver.SHUTTING_DOWN.equals(status.opt("error")))
+            throw new Rejected(PhoneReceiver.SHUTTING_DOWN, status.optString("message"));
+    }
+
     static Geometry screenControl(JSONObject control, Geometry layout) throws IOException {
-        return switch (control.optString("type")) {
+        String type = control.optString("type");
+        if (PhoneReceiver.SESSION_ENDED.equals(type) || "stream_error".equals(type)) checkShutdown(control);
+        return switch (type) {
             case PhoneReceiver.SESSION_ENDED -> throw new Rejected(PhoneReceiver.SESSION_ENDED, control.optString("message"));
             case "stream_error" -> {
                 String detail = control.optString("message");

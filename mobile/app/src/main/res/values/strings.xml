@@ -70,6 +70,7 @@
     <string name="disconnect_failed">Could not disconnect</string>
     <string name="paused_locally">Paused on this phone</string>
     <string name="ended_locally">Ended on this phone</string>
+    <string name="device_shutting_down">%1$s is shutting down. Support ended.</string>
     <string name="disconnect_unconfirmed">The remote device didn’t confirm the disconnect. It may keep the session reserved until it times out.\n\n%1$s</string>
     <string name="disconnected_reconnect">Paused · Resume</string>
     <string name="dismiss_notice">Dismiss notice</string>

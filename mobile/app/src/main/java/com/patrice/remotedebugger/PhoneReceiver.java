@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -50,6 +51,8 @@ final class PhoneReceiver implements Closeable {
     static final String PLATFORM = "android";
     static final String RELAY_NAME_SUFFIX = " (Android)";
     static final String SESSION_ENDED = "session_ended";
+    static final String SHUTTING_DOWN = "device_shutting_down";
+    private static final String SHUTDOWN_MESSAGE = "The phone is shutting down.";
     private static final String SHARING_STOPPED = "The phone stopped sharing.";
     static final String DISCOVERY = "REMOTEDEBUGGER_DISCOVER_V2";
     static final int DISCOVERY_PORT = 45833;
@@ -104,6 +107,7 @@ final class PhoneReceiver implements Closeable {
     private volatile long lastContact, permittedUntil;
     private volatile Grant grant;
     private volatile boolean closed, pairing, paused;
+    private volatile CompletableFuture<Void> shutdownNotice;
 
     PhoneReceiver(String name, boolean allowTouch, ConnectivityManager networks, PhoneAccess.Relay profile,
                   AccessCheck access, Supplier<PhoneCapture> capture,
@@ -271,6 +275,7 @@ final class PhoneReceiver implements Closeable {
             var output = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16 * 1024));
             boolean persistent = false, callbackControl = false;
             PhoneTouch.Input controls = null;
+            Grant heartbeatGrant = null;
             String id = "";
             try {
                 do {
@@ -279,6 +284,10 @@ final class PhoneReceiver implements Closeable {
                     String operation = request.optString("operation");
                     if (id.isEmpty() || id.length() > 64) return;
                     if (callback == null && "pair.v2".equals(operation)) { pair(request, id, key, input, output); return; }
+                    // Closing revokes the grant immediately. A bound heartbeat can still receive the final reason.
+                    if (shutdownNotice != null && "session.heartbeat".equals(operation) &&
+                            heartbeatGrant != null && heartbeatGrant.authorizes(key, request))
+                        throw new Refused(SHUTTING_DOWN, SHUTDOWN_MESSAGE);
                     var active = callback == null ? grant : callback.grant;
                     if (!permitted(active, certificate) || !active.authorizes(key, request))
                         throw new Refused("access_denied", "This phone support session has ended.");
@@ -296,6 +305,8 @@ final class PhoneReceiver implements Closeable {
                     if (args == null) args = Wire.json();
                     switch (operation) {
                         case "session.heartbeat" -> {
+                            heartbeatGrant = active;
+                            if (shutdownNotice != null) throw new Refused(SHUTTING_DOWN, SHUTDOWN_MESSAGE);
                             persistent |= args.optBoolean("keepAlive");
                             reply(output, id, Wire.json("machine", name, "platform", PLATFORM, "persistent", persistent,
                                     "session", Wire.json("connected", true, "hasPaired", true, "ready", true, "state", "connected"),
@@ -380,6 +391,7 @@ final class PhoneReceiver implements Closeable {
             } catch (Refused denied) {
                 try { Wire.write(output, Wire.json("id", id, "ok", false, "error", denied.code, "message", denied.getMessage())); }
                 finally { if (CAPTURE_DENIED.equals(denied.code)) ended.run(); }
+                if (SHUTTING_DOWN.equals(denied.code)) shutdownNotice.complete(null);
             } finally {
                 if (callbackControl) callbackChannel.compareAndSet(raw, null);
                 if (controls != null) controls.close();
@@ -447,6 +459,7 @@ final class PhoneReceiver implements Closeable {
         source.add(viewer);
         try {
             var frame = viewer.next(5000);
+            if (shutdownNotice != null) throw new Refused(SHUTTING_DOWN, SHUTDOWN_MESSAGE);
             if (frame == null) throw new Refused("screen_unavailable", "The Android screen is unavailable.");
             var display = frame.geometry();
             String codec = frame.codec();
@@ -476,9 +489,17 @@ final class PhoneReceiver implements Closeable {
                 frame = viewer.next(4000);
             }
         } finally { source.remove(viewer); }
-        if (adaptive && closed)
-            Wire.writePacket(output, 3, -1, System.currentTimeMillis(), 0,
-                    Wire.utf8(Wire.json("type", SESSION_ENDED, "message", SHARING_STOPPED).toString()));
+        if (adaptive && closed) {
+            var notice = shutdownNotice;
+            Wire.writePacket(output, 3, -1, System.currentTimeMillis(), 0, Wire.utf8(endControl(notice != null).toString()));
+            if (notice != null) notice.complete(null);
+        }
+    }
+
+    static JSONObject endControl(boolean shutdown) {
+        return shutdown
+                ? Wire.json("type", SESSION_ENDED, "error", SHUTTING_DOWN, "shuttingDown", true, "message", SHUTDOWN_MESSAGE)
+                : Wire.json("type", SESSION_ENDED, "message", SHARING_STOPPED);
     }
 
     private void discover() {
@@ -601,6 +622,13 @@ final class PhoneReceiver implements Closeable {
 
     private static void reply(DataOutputStream output, String id, Object data) throws IOException {
         Wire.write(output, Wire.json("id", id, "ok", true, "data", data));
+    }
+
+    synchronized CompletableFuture<Void> shuttingDown() {
+        if (closed || grant == null) return CompletableFuture.completedFuture(null);
+        shutdownNotice = new CompletableFuture<>();
+        close();
+        return shutdownNotice;
     }
 
     @Override public synchronized void close() {
