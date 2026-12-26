@@ -179,21 +179,22 @@ internal static class UnattendedSupport
         AgentServer? agent = null;
         try
         {
-            // Only the exact process started by the protected service may attach.
+            // Overlap cold, read-only setup with the broker handshake. Only the exact
+            // process started by the protected service may proceed past the checks below.
+            bool serviceDesktop = Environment.GetCommandLineArgs().Contains("--service-desktop");
+            if (serviceDesktop) _ = Task.Run(() => ExecutableIdentity.Sha256);
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
             if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(self.SessionId);
-            if (Environment.GetCommandLineArgs().Contains("--service-desktop"))
+            if (serviceDesktop)
             {
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
                 if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;
                 pendingTransport = target;
-                // Overlap the installed image check and protocol setup with local agent
-                // initialization. ControlDesktopAsync still verifies the actual grant.
+                // ControlDesktopAsync verifies the actual grant.
                 _ = Task.Run(() =>
                 {
-                    _ = ExecutableIdentity.Sha256;
                     _ = Json.Options.GetTypeInfo(typeof(DesktopHandoff));
                     _ = Json.Options.GetTypeInfo(typeof(Request));
                     _ = Json.Options.GetTypeInfo(typeof(Reply));

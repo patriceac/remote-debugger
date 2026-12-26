@@ -2261,9 +2261,18 @@ public sealed partial class MainForm : Forms.Form
             ClearReconnectWarning();
             bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
             ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
-            if (firstDesktopFrame) lastStreamStatistics = 0;
-            if (firstDesktopFrame) diagnostics.Record("desktop_frame_presented",
-                DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
+            if (firstDesktopFrame)
+            {
+                lastStreamStatistics = 0;
+                awaitingSignInPaint = frame.SignedOut;
+                diagnostics.Record("desktop_frame_presented",
+                    DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
+            }
+            if (awaitingSignInPaint && frame.SignedOut && displayedFrame is { } surface && HasSignInPaint(surface.Image))
+            {
+                awaitingSignInPaint = false;
+                diagnostics.Record("sign_in_nonblack_frame", DiagnosticContext());
+            }
             if (string.IsNullOrEmpty(streamCodec)) streamCodec = frame.Codec.Equals("h264", StringComparison.OrdinalIgnoreCase) ? "H.264" : "JPEG";
             if (liveStream != null && streamStartedUtc is { } started)
             {

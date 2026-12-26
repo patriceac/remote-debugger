@@ -30,7 +30,7 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session, CaptureBuffer buffer, Action<string> stage)
+    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage)
     {
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
             DesktopCapture.SignInDesktopIsActive && DesktopCapture.IsAvailable &&
@@ -43,12 +43,26 @@ internal static class SignedOutDesktop
         using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
         if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
             !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
-        stage("read");
-        using var image = DesktopCapture.CaptureBitmap(0, null, buffer, trackChanges: false).Capture;
-        if (image == null || !Current() || window != GetForegroundWindow() || owner.HasExited ||
-            GetWindowThreadProcessId(window, out var current) == 0 || current != pid) return null;
+        stage("layout");
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        if (screens.Length == 0) return null;
+        var bounds = screens[0].Bounds;
+        var layout = DesktopCapture.LayoutId();
+        bool SameWindow() => Current() && window == GetForegroundWindow() && !owner.HasExited &&
+            GetWindowThreadProcessId(window, out var current) != 0 && current == pid;
+        if (!SameWindow()) return null;
+        stage("copy");
+        var captured = DateTimeOffset.UtcNow;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        var bitmap = pixels.Capture(bounds);
+        stage("postcheck");
+        if (!SameWindow() || layout != DesktopCapture.LayoutId()) return null;
         stage("encode");
-        return DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
+        using var image = new CapturedDesktop(scaler.PrepareJpeg(bitmap), captured,
+            new(bounds.X, bounds.Y, bounds.Width, bounds.Height, layout), "",
+            System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, OwnsBitmap: false);
+        var jpeg = DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
+        return SameWindow() ? jpeg : null;
     }
 
     internal sealed class ClockGuard

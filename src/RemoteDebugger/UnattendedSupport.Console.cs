@@ -29,13 +29,16 @@ internal sealed partial class UnattendedSupportHost
     internal sealed class VideoWarmup(bool cold)
     {
         private bool pending = cold, replaced;
-        internal bool Needed(ReceiverMode mode, bool running) =>
-            pending && !running && mode is ReceiverMode.Presence or ReceiverMode.Registered;
+        private long retryAt;
+        internal bool Needed(ReceiverMode mode, bool running, long now) =>
+            pending && !running && now >= retryAt && mode is ReceiverMode.Presence or ReceiverMode.Registered;
         internal void Consume() => pending = false;
-        internal void Exited(int code)
+        internal void Exited(long now)
         {
-            // Windows is terminating this session. Wait for the new console.
-            if (replaced || code == 0x40010004 /* DBG_TERMINATE_PROCESS */) return;
+            // A process exit is not a console detach. Give WTS a chance to publish
+            // the change and recheck the same active console and lease before launch.
+            if (replaced) return;
+            retryAt = now + 100;
             replaced = pending = true;
         }
     }
@@ -110,12 +113,22 @@ internal sealed partial class UnattendedSupportHost
         bool leased = ObserveConsole(console, mode);
         SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
         bool signIn = NeedsSignInHelper(mode, signInHelper != null);
-        if (!signIn && (!leased || warmup?.Needed(mode, signInHelper != null) != true ||
+        if (!signIn && (!leased || warmup?.Needed(mode, signInHelper != null, Environment.TickCount64) != true ||
             !VideoLeaseCurrent(videoSession, console.Id, videoDeadline, Environment.TickCount64) ||
-            InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || !WindowsSharing.Enabled(videoScope))) return;
+            InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || InteractiveProcessLauncher.SessionLocked(console.Id) != false ||
+            !WindowsSharing.Enabled(videoScope))) return;
         warmup?.Consume();
-        var helper = Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(console.Id,
-            ["--unattended-agent", "--service-desktop"]));
+        Process helper;
+        try
+        {
+            helper = Process.GetProcessById(InteractiveProcessLauncher.StartUnattendedAgent(console.Id,
+                ["--unattended-agent", "--service-desktop"]));
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            videoSource = "launch_failed_" + ex.NativeErrorCode;
+            throw;
+        }
         try
         {
             var identity = ProcessIdentity.Capture(helper.Id);
@@ -124,7 +137,12 @@ internal sealed partial class UnattendedSupportHost
                 !string.Equals(identity.ExecutablePath, configuration.RegisteredApplicationPath, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Unexpected sign-in helper identity.");
             // Retain a handle so Windows can report the exit code after logoff.
-            try { _ = helper.Handle; }
+            try
+            {
+                _ = helper.Handle;
+                helper.Exited += (_, _) => { RequestConsoleScan(); NotifyDesktopChange(); };
+                helper.EnableRaisingEvents = true;
+            }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
             signInTransport = CreateServiceTransport(identity);
             videoSource = "attached";
@@ -194,7 +212,7 @@ internal sealed partial class UnattendedSupportHost
                 {
                     int code = signInHelper.ExitCode;
                     videoSource += "_" + code;
-                    if (leasedConsole) warmup?.Exited(code);
+                    if (leasedConsole) warmup?.Exited(Environment.TickCount64);
                 }
                 catch (System.ComponentModel.Win32Exception) { }
             }
@@ -241,7 +259,7 @@ internal sealed partial class UnattendedSupportHost
                     ? args.TryGetProperty("watchVideo", out var video) && video.ValueKind == JsonValueKind.True : null;
                 bool leased = ObserveConsole(console, mode, watching);
                 if (previous != serviceConsole || NeedsSignInHelper(mode, signInHelper != null) ||
-                    warmup?.Needed(mode, signInHelper != null) == true)
+                    warmup?.Needed(mode, signInHelper != null, Environment.TickCount64) == true)
                     RequestConsoleScan();
                 var change = Volatile.Read(ref consoleChange);
                 var transitionTransport = leased ? signInTransport : null;

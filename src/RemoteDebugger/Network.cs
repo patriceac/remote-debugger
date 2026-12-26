@@ -460,7 +460,7 @@ public sealed partial class AgentServer : IDisposable
             if (desktopTransport is { } desktop)
             {
                 Volatile.Write(ref listening, 1);
-                _ = Task.Run(() => AcceptDesktopAsync(desktop));
+                _ = AcceptDesktopAsync(desktop);
             }
             else
             {
@@ -1456,6 +1456,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
             }
             return result;
         }
+        Task<H264Encoder>? preparing = null;
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
@@ -1498,7 +1499,15 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 }
                 // The new desktop has already been authorized. Show it before cold GPU/codec startup.
                 if (preview) await SendFirstAsync();
-                if (controllerCanH264)
+                if (preview && SignedOut)
+                {
+                    // The lock surface may still be black. Send live JPEG repaints
+                    // while the software encoder and its DLLs initialize.
+                    var source = first.Bitmap.Size;
+                    preparing = Task.Run(() => new H264Encoder(source.Width, source.Height, size.Width, size.Height,
+                        fps, quality, preferHardware: false));
+                }
+                else if (controllerCanH264)
                 {
                     try
                     {
@@ -1562,8 +1571,20 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                 bool sent = false;
                 if (capture.Capture is { } current)
                 {
-                    using (current)
-                        sent = await SendAdaptiveFrameAsync(tls, current, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
+                    using var picture = current;
+                    if (preparing is { IsCompleted: true } codec)
+                    {
+                        preparing = null;
+                        try { state.Encoder = await codec; }
+                        catch (Exception ex) { state.FallbackReason = "x264 unavailable: " + ex.Message; }
+                        if (state.Encoder != null && state.Geometry == current.Geometry && first.Geometry == current.Geometry)
+                        {
+                            state.Codec = "h264";
+                            await SendCodecChangeAsync(tls, state, ct);
+                        }
+                        else { state.Encoder?.Dispose(); state.Encoder = null; }
+                    }
+                    sent = await SendAdaptiveFrameAsync(tls, picture, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
                     unchanged = 0;
                 }
                 if (!sent)
@@ -1578,6 +1599,9 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
                     }
                     else
                     {
+                        // A new lock surface can be black while Windows paints the sign-in UI.
+                        // Keep sampling at the requested rate through that first repaint.
+                        if (SignedOut && preview && Environment.TickCount64 - capturedAt < 3000) unchanged = 0;
                         unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
                         if (unchanged == 0) ResumeOnInput();
                     }
@@ -1614,6 +1638,11 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
         finally
         {
             state.Encoder?.Dispose();
+            if (preparing != null)
+            {
+                try { (await preparing).Dispose(); }
+                catch (Exception) { } // Encoder initialization failed after the source retired.
+            }
         }
     }
 

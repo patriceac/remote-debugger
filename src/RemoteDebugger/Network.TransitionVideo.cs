@@ -89,11 +89,12 @@ public sealed partial class AgentServer
             // Each new read still requires the service's next matching request.
             var reason = SignedOutDesktop.Invoke(() =>
             {
-                using var pixels = new CaptureBuffer(jpegWidth: 1280);
+                using var pixels = new GdiFrameBuffer();
+                using var scaler = new CaptureBuffer(jpegWidth: 1280);
                 while (Allowed())
                 {
                     if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
-                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, value => Volatile.Write(ref sampling, value));
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => Volatile.Write(ref sampling, value));
                     if (image == null || !Allowed()) return "no_confirmed_logon_ui";
                     Volatile.Write(ref sampling, "pipe");
                     Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : "live", image), ct).GetAwaiter().GetResult();

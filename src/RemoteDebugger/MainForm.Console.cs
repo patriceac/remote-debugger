@@ -39,6 +39,19 @@ public sealed partial class MainForm
         RefreshControllerControls();
     }
 
+    // Time the first non-black repaint separately. No pixels are logged or delayed.
+    private bool awaitingSignInPaint;
+    internal static bool HasSignInPaint(Bitmap image)
+    {
+        for (int y = 1; y < 10; y++)
+            for (int x = 1; x < 16; x++)
+            {
+                var pixel = image.GetPixel(image.Width * x / 16, image.Height * y / 10);
+                if (Math.Max(pixel.R, Math.Max(pixel.G, pixel.B)) > 16) return true;
+            }
+        return false;
+    }
+
     private object? displayedTransition;
     private long transitionExpires;
     private bool TransitionVisible => displayedTransition != null && Environment.TickCount64 < transitionExpires &&

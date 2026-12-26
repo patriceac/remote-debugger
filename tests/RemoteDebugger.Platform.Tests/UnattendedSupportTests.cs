@@ -45,20 +45,20 @@ public sealed class UnattendedSupportTests
     public void VideoLeaseAllowsOneColdStartAndOneReplacementOnlyAfterExit()
     {
         var lease = new UnattendedSupportHost.VideoWarmup(cold: true);
-        Assert.False(lease.Needed(ReceiverMode.Disabled, false));
-        Assert.False(lease.Needed(ReceiverMode.SignedOut, false));
-        Assert.False(lease.Needed(ReceiverMode.LockScreen, false));
-        Assert.False(lease.Needed(ReceiverMode.Presence, true));
-        Assert.True(lease.Needed(ReceiverMode.Presence, false));
+        Assert.False(lease.Needed(ReceiverMode.Disabled, false, 1000));
+        Assert.False(lease.Needed(ReceiverMode.SignedOut, false, 1000));
+        Assert.False(lease.Needed(ReceiverMode.LockScreen, false, 1000));
+        Assert.False(lease.Needed(ReceiverMode.Presence, true, 1000));
+        Assert.True(lease.Needed(ReceiverMode.Presence, false, 1000));
         lease.Consume();
-        Assert.False(lease.Needed(ReceiverMode.Registered, false));
-        lease.Exited(0x40010004);
-        Assert.False(lease.Needed(ReceiverMode.Presence, false));
-        lease.Exited(2);
-        Assert.True(lease.Needed(ReceiverMode.Registered, false));
+        Assert.False(lease.Needed(ReceiverMode.Registered, false, 1000));
+        lease.Exited(1000);
+        Assert.False(lease.Needed(ReceiverMode.Presence, false, 1099));
+        Assert.False(lease.Needed(ReceiverMode.Disabled, false, 1100));
+        Assert.True(lease.Needed(ReceiverMode.Registered, false, 1100));
         lease.Consume();
-        lease.Exited(2);
-        Assert.False(lease.Needed(ReceiverMode.Presence, false));
+        lease.Exited(1200);
+        Assert.False(lease.Needed(ReceiverMode.Presence, false, 1400));
     }
 
     [Fact]
