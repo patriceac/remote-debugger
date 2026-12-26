@@ -92,6 +92,7 @@ internal static partial class SupportInstaller
     }
 
     private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
+    private static readonly Version UpdaterMigrationVersion = new(1, 0, 7, 0);
 
     // Alternate users cannot read the updater's private files. Its protected
     // service registration is visible to them and contains no credentials.
@@ -125,7 +126,7 @@ internal static partial class SupportInstaller
         string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
         if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested) return;
         var old = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion);
-        if (old is not { Major: 1, Minor: 0, Build: >= 0, Revision: 0 } || old >= CheckNowVersion) return;
+        if (old is not { Major: 1, Minor: 0, Build: >= 0, Revision: 0 } || old >= UpdaterMigrationVersion) return;
         using var background = BackgroundWork.ForThread();
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
         if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
@@ -137,7 +138,7 @@ internal static partial class SupportInstaller
         if (updater.Status != ServiceControllerStatus.Running) return;
         try
         {
-            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != CheckNowVersion) return;
+            if (VerifyUpdater(exe, config) != old || StageUpdater(next, config) != UpdaterMigrationVersion) return;
             ct.ThrowIfCancellationRequested();
             updater.Stop(false);
             updater.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));

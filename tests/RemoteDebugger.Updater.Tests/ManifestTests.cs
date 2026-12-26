@@ -9,6 +9,10 @@ namespace RemoteDebugger.Updater.Tests;
 public sealed class ManifestTests
 {
     [Fact]
+    public void RefusedSleepHoldDoesNotBlockAnUpdate() =>
+        Assert.Null(UpdateService.TryHoldPower(() => throw new System.ComponentModel.Win32Exception(5)));
+
+    [Fact]
     public void OnlyThePinnedReleaseCanAdvanceAndAnInterruptedBuildCanBeSkipped()
     {
         using var key = RSA.Create(2048);

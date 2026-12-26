@@ -101,6 +101,12 @@ internal sealed class UpdateService : ServiceBase
 
     private sealed record Enrollment(string Version, string Sha256);
 
+    internal static IDisposable? TryHoldPower(Func<IDisposable> acquire)
+    {
+        try { return acquire(); }
+        catch (System.ComponentModel.Win32Exception ex) { Trace.WriteLine(ex.Message); return null; }
+    }
+
     private async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
         string pin, bool recovered, CancellationToken ct)
     {
@@ -160,18 +166,16 @@ internal sealed class UpdateService : ServiceBase
             }
             if (first || newer)
             {
+                using var power = TryHoldPower(PowerRequestScope.HoldSystemAwakeForUpdate);
                 if (!File.Exists(staged) || Package.Hash(staged) != release.Sha256)
                     await feed.StageAsync(release, staged, pin, ct);
                 else Package.Verify(staged, release.Version, release.Sha256, pin);
-            }
-            if (first)
-            {
-                if (state == "failed" && !newer) throw new InvalidDataException("Bootstrap files no longer match.");
-                await ReportAsync("ready");
-                if (!newer) { File.Delete(staged); return; }
-            }
-            if (newer)
-            {
+                if (first)
+                {
+                    if (state == "failed" && !newer) throw new InvalidDataException("Bootstrap files no longer match.");
+                    await ReportAsync("ready");
+                    if (!newer) { File.Delete(staged); return; }
+                }
                 await feed.ReportAsync("installing", release.Version, release.Sha256, ct);
                 ct.ThrowIfCancellationRequested();
                 state = installer.Apply(staged, release.Version, release.Sha256);

@@ -44,12 +44,17 @@ public sealed class ServiceCaptureTests
         old.Stage = "postcheck";
         Assert.Equal("postcheck", gate.Begin(fresh, AgentServer.TransitionTimeoutMs - 1));
         Assert.Equal("postcheck", gate.Begin(Pull(3), 500));
+        Assert.NotSame(old.Desktop, fresh.Desktop);
         Assert.Null(gate.Begin(fresh, 500));
+        Assert.Same(old.Desktop, fresh.Desktop);
         Assert.Equal("desktop", gate.Begin(Pull(), 1000)); // never a third concurrent read
         Assert.True(gate.End(fresh));
         Assert.Null(gate.Begin(fresh, 1010));
         Assert.False(gate.End(old)); // no late image
         Assert.True(gate.End(fresh));
+        var later = Pull(3);
+        Assert.Null(gate.Begin(later, 1100));
+        Assert.NotSame(old.Desktop, later.Desktop);
     }
 
     [Fact]

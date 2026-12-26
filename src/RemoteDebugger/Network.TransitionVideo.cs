@@ -25,7 +25,7 @@ public sealed partial class AgentServer
                 lastCheck = now;
             }
         }
-        internal long? Event, First, Last;
+        internal long? Event, First, Last, NewConsole, NewPipe;
         internal int Count;
         internal long MaxGap;
         private long lastPull, maxPull, maxBetweenPulls;
@@ -41,11 +41,11 @@ public sealed partial class AgentServer
         {
             if (state == null) return null;
             State = state;
-            return new(state, Event, First, Last, Count, MaxGap, waits, busyReplies, maxPull, maxBetweenPulls);
+            return new(state, Event, First, Last, Count, MaxGap, waits, busyReplies, maxPull, maxBetweenPulls, NewConsole, NewPipe);
         }
         internal void Reset()
         {
-            state = null; waits.Clear(); Event = First = Last = null;
+            state = null; waits.Clear(); Event = First = Last = NewConsole = NewPipe = null;
             Count = busyReplies = 0;
             MaxGap = lastPull = maxPull = maxBetweenPulls = 0;
         }
@@ -69,6 +69,7 @@ public sealed partial class AgentServer
     internal sealed class TransitionRead(JsonElement message)
     {
         internal readonly JsonElement Message = message;
+        internal SignedOutDesktop.CaptureDesktop Desktop = new();
         internal volatile string Stage = "desktop";
     }
 
@@ -88,6 +89,7 @@ public sealed partial class AgentServer
                     retiring = active;
                 }
                 else if (retiring != null && !SameTransition(retiring.Message, read.Message)) return retiring.Stage;
+                if (retiring != null) read.Desktop = retiring.Desktop;
                 active = read;
                 started = now;
                 read.Stage = "desktop";
@@ -148,7 +150,6 @@ public sealed partial class AgentServer
         }
         string Capture()
         {
-            if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
             if (UnattendedSupport.LockScreenSession is { } locked &&
                 (sessionId != locked || InteractiveProcessLauncher.SessionLocked(locked) != true)) return "blocked_desktop_not_locked";
             // Stay on one desktop-bound thread for this single Windows transition.
@@ -157,6 +158,7 @@ public sealed partial class AgentServer
             {
                 using var pixels = new GdiFrameBuffer();
                 using var scaler = new CaptureBuffer(jpegWidth: 1280);
+                read.Stage = "permission";
                 while (Allowed())
                 {
                     read.Stage = "desktop_check";
@@ -171,9 +173,10 @@ public sealed partial class AgentServer
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
                     if (!SameTransition(message, next)) return "change_expired";
                     if (sampling.Begin(read, Environment.TickCount64) is { } busy) return "busy_" + busy;
+                    read.Stage = "permission";
                 }
                 return "change_expired";
-            });
+            }, read.Desktop);
         }
         string result;
         try { result = Capture(); }
@@ -208,6 +211,8 @@ public sealed partial class AgentServer
         uint active = InteractiveProcessLauncher.ActiveConsoleSessionId;
         if (active is 0 or uint.MaxValue)
         { timing.State = "console_detached"; return false; }
+        bool replacement = active != video.LostSession;
+        if (replacement) timing.NewConsole ??= Environment.TickCount64 - lost;
         if (UnattendedSupport.TransitionTransport is not { ServiceOwned: true } pipe ||
             pipe.NetworkProcessId != Environment.ProcessId || pipe.DesktopProcess.UserSid != UnattendedSupport.SystemSid ||
             pipe.DesktopProcess.SessionId != active)
@@ -222,17 +227,22 @@ public sealed partial class AgentServer
         if (!ending) timing.Event ??= change!.At - lost;
         TransitionReply? reply = null;
         var stage = "connect";
+        long requestedAt = now;
         try
         {
             var changed = waiting?.CaptureChanged.Token ?? default;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, changed.IsCancellationRequested ? default : changed);
-            // Allow for initial pipe verification. A warm pull need not wait as long.
-            timeout.CancelAfter(video.Source == pipe ? TransitionTimeoutMs : 400);
+            // Starting the new console process can take longer than a capture.
+            // A desktop change still cancels the connect immediately.
+            timeout.CancelAfter(video.Source == pipe ? TransitionTimeoutMs : replacement ? 1500 : 400);
             if (video.Source != pipe)
             {
                 video.ReleaseSource();
                 video.Reader = await OpenDesktopAsync(pipe, timeout.Token);
                 video.Source = pipe;
+                requestedAt = Environment.TickCount64;
+                if (replacement) timing.NewPipe ??= requestedAt - lost;
+                timeout.CancelAfter(400);
             }
             var local = video.Reader!;
             stage = "capture";
@@ -248,7 +258,7 @@ public sealed partial class AgentServer
         }
         finally { timing.Pulled(now, Environment.TickCount64, reply?.State); }
         timing.State = reply.State;
-        bool StillLive() => Environment.TickCount64 - now < 500 && WatchingConsoleVideo && serviceDesktop == waiting &&
+        bool StillLive() => Environment.TickCount64 - requestedAt < 500 && WatchingConsoleVideo && serviceDesktop == waiting &&
             serviceDesktop is not { Ready: true, Available: true } && UnattendedSupport.TransitionTransport == pipe &&
             UnattendedSupport.TransitionChange == change && WindowsSharing.Enabled(WindowsSharingScope) &&
             pipe.DesktopProcess.SessionId == InteractiveProcessLauncher.ActiveConsoleSessionId;

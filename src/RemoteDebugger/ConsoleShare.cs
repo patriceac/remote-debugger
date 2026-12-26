@@ -97,7 +97,16 @@ internal static class ConsoleShare
             // A cold login can deliver the request immediately. Use Welcome for the same preparation.
             bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
             var waiting = prepareDuringUnlock ? Task.Run(WaitForDesktop, ct) : null;
-            if (prepareDuringUnlock && !prepared) PrepareStandby();
+            void PrepareNotice()
+            {
+                _ = notice.Handle;
+                foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+            }
+            if (prepareDuringUnlock)
+            {
+                if (!prepared) PrepareStandby();
+                PrepareNotice();
+            }
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
             using var timer = new Forms.Timer { Interval = 250 };
@@ -121,8 +130,7 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            _ = notice.Handle;
-            foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+            if (!notice.IsHandleCreated) PrepareNotice();
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();

@@ -125,7 +125,35 @@ internal static class SignedOutDesktop
         return point;
     }
 
-    internal static T Invoke<T>(Func<T> action)
+    // A replacement read of the same transition can use the live thread's desktop.
+    // The last thread releases it. No image or permission is retained.
+    internal sealed class CaptureDesktop
+    {
+        private nint handle;
+        private int users;
+        internal nint Acquire()
+        {
+            lock (this)
+            {
+                if (handle == 0) handle = OpenInputDesktop(0, false, 0x01FF);
+                if (handle == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+                users++;
+                return handle;
+            }
+        }
+
+        internal void Release()
+        {
+            lock (this)
+            {
+                if (--users != 0) return;
+                CloseDesktop(handle);
+                handle = 0;
+            }
+        }
+    }
+
+    internal static T Invoke<T>(Func<T> action, CaptureDesktop? transition = null)
     {
         if (!NeedsDispatch) return action();
         T result = default!;
@@ -137,10 +165,10 @@ internal static class SignedOutDesktop
         {
             try
             {
-                desktop = OpenInputDesktop(0, false, 0x01FF);
+                desktop = transition?.Acquire() ?? OpenInputDesktop(0, false, 0x01FF);
                 if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Win32Exception(Marshal.GetLastWin32Error());
                 bound = true;
-                if (UnattendedSupport.IsWorker && (DesktopCapture.IsDefaultDesktop || !DesktopCapture.SignInDesktopIsActive ||
+                if (UnattendedSupport.IsWorker && (!DesktopCapture.OnSignInDesktop ||
                     UnattendedSupport.LockScreenSession is { } session && (InteractiveProcessLauncher.ActiveConsoleSessionId != session ||
                         InteractiveProcessLauncher.SessionLocked(session) != true)))
                     throw new InputBlockedException("Waiting for the registered Windows desktop agent.");
@@ -150,7 +178,11 @@ internal static class SignedOutDesktop
         }) { IsBackground = true, Name = "Remote Debugger sign-in desktop" };
         thread.Start();
         thread.Join();
-        if (desktop != IntPtr.Zero) CloseDesktop(desktop);
+        if (desktop != IntPtr.Zero)
+        {
+            if (transition != null) transition.Release();
+            else CloseDesktop(desktop);
+        }
         error?.Throw();
         return result;
     }

@@ -32,7 +32,7 @@ internal sealed class PowerRequestScope : IDisposable
     }
 
     public static PowerRequestScope HoldSystemAwakeForUpdate() =>
-        new("Remote Debugger is replacing and health-checking its signed executable.");
+        new("Remote Debugger is downloading or applying a signed update.");
 
     public void Dispose()
     {
