@@ -45,7 +45,18 @@ public sealed partial class AgentServer
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
-    private string? sampling;
+    private TransitionRead? sampling;
+    internal sealed class TransitionRead
+    {
+        internal volatile string Stage = "desktop";
+        internal string? Begin(ref TransitionRead? active)
+        {
+            Stage = "desktop";
+            return Interlocked.CompareExchange(ref active, this, null)?.Stage;
+        }
+        // A retired pipe can finish after a replacement has started reading.
+        internal void End(ref TransitionRead? active) => Interlocked.CompareExchange(ref active, null, this);
+    }
 
     // This request exists only on the attested local pipe. It has no controller
     // command, monitor selector, desktop grant, stored image, or input path.
@@ -76,36 +87,41 @@ public sealed partial class AgentServer
         if (!Current()) { await Wire.WriteAsync(pipe, new TransitionReply(ending ? "not_ending" : "change_expired"), ct); return; }
         // A blocked Windows read cannot be cancelled by closing the pipe. Never
         // pile up more reads behind it or deliver a late reply on a different pipe.
-        if (Interlocked.CompareExchange(ref sampling, "desktop", null) is { } stage)
+        var read = new TransitionRead();
+        if (read.Begin(ref sampling) is { } stage)
         {
             await Wire.WriteAsync(pipe, new TransitionReply("busy_" + stage), ct);
             return;
         }
-        try
+        string Capture()
         {
-            if (!DesktopCapture.SignInDesktopIsActive)
-            { await Wire.WriteAsync(pipe, new TransitionReply("desktop_changed"), ct); return; }
+            if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
+            if (UnattendedSupport.LockScreenSession is { } locked &&
+                (sessionId != locked || InteractiveProcessLauncher.SessionLocked(locked) != true)) return "blocked_desktop_not_locked";
             // Stay on one desktop-bound thread for this single Windows transition.
             // Each new read still requires the service's next matching request.
-            var reason = SignedOutDesktop.Invoke(() =>
+            return SignedOutDesktop.Invoke(() =>
             {
                 using var pixels = new GdiFrameBuffer();
                 using var scaler = new CaptureBuffer(jpegWidth: 1280);
                 while (Allowed())
                 {
                     if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
-                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => Volatile.Write(ref sampling, value));
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
                     if (image == null || !Allowed()) return "no_confirmed_logon_ui";
-                    Volatile.Write(ref sampling, "pipe");
+                    // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
+                    read.End(ref sampling);
                     Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : "live", image), ct).GetAwaiter().GetResult();
                     setup.CancelAfter(TimeSpan.FromSeconds(2));
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
                     if (!SameTransition(message, next)) return "change_expired";
+                    if (read.Begin(ref sampling) is { } busy) return "busy_" + busy;
                 }
                 return "change_expired";
             });
-            await Wire.WriteAsync(pipe, new TransitionReply(reason), ct);
         }
+        string result;
+        try { result = Capture(); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
             ArgumentException or InputBlockedException or System.Runtime.InteropServices.ExternalException)
         {
@@ -116,9 +132,10 @@ public sealed partial class AgentServer
                 System.ComponentModel.Win32Exception win => "win32_" + win.NativeErrorCode,
                 _ => "failed"
             };
-            await Wire.WriteAsync(pipe, new TransitionReply($"blocked_{sampling}_{reason}"), ct);
+            result = $"blocked_{read.Stage}_{reason}";
         }
-        finally { Volatile.Write(ref sampling, null); }
+        finally { read.End(ref sampling); }
+        await Wire.WriteAsync(pipe, new TransitionReply(result), ct);
     }
 
     internal static bool SameTransition(JsonElement first, JsonElement next) =>

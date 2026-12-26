@@ -165,6 +165,9 @@ internal static class UnattendedSupport
         catch (RemoteOperationException ex) when (ex.Code == "broker_invalid_request") { }
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetProcessShutdownParameters(uint level, uint flags);
+
     internal static async Task<int> RunAsync()
     {
         // An older broker owns this process and will stop it during service replacement.
@@ -193,6 +196,8 @@ internal static class UnattendedSupport
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
                 if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;
                 pendingTransport = target;
+                // Let ordinary apps finish first. Windows still controls logoff and terminates the helper.
+                _ = SetProcessShutdownParameters(0x1FF, 0);
                 // ControlDesktopAsync verifies the actual grant.
                 _ = Task.Run(() =>
                 {

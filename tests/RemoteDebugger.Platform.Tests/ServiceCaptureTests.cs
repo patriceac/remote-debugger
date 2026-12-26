@@ -6,6 +6,23 @@ using Xunit;
 public sealed class ServiceCaptureTests
 {
     [Fact]
+    public void ClosingAnIdlePipeCannotReleaseTheNextCapture()
+    {
+        AgentServer.TransitionRead? active = null;
+        var old = new AgentServer.TransitionRead();
+        var next = new AgentServer.TransitionRead();
+        Assert.Null(old.Begin(ref active));
+        old.Stage = "copy";
+        Assert.Equal("copy", next.Begin(ref active));
+        old.End(ref active); // JPEG complete, waiting on the pipe
+        Assert.Null(next.Begin(ref active));
+        old.End(ref active); // previous pipe closed
+        Assert.Equal("desktop", old.Begin(ref active));
+        next.End(ref active);
+        Assert.Null(old.Begin(ref active));
+    }
+
+    [Fact]
     public void CaptureThreadCannotMoveToAnotherWindowsTransition()
     {
         JsonElement Pull(string transition = "A", int session = 2, long lost = 4488) =>
