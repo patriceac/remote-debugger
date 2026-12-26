@@ -364,7 +364,7 @@ public sealed partial class AgentServer
                     else
                     {
                         config["type"] = Json.Element("stream_geometry");
-                        await streamSender.SendStreamControlAsync(network, video.Acks, config, ct);
+                        await streamSender.SendStreamControlAsync(network, video.Acks, config, ct, frameFollows: true);
                     }
                     bool Current() => serviceDesktop == binding && binding.Ready && binding.Available &&
                         SupportEnabled && !updateOnly && privateRemoved == 0 && Session is { Connected: true, Ready: true } &&

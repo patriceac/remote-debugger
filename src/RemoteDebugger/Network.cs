@@ -1585,7 +1585,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 if (capture.Capture is { } current)
                 {
                     using var picture = current;
-                    if (preparing is { IsCompleted: true } codec)
+                    // Deliver the first lock-screen repaint before starting a new decoder.
+                    if (sequence > 1 && preparing is { IsCompleted: true } codec)
                     {
                         preparing = null;
                         try { state.Encoder = await codec; }
@@ -1797,15 +1798,14 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         return next ?? 0;
     }
 
-    internal async Task SendStreamControlAsync(Stream tls, StreamAcknowledgements acknowledgements, object control, CancellationToken ct)
+    internal async Task SendStreamControlAsync(Stream tls, StreamAcknowledgements acknowledgements, object control, CancellationToken ct, bool frameFollows = false)
     {
         await acknowledgements.DrainAsync();
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(control, Json.Options);
         await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
-        using var ackTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct); ackTimeout.CancelAfter(5000);
-        var ack = await Wire.ReadAsync<JsonElement>(tls, ackTimeout.Token);
-        if (ack.Long("sequence", 0) != -1) throw new InvalidDataException("Invalid stream control acknowledgement.");
-        observe();
+        // The ordered queue can acknowledge the geometry and its first frame together.
+        await acknowledgements.AddAsync(-1);
+        if (!frameFollows) await acknowledgements.DrainAsync();
     }
 
     internal static bool CanPatchDesktop(string method, Size source, (int Width, int Height) encoded) =>

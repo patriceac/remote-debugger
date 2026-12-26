@@ -84,6 +84,26 @@ public sealed class ServiceCaptureTests
     }
 
     [Fact]
+    public async Task GeometryCanPrecedeTheFirstFrameButStillNeedsAnExplicitAcknowledgement()
+    {
+        using var replies = new MemoryStream();
+        await Wire.WriteAsync(replies, new { sequence = -1 }, default);
+        await Wire.WriteAsync(replies, new { sequence = 8 }, default);
+        await Wire.WriteAsync(replies, new { }, default);
+        using var viewer = new Duplex(replies);
+        int observed = 0;
+        await using var acks = new StreamAcknowledgements(viewer, default, () => observed++, interactive: true);
+        var sender = new DesktopStreamSender();
+        await sender.SendStreamControlAsync(viewer, acks, new { type = "stream_geometry" }, default, frameFollows: true);
+        Assert.Equal(0, observed);
+        await acks.AddAsync(8);
+        await acks.DrainAsync();
+        Assert.Equal(2, observed);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            sender.SendStreamControlAsync(viewer, acks, new { type = "desktop_switching" }, default));
+    }
+
+    [Fact]
     public async Task OnlySamplesReceiveCaptureCreditsAndEmptySamplesStayLocal()
     {
         using var packets = new MemoryStream();

@@ -18,7 +18,6 @@ internal sealed class DxgiCapture : IDisposable
     private bool hasFrame;
     private long version;
     internal long ReadyTicks { get; private set; }
-    internal long PresentedAt { get; private set; }
     internal static bool FreshPresentation(long presentedAt, long verified, long now) =>
         verified > 0 && presentedAt > verified && presentedAt <= now;
     private readonly string identity = Guid.NewGuid().ToString("N");
@@ -64,15 +63,16 @@ internal sealed class DxgiCapture : IDisposable
 
     // Some drivers return a transparent first surface. Release it and acquire
     // one fresh frame before falling back to GDI.
-    public string Capture(Bitmap target, Bitmap? half, uint waitMs)
+    public string? Capture(Bitmap target, Bitmap? half, uint waitMs, long freshAfter = 0)
     {
-        PresentedAt = 0;
+        // Welcome has a 220 ms end-to-end budget. Keep the duplicator on a miss and let GDI try now.
+        if (freshAfter > 0) return graphics == null ? Acquire(target, half, waitMs, freshAfter) : null;
         if (Acquire(target, half, waitMs) is { } frame) return frame;
         Thread.Sleep(20); // An immediate retry can return the same uninitialised surface.
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
-    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
+    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs, long freshAfter = 0)
     {
         if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
         {
@@ -81,13 +81,14 @@ internal sealed class DxgiCapture : IDisposable
             ReadyTicks = WanLatency.Timestamp();
             return ReadPixels(target, half);
         }
-        var result = duplication!.AcquireNextFrame(hasFrame ? waitMs : 100u, out var info, out var resource);
-        if (result.Code == unchecked((int)0x887A0027)) return hasFrame ? identity + ":" + version : null; // WAIT_TIMEOUT
+        var result = duplication!.AcquireNextFrame(hasFrame || freshAfter > 0 ? waitMs : 100u, out var info, out var resource);
+        if (result.Code == unchecked((int)0x887A0027)) return hasFrame && freshAfter == 0 ? identity + ":" + version : null; // WAIT_TIMEOUT
         result.CheckError();
         try
         {
             using (resource)
             {
+                if (freshAfter > 0 && !FreshPresentation(info.LastPresentTime, freshAfter, System.Diagnostics.Stopwatch.GetTimestamp())) return null;
                 if (hasFrame && info.LastPresentTime == 0) return identity + ":" + version;
                 ReadyTicks = WanLatency.Timestamp();
                 using var texture = resource.QueryInterface<ID3D11Texture2D>();
@@ -95,9 +96,7 @@ internal sealed class DxgiCapture : IDisposable
                 if (description.Width != target.Width || description.Height != target.Height || description.Format != Format.B8G8R8A8_UNorm)
                     throw new InvalidOperationException("Desktop duplication geometry changed.");
                 context!.CopyResource(staging!, texture);
-                var pixels = ReadPixels(target, half);
-                if (pixels != null) PresentedAt = info.LastPresentTime;
-                return pixels;
+                return ReadPixels(target, half);
             }
         }
         finally { duplication.ReleaseFrame().CheckError(); }

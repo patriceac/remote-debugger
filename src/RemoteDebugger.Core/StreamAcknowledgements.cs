@@ -33,7 +33,7 @@ public sealed class StreamAcknowledgements(Stream stream, CancellationToken ct, 
     {
         var ack = await pending!;
         long sequence = sequences.Dequeue();
-        if (ack.Long("sequence", -1) != sequence ||
+        if (ack.Long("sequence", long.MinValue) != sequence ||
             captureGeneration > 0 && sequence != -1 && ack.Long("capture") != captureGeneration)
             throw new InvalidDataException("Invalid stream acknowledgement.");
         if (sequence != NoSample) activity();

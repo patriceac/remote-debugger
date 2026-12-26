@@ -264,7 +264,7 @@ public sealed partial class AgentServer
         if (reply.Image is not { } jpeg || !StillLive()) return false;
         if (!video.ShowingTransition)
         {
-            await streamSender.SendStreamControlAsync(network, video.Acks, new { type = "transition_video", geometry = jpeg.Frame.Geometry }, ct);
+            await streamSender.SendStreamControlAsync(network, video.Acks, new { type = "transition_video", geometry = jpeg.Frame.Geometry }, ct, frameFollows: true);
             video.ShowingTransition = true;
             if (!StillLive()) return false;
         }

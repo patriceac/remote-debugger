@@ -53,13 +53,14 @@ internal static class ConsoleShare
             UiCulture.Initialize(presenceTray ? LanguagePreference.Load(Vault.DefaultRoot) : null);
             ApplicationConfiguration.Initialize();
             using var self = Process.GetCurrentProcess();
-            bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId &&
-                InteractiveProcessLauncher.SessionLocked(self.SessionId) == false && DesktopCapture.UserDesktopIsActive;
+            int session = self.SessionId;
+            bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
+                InteractiveProcessLauncher.SessionLocked(session) == false && DesktopCapture.OnInputDesktop("Default");
             var ct = lifetime.Token;
             using var bootstrap = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
             SupportPipeIdentity.VerifyServer(bootstrap);
-            if (presenceTray) return ShowReady(bootstrap, self.SessionId, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
+            if (presenceTray) return ShowReady(bootstrap, session, Wire.ReadAsync<string>(bootstrap, ct).GetAwaiter().GetResult());
             // The verified broker closes this ungranted pipe when the video lease or console ends.
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             Json.Options.MakeReadOnly(populateMissingResolver: true);
@@ -90,7 +91,7 @@ internal static class ConsoleShare
                 long started = Environment.TickCount64;
                 long deadline = started + (request.MachineScope != null ? 15000 : 4000);
                 while (Environment.TickCount64 < deadline && !ct.IsCancellationRequested && !Active() &&
-                    InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId)
+                    InteractiveProcessLauncher.ActiveConsoleSessionId == session)
                     Thread.Sleep(10);
                 return Environment.TickCount64 - started;
             }
