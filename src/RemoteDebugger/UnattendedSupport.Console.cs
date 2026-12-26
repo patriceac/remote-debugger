@@ -17,6 +17,7 @@ internal sealed partial class UnattendedSupportHost
     private string? videoScope;
     private VideoWarmup? warmup;
     private (long Generation, int Session, string Sid)? prepared;
+    private long prepareAfter;
     private VerifiedProcessIdentity? signInIdentity, previousDesktop, directDesktop;
     private long previousEndDeadline;
     private bool ownerRelayConnected;
@@ -172,6 +173,9 @@ internal sealed partial class UnattendedSupportHost
         if (current != serviceConsole)
         {
             DetachDesktop(keepSignIn: reuse);
+            // Give Windows the first second of a lock to start LockApp. Only the optional
+            // standby process waits. An actual unlock still starts the share immediately.
+            if (mode == ReceiverMode.LockScreen) prepareAfter = Environment.TickCount64 + 1000;
             if (signIn && reuse) current = current with { Transport = signInTransport };
             consoleSid = console.UserSid;
             Volatile.Write(ref serviceConsole, current);
@@ -180,7 +184,7 @@ internal sealed partial class UnattendedSupportHost
         else if (current.Transport != null && !DesktopIsAlive(current.Transport.DesktopProcess)) DetachDesktop();
         if (!signIn && !reuse && signInHelper != null) StopSignInHelper();
         if (leased && mode == ReceiverMode.LockScreen && console.UserSid is { Length: > 0 } sid &&
-            prepared?.Generation != current.Generation && signedOut == 0)
+            prepared?.Generation != current.Generation && signedOut == 0 && Environment.TickCount64 >= prepareAfter)
         {
             prepared = (current.Generation, console.Id, sid);
             shares.PrepareForUnlock(console.Id, sid, configuration.PublisherThumbprint, lifetime);

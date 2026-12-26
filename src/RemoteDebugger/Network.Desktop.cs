@@ -388,7 +388,7 @@ public sealed partial class AgentServer
                         SupportEnabled && !updateOnly && privateRemoved == 0 && Session is { Connected: true, Ready: true } &&
                         AccessCurrent(false) && (!shared || consentedDesktop != null);
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct,
-                        video.Sequence, binding.State.Generation, Current);
+                        video.Sequence, binding.State.Generation, Current, shared ? () => binding.Ready = false : null);
                     if (streamSender.Shutdown.IsCancellationRequested) return true;
                     video.LostAt = Environment.TickCount64;
                     video.LostSession = binding.State.SessionId;

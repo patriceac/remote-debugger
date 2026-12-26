@@ -82,29 +82,31 @@ internal static class SignedOutDesktop
         internal void FrameCaptured(long session) => Interlocked.CompareExchange(ref dismissed, 0, session);
     }
     internal static readonly ClockGuard Clock = new();
-    internal static void DismissClock(long started)
+    internal static bool DismissClock(long started)
     {
         if (UnattendedSupport.LockScreenSession is not { } session || started <= 0 ||
-            !DesktopCapture.UserDesktopIsActive) return;
+            !DesktopCapture.UserDesktopIsActive) return false;
         ClockState = "no foreground";
         var window = GetForegroundWindow();
-        if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return;
+        if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return false;
         try
         {
             using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
             ClockState = "unverified foreground";
-            if (!IsClock(session, owner.SessionId, owner.MainModule?.FileName)) return;
+            if (!IsClock(session, owner.SessionId, owner.MainModule?.FileName)) return false;
             ClockState = "clock changed";
             if (!CanWakeLockedDisplay(session, InteractiveProcessLauncher.ActiveConsoleSessionId,
                     InteractiveProcessLauncher.SessionLocked(session)) ||
                 !DesktopCapture.UserDesktopIsActive || window != GetForegroundWindow() ||
                 GetWindowThreadProcessId(window, out var current) == 0 || current != pid || owner.HasExited ||
-                !Clock.Take(started)) return;
+                !Clock.Take(started)) return false;
             Native.PressClockSpace();
             ClockState = "space sent";
+            return true;
         }
         catch (InputBlockedException) { ClockState = "input blocked"; }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException) { ClockState = "owner unavailable"; }
+        return false;
     }
 
     internal static bool CanWakeLockedDisplay(int? session, uint active, bool? locked) =>
@@ -174,62 +176,6 @@ internal static class SignedOutDesktop
             CheckDesktop();
         }
 
-        // Only a black first frame on an already locked console starts duplication.
-        // Set up the adapter off the GDI thread. All pixel reads still require a service pull.
-        private Task<DxgiCapture?>? adapter;
-        internal string? LockSource { get; private set; }
-
-        private void ReleaseAdapter()
-        {
-            if (adapter is { } pending)
-            {
-                adapter = null;
-                _ = pending.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result?.Dispose(); else _ = t.Exception; },
-                    TaskScheduler.Default);
-            }
-        }
-
-        private BitmapCaptureResult? LockPicture(int monitor, CapturedDesktop blank, CaptureBuffer buffer, long verified)
-        {
-            if (locked == null || monitor < 0 || LockSource == "unavailable") return null;
-            try
-            {
-                if (adapter == null)
-                {
-                    var screen = System.Windows.Forms.Screen.AllScreens[monitor];
-                    LockSource = "starting";
-                    adapter = Task.Run(() => Invoke(() =>
-                    {
-                        Validate();
-                        return DxgiCapture.Create(screen.DeviceName, screen.Bounds.Size, allowGraphicsCapture: false);
-                    }));
-                    return null;
-                }
-                if (!adapter.IsCompleted) return null;
-                if (adapter.GetAwaiter().GetResult() is not { } gpu) { LockSource = "unavailable"; return null; }
-                LockSource = "waiting";
-                Validate();
-                var window = GetForegroundWindow();
-                if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return null;
-                using var owner = System.Diagnostics.Process.GetProcessById((int)pid);
-                if (!IsLogonUi(session, owner.SessionId, owner.MainModule?.FileName)) return null;
-                var target = buffer.Get(blank.Bitmap.Size);
-                if (gpu.TryFreshFrame(target, verified) is not { } id) return null;
-                Validate();
-                if (owner.HasExited || GetForegroundWindow() != window || GetWindowThreadProcessId(window, out var current) == 0 ||
-                    current != pid || DesktopCapture.LayoutId() != blank.Geometry.LayoutId) return null;
-                if (!DesktopCapture.HasVisiblePixels(target)) { LockSource = "black"; return null; }
-                LockSource = "DXGI";
-                return new(blank with { Bitmap = target, Fingerprint = id, CaptureMethod = "DXGI" }, id);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                LockSource = "unavailable";
-                ReleaseAdapter();
-                return null;
-            }
-        }
-
         internal BitmapCaptureResult Capture(int monitor, string? previous, CaptureBuffer buffer, bool waiting)
         {
             var result = new TaskCompletionSource<BitmapCaptureResult>();
@@ -239,18 +185,12 @@ internal static class SignedOutDesktop
                 {
                     if (!bound) Bind(ref desktop);
                     Validate();
-                    var verified = System.Diagnostics.Stopwatch.GetTimestamp();
-                    // A first repaint needs a visibility check, not a full monitor hash.
+                    // While Winlogon is black, check visibility without hashing each frame.
                     var image = DesktopCapture.CaptureBound(monitor, waiting ? null : previous, buffer, surface,
                         trackChanges: !waiting && previous != null);
                     Validate();
-                    if (waiting && image.Capture is { } picture)
-                    {
-                        if (!DesktopCapture.HasVisiblePixels(picture.Bitmap))
-                            image = LockPicture(monitor, picture, buffer, verified) ?? new(null, previous ?? "");
-                        if (image.Capture != null) ReleaseAdapter();
-                        Validate();
-                    }
+                    if (waiting && image.Capture is { } picture && !DesktopCapture.HasVisiblePixels(picture.Bitmap))
+                        image = new(null, previous ?? "");
                     result.SetResult(image);
                 }
                 catch (Exception ex) { result.SetException(ex); }
@@ -262,7 +202,6 @@ internal static class SignedOutDesktop
         {
             pulls.CompleteAdding();
             thread.Join();
-            ReleaseAdapter();
             pulls.Dispose();
             if (desktop != 0) CloseDesktop(desktop);
         }

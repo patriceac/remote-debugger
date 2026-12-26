@@ -8,7 +8,7 @@ public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedM
     DesktopSetupTiming? Setup = null, LockRepaintTiming? Repaint = null);
 
 public sealed record LockRepaintTiming(long ElapsedMs, int Polls, int Busy, int OffDesktop, long MaxCaptureMs, long MaxWaitMs,
-    long? ClockMs = null, string? Source = null);
+    long? ClockMs = null, long? FirstSwitchMs = null, long? LastBlackMs = null);
 
 public sealed record DesktopSetupTiming(long WaitMs, long PipeMs, long ConfirmMs);
 

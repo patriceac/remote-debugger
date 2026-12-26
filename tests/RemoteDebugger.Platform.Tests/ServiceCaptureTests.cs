@@ -5,6 +5,24 @@ using Xunit;
 
 public sealed class ServiceCaptureTests
 {
+    [Theory]
+    [InlineData("stream_failed", false)]
+    [InlineData("desktop_ending", true)]
+    public async Task OnlyAnEndingDesktopRetiresBeforeConsentPipeClosure(string error, bool ending)
+    {
+        using var packets = new MemoryStream();
+        var message = JsonSerializer.SerializeToUtf8Bytes(new { type = "stream_error", error });
+        await Wire.WriteStreamPacketAsync(packets, new(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, message), default);
+        using var desktop = new Duplex(packets);
+        using var viewer = new MemoryStream();
+        await using var acks = new StreamAcknowledgements(viewer, default, () => { });
+        bool retired = false;
+        Assert.Equal(8L, await DesktopStreamSender.ForwardFramesAsync(viewer, desktop, acks, default, default, 8, 42,
+            () => true, () => retired = true));
+        Assert.Equal(ending, retired);
+        Assert.Equal(0L, viewer.Length);
+    }
+
     [Fact]
     public void FirstTransitionTimingSeparatesSourcePipeAndCaptureAcrossRetries()
     {

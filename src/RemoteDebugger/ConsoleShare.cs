@@ -61,6 +61,9 @@ internal static class ConsoleShare
                 if (state?.GetMethod(nameof(IAsyncStateMachine.MoveNext), flags | BindingFlags.Public) is { } body)
                     RuntimeHelpers.PrepareMethod(body.MethodHandle);
             }
+            // Load monitor metadata and the code for the very first GDI copy, without reading any screen pixels.
+            _ = DesktopCapture.LayoutId();
+            RuntimeHelpers.PrepareDelegate((Func<int, string?, CaptureBuffer?, GdiFrameBuffer?, bool, BitmapCaptureResult>)DesktopCapture.CaptureBound);
             Prepare(typeof(AgentServer), nameof(AgentServer.VerifyDesktopClientAsync));
             Prepare(typeof(ConsoleShare), nameof(ServeAsync));
             Prepare(typeof(ConsoleShare), nameof(ServeOneAsync));
@@ -192,16 +195,17 @@ internal static class ConsoleShare
                 sender.NotifyShutdown();
             });
             if (!notice.IsHandleCreated) PrepareNotice(notice);
-            handshake.GetAwaiter().GetResult();
-            var closed = control.ReadAsync(new byte[1], ct).AsTask();
+            // An authenticated, machine-approved request can paint while the service attaches.
+            // No data pipe is released until both the notice and controller proof are ready.
+            if (request.MachineScope == null) handshake.GetAwaiter().GetResult();
+            Task? closed = null;
             ct.ThrowIfCancellationRequested();
-            lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             SupportConnectionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)
             {
                 // Distinguish an explicit local stop from Windows closing the desktop.
-                try { control.WriteByte(1); } catch (IOException) { }
+                try { if (handshake.IsCompletedSuccessfully) control.WriteByte(1); } catch (IOException) { }
                 CloseShare();
             }
             void ViewSession(object? sender, EventArgs e)
@@ -215,33 +219,40 @@ internal static class ConsoleShare
             tray.Click += ViewSession;
             notice.ViewSessionRequested += ViewSession;
             notice.EndSupportRequested += EndSupport;
-            void CheckShare()
+            timer.Tick += (_, _) =>
             {
-                if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) CloseShare();
+                if (ct.IsCancellationRequested || closed?.IsCompleted == true || !Active()) CloseShare();
                 else if (request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope))
                     EndSupport(null, EventArgs.Empty);
-            }
-            timer.Tick += (_, _) => CheckShare();
+            };
             timer.Start();
-            if (!Authorized() || closed.IsCompleted) return 3;
-            // Prepare the data pipe before showing the notice. Leave it idle until the first paint.
-            var ui = SynchronizationContext.Current ?? new Forms.WindowsFormsSynchronizationContext();
             var visible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void StreamEnded() => ui.Post(_ => { if (!ct.IsCancellationRequested) CheckShare(); }, null);
             _ = Task.Run(async () =>
             {
-                try { await ServeAsync(transport, sender, control, visible.Task, StreamEnded, ct); }
+                try
+                {
+                    await handshake;
+                    await ServeAsync(transport, sender, control, visible.Task, ct);
+                }
                 catch (Exception) when (ct.IsCancellationRequested) { }
                 catch (Exception) { lifetime.Cancel(); }
             });
-            notice.Shown += (_, _) =>
+            notice.Shown += async (_, _) =>
             {
                 notice.Refresh();
-                if (!Authorized() || closed.IsCompleted) { lifetime.Cancel(); return; }
-                visible.SetResult();
-                // Explorer can still be starting. Show the notice and start the approved pipe first.
-                tray.Visible = true;
+                try
+                {
+                    await handshake;
+                    if (ct.IsCancellationRequested || !Authorized()) { CloseShare(); return; }
+                    closed = control.ReadAsync(new byte[1], ct).AsTask();
+                    if (closed.IsCompleted) { CloseShare(); return; }
+                    lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+                    visible.SetResult();
+                    tray.Visible = true;
+                }
+                catch (Exception) { CloseShare(); }
             };
+            if (!Authorized() || ct.IsCancellationRequested) return 3;
             notice.Show();
             Forms.Application.Run(context);
             details?.Dispose();
@@ -252,7 +263,7 @@ internal static class ConsoleShare
     }
 
     private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, Stream control,
-        Task? visible, Action streamEnded, CancellationToken ct)
+        Task? visible, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -265,11 +276,11 @@ internal static class ConsoleShare
                 await accepting;
             }
             catch { pipe.Dispose(); throw; }
-            _ = ServeOneAsync(pipe, transport, sender, streamEnded, ct);
+            _ = ServeOneAsync(pipe, transport, sender, ct);
         }
     }
 
-    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, Action streamEnded, CancellationToken ct)
+    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
     {
         using (pipe)
         try
@@ -281,12 +292,7 @@ internal static class ConsoleShare
             if (r.Operation == "screen.stream")
             {
                 try { await sender.StreamAsync(pipe, r, ct, false); }
-                finally
-                {
-                    // Winlogon can replace the desktop before the 250 ms supervision tick.
-                    Native.ReleaseAllInput();
-                    if (!ct.IsCancellationRequested) streamEnded();
-                }
+                finally { Native.ReleaseAllInput(); }
                 return;
             }
             object result;

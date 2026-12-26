@@ -68,6 +68,7 @@ public sealed partial class AgentServer
     {
         try
         {
+            _ = DesktopCapture.LayoutId(); // Warm monitor geometry without capturing the desktop.
             using var blank = new CapturedDesktop(new System.Drawing.Bitmap(16, 16), DateTimeOffset.UtcNow,
                 new(0, 0, 16, 16, ""), "", 0);
             _ = DesktopCapture.HasVisiblePixels(blank.Bitmap);

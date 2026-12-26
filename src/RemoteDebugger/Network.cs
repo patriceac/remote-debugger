@@ -1411,17 +1411,18 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
         long sessionStart = locked ? sessionSnapshot?.Invoke().StartedUtc?.UtcTicks ?? 0 : 0;
-        long nextClockCheck = 0;
+        long nextClockCheck = 0, capturedAt = 0;
         bool awaitingPaint = false;
         int polls = 0, busy = 0, offDesktop = 0;
         long maxCapture = 0, maxWait = 0;
-        long? firstClockMs = null;
+        long? firstClockMs = null, firstSwitchMs = null, lastBlackMs = null;
         void CheckClock()
         {
             if (!locked || Environment.TickCount64 < nextClockCheck || ct.IsCancellationRequested ||
                 sessionSnapshot?.Invoke() is not { Connected: true, StartedUtc: { } active } || active.UtcTicks != sessionStart) return;
             nextClockCheck = Environment.TickCount64 + (awaitingPaint ? 35 : 250);
-            SignedOutDesktop.DismissClock(sessionStart);
+            if (SignedOutDesktop.DismissClock(sessionStart) && awaitingPaint)
+                firstClockMs ??= Environment.TickCount64 - capturedAt;
         }
         long nextWake = Environment.TickCount64 + 15000;
         void OnAcknowledgement()
@@ -1510,7 +1511,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             var firstStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             try { firstResult = Capture(null, firstBuffer); }
             catch (Exception ex) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); return; }
-            long capturedAt = Environment.TickCount64;
+            capturedAt = Environment.TickCount64;
             previousFingerprint = firstResult.Fingerprint;
             if (firstResult.Capture is not { } first)
             {
@@ -1569,10 +1570,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 }
                 if (SignedOut && !DesktopCapture.SignInDesktopIsActive)
                 {
-                    if (awaitingPaint) offDesktop++;
+                    if (awaitingPaint) { offDesktop++; firstSwitchMs ??= Environment.TickCount64 - capturedAt; }
                     CheckClock();
-                    if (awaitingPaint && locked && SignedOutDesktop.ClockState == "space sent")
-                        firstClockMs ??= Environment.TickCount64 - capturedAt;
                     previousFingerprint = null;
                     await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
                     continue;
@@ -1605,6 +1604,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     continue;
                 }
                 if (awaitingPaint) maxCapture = Math.Max(maxCapture, Environment.TickCount64 - sampleStart);
+                if (awaitingPaint && reader != null && capture.Capture == null) lastBlackMs = Environment.TickCount64 - capturedAt;
                 previousFingerprint = capture.Fingerprint;
                 if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
                 bool sent = false;
@@ -1627,7 +1627,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     if (awaitingPaint && idleNotices && DesktopCapture.HasVisiblePixels(picture.Bitmap))
                     {
                         var repaint = new LockRepaintTiming(Environment.TickCount64 - capturedAt, polls, busy, offDesktop,
-                            maxCapture, maxWait, firstClockMs, reader?.LockSource);
+                            maxCapture, maxWait, firstClockMs, firstSwitchMs, lastBlackMs);
                         await SendStreamControlAsync(tls, acknowledgements,
                             new { type = "stream_idle", desktopGeneration = generation, repaint }, ct, frameFollows: true);
                     }
@@ -1680,7 +1680,9 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         {
             try
             {
-                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "stream_error", error = "stream_failed", message = ex.Message }, Json.Options);
+                // The authenticated user pipe can retire before its notice and video encoder close.
+                bool ending = generation > 0 && handoff == null && SignedOutDesktop.SessionEnding && !DesktopCapture.UserDesktopIsActive;
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "stream_error", error = ending ? "desktop_ending" : "stream_failed", message = ex.Message }, Json.Options);
                 await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
             }
             catch { }
@@ -1799,7 +1801,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
     }
 
     internal static async Task<long> ForwardFramesAsync(Stream network, Stream desktop, StreamAcknowledgements acks,
-        CancellationToken local, CancellationToken ct, long? next = null, long captureGeneration = 0, Func<bool>? current = null)
+        CancellationToken local, CancellationToken ct, long? next = null, long captureGeneration = 0, Func<bool>? current = null,
+        Action? retireDesktop = null)
     {
         while (!local.IsCancellationRequested)
         {
@@ -1814,8 +1817,15 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             }
             else
             {
-                if (packet.Kind == StreamPacketKind.Control &&
-                    JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options).Str("type") == "stream_error") break;
+                if (packet.Kind == StreamPacketKind.Control)
+                {
+                    var control = JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options);
+                    if (control.Str("type") == "stream_error")
+                    {
+                        if (captureGeneration > 0 && control.Str("error") == "desktop_ending") retireDesktop?.Invoke();
+                        break;
+                    }
+                }
                 var output = next.HasValue && packet.Sequence >= 0 ? packet with { Sequence = next.Value } : packet;
                 if (next.HasValue && packet.Sequence >= 0) next++;
                 await Wire.WriteStreamPacketAsync(network, output, ct);
