@@ -34,10 +34,10 @@ public sealed class IncidentLog
     private DateOnly lastPruned;
     public string DirectoryPath => directory;
 
-    public IncidentLog(string dataRoot, TimeProvider? clock = null)
+    public IncidentLog(string dataRoot, TimeProvider? clock = null, bool deferPrune = false)
     {
         directory = Path.Combine(dataRoot, "support-reports"); time = clock ?? TimeProvider.System;
-        TryIo(() => { Directory.CreateDirectory(directory); Prune(); });
+        TryIo(() => { Directory.CreateDirectory(directory); if (!deferPrune) Prune(); });
     }
 
     public void Record(string name, SupportDiagnosticContext context, string? errorCode = null, Exception? exception = null, bool incident = false)

@@ -33,11 +33,11 @@ internal sealed partial class UnattendedSupportHost
         internal bool Needed(ReceiverMode mode, bool running, long now) =>
             pending && !running && now >= retryAt && mode is ReceiverMode.Presence or ReceiverMode.Registered;
         internal void Consume() => pending = false;
-        internal void Exited(long now)
+        internal void Exited(long now, int exitCode)
         {
-            // A process exit is not a console detach. Give WTS a chance to publish
-            // the change and recheck the same active console and lease before launch.
-            if (replaced) return;
+            // An explicit termination can arrive while WTS still names the outgoing user.
+            // Don't start another process in that session while Windows is closing it.
+            if (replaced || exitCode == 0x40010004 /* DBG_TERMINATE_PROCESS */) return;
             retryAt = now + 100;
             replaced = pending = true;
         }
@@ -212,7 +212,7 @@ internal sealed partial class UnattendedSupportHost
                 {
                     int code = signInHelper.ExitCode;
                     videoSource += "_" + code;
-                    if (leasedConsole) warmup?.Exited(Environment.TickCount64);
+                    if (leasedConsole) warmup?.Exited(Environment.TickCount64, code);
                 }
                 catch (System.ComponentModel.Win32Exception) { }
             }

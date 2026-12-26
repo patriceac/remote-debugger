@@ -45,6 +45,23 @@ public sealed class IncidentLogTests : IDisposable
         Assert.Equal("previous_process_ended_unexpectedly", Assert.Single(log.Read()).Failure.Name);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DeferredCleanupRemovesExpiredFilesOnFirstUse(bool read)
+    {
+        var clock = new Clock();
+        var original = new IncidentLog(root, clock);
+        original.Record("old", Context);
+        string expired = Assert.Single(Directory.GetFiles(original.DirectoryPath));
+        clock.Now += IncidentLog.Retention;
+        var helper = new IncidentLog(root, clock, deferPrune: true);
+        Assert.True(File.Exists(expired));
+        if (read) Assert.Empty(helper.Read());
+        else helper.Record("new", Context);
+        Assert.False(File.Exists(expired));
+    }
+
     [Fact]
     public void RecentConnectionReportsKeepPeerAndRouteDistinctBeforeLimiting()
     {

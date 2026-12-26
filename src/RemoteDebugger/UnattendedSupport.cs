@@ -172,7 +172,8 @@ internal static class UnattendedSupport
         if (Environment.GetCommandLineArgs().Contains("--update-transaction")) return 2;
         using var identity = WindowsIdentity.GetCurrent();
         using var self = Process.GetCurrentProcess();
-        IsPresence = self.SessionId == 0;
+        if (!ProcessIdentity.ProcessIdToSessionId(self.Id, out int sessionId)) return 3;
+        IsPresence = sessionId == 0;
         if (!identity.IsSystem || IsPresence != Environment.GetCommandLineArgs().Contains("--console-presence") ||
             !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
         using var lifetime = new CancellationTokenSource();
@@ -186,7 +187,7 @@ internal static class UnattendedSupport
             var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
-            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(self.SessionId);
+            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(sessionId);
             if (serviceDesktop)
             {
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);

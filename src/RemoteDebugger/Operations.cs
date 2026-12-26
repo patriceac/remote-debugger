@@ -23,7 +23,7 @@ public sealed partial class Operations
     public Operations(string root, MaintenanceSession? maintenance = null) : this(root, maintenance, deferHistoryPrune: false) { }
     internal Operations(string root, MaintenanceSession? maintenance, bool deferHistoryPrune)
     {
-        Root = root; Maintenance = maintenance ?? new(root); Diagnostics = new(root);
+        Root = root; Maintenance = maintenance ?? new(root); Diagnostics = new(root, deferPrune: deferHistoryPrune);
         Directory.CreateDirectory(Workspace); Directory.CreateDirectory(Transfers);
         if (!deferHistoryPrune) PruneHistory();
     }

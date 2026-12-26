@@ -108,7 +108,16 @@ public sealed partial class AgentServer
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or
             ArgumentException or InputBlockedException or System.Runtime.InteropServices.ExternalException)
-        { await Wire.WriteAsync(pipe, new TransitionReply("capture_blocked"), ct); }
+        {
+            // Report only the local capture stage and reason, never window titles or exception text.
+            string reason = ex switch
+            {
+                InputBlockedException => "desktop_unavailable",
+                System.ComponentModel.Win32Exception win => "win32_" + win.NativeErrorCode,
+                _ => "failed"
+            };
+            await Wire.WriteAsync(pipe, new TransitionReply($"blocked_{sampling}_{reason}"), ct);
+        }
         finally { Volatile.Write(ref sampling, null); }
     }
 

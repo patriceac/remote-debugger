@@ -52,12 +52,15 @@ public sealed class UnattendedSupportTests
         Assert.True(lease.Needed(ReceiverMode.Presence, false, 1000));
         lease.Consume();
         Assert.False(lease.Needed(ReceiverMode.Registered, false, 1000));
-        lease.Exited(1000);
+        var closing = new UnattendedSupportHost.VideoWarmup(cold: false);
+        closing.Exited(1000, 0x40010004);
+        Assert.False(closing.Needed(ReceiverMode.Presence, false, 1200));
+        lease.Exited(1000, 1);
         Assert.False(lease.Needed(ReceiverMode.Presence, false, 1099));
         Assert.False(lease.Needed(ReceiverMode.Disabled, false, 1100));
         Assert.True(lease.Needed(ReceiverMode.Registered, false, 1100));
         lease.Consume();
-        lease.Exited(1200);
+        lease.Exited(1200, 1);
         Assert.False(lease.Needed(ReceiverMode.Presence, false, 1400));
     }
 

@@ -246,7 +246,8 @@ internal static class PeerDiscovery
 public sealed partial class AgentServer : IDisposable
 {
     private readonly object transportLock = new();
-    private TcpListener listener;
+    private TcpListener? listener;
+    private TcpListener NetworkListener => listener ?? throw new InvalidOperationException("This agent uses a desktop pipe.");
     private UdpClient? discovery;
     private bool privateNetworkEnabled;
     private long transportGeneration;
@@ -428,9 +429,12 @@ public sealed partial class AgentServer : IDisposable
             Dispose(); TerminationRequested?.Invoke(AgentStopReason.UpdateReplacement);
         };
         privateNetworkEnabled = !loopbackOnly || desktopTransport != null;
-        listener = new TcpListener(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, port);
         if (desktopTransport == null)
-            discovery = new UdpClient(new IPEndPoint(loopbackOnly ? IPAddress.Loopback : IPAddress.Any, Discovery.Port));
+        {
+            var address = loopbackOnly ? IPAddress.Loopback : IPAddress.Any;
+            listener = new TcpListener(address, port);
+            discovery = new UdpClient(new IPEndPoint(address, Discovery.Port));
+        }
         if (enableInternet && settings != null)
         {
             Internet = new InternetAgent(root, settings, reuseInvitation || desktopTransport != null || restoreDesktop || resumed != null || restartAuthorization != null, AcceptInternetAsync, Fingerprint);
@@ -464,7 +468,7 @@ public sealed partial class AgentServer : IDisposable
             }
             else
             {
-                listener.Start();
+                NetworkListener.Start();
                 StartTransportLoopsLocked();
             }
         }
@@ -535,7 +539,7 @@ public sealed partial class AgentServer : IDisposable
             }
 
             Volatile.Write(ref listening, 0);
-            try { listener.Stop(); } catch (SocketException) { }
+            try { NetworkListener.Stop(); } catch (SocketException) { }
             try { discovery?.Dispose(); } catch { }
 
             try
@@ -587,7 +591,7 @@ public sealed partial class AgentServer : IDisposable
     }
     private void StartTransportLoopsLocked()
     {
-        TcpListener activeListener = listener;
+        TcpListener activeListener = NetworkListener;
         UdpClient activeDiscovery = discovery!;
         long generation = ++transportGeneration;
         Volatile.Write(ref listening, 1);
@@ -1857,7 +1861,7 @@ public sealed partial class AgentServer
     }
     public void Dispose()
     {
-        TcpListener activeListener;
+        TcpListener? activeListener;
         UdpClient? activeDiscovery;
         lock (transportLock)
         {
@@ -1871,7 +1875,7 @@ public sealed partial class AgentServer
         if (automaticWan.Active) automaticWan.Stop().Wait(TimeSpan.FromSeconds(2));
         if (ownsMaintenance) Operations.Maintenance.Dispose(); else Operations.Maintenance.End();
         Native.ReleaseAllInput();
-        try { activeListener.Stop(); } catch { }
+        try { activeListener?.Stop(); } catch { }
         try { activeDiscovery?.Dispose(); } catch { }
         updates.Dispose();
         Operations.Clipboard?.Dispose();
