@@ -52,8 +52,9 @@ internal sealed class GdiFrameBuffer : IDisposable
         if (Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("GDI buffer belongs to another thread.");
     }
 
-    private void Release()
+    internal void Release()
     {
+        CheckThread();
         try { frame?.Dispose(); }
         finally
         {

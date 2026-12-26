@@ -176,8 +176,19 @@ internal static class SignedOutDesktop
             CheckDesktop();
         }
 
+        // The sender serializes pulls. Return the DC on its owning thread as soon
+        // as Winlogon leaves the foreground, even if the resolution stays the same.
+        private bool sampled;
+        internal void ReleaseScreen()
+        {
+            if (!sampled) return;
+            pulls.Add(static surface => surface.Release());
+            sampled = false;
+        }
+
         internal BitmapCaptureResult Capture(int monitor, string? previous, CaptureBuffer buffer, bool waiting)
         {
+            sampled = true;
             var result = new TaskCompletionSource<BitmapCaptureResult>();
             pulls.Add(surface =>
             {

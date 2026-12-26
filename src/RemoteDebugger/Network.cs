@@ -1417,13 +1417,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
         long sessionStart = locked ? sessionSnapshot?.Invoke().StartedUtc?.UtcTicks ?? 0 : 0;
-        long nextClockCheck = 0, capturedAt = 0, retryWakeAt = long.MaxValue;
-        void RetryWakeIfDark()
-        {
-            if (Environment.TickCount64 < retryWakeAt || ct.IsCancellationRequested) return;
-            retryWakeAt = long.MaxValue;
-            SignedOutDesktop.WakeLockedDisplay();
-        }
+        long nextClockCheck = 0, capturedAt = 0;
         bool awaitingPaint = false;
         int polls = 0, busy = 0, offDesktop = 0;
         long maxCapture = 0, maxWait = 0;
@@ -1518,18 +1512,10 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
         try
         {
-            // A just-locked console was already streaming. Let Windows finish switching
-            // without a monitor power command. Keep the wake fallback for a dark display.
-            if (locked && generation > 0 && request.Args.TryGetProperty("freshLock", out var recent) && recent.ValueKind == JsonValueKind.True)
-            {
-                SignedOutDesktop.WakeDisplay();
-                retryWakeAt = Environment.TickCount64 + 1000;
-            }
-            else if (locked) SignedOutDesktop.WakeLockedDisplay();
+            if (locked) SignedOutDesktop.WakeLockedDisplay();
             while (SignedOut && !DesktopCapture.SignInDesktopIsActive)
             {
                 if (UnattendedSupport.DesktopPending) { await handoff!(tls, request, null, ct); return; }
-                RetryWakeIfDark();
                 CheckClock();
                 await Task.Delay(25, ct);
             }
@@ -1600,7 +1586,6 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             while (!ct.IsCancellationRequested)
             {
                 if (Shutdown.IsCancellationRequested) { await SendShutdownAsync(tls, ct); return; }
-                if (awaitingPaint) RetryWakeIfDark();
                 if (SignedOut && UnattendedSupport.DesktopPending && !DesktopCapture.SignInDesktopIsActive)
                 {
                     await handoff!(tls, request, acknowledgements, ct);
@@ -1609,6 +1594,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 if (SignedOut && !DesktopCapture.SignInDesktopIsActive)
                 {
                     if (awaitingPaint) { offDesktop++; firstSwitchMs ??= Environment.TickCount64 - capturedAt; }
+                    reader?.ReleaseScreen();
                     CheckClock();
                     previousFingerprint = null;
                     await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
@@ -1637,6 +1623,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 catch (Exception ex) when (SignedOut && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     if (awaitingPaint) busy++;
+                    reader?.ReleaseScreen();
+                    previousFingerprint = null;
                     if (generation > 0) await NoSampleAsync();
                     await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
                     continue;

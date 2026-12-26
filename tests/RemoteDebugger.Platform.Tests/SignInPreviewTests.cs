@@ -8,16 +8,6 @@ public sealed class SignInPreviewTests
         Assert.Throws<InputBlockedException>(() => new SignedOutDesktop.Reader());
 
     [Fact]
-    public void OnlyAnImmediateLockOfTheSameUserConsoleCanDeferMonitorPower()
-    {
-        Assert.True(AgentServer.FreshLock(false, 2, 2, 55));
-        Assert.False(AgentServer.FreshLock(false, 2, 2, null));
-        Assert.False(AgentServer.FreshLock(false, 2, 2, 1000));
-        Assert.False(AgentServer.FreshLock(true, 2, 2, 55));
-        Assert.False(AgentServer.FreshLock(false, 2, 3, 55));
-    }
-
-    [Fact]
     public void FirstJpegOnlyHalvesExactPixelPairsWithinTheRequestedWidth()
     {
         Assert.Equal(1280, DesktopStreamSender.PreviewWidth(2560, 1600, 1920));

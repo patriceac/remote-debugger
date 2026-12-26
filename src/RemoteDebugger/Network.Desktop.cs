@@ -265,9 +265,6 @@ public sealed partial class AgentServer
         finally { if (preview) Interlocked.Decrement(ref consoleVideos); }
     }
 
-    internal static bool FreshLock(bool fromSignIn, int previous, int current, long? sinceDesktopMs) =>
-        !fromSignIn && previous > 0 && current == previous && sinceDesktopMs is >= 0 and < 1000;
-
     private async Task FollowConsoleVideoAsync(Stream network, Request request, bool preview, CancellationToken ct)
     {
         await using var acks = new StreamAcknowledgements(network, ct, session.Observe, interactive: true);
@@ -289,8 +286,6 @@ public sealed partial class AgentServer
                 video.ReleaseSource();
                 var args = request.Args.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
                 args["servicePull"] = Json.Element(true);
-                args["freshLock"] = Json.Element(source.State.Mode == ReceiverMode.LockScreen &&
-                    FreshLock(video.FromSignIn, video.LostSession, source.State.SessionId, Environment.TickCount64 - video.LostAt));
                 var current = request with { DesktopGeneration = source.State.Generation };
                 if (current.DesktopGeneration != request.DesktopGeneration && request.Args.Int("monitor") != 0)
                     args["monitor"] = Json.Element(0);

@@ -56,6 +56,19 @@ public sealed class GdiFrameBufferTests
     }
 
     [Fact]
+    public void DesktopSwitchReleasesOnTheOwnerThreadWithoutEndingTheReader()
+    {
+        using var buffer = new GdiFrameBuffer();
+        Exception? error = null;
+        var other = new Thread(() => error = Record.Exception(buffer.Release));
+        other.Start();
+        other.Join();
+        Assert.IsType<InvalidOperationException>(error);
+        buffer.Release();
+        Assert.Throws<ArgumentOutOfRangeException>(() => buffer.Capture(Rectangle.Empty));
+    }
+
+    [Fact]
     public void InvalidDimensionsAndDisposalAreCheckedBeforeAccessingTheScreen()
     {
         using var buffer = new GdiFrameBuffer();
