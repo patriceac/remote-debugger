@@ -296,6 +296,7 @@ public sealed partial class AgentServer
                 if (source != serviceDesktop || streamSender.Shutdown.IsCancellationRequested) continue;
             }
             long tick = Environment.TickCount64;
+            bool initialGap = video.LostAt is { } lost && tick - lost < 350 && video.Transition.First == null;
             bool waiting = source is not { Ready: true, Available: true };
             if (waiting && video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, source, ct))
             {
@@ -305,7 +306,10 @@ public sealed partial class AgentServer
                         await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
                     idleAt = Environment.TickCount64 + 1000;
                 }
-                int remaining = (int)Math.Max(0, 33 - (Environment.TickCount64 - tick));
+                // A verified pipe can still return no sample or a blank surface.
+                // Charge the pull against the short startup interval until the first live JPEG.
+                int interval = initialGap && video.Transition.First == null ? 8 : 33;
+                int remaining = (int)Math.Max(0, interval - (Environment.TickCount64 - tick));
                 if (remaining > 0) await captureReady.WaitAsync(remaining, ct);
                 continue;
             }
@@ -322,8 +326,13 @@ public sealed partial class AgentServer
                 await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
                 idleAt = Environment.TickCount64 + 1000;
             }
-            // During the initial gap poll for the first verified source at display cadence.
-            await captureReady.WaitAsync(video.LostAt is { } lost && Environment.TickCount64 - lost < 350 ? 8 : 25, ct);
+            // The outgoing user's video can close before its consent pipe. Wake on
+            // retirement, even if the replacement desktop is not ready yet.
+            using var retiring = initialGap && !waiting && source is { State.Mode: ReceiverMode.Presence }
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct, source.Stop.Token) : null;
+            if (retiring != null && (!source!.Ready || serviceDesktop != source)) continue;
+            try { await captureReady.WaitAsync(initialGap ? 8 : 25, retiring?.Token ?? ct); }
+            catch (OperationCanceledException) when (retiring != null && !ct.IsCancellationRequested) { }
         }
     }
 

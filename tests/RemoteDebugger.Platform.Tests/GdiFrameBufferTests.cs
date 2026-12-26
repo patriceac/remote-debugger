@@ -39,13 +39,19 @@ public sealed class GdiFrameBufferTests
             handoff.Painted(460, bitmap));
     }
 
-    [Fact]
-    public void ABlackLockFrameIsNotCountedAsTheWindowsPicture()
+    [Theory]
+    [InlineData(System.Drawing.Imaging.PixelFormat.Format32bppRgb)]
+    [InlineData(System.Drawing.Imaging.PixelFormat.Format32bppArgb)]
+    public void ABlackLockFrameIsNotCountedAsTheWindowsPicture(System.Drawing.Imaging.PixelFormat format)
     {
-        using var bitmap = new Bitmap(160, 100);
+        using var bitmap = new Bitmap(163, 100, format);
+        Assert.Equal(format, DesktopCapture.ReadFormat(bitmap));
         using (var graphics = Graphics.FromImage(bitmap)) graphics.Clear(Color.FromArgb(16, 16, 16));
         Assert.False(DesktopCapture.HasVisiblePixels(bitmap));
         bitmap.SetPixel(83, 53, Color.White); // A small glyph between the old grid points.
+        Assert.True(DesktopCapture.HasVisiblePixels(bitmap));
+        bitmap.SetPixel(83, 53, Color.Black);
+        bitmap.SetPixel(162, 99, Color.FromArgb(0, 0, 17));
         Assert.True(DesktopCapture.HasVisiblePixels(bitmap));
     }
 

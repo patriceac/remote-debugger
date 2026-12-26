@@ -56,7 +56,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     internal Bitmap PrepareJpeg(Bitmap source)
     {
         if (HalfSize(source.Size) is not { } half) return source;
-        var src = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var src = source.LockBits(new Rectangle(Point.Empty, source.Size), ImageLockMode.ReadOnly, DesktopCapture.ReadFormat(source));
         try { CopyHalf(src.Scan0, src.Stride, half); }
         finally { source.UnlockBits(src); }
         return half;
@@ -318,18 +318,31 @@ public static class DesktopCapture
         return new EncodedJpeg(new ScreenFrame(sequence, capture.CapturedUtc, capture.Geometry, width, height, capture.TotalCaptureMs + sw.Elapsed.TotalMilliseconds, "image/jpeg", includeBase64 ? Convert.ToBase64String(bytes) : "", capture.CopyMs, jpegMs), bytes);
     }
 
+    // Keep the native GDI DIB format. Asking GDI+ to add alpha copies the full monitor.
+    internal static PixelFormat ReadFormat(Bitmap image) => image.PixelFormat == PixelFormat.Format32bppRgb
+        ? PixelFormat.Format32bppRgb : PixelFormat.Format32bppArgb;
+
     // A black Windows progress screen can have only a few thin white strokes
     // between sample points. Check RGB across the whole surface, ignoring alpha.
     internal static unsafe bool HasVisiblePixels(Bitmap image)
     {
         var area = new Rectangle(Point.Empty, image.Size);
-        var data = image.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var data = image.LockBits(area, ImageLockMode.ReadOnly, ReadFormat(image));
         try
         {
             for (int y = 0; y < area.Height; y++)
             {
                 var row = (uint*)((byte*)data.Scan0 + y * data.Stride);
-                for (int x = 0; x < area.Width; x++)
+                int x = 0;
+                if (Avx2.IsSupported)
+                {
+                    for (; x <= area.Width - 8; x += 8)
+                    {
+                        var block = Avx.LoadVector256(row + x) & Vector256.Create(0x00ffffffu);
+                        if (Vector256.GreaterThanAny(block.AsByte(), Vector256.Create((byte)16))) return true;
+                    }
+                }
+                for (; x < area.Width; x++)
                 {
                     uint rgb = row[x] & 0x00ffffff;
                     if ((rgb & 255) > 16 || ((rgb >> 8) & 255) > 16 || (rgb >> 16) > 16) return true;

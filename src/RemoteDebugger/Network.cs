@@ -1415,6 +1415,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         bool awaitingPaint = false;
         int polls = 0, busy = 0, offDesktop = 0;
         long maxCapture = 0, maxWait = 0;
+        long? firstClockMs = null;
         void CheckClock()
         {
             if (!locked || Environment.TickCount64 < nextClockCheck || ct.IsCancellationRequested ||
@@ -1468,7 +1469,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             if (generation > 0 && tls is System.IO.Pipes.NamedPipeServerStream { IsConnected: false })
                 throw new IOException("Desktop pipe closed.");
             long start = WanLatency.Timestamp();
-            var result = reader != null && buffer != null ? reader.Capture(monitor, fingerprint, buffer) :
+            var result = reader != null && buffer != null ? reader.Capture(monitor, fingerprint, buffer, awaitingPaint) :
                 DesktopCapture.CaptureBitmap(monitor, fingerprint, buffer);
             if (start != 0 && result.Capture is { } desktop)
             {
@@ -1570,6 +1571,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 {
                     if (awaitingPaint) offDesktop++;
                     CheckClock();
+                    if (awaitingPaint && locked && SignedOutDesktop.ClockState == "space sent")
+                        firstClockMs ??= Environment.TickCount64 - capturedAt;
                     previousFingerprint = null;
                     await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
                     continue;
@@ -1623,7 +1626,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     }
                     if (awaitingPaint && idleNotices && DesktopCapture.HasVisiblePixels(picture.Bitmap))
                     {
-                        var repaint = new LockRepaintTiming(Environment.TickCount64 - capturedAt, polls, busy, offDesktop, maxCapture, maxWait);
+                        var repaint = new LockRepaintTiming(Environment.TickCount64 - capturedAt, polls, busy, offDesktop,
+                            maxCapture, maxWait, firstClockMs, reader?.LockSource);
                         await SendStreamControlAsync(tls, acknowledgements,
                             new { type = "stream_idle", desktopGeneration = generation, repaint }, ct, frameFollows: true);
                     }

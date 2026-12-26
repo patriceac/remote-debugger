@@ -68,7 +68,13 @@ internal sealed class DxgiCapture : IDisposable
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
-    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
+    internal static bool FreshPresentation(long presentedAt, long verified, long now) =>
+        verified > 0 && presentedAt > verified && presentedAt <= now;
+
+    internal string? TryFreshFrame(Bitmap target, long verified) =>
+        graphics == null && verified > 0 ? Acquire(target, null, 0, verified) : null;
+
+    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs, long verified = 0)
     {
         if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
         {
@@ -77,13 +83,14 @@ internal sealed class DxgiCapture : IDisposable
             ReadyTicks = WanLatency.Timestamp();
             return ReadPixels(target, half);
         }
-        var result = duplication!.AcquireNextFrame(hasFrame ? waitMs : 100u, out var info, out var resource);
-        if (result.Code == unchecked((int)0x887A0027)) return hasFrame ? identity + ":" + version : null; // WAIT_TIMEOUT
+        var result = duplication!.AcquireNextFrame(hasFrame || verified > 0 ? waitMs : 100u, out var info, out var resource);
+        if (result.Code == unchecked((int)0x887A0027)) return hasFrame && verified == 0 ? identity + ":" + version : null; // WAIT_TIMEOUT
         result.CheckError();
         try
         {
             using (resource)
             {
+                if (verified > 0 && !FreshPresentation(info.LastPresentTime, verified, System.Diagnostics.Stopwatch.GetTimestamp())) return null;
                 if (hasFrame && info.LastPresentTime == 0) return identity + ":" + version;
                 ReadyTicks = WanLatency.Timestamp();
                 using var texture = resource.QueryInterface<ID3D11Texture2D>();

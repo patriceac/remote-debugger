@@ -8,6 +8,15 @@ public sealed class SignInPreviewTests
         Assert.Throws<InputBlockedException>(() => new SignedOutDesktop.Reader());
 
     [Fact]
+    public void FirstLockPictureRequiresANewWindowsPresentation()
+    {
+        Assert.False(DxgiCapture.FreshPresentation(0, 100, 120));
+        Assert.False(DxgiCapture.FreshPresentation(100, 100, 120));
+        Assert.False(DxgiCapture.FreshPresentation(121, 100, 120));
+        Assert.True(DxgiCapture.FreshPresentation(101, 100, 120));
+    }
+
+    [Fact]
     public void BlackPreviewChargesForCaptureWorkAndStopsOnPaintOrDeadline()
     {
         var delay = DesktopStreamSender.SignInRepaintDelay(true, 0, TimeSpan.FromMilliseconds(10));

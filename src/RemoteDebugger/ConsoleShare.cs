@@ -215,30 +215,33 @@ internal static class ConsoleShare
             tray.Click += ViewSession;
             notice.ViewSessionRequested += ViewSession;
             notice.EndSupportRequested += EndSupport;
-            timer.Tick += (_, _) =>
+            void CheckShare()
             {
                 if (ct.IsCancellationRequested || closed.IsCompleted || !Active()) CloseShare();
                 else if (request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope))
                     EndSupport(null, EventArgs.Empty);
-            };
+            }
+            timer.Tick += (_, _) => CheckShare();
             timer.Start();
+            if (!Authorized() || closed.IsCompleted) return 3;
+            // Prepare the data pipe before showing the notice. Leave it idle until the first paint.
+            var ui = SynchronizationContext.Current ?? new Forms.WindowsFormsSynchronizationContext();
+            var visible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void StreamEnded() => ui.Post(_ => { if (!ct.IsCancellationRequested) CheckShare(); }, null);
+            _ = Task.Run(async () =>
+            {
+                try { await ServeAsync(transport, sender, control, visible.Task, StreamEnded, ct); }
+                catch (Exception) when (ct.IsCancellationRequested) { }
+                catch (Exception) { lifetime.Cancel(); }
+            });
             notice.Shown += (_, _) =>
             {
-                // Build the first data pipe while painting. No handshake or requests until the notice is visible.
-                var visible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _ = Task.Run(async () =>
-                {
-                    try { await ServeAsync(transport, sender, control, visible.Task, ct); }
-                    catch (Exception) when (ct.IsCancellationRequested) { }
-                    catch (Exception) { lifetime.Cancel(); }
-                });
                 notice.Refresh();
                 if (!Authorized() || closed.IsCompleted) { lifetime.Cancel(); return; }
                 visible.SetResult();
                 // Explorer can still be starting. Show the notice and start the approved pipe first.
                 tray.Visible = true;
             };
-            if (!Authorized() || closed.IsCompleted) return 3;
             notice.Show();
             Forms.Application.Run(context);
             details?.Dispose();
@@ -249,7 +252,7 @@ internal static class ConsoleShare
     }
 
     private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, Stream control,
-        Task? visible, CancellationToken ct)
+        Task? visible, Action streamEnded, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -262,11 +265,11 @@ internal static class ConsoleShare
                 await accepting;
             }
             catch { pipe.Dispose(); throw; }
-            _ = ServeOneAsync(pipe, transport, sender, ct);
+            _ = ServeOneAsync(pipe, transport, sender, streamEnded, ct);
         }
     }
 
-    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
+    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, Action streamEnded, CancellationToken ct)
     {
         using (pipe)
         try
@@ -278,7 +281,12 @@ internal static class ConsoleShare
             if (r.Operation == "screen.stream")
             {
                 try { await sender.StreamAsync(pipe, r, ct, false); }
-                finally { Native.ReleaseAllInput(); }
+                finally
+                {
+                    // Winlogon can replace the desktop before the 250 ms supervision tick.
+                    Native.ReleaseAllInput();
+                    if (!ct.IsCancellationRequested) streamEnded();
+                }
                 return;
             }
             object result;
