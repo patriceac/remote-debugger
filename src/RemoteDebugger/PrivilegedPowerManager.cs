@@ -238,9 +238,13 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             restartSessionId = restart != null && !once && caller.UserSid == configuration.RegisteredUserSid ? caller.SessionId : 0;
             restartWasUnlocked = restartSessionId > 0 && InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, caller.UserSid);
             journal = journal with { CountdownEndUtc = DateTimeOffset.UtcNow.AddSeconds(10) };
-            EnableShutdownPrivilege();
-            if (!InitiateSystemShutdownEx(null, "Remote Debugger: " + action, 10, false, action == "restart", 0x80040000))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows did not accept the power request.");
+            InteractiveProcessLauncher.AsConsoleUser(caller, () =>
+            {
+                EnableShutdownPrivilege();
+                if (!InitiateSystemShutdownEx(null, "Remote Debugger: " + action, 10, false, action == "restart", 0x80040000))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows did not accept the power request.");
+                return true;
+            });
             journal = journal with { Issued = true }; Save();
             return Accepted(journal);
         }
@@ -278,8 +282,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         bool cancelled = false;
         if (sameBoot && journal.Issued)
         {
-            EnableShutdownPrivilege();
-            cancelled = AbortSystemShutdown(null);
+            cancelled = InteractiveProcessLauncher.AsConsoleUser(caller, () =>
+            {
+                EnableShutdownPrivilege();
+                return AbortSystemShutdown(null);
+            });
         }
         Cleanup();
         return new { cancelled, waitingStopped = true, restartMayAlreadyBeInProgress = !cancelled };

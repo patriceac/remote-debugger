@@ -1,20 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.IO.Pipes;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
 // One instance per approved desktop. The helper is always the non-elevated interactive user.
-internal sealed class ConsoleUserOperations(string root, Func<bool> authorized, NamedPipeClientStream? adminPipe = null) : IDisposable
+internal sealed class ConsoleUserOperations(string root, Func<bool> authorized) : IDisposable
 {
-    private readonly bool hasAdminPipe = adminPipe != null;
-    private readonly Lazy<Operations> operations = new(() =>
-    {
-        var tools = new Operations(root);
-        if (adminPipe != null) tools.Maintenance.AttachSharedBroker(adminPipe);
-        return tools;
-    });
+    private readonly Lazy<Operations> operations = new(() => new Operations(root));
     private readonly ConcurrentDictionary<string, CancellationTokenSource> running = new();
     private readonly ConcurrentDictionary<string, (string Signature, Lazy<Task<Reply>> Job)> requests = new();
 
@@ -23,7 +16,7 @@ internal sealed class ConsoleUserOperations(string root, Func<bool> authorized, 
         string id = request.Id, op = request.Operation;
         Reply reply;
         if (!Guid.TryParse(id, out _)) reply = Reply.Failure(id, "invalid_id", "Request id must be a UUID.");
-        else if (!AgentServer.IsDesktopTool(op, hasAdminPipe) || !authorized())
+        else if (!ConsoleShare.IsUserOperation(op) || !authorized())
             reply = Reply.Failure(id, "access_denied", "This operation is unavailable on the active desktop.");
         else if (op == "cancel")
         {
@@ -31,7 +24,7 @@ internal sealed class ConsoleUserOperations(string root, Func<bool> authorized, 
                 try { job.Cancel(); } catch (ObjectDisposedException) { }
             reply = Reply.Success(id, new { cancellationRequested = true });
         }
-        else if (op is "command" or "maintenance.session" or "maintenance.elevated" or "start" or "stop" or "restart" or
+        else if (op is "command" or "start" or "stop" or "restart" or "ui.click" or "ui.key" or "ui.text" or "ui.mouse" or "debug.attach" or "debug.dump" or
             "upload.commit" or "upload.abort" or "shell.positionDesktop" or "files.createDirectories")
         {
             if (requests.Count >= 2048 && !requests.ContainsKey(id))

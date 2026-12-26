@@ -30,7 +30,6 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     private string gdiFrame = "";
     private long nextGpuAttempt;
     private int gpuRetries;
-    private PrivilegedInputSession? privileged;
     internal int? RequiredConsoleSession { get; } = allowPrivileged ? null : CurrentSession();
     private static int CurrentSession() => ProcessIdentity.ProcessIdToSessionId(Environment.ProcessId, out var session) && session > 0
         ? session : throw new InputBlockedException("No interactive Windows session.");
@@ -161,24 +160,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             return null;
         }
     }
-    public BitmapCaptureResult CapturePrivileged(int monitor, string? fingerprint)
-    {
-        if (RequiredConsoleSession != null) throw new InputBlockedException("Screen sharing requires the active user desktop.");
-        // Keep the agent's authenticated stream in the user process. Only pixels
-        // cross the verified service pipe while Windows owns the input desktop.
-        gpu?.Dispose(); gpu = null; nextGpuAttempt = gpuRetries = 0;
-        privileged ??= new PrivilegedInputSession(async ct => await SupportPlatform.OpenBrokerPipeAsync(ct), () => { });
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var data = Task.Run(() => privileged.SendAsync(new { monitor, fingerprint = PairingExchange.ValidHash(fingerprint ?? "") ? fingerprint : null },
-            () => true, deadline.Token, operation: "desktop.capture")).GetAwaiter().GetResult();
-        var result = data.Deserialize<StreamCaptureResult>(Json.Options) ?? throw new IOException("Missing privileged capture.");
-        if (result.Frame is not { } frame) return new(null, result.Fingerprint);
-        using var bytes = new MemoryStream(Convert.FromBase64String(frame.Data));
-        using var image = Image.FromStream(bytes);
-        return new(new CapturedDesktop(new Bitmap(image), frame.CapturedUtc, frame.Geometry, result.Fingerprint, frame.CopyMs,
-            CaptureMs: frame.CaptureEncodeMs, CaptureMethod: "GDI/service"), result.Fingerprint);
-    }
-    public void Dispose() { privileged?.End(); gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
+    public void Dispose() { gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
 }
 internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fingerprint);
 internal sealed record EncodedJpeg(ScreenFrame Frame, byte[] Bytes);
@@ -253,11 +235,6 @@ public static class DesktopCapture
                 throw new InputBlockedException("Screen sharing requires the active user desktop.");
         }
         else if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => CaptureBitmap(monitor, previousFingerprint, buffer, trackChanges));
-        else if (!SignedOutDesktop.IsPrivileged && !IsAvailable)
-        {
-            using var temporary = buffer == null ? new CaptureBuffer() : null;
-            return (buffer ?? temporary!).CapturePrivileged(monitor, previousFingerprint);
-        }
         return CaptureBound(monitor, previousFingerprint, buffer, null, trackChanges);
     }
 
@@ -293,11 +270,6 @@ public static class DesktopCapture
                 return new BitmapCaptureResult(null, fingerprint);
             }
             return new BitmapCaptureResult(new CapturedDesktop(bmp, captured, new DesktopGeometry(r.X, r.Y, r.Width, r.Height, layoutId), fingerprint, copyMs, buffer == null, sw.Elapsed.TotalMilliseconds, buffer?.Method ?? "GDI"), fingerprint);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception && !SignedOutDesktop.IsPrivileged && !IsAvailable)
-        {
-            using var temporary = buffer == null ? new CaptureBuffer() : null;
-            return (buffer ?? temporary!).CapturePrivileged(monitor, previousFingerprint);
         }
         finally { SetThreadDpiAwarenessContext(old); }
     }

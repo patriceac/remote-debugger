@@ -73,7 +73,7 @@ public static class SupportPlatform
 
     internal static bool RequiresServiceRefresh(SupportPlatformStatus status, string currentVersion)
     {
-        if (!status.Available || !status.InteractiveInputAvailable) return true;
+        if (!status.Available) return true;
         try { return !UpdatePolicy.ReleaseVersion(status.ServiceVersion).Equals(UpdatePolicy.ReleaseVersion(currentVersion)); }
         catch (InvalidOperationException) { return true; }
     }

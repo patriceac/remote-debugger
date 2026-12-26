@@ -82,10 +82,10 @@ public sealed class DesktopGrantTests
         Assert.False(AgentServer.CanUseSharedTools(console with { SessionId = 3 }, share, true, true));
         Assert.False(AgentServer.CanUseSharedTools(console with { Mode = ReceiverMode.LockScreen }, share, true, true));
         Assert.False(AgentServer.CanUseSharedTools(console with { Mode = ReceiverMode.SignedOut }, share, true, true));
-        Assert.True(AgentServer.IsDesktopTool("command", false));
-        Assert.False(AgentServer.IsDesktopTool("maintenance.session", false));
-        Assert.True(AgentServer.IsDesktopTool("maintenance.session", true));
-        Assert.False(AgentServer.IsDesktopTool("maintenance.open", true));
+        Assert.True(ConsoleShare.IsUserOperation("command"));
+        Assert.False(ConsoleShare.IsUserOperation("maintenance.session"));
+        Assert.False(ConsoleShare.IsUserOperation("maintenance.elevated"));
+        Assert.False(ConsoleShare.IsUserOperation("maintenance.open"));
     }
 
     [Fact]

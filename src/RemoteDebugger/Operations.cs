@@ -150,8 +150,7 @@ public sealed partial class Operations
                     }
                     return new { sent = true, applied };
                 }
-                if (a.Str("kind") == "release") await Maintenance.RecoverInputAsync(ct);
-                return Maintenance.Enabled && Maintenance.CurrentStatus.Active ? await Maintenance.SendInputAsync(a, ct) : Native.HandleSharedInput(a);
+                return Native.HandleSharedInput(a);
             case "monitors": return DesktopCapture.Monitors();
             case "screenshot": return DesktopCapture.Capture(a.Int("monitor"), a.Int("maxWidth"), a.Int("quality", 85));
             case "debug.attach": return await Task.Run(() => Native.Debug(a.Int("pid"), Math.Clamp(a.Int("seconds", 3), 1, 30), ct), ct);
@@ -160,12 +159,12 @@ public sealed partial class Operations
                 string path = Safety.UnderRoot(Workspace, "diagnostics/" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + a.Int("pid") + ".dmp"); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 Native.Dump(a.Int("pid"), path); return await FileInfoAsync(path, ct);
             }
-            case "command": return await RunAsync(a.Str("file"), a.Strings("arguments"), ct);
+            case "command":
+                using (var user = System.Security.Principal.WindowsIdentity.GetCurrent())
+                    if (user.IsSystem || !user.IsAuthenticated || UnattendedSupport.IsWorker)
+                        throw new UnauthorizedAccessException("Commands require a signed-in Windows user.");
+                return await RunAsync(a.Str("file"), a.Strings("arguments"), ct);
             case "maintenance.status": return Maintenance.Status;
-            case "maintenance.session": return await Maintenance.RunAsync(a.Str("file"), a.Strings("arguments"), ct);
-            case "maintenance.elevated":
-                if (!Maintenance.Enabled) throw new InvalidOperationException(MaintenanceSession.DisabledMessage);
-                return await Maintenance.RunAsync(a.Str("file"), a.Strings("arguments"), ct);
             case "platform.ensureCurrent":
                 // The supervisor cannot replace itself while it owns this worker.
                 // Its compatible broker remains usable until the desktop returns.

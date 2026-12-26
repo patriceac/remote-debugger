@@ -19,7 +19,8 @@ internal static class ConsoleShare
     // Keep this separate from desktop operations, which are also used at sign-in.
     internal static bool IsUserOperation(string operation) => operation is
         "status" or "system" or "processes" or "process.info" or "network" or "services" or "events" or "history" or
-        "windows" or "ui.inspect" or "command" or "start" or "stop" or "restart" or "cancel" or
+        "windows" or "ui.inspect" or "ui.click" or "ui.key" or "ui.text" or "ui.mouse" or "debug.attach" or "debug.dump" or
+        "command" or "start" or "stop" or "restart" or "cancel" or
         "files" or "file.info" or "file.read" or "file.upload" or "file.download" or
         "upload.begin" or "upload.chunk" or "upload.status" or "upload.commit" or "upload.abort" or
         "shell.dropTarget" or "shell.selection" or "shell.positionDesktop" or
@@ -155,7 +156,9 @@ internal static class ConsoleShare
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
-            if (transport.DesktopProcess.ProcessId != self.Id || transport.DesktopProcess.SessionId != session) return 3;
+            using var identity = WindowsIdentity.GetCurrent();
+            if (session <= 0 || identity.IsSystem || identity.User?.Value != transport.DesktopProcess.UserSid ||
+                transport.DesktopProcess.ProcessId != self.Id || transport.DesktopProcess.SessionId != session) return 3;
             // Never acknowledge a share during Welcome.
             long WaitForDesktop()
             {
@@ -242,8 +245,7 @@ internal static class ConsoleShare
                 {
                     await handshake;
                     using var tools = transport.UserTools && request.MachineScope != null
-                        ? new ConsoleUserOperations(Vault.DefaultRoot, () => closed is { IsCompleted: false } && Authorized(),
-                            transport.AdminTools ? bootstrap : null)
+                        ? new ConsoleUserOperations(Vault.DefaultRoot, () => closed is { IsCompleted: false } && Authorized())
                         : null;
                     await ServeAsync(transport, sender, control, visible.Task, tools, ct);
                 }

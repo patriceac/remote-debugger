@@ -38,7 +38,7 @@ public sealed class ConnectedWorkerTests
         Assert.True(replies[1].GetProperty("ok").GetBoolean());
         Assert.Equal(2, remote.Calls.Count(call => call.Operation == "session.heartbeat"));
         Assert.Single(remote.Calls, call => call.Operation == "cancel");
-        Assert.Single(remote.Calls, call => call.Operation == "maintenance.session");
+        Assert.Single(remote.Calls, call => call.Operation == "command");
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public sealed class ConnectedWorkerTests
         public async Task<Reply> CallAsync(string operation, object args, CancellationToken ct, string id, int seconds)
         {
             Calls.Add((operation, id));
-            if (operation == "maintenance.session")
+            if (operation == "command")
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, ct);
                 return Reply.Success(id, new { exitCode = 0 });

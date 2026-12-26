@@ -51,7 +51,7 @@ public sealed class SupportPlatformTests
     }
 
     [Fact]
-    public async Task DisabledMaintenanceRejectsPrivilegedCommands()
+    public async Task SupportDoesNotExposeServiceAccountCommands()
     {
         string root = Path.Combine(Path.GetTempPath(), "RemoteDebugger-disabled-maintenance-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -63,13 +63,10 @@ public sealed class SupportPlatformTests
             Assert.False(maintenance.Enabled);
             Assert.False(maintenance.CurrentStatus.Active);
             Assert.Contains("disabled", maintenance.CurrentStatus.Message, StringComparison.OrdinalIgnoreCase);
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                maintenance.RunAsync("whoami.exe", [], CancellationToken.None));
-
             var operations = new Operations(root);
-            operations.Maintenance.SetEnabled(false);
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                operations.ExecuteAsync("maintenance.elevated", Json.Element(new { file = "whoami.exe", arguments = Array.Empty<string>() }), CancellationToken.None));
+            foreach (string op in new[] { "maintenance.session", "maintenance.elevated" })
+                await Assert.ThrowsAsync<ArgumentException>(() =>
+                    operations.ExecuteAsync(op, Json.Element(new { file = "whoami.exe", arguments = Array.Empty<string>() }), CancellationToken.None));
             operations.Maintenance.Dispose();
         }
         finally
@@ -117,10 +114,10 @@ public sealed class SupportPlatformTests
     [Theory]
     [InlineData("0.4.33.0", true, true, false)]
     [InlineData("0.4.32.0", true, true, true)]
-    [InlineData("0.4.33.0", true, false, true)]
+    [InlineData("0.4.33.0", true, false, false)]
     [InlineData("unknown", true, true, true)]
     [InlineData("0.4.33.0", false, true, true)]
-    public void ServiceRefreshRequiresCurrentAvailableInteractiveBroker(
+    public void ServiceRefreshDependsOnAvailabilityAndVersionOnly(
         string serviceVersion, bool available, bool interactiveInput, bool expected)
     {
         var status = new SupportPlatformStatus(

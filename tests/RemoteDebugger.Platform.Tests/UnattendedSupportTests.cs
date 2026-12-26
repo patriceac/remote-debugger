@@ -210,7 +210,7 @@ public sealed class UnattendedSupportTests
         foreach (var operation in new[] { "admin.connect", "command", "maintenance.open", "maintenance.command", "maintenance.session", "maintenance.elevated", "power.issue", "update.begin", "file.download", "clipboard.read", "screen.lock" })
             Assert.False(AgentServer.AllowsPresenceRequest(operation));
         using var buffer = new CaptureBuffer(allowPrivileged: false);
-        Assert.Throws<InputBlockedException>(() => buffer.CapturePrivileged(0, null));
+        Assert.Equal(System.Diagnostics.Process.GetCurrentProcess().SessionId, buffer.RequiredConsoleSession);
     }
 
     [Theory]

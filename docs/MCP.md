@@ -4,7 +4,7 @@ The adapter runs on the controlling device over stdio and invokes the signed Rel
 CLI's persistent `connected --worker` process. Local controls use the desktop's
 existing same-user activation pipe. Both ends check the Windows session and
 executable path. Remote operations use the existing authenticated client, verified
-transfers, and the active Windows account or provisioned administrator broker.
+transfers, and the signed-in Windows account's permissions.
 
 Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
@@ -131,7 +131,7 @@ diagnostics are Windows-only. No USB debugging or ADB is required.
 | `remote_process_info` | Actual executable path, hash and version for a PID |
 | `remote_file_info` | Remote size, hash and version |
 | `remote_screenshot` | JPEG and geometry on either platform. Monitor, width and quality options apply to Windows. |
-| `remote_run` | Named executable and argument array run under the Windows permissions available for the active session |
+| `remote_run` | Run a named executable with arguments as the signed-in Windows user |
 | `remote_upload` | Resumable upload with SHA-256 verification |
 | `remote_download` | Verified download before replacing the local destination |
 
@@ -149,13 +149,11 @@ agent replay cache prevents repeated execution; the adapter never automatically
 retries commands. Transfers use existing hash-bound resume state.
 
 Read-only annotations help clients present permissions but do not enforce the
-operator's intent. `remote_run` sends `command` to the active Windows desktop
-only when the authenticated heartbeat explicitly reports `userCommands: true`.
-It then runs with that user's Windows permissions. Otherwise the CLI sends
-`maintenance.session`, which requires administrator maintenance and a provisioned
-broker. The CLI never retries under a different identity, starts provisioning or
-requests UAC. PowerShell and cmd must be named explicitly. Keep commands within
-the authorized support task.
+operator's intent. `remote_run` always sends `command` to the active Windows
+desktop. Standard users and administrators both run commands with their current
+desktop token. A denied command stays denied. The CLI never invokes the system
+broker for a command or requests elevation. PowerShell and cmd must be named
+explicitly. Keep commands within the authorized support task.
 
 ## Guarded CLI and tests
 
@@ -165,13 +163,14 @@ The local operations are `local.status`, `local.view`, `local.devices`,
 `local.connect` and `local.end_support`.
 The adapter sends one JSON line per request to `cli connected --worker`.
 Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
-Text and key use `android.text` and `android.key`. Windows commands use
-`maintenance.session` and transfers take `localPath` and `remotePath`.
+Text and key use `android.text` and `android.key`. Windows commands use `command`.
+The CLI maps the old `maintenance.session` name from running MCP adapters to
+`command` before validation and dispatch. Transfers take `localPath` and `remotePath`.
 
 The Node unit tests use the SDK's in-memory transport and fake CLI responses.
 `ConnectedCliTests` test guards, arguments, cancellation and success rules without
 launching an application. `./scripts/Test-Mcp.ps1` uses the Hyper-V SYSTEM broker
 in a disconnected VM: real stdio handshake, no-session behavior, confirmed
-diagnostics and transfers, and rejection of administrator commands when the
-broker is unavailable. A provisioned VM run also verifies that the administrator
-broker executes commands as LocalSystem.
+diagnostics and transfers, and command identity and exit codes. The probe checks
+that the command runs as the signed-in Windows user in both standard and
+administrator sessions.

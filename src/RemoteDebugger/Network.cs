@@ -1000,7 +1000,7 @@ public sealed partial class AgentServer : IDisposable
                         if (persistentCommand) timeout.CancelAfter(TimeSpan.FromMinutes(6));
                         bool lockRequested = RequestsScreenLock(r);
                         var tools = authorized && !updateOnly && !resumePending &&
-                            (r.Operation is "session.heartbeat" or "maintenance.status" || IsDesktopTool(r.Operation, true))
+                            (r.Operation == "session.heartbeat" || ConsoleShare.IsUserOperation(r.Operation))
                             ? SharedTools(binding, mobileKey) : null;
                         bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready &&
                             (!UnattendedSupport.IsWorker && Environment.UserInteractive || binding is { Ready: true, State.Mode: ReceiverMode.Registered });
@@ -1045,7 +1045,7 @@ public sealed partial class AgentServer : IDisposable
                                 "status" => Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, desktopReady = false }),
                                 _ => Reply.Failure(r.Id, r.Operation == "screen.stream" ? "stream_failed" : "session_changed", "Windows is switching desktops.")
                             };
-                        else if (tools != null && binding != null && IsDesktopTool(r.Operation, tools.AdminTools))
+                        else if (tools != null && binding != null && ConsoleShare.IsUserOperation(r.Operation))
                         {
                             // Never dispatch user commands in the service process, even on a pipe failure.
                             using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding.Stop.Token);
@@ -1100,7 +1100,7 @@ public sealed partial class AgentServer : IDisposable
                             reply = await CallSharedDesktopAsync(r, share.Token);
                         }
                         else if (r.Operation == "maintenance.status")
-                            reply = Reply.Success(r.Id, SessionMaintenanceStatus(tools));
+                            reply = Reply.Success(r.Id, SessionMaintenanceStatus());
                         else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
                             reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false,
                                 signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null,
@@ -1123,12 +1123,14 @@ public sealed partial class AgentServer : IDisposable
                                     desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
                                     followDesktop = binding != null && mobileKey == null,
                                     screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered && tools == null,
-                                    userCommands = mobileKey == null && UseUserCommands(binding, tools), clipboardAvailable = tools == null,
-                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus(tools) });
+                                    // 0.9.91 controllers need this flag to select the user command path.
+                                    userCommands = mobileKey == null && (tools != null || (binding == null ? !UnattendedSupport.IsWorker : binding is { Ready: true, State.Mode: ReceiverMode.Registered })),
+                                    clipboardAvailable = tools == null,
+                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
-                            Native.ReleaseAllInput(); Operations.Maintenance.EndInput(); Operations.Clipboard?.Pause(); session.Disconnect();
+                            Native.ReleaseAllInput(); Operations.Clipboard?.Pause(); session.Disconnect();
                             _ = automaticWan.Stop();
                             reply = Reply.Success(r.Id, new { session = Session, lockRequested });
                         }
@@ -1310,11 +1312,8 @@ public sealed partial class AgentServer : IDisposable
                             reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
                         else if (r.Operation == "command" && (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive))
                             reply = Reply.Failure(r.Id, "session_changed", "The active Windows desktop is unavailable.");
-                        else if ((r.Operation is "maintenance.session" or "maintenance.elevated") &&
-                            (UnattendedSupport.IsWorker || !WindowsAdmin.ReceiverIsAdministrator()))
-                            reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
-                        else if ((r.Operation is "maintenance.session" or "maintenance.elevated") && !Operations.Maintenance.Enabled)
-                            reply = Reply.Failure(r.Id, "maintenance_disabled", MaintenanceSession.DisabledMessage);
+                        else if (r.Operation is "maintenance.session" or "maintenance.elevated")
+                            reply = Reply.Failure(r.Id, "unsupported", "Use command on the signed-in desktop. Windows controls elevation.");
                         else if (!Guid.TryParse(r.Id, out _)) reply = Reply.Failure(r.Id, "invalid_id", "Request id must be a UUID.");
                         else if (r.Operation is "clipboard.begin" or "clipboard.read" or "clipboard.write" or "shell.dropTarget" or "shell.selection" or "shell.positionDesktop" or "files.manifest" or "files.conflicts" or "files.createDirectories" or "upload.begin" or "wake.info" or "screenshot" or "monitors" or "status" or "file.info" or "file.read" or "files" or "processes" or "process.info" or "system" or "network" or "services" or "events" or "history" or "windows" or "ui.inspect" or "upload.chunk" or "upload.status" or "ui.input") reply = await ExecuteAsync(r, grant);
                         else if (requests.Count >= 2048 && !requests.ContainsKey(r.Id)) reply = Reply.Failure(r.Id, "session_limit", "Restart the agent to clear its 2048-mutation retry cache.");
@@ -1342,7 +1341,7 @@ public sealed partial class AgentServer : IDisposable
                 persistentUpdateGrant.Dispose();
                 heartbeatGrant.Dispose();
                 commandGrant.Dispose();
-                if (inputOpen != null) { Operations.Maintenance.EndInput(); Native.ReleaseAllInput(); }
+                if (inputOpen != null) Native.ReleaseAllInput();
                 slots.Release();
             }
         }

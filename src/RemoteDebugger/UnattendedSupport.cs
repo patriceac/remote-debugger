@@ -36,7 +36,7 @@ internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, stri
     string? ControllerFingerprint = null, string? MobileKey = null, long DesktopGeneration = 0, bool LockScreenOnly = false);
 
 internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess,
-    string? BootId = null, bool ServiceOwned = false, bool UserTools = false, bool AdminTools = false);
+    string? BootId = null, bool ServiceOwned = false, bool UserTools = false);
 
 internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int SessionId, DesktopTransport? Transport)
 {

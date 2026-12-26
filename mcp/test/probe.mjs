@@ -15,8 +15,8 @@ try {
   await client.connect(new StdioClientTransport({ command: process.execPath,
     args: [fileURLToPath(new URL('../server.mjs', import.meta.url))],
     env: { ...process.env, REMOTE_DEBUGGER_EXE: resolve(executable), REMOTE_DEBUGGER_CONNECTION: resolve(connection) }, stderr: 'pipe' }));
-  assert.equal((await client.listTools()).tools.length, 20);
-  checks.push('stdio_initialize_and_twenty_tools');
+  assert.equal((await client.listTools()).tools.length, 23);
+  checks.push('stdio_initialize_and_twenty_three_tools');
   const call = async (name, args = {}, expectError = false) => {
     const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 45000 });
     assert.equal(result.isError, expectError, JSON.stringify(result.structuredContent));
@@ -37,20 +37,15 @@ try {
     await call('remote_processes', common);
     await call('remote_process_info', { ...common, pid: data.status.processId });
     checks.push('confirmed_machine_diagnostics');
-    if (mode === 'connected-admin') {
-      const run = await call('remote_run', { ...common, file: 'whoami.exe', arguments: ['/user'] });
-      assert.equal(run.structuredContent.exitCode, 0);
-      assert.match(run.structuredContent.data.stdout, /S-1-5-18/);
-      const failed = await call('remote_run', { ...common, file: 'cmd.exe', arguments: ['/d', '/c', 'exit 7'] }, true);
-      assert.equal(failed.structuredContent.rpcOk, true);
-      assert.equal(failed.structuredContent.exitCode, 7);
-      checks.push('administrator_broker_command_and_nonzero_exit');
-    } else {
-      const run = await call('remote_run', { ...common, file: 'whoami.exe', arguments: [] }, true);
-      assert.equal(run.structuredContent.error, 'operation_failed');
-      assert.match(run.structuredContent.message, /Administrator maintenance is unavailable/);
-      checks.push('unprovisioned_admin_command_fails_closed');
-    }
+    const run = await call('remote_run', { ...common, file: 'whoami.exe', arguments: ['/user', '/fo', 'csv', '/nh'] });
+    assert.equal(run.structuredContent.exitCode, 0);
+    const identity = run.structuredContent.data.stdout.trim();
+    assert.doesNotMatch(identity, /"S-1-5-18"/i);
+    assert.equal(identity.split('","')[0].split('\\').at(-1).toLowerCase(), data.status.user.toLowerCase());
+    const failed = await call('remote_run', { ...common, file: 'cmd.exe', arguments: ['/d', '/c', 'exit 7'] }, true);
+    assert.equal(failed.structuredContent.rpcOk, true);
+    assert.equal(failed.structuredContent.exitCode, 7);
+    checks.push('signed_in_user_command_and_nonzero_exit');
     const changed = await call('remote_run', { ...common, targetId: '0'.repeat(64) + '.' + '0'.repeat(64), file: 'whoami.exe', arguments: [] }, true);
     assert.equal(changed.structuredContent.error, 'target_changed');
     checks.push('target_change_rejected');

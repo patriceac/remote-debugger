@@ -12,8 +12,7 @@ public sealed record MaintenanceSessionStatus(
     bool InputReady = false);
 
 /// <summary>
-/// Process-bound broker connections stay ready between authorized support
-/// sessions. Ending a session releases input and cancels any privileged job.
+/// Maintains a process-bound lease for Remote Debugger service readiness and refresh.
 /// </summary>
 public sealed class MaintenanceSession(string root) : IDisposable
 {
@@ -22,28 +21,16 @@ public sealed class MaintenanceSession(string root) : IDisposable
     private readonly object stateLock = new();
     private NamedPipeClientStream? pipe;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly PrivilegedInputSession input = new();
-    private bool privilegedInputAvailable;
-    private MaintenanceSessionStatus status = new(false, false, true, "Administrator support has not started.");
+    private MaintenanceSessionStatus status = new(false, false, true, "Remote Debugger service maintenance has not started.");
     private int enabled = 1;
     private int disposed;
-    private int commandRunning;
 
     public const string DisabledMessage = "Receiving support is disabled on this device.";
     public bool Enabled => Volatile.Read(ref enabled) != 0;
     public MaintenanceSessionStatus CurrentStatus => Volatile.Read(ref status);
     public object Status => Enabled && !WindowsAdmin.ReceiverIsAdministrator()
         ? new MaintenanceSessionStatus(false, CurrentStatus.BrokerAvailable, false, WindowsAdmin.Required)
-        : CurrentStatus with { InputReady = input.Ready };
-
-    // Called only during initialization, on the verified broker pipe for this desktop share.
-    internal void AttachSharedBroker(NamedPipeClientStream broker)
-    {
-        if (pipe != null || !broker.IsConnected || !WindowsAdmin.ReceiverIsAdministrator())
-            throw new UnauthorizedAccessException(WindowsAdmin.Required);
-        pipe = broker;
-        status = new(true, true, false, "Administrator support is ready for this Windows session.");
-    }
+        : CurrentStatus with { InputReady = Enabled && !UnattendedSupport.IsWorker && DesktopCapture.UserDesktopIsActive };
 
     internal async Task PrepareAsync(CancellationToken ct)
     {
@@ -51,8 +38,6 @@ public sealed class MaintenanceSession(string root) : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PlatformStatusRoundTripSeconds));
         await StartAsync(deadline.Token);
-        if (privilegedInputAvailable)
-            await input.PrepareAsync(() => Enabled && Volatile.Read(ref disposed) == 0, deadline.Token);
     }
 
     public void SetEnabled(bool value)
@@ -68,7 +53,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
         {
             if (Volatile.Read(ref disposed) == 0 && pipe is null)
                 Volatile.Write(ref status, new(false, CurrentStatus.BrokerAvailable, CurrentStatus.RequiresProvisioning,
-                    "Preparing administrator support for authorized sessions."));
+                    "Checking Remote Debugger service readiness."));
         }
     }
 
@@ -91,7 +76,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
                 return;
             }
             if (pipe is { IsConnected: true }) return;
-            DisposePipe(closeInput: false);
+            DisposePipe();
             using var connect = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
             connect.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.PlatformStatusRoundTripSeconds));
             var candidate = await SupportPlatform.OpenBrokerPipeAsync(connect.Token);
@@ -101,7 +86,8 @@ public sealed class MaintenanceSession(string root) : IDisposable
                 await Wire.WriteAsync(candidate, new Request(id, "", "maintenance.open", Json.Element(new { dataRoot })), connect.Token);
                 var reply = await Wire.ReadAsync<Reply>(candidate, connect.Token);
                 var data = RemoteClient.Require(reply);
-                privilegedInputAvailable = await ReadInputCapabilityAsync(data, SupportPlatform.GetStatusAsync, connect.Token);
+                // Verify broker compatibility without opening an elevated input channel.
+                _ = await ReadInputCapabilityAsync(data, SupportPlatform.GetStatusAsync, connect.Token);
                 lock (stateLock)
                 {
                     ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
@@ -114,9 +100,7 @@ public sealed class MaintenanceSession(string root) : IDisposable
                     }
                     pipe = candidate;
                     Volatile.Write(ref status, new(true, true, false,
-                        privilegedInputAvailable
-                            ? "Administrator support is ready for authorized support sessions."
-                            : "Administrator support is active. Install the current setup to enable control of elevated windows.", data.Str("leaseId")));
+                        "Remote Debugger service maintenance is ready.", data.Str("leaseId")));
                 }
             }
             catch { candidate.Dispose(); throw; }
@@ -148,42 +132,6 @@ public sealed class MaintenanceSession(string root) : IDisposable
         return status.InteractiveInputAvailable;
     }
 
-    public async Task<object> RunAsync(string file, string[] arguments, CancellationToken ct)
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        if (!Enabled) throw new InvalidOperationException(DisabledMessage);
-        await gate.WaitAsync(ct);
-        try
-        {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-            if (!Enabled) throw new InvalidOperationException(DisabledMessage);
-            if (!WindowsAdmin.ReceiverIsAdministrator()) throw new UnauthorizedAccessException(WindowsAdmin.Required);
-            var current = pipe;
-            if (current is not { IsConnected: true } || !CurrentStatus.Active)
-                throw new InvalidOperationException("Administrator support is unavailable. Pair the session after provisioning local support.");
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(5));
-            string id = Guid.NewGuid().ToString();
-            var request = new Request(id, "", "maintenance.command", Json.Element(new { file, arguments }), 300);
-            MaintenanceLease.ValidateCommand(request);
-            try
-            {
-                Volatile.Write(ref commandRunning, 1);
-                await Wire.WriteAsync(current, request, timeout.Token);
-                return RemoteClient.Require(await Wire.ReadAsync<Reply>(current, timeout.Token));
-            }
-            catch
-            {
-                // Closing the lifetime pipe is the cancellation signal observed by
-                // the service, including controller cancellation and app shutdown.
-                DisposePipe(closeInput: false);
-                throw;
-            }
-            finally { Volatile.Write(ref commandRunning, 0); }
-        }
-        finally { gate.Release(); }
-    }
-
     internal async Task<string> QueueSupportRefreshAsync(CancellationToken ct, string? transactionId = null)
     {
         string signals = Path.Combine(dataRoot, "support-refresh");
@@ -210,33 +158,8 @@ public sealed class MaintenanceSession(string root) : IDisposable
         return signalPath;
     }
 
-    public void End()
-    {
-        EndInput();
-        if (Volatile.Read(ref commandRunning) != 0) DisposePipe(closeInput: false);
-    }
-    internal void EndInput() => _ = input.ReleaseAsync();
+    public void End() => DisposePipe();
     internal void ResetBroker() => DisposePipe();
-
-    internal async Task RecoverInputAsync(CancellationToken ct)
-    {
-        // Reuse the installed, owner-enabled broker after a failed startup or
-        // service refresh. Never provision support or replay a click/key here.
-        if (Enabled && !CurrentStatus.Active && WindowsAdmin.CurrentUserIsAdministrator() && File.Exists(SupportPlatformPaths.ConfigurationPath))
-            await PrepareAsync(ct);
-    }
-
-    internal async Task<object> SendInputAsync(object args, CancellationToken ct)
-    {
-        if (!Enabled || !CurrentStatus.Active) throw new InputBlockedException(DisabledMessage);
-        if (!privilegedInputAvailable)
-        {
-            try { return Native.HandleSharedInput(args is System.Text.Json.JsonElement element ? element : Json.Element(args)); }
-            catch (InputBlockedException) { throw new InputBlockedException("Windows blocked input. Install the current Remote Debugger setup on this agent to enable control of elevated windows."); }
-        }
-        try { return await input.SendAsync(args, () => Enabled && CurrentStatus.Active, ct); }
-        catch (RemoteOperationException ex) { throw new InputBlockedException(ex.Message); }
-    }
 
     private void SetDisabledStatus()
     {
@@ -247,9 +170,8 @@ public sealed class MaintenanceSession(string root) : IDisposable
         }
     }
 
-    private void DisposePipe(bool closeInput = true)
+    private void DisposePipe()
     {
-        if (closeInput) input.End();
         NamedPipeClientStream? current;
         lock (stateLock)
         {
@@ -257,21 +179,20 @@ public sealed class MaintenanceSession(string root) : IDisposable
             pipe = null;
             if (Volatile.Read(ref disposed) == 0)
                 Volatile.Write(ref status, new(false, CurrentStatus.BrokerAvailable, CurrentStatus.RequiresProvisioning,
-                    Enabled ? "Administrator support ended." : DisabledMessage));
+                    Enabled ? "Remote Debugger service maintenance ended." : DisabledMessage));
         }
         try { current?.Dispose(); } catch { }
     }
 
     public void Dispose()
     {
-        input.End();
         NamedPipeClientStream? current;
         lock (stateLock)
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             current = pipe;
             pipe = null;
-            Volatile.Write(ref status, new(false, false, false, "Administrator support ended with the agent session."));
+            Volatile.Write(ref status, new(false, false, false, "Remote Debugger service maintenance ended with the agent session."));
         }
 
         // Cancellation and pipe closure interrupt in-flight calls. The semaphore

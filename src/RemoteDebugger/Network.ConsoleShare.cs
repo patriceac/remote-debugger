@@ -35,9 +35,6 @@ public sealed partial class AgentServer
         operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
 
-    internal static bool IsDesktopTool(string operation, bool adminTools) =>
-        ConsoleShare.IsUserOperation(operation) || adminTools && operation is "maintenance.session" or "maintenance.elevated";
-
     internal static bool CanUseSharedTools(ServiceConsole console, DesktopTransport? share, bool windows, bool enabled) =>
         windows && enabled && console is { Mode: ReceiverMode.Presence, SessionId: > 0 } &&
         share is { UserTools: true, ServiceOwned: false } && share.DesktopProcess.SessionId == console.SessionId &&
@@ -53,28 +50,16 @@ public sealed partial class AgentServer
         return share;
     }
 
-    private static bool UseUserCommands(DesktopBinding? desktop, DesktopTransport? share)
-    {
-        if (share != null) return !share.AdminTools;
-        if (desktop == null) return !UnattendedSupport.IsWorker && DesktopCapture.UserDesktopIsActive &&
-            !WindowsAdmin.CurrentUserIsAdministrator();
-        return desktop is { Ready: true, State.Mode: ReceiverMode.Registered, State.Transport: { } registered } &&
-            InteractiveProcessLauncher.IsConsoleUnlocked(desktop.State.SessionId, registered.DesktopProcess.UserSid) &&
-            !WindowsAdmin.IsConsoleAdministrator(desktop.State.SessionId, registered.DesktopProcess.UserSid);
-    }
-
     private bool CanMaintainInstallation() =>
         !updateOnly && Session.Connected && Session.Ready && privateProfile != null && AccessCurrent(false) &&
         (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
         WindowsAdmin.ReceiverIsAdministrator();
 
-    private object SessionMaintenanceStatus(DesktopTransport? share) => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
-        share is { AdminTools: true } && WindowsAdmin.ReceiverIsAdministrator()
-            ? new MaintenanceSessionStatus(true, true, false, "Administrator support is ready for this Windows session.") :
+    private object SessionMaintenanceStatus() => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
         serviceDesktop is { Ready: true, State.Mode: ReceiverMode.Registered, Maintenance: { } status } &&
         WindowsAdmin.ReceiverIsAdministrator() ? status :
         CanMaintainInstallation()
-            ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. Administrator commands require an approved desktop.")
+            ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. Commands run as the signed-in user.")
             : new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required);
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.

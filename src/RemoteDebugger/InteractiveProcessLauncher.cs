@@ -36,6 +36,20 @@ internal static class InteractiveProcessLauncher
             return (checked((int)session), identity.User?.Value ?? throw new UnauthorizedAccessException("Console user identity unavailable."));
     }
 
+    // Fixed Windows actions requested through the service still use the console user's own token.
+    internal static T AsConsoleUser<T>(VerifiedProcessIdentity desktop, Func<T> action)
+    {
+        if (desktop.SessionId <= 0 || !WTSQueryUserToken((uint)desktop.SessionId, out var token))
+            throw new UnauthorizedAccessException("No signed-in Windows user.");
+        using (token)
+        using (var user = new WindowsIdentity(token.DangerousGetHandle()))
+        {
+            if (user.IsSystem || user.User?.Value != desktop.UserSid || !IsConsoleUnlocked(desktop.SessionId, desktop.UserSid))
+                throw new UnauthorizedAccessException("The Windows desktop changed.");
+            return WindowsIdentity.RunImpersonated(token, action);
+        }
+    }
+
     internal static bool IsConsoleUnlocked(int expectedSession, string expectedUserSid)
     {
         try

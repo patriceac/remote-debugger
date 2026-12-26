@@ -175,19 +175,11 @@ internal sealed class SupportBrokerHost : IDisposable
                         await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
                         return;
                     }
-                    if (request.Operation == "input.open")
-                    {
-                        if (unattended.Owns(caller)) throw new ArgumentException("The signed-out agent handles input in its own desktop session.");
-                        if (!WindowsAdmin.IsConsoleAdministrator(caller.SessionId, caller.UserSid))
-                            throw new UnauthorizedAccessException(WindowsAdmin.Required);
-                        await InteractiveInputBroker.ServeAsync(pipe, caller, request, lifetime);
-                        return;
-                    }
                     if (request.Operation == "maintenance.open")
                     {
                         var lease = caller.CreateLease();
                         lease.Validate();
-                        await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId, processId = lease.ProcessId, sessionId = lease.SessionId, protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = !unattended.Owns(caller) }), requestTimeout.Token);
+                        await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId, processId = lease.ProcessId, sessionId = lease.SessionId, protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = false }), requestTimeout.Token);
                         await ServeMaintenanceAsync(pipe, lease, lifetime);
                         return;
                     }
@@ -214,7 +206,7 @@ internal sealed class SupportBrokerHost : IDisposable
                         "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
                             await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
                                 request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
-                                    ? unattended.SharingScope : null, ServeSharedAdminAsync, requestTimeout.Token),
+                                    ? unattended.SharingScope : null, requestTimeout.Token),
                         "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
                         var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
@@ -264,7 +256,7 @@ internal sealed class SupportBrokerHost : IDisposable
 
     private async Task<object> MaintainInstallationAsync(VerifiedProcessIdentity caller, Request request, CancellationToken ct)
     {
-        // The network worker can only request checks of fixed installed files.
+        // Only fixed installed files. A shared desktop never gets a general command lease.
         bool worker = caller.SessionId == 0;
         var desktop = worker ? shares.SharedDesktop : caller;
         if (desktop == null || request.Args.ValueKind != JsonValueKind.Object || request.Args.EnumerateObject().Any())
@@ -278,10 +270,10 @@ internal sealed class SupportBrokerHost : IDisposable
         }
         Check();
         using var updateLock = SupportPlatformPaths.AcquireUpdateLock();
-        using var app = File.OpenRead(PrivilegedPathSafety.RequireUnderNonReparseRoot(
-            SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ProductDirectory));
-        using var service = File.OpenRead(PrivilegedPathSafety.RequireUnderNonReparseRoot(
-            SupportPlatformPaths.ServiceExecutable, SupportPlatformPaths.ProductDirectory));
+        FileStream OpenInstalled(string path) => InteractiveProcessLauncher.AsConsoleUser(desktop,
+            () => File.OpenRead(PrivilegedPathSafety.RequireUnderNonReparseRoot(path, SupportPlatformPaths.ProductDirectory)));
+        using var app = OpenInstalled(SupportPlatformPaths.ApplicationExecutable);
+        using var service = OpenInstalled(SupportPlatformPaths.ServiceExecutable);
         foreach (var image in new[] { app, service })
             AuthenticodeVerifier.VerifyPinnedTrusted(image.Name, configuration.PublisherThumbprint);
         var hash = await System.Security.Cryptography.SHA256.HashDataAsync(app, ct);
@@ -291,9 +283,13 @@ internal sealed class SupportBrokerHost : IDisposable
         bool repair = request.Operation == "maintenance.repairRD";
         if (repair)
         {
-            SupportInstaller.EnsureInteractiveQueryAccess();
+            InteractiveProcessLauncher.AsConsoleUser(desktop, () =>
+            {
+                SupportInstaller.EnsureInteractiveQueryAccess();
+                using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint);
+                return true;
+            });
             Check();
-            using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint);
         }
         return new { verified = true, launchAccessChecked = repair };
     }
@@ -318,7 +314,7 @@ internal sealed class SupportBrokerHost : IDisposable
         publisherThumbprint = configuration.PublisherThumbprint,
         serviceVersion = configuration.ServiceVersion,
         unattendedSupport = unattended.Enabled,
-        interactiveInput = !unattended.Owns(caller),
+        interactiveInput = false,
         identityVerified = true,
         processId = caller.ProcessId,
         sessionId = caller.SessionId,
@@ -332,30 +328,21 @@ internal sealed class SupportBrokerHost : IDisposable
         return new { sent = true };
     }
 
-    private async Task ServeSharedAdminAsync(NamedPipeServerStream pipe, VerifiedProcessIdentity desktop, string scope)
-    {
-        using (pipe)
-        {
-            bool Current() => unattended.Enabled && shares.SharedDesktop == desktop &&
-                WindowsSharing.Enabled(scope) &&
-                SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) && pid == desktop.ProcessId &&
-                ProcessIdentity.Capture(desktop.ProcessId) == desktop;
-            var lease = desktop.CreateLease();
-            lease.Validate();
-            try { await ServeMaintenanceAsync(pipe, lease, lifetime, Current); }
-            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Shared administrator session ended: " + ex.GetType().Name); }
-        }
-    }
-
-    private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime,
-        Func<bool>? stillApproved = null)
+    private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime)
     {
         while (!lifetime.IsCancellationRequested && pipe.IsConnected)
         {
             Request request;
             try { request = await Wire.ReadAsync<Request>(pipe, lifetime); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { return; }
-            try { MaintenanceLease.ValidateCommand(request); }
+            try
+            {
+                MaintenanceLease.ValidateCommand(request);
+                // Only the installed application can refresh its signed service. No operator commands.
+                if (request.Args.Str("file") != SupportPlatformPaths.ApplicationExecutable ||
+                    request.Args.Strings("arguments") is not (["--support-refresh-launch", _] or ["--support-refresh-launch", _, _]))
+                    throw new ArgumentException("Only a Remote Debugger service refresh is allowed.");
+            }
             catch (ArgumentException ex)
             {
                 await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "maintenance_invalid_request", ex.Message), lifetime);
@@ -365,15 +352,8 @@ internal sealed class SupportBrokerHost : IDisposable
             // A lease can outlive a lock or fast user switch. Check the actual console
             // token for every command, including requests from older desktop clients.
             int generation = Volatile.Read(ref sessionGeneration);
-            bool Allowed()
-            {
-                try
-                {
-                    return WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
-                        (stillApproved == null || stillApproved()) && generation == Volatile.Read(ref sessionGeneration);
-                }
-                catch (Exception) { return false; }
-            }
+            bool Allowed() => WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
+                generation == Volatile.Read(ref sessionGeneration);
             if (!Allowed())
             {
                 await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "administrator_required", WindowsAdmin.Required), lifetime);
@@ -384,7 +364,7 @@ internal sealed class SupportBrokerHost : IDisposable
             using var disconnectWatch = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             byte[] marker = new byte[1];
             Task<int> disconnected = pipe.ReadAsync(marker.AsMemory(), disconnectWatch.Token).AsTask();
-            Task<object> running = Operations.RunAsync(request.Args.Str("file"), request.Args.Strings("arguments"), job.Token);
+            Task<object> running = Operations.RunAsync(SupportPlatformPaths.ApplicationExecutable, request.Args.Strings("arguments"), job.Token);
             while (!running.IsCompleted && !disconnected.IsCompleted)
             {
                 await Task.WhenAny(running, disconnected, Task.Delay(500, disconnectWatch.Token));

@@ -89,31 +89,30 @@ public sealed class ConnectedCliTests
         public bool Applied { get; set; } = true;
         public int Pid { get; set; } = 123;
         public long DesktopGeneration { get; set; }
-        public object? UserCommands { get; init; }
         public bool Connected { get; set; } = true;
         public bool Ready { get; set; } = true;
         public bool Matched { get; set; } = true;
         public int ExitCode { get; set; }
         public bool CancelCommand { get; set; }
-        public bool MaintenanceAvailable { get; set; } = true;
+        public bool DenyCommand { get; init; }
         public bool ControllerAuthorized { get; set; } = true;
         public List<(string Operation, string Id, JsonElement Args)> Calls { get; } = [];
         public Task<Reply> CallAsync(string op, object args, CancellationToken ct, string id, int seconds)
         {
             if (!ControllerAuthorized) throw new UnauthorizedAccessException("Controller authority was revoked.");
             Calls.Add((op, id, Json.Element(args)));
-            if (CancelCommand && op is "maintenance.session" or "command") throw new OperationCanceledException();
-            if (op == "maintenance.session" && !MaintenanceAvailable)
-                return Task.FromResult(Reply.Failure(id, "maintenance_unavailable", "Administrator maintenance is unavailable."));
+            if (op == "command" && CancelCommand) throw new OperationCanceledException();
+            if (op == "command" && DenyCommand)
+                return Task.FromResult(Reply.Failure(id, "permission_denied", "Windows denied access."));
             object data = op switch
             {
                 "session.heartbeat" when IsAndroid => new { machine = "PHONE", platform = "android", inputAllowed = InputAllowed,
                     session = new { connected = Connected, ready = true } },
                 "ui.input" => new { applied = Applied },
                 "screenshot" => new { data = "jpeg" },
-                "session.heartbeat" => new { session = new { connected = Connected, ready = Ready, startedUtc = "2026-09-20T12:00:00Z" }, binaryMatched = Matched, processId = Pid, DesktopGeneration, UserCommands },
+                "session.heartbeat" => new { session = new { connected = Connected, ready = Ready, startedUtc = "2026-09-20T12:00:00Z" }, binaryMatched = Matched, processId = Pid, DesktopGeneration },
                 "status" => new { machine = "TEST-PC", processId = Pid },
-                "maintenance.session" or "command" => new { exitCode = ExitCode, stdout = "result", stderr = "" },
+                "command" => new { exitCode = ExitCode, stdout = "result", stderr = "" },
                 _ => new { }
             };
             return Task.FromResult(Reply.Success(id, data));
@@ -194,13 +193,14 @@ public sealed class ConnectedCliTests
         var reply = await Call(remote, "maintenance.session", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
         Assert.False(reply.Ok);
         Assert.Equal("target_changed", reply.Error);
-        Assert.DoesNotContain(remote.Calls, c => c.Operation == "maintenance.session");
+        Assert.DoesNotContain(remote.Calls, c => c.Operation is "command" or "maintenance.session");
         if (!changeProcess) Assert.Empty(remote.Calls);
     }
 
     [Theory]
-    [InlineData("command", "{\"file\":\"whoami.exe\",\"arguments\":[]}")]
+    [InlineData("command", "{\"file\":\"whoami.exe\",\"arguments\":\"invalid\"}")]
     [InlineData("maintenance.session", "{}")]
+    [InlineData("maintenance.elevated", "{}")]
     [InlineData("session.end", "{}")]
     [InlineData("pair", "{}")]
     [InlineData("status", "{\"unexpected\":true}")]
@@ -228,58 +228,58 @@ public sealed class ConnectedCliTests
         var reply = await Call(remote, "maintenance.session", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
         Assert.False(reply.Ok);
         Assert.Equal("not_connected", reply.Error);
-        Assert.DoesNotContain(remote.Calls, c => c.Operation is "maintenance.session" or "update.open");
+        Assert.DoesNotContain(remote.Calls, c => c.Operation is "command" or "maintenance.session" or "update.open");
     }
 
     [Fact]
     public async Task SwitchingWindowsUsersInvalidatesThePreviousCommandTarget()
     {
-        var remote = new Remote { DesktopGeneration = 1, UserCommands = true };
+        var remote = new Remote { DesktopGeneration = 1 };
         var target = (await Call(remote)).TargetId;
         remote.DesktopGeneration++;
-        var reply = await Call(remote, "maintenance.session", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
+        var reply = await Call(remote, "command", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
         Assert.Equal("target_changed", reply.Error);
         Assert.DoesNotContain(remote.Calls, c => c.Operation is "command" or "maintenance.session");
     }
 
     [Theory]
-    [InlineData(true, "command")]
-    [InlineData(false, "maintenance.session")]
-    [InlineData("true", "maintenance.session")]
-    public async Task CommandKeepsExactArgumentsAndRetryIdAndReportsExitFailure(object capability, string expected)
+    [InlineData("command")]
+    [InlineData("maintenance.session")]
+    public async Task CommandKeepsExactArgumentsAndRetryIdAndReportsExitFailure(string operation)
     {
-        var remote = new Remote { ExitCode = 7, UserCommands = capability };
+        var remote = new Remote { ExitCode = 7 };
         string target = (await Call(remote)).TargetId!, id = Guid.NewGuid().ToString();
         string[] arguments = ["a b", "\"quoted\"", "$env:USERNAME", "é"];
-        var reply = await Call(remote, "maintenance.session", target, new { file = "tool.exe", arguments }, id);
+        var reply = await Call(remote, operation, target, new { file = "tool.exe", arguments }, id);
         Assert.False(reply.Ok); Assert.True(reply.RpcOk); Assert.Equal(7, reply.ExitCode);
-        await Call(remote, "maintenance.session", target, new { file = "tool.exe", arguments }, id);
+        await Call(remote, operation, target, new { file = "tool.exe", arguments }, id);
         var commands = remote.Calls.Where(c => c.Operation is "maintenance.session" or "command").ToArray();
         Assert.Equal(2, commands.Length);
-        Assert.All(commands, call => { Assert.Equal(expected, call.Operation); Assert.Equal(id, call.Id); Assert.Equal(arguments, call.Args.Strings("arguments")); });
+        Assert.All(commands, call => { Assert.Equal("command", call.Operation); Assert.Equal(id, call.Id); Assert.Equal(arguments, call.Args.Strings("arguments")); });
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CancellationRequestsCancellationOfTheOriginalCommand(bool userCommands)
+    [InlineData("command")]
+    [InlineData("maintenance.session")]
+    public async Task CancellationRequestsCancellationOfTheOriginalCommand(string operation)
     {
-        var remote = new Remote { CancelCommand = true, UserCommands = userCommands };
+        var remote = new Remote { CancelCommand = true };
         string target = (await Call(remote)).TargetId!, id = Guid.NewGuid().ToString();
-        var reply = await Call(remote, "maintenance.session", target, new { file = "tool.exe", arguments = Array.Empty<string>() }, id);
+        var reply = await Call(remote, operation, target, new { file = "tool.exe", arguments = Array.Empty<string>() }, id);
         Assert.Equal("cancelled_or_timeout", reply.Error);
         Assert.Equal(id, Assert.Single(remote.Calls, c => c.Operation == "cancel").Args.Str("id"));
     }
 
     [Fact]
-    public async Task UnavailableMaintenanceDoesNotFallBackToUserCommand()
+    public async Task DeniedUserCommandNeverRetriesWithElevatedPrivileges()
     {
-        var remote = new Remote { MaintenanceAvailable = false };
+        var remote = new Remote { DenyCommand = true };
         string target = (await Call(remote)).TargetId!;
-        var reply = await Call(remote, "maintenance.session", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
+        var reply = await Call(remote, "command", target, new { file = "whoami.exe", arguments = Array.Empty<string>() });
         Assert.False(reply.Ok);
-        Assert.Equal("maintenance_unavailable", reply.Error);
-        Assert.DoesNotContain(remote.Calls, c => c.Operation == "command");
+        Assert.Equal("permission_denied", reply.Error);
+        Assert.Single(remote.Calls, c => c.Operation == "command");
+        Assert.DoesNotContain(remote.Calls, c => c.Operation.StartsWith("maintenance.", StringComparison.Ordinal));
     }
 
     [Fact]

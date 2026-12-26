@@ -15,15 +15,13 @@ public sealed class InputStartupTests
         typeof(MaintenanceSession).GetField("pipe", fields)!.SetValue(maintenance, oldPipe);
         typeof(MaintenanceSession).GetField("status", fields)!.SetValue(maintenance,
             new MaintenanceSessionStatus(true, true, false, "ready", "old-lease", true));
-        var input = (PrivilegedInputSession)typeof(MaintenanceSession).GetField("input", fields)!.GetValue(maintenance)!;
-        typeof(PrivilegedInputSession).GetField("ready", fields)!.SetValue(input, 1);
 
         maintenance.ResetBroker();
 
         Assert.True(maintenance.Enabled);
         Assert.False(maintenance.CurrentStatus.Active);
         Assert.Null(maintenance.CurrentStatus.LeaseId);
-        Assert.False(input.Ready);
+        Assert.False(maintenance.CurrentStatus.InputReady);
         Assert.Null(typeof(MaintenanceSession).GetField("pipe", fields)!.GetValue(maintenance));
     }
 

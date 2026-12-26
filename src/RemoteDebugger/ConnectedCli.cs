@@ -63,6 +63,8 @@ internal static class ConnectedCli
             id = request.Str("id", id);
             if (!Guid.TryParse(id, out _)) throw new ArgumentException("id must be a UUID.");
             operation = request.Str("operation");
+            // Running adapters may still use the old local name. Never forward it to the broker.
+            if (operation == "maintenance.session") operation = "command";
             expected = request.Str("targetId");
             int seconds = request.Int("timeoutSeconds", 60);
             if (seconds is < 1 or > 300) throw new ArgumentException("timeoutSeconds must be between 1 and 300.");
@@ -151,19 +153,16 @@ internal static class ConnectedCli
                     : await remote.DownloadAsync(args.Str("remotePath"), args.Str("localPath"), budget.Token);
                 return new(id, true, target, machine, data, RpcOk: true);
             }
-            string rpc = !android && operation == "maintenance.session" &&
-                state.TryGetProperty("userCommands", out var userCommands) && userCommands.ValueKind == JsonValueKind.True
-                ? "command" : operation;
-            var reply = await remote.CallAsync(rpc, args, budget.Token, id, seconds);
+            var reply = await remote.CallAsync(operation, args, budget.Token, id, seconds);
             int? exit = reply.Data.ValueKind == JsonValueKind.Object && reply.Data.TryGetProperty("exitCode", out var code) ? code.GetInt32() : null;
-            bool succeeded = reply.Ok && (operation != "maintenance.session" || exit == 0);
+            bool succeeded = reply.Ok && (operation != "command" || exit == 0);
             return new(id, succeeded, target, machine, reply.Data,
                 reply.Error ?? (succeeded ? null : "command_failed"),
                 reply.Message ?? (succeeded ? null : "The remote command did not exit successfully."), reply.Ok, exit);
         }
         catch (Exception ex)
         {
-            if (ex is OperationCanceledException && dispatched && remote != null && operation == "maintenance.session")
+            if (ex is OperationCanceledException && dispatched && remote != null && operation == "command")
             {
                 try { using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5)); await remote.CallAsync("cancel", new { id }, cancel.Token, Guid.NewGuid().ToString(), 5); }
                 catch (Exception) { /* Keep the original failure and request ID for inspection. */ }
@@ -201,7 +200,7 @@ internal static class ConnectedCli
             "android.touch" => ["layoutId", "strokes"],
             "android.text" => ["text"],
             "android.key" => ["key"],
-            "maintenance.session" => ["file", "arguments"],
+            "command" => ["file", "arguments"],
             "upload" or "download" => ["localPath", "remotePath"],
             _ => throw new ArgumentException("This operation is not exposed by the connected-session interface.")
         };
@@ -210,7 +209,7 @@ internal static class ConnectedCli
         void Text(string key) { if (string.IsNullOrWhiteSpace(args.Str(key)) || args.Str(key).Contains('\0')) throw new ArgumentException(key + " must be nonempty text without NUL."); }
         if (operation == "process.info" && args.Int("pid") <= 0) throw new ArgumentException("pid must be positive.");
         if (operation == "file.info") Text("path");
-        if (operation == "maintenance.session")
+        if (operation == "command")
         {
             Text("file");
             if (!args.TryGetProperty("arguments", out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > 128 ||
