@@ -78,6 +78,7 @@ public sealed partial class AgentServer
                     if (message.ValueKind == JsonValueKind.True)
                     {
                         var handoff = await Wire.ReadAsync<DesktopHandoff>(pipe, setup.Token);
+                        await Task.Yield(); // Let the listener accept a sign-in frame request during verification.
                         await ControlDesktopAsync(pipe, transport, handoff);
                         return;
                     }
@@ -268,6 +269,12 @@ public sealed partial class AgentServer
         long idleAt = 0;
         while (!ct.IsCancellationRequested)
         {
+            if (streamSender.Shutdown.IsCancellationRequested)
+            {
+                if (video.Started) await streamSender.SendShutdownAsync(network, ct);
+                else await Wire.WriteAsync(network, Reply.Failure(request.Id, "device_shutting_down", "Windows is shutting down."), ct);
+                return;
+            }
             var source = serviceDesktop;
             if (source is { Ready: true, Available: true } && DesktopRequestAllowed(source.State.Mode, request.Operation))
             {
@@ -283,7 +290,7 @@ public sealed partial class AgentServer
                 var previousLoss = video.LostAt;
                 if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
                 if (previousLoss != video.LostAt) idleAt = Environment.TickCount64 + 1000;
-                if (source != serviceDesktop) continue;
+                if (source != serviceDesktop || streamSender.Shutdown.IsCancellationRequested) continue;
             }
             long tick = Environment.TickCount64;
             bool waiting = source is not { Ready: true, Available: true };
@@ -314,7 +321,7 @@ public sealed partial class AgentServer
     private async Task<bool> StreamServiceDesktopAsync(Stream network, Request request, DesktopBinding binding, CancellationToken ct,
         ConsoleVideo? video = null)
     {
-        using var local = CancellationTokenSource.CreateLinkedTokenSource(binding.Stop.Token, ct);
+        using var local = CancellationTokenSource.CreateLinkedTokenSource(binding.Stop.Token, ct, streamSender.Shutdown);
         // A disappearing helper can interrupt negotiation before there is a packet stream to switch.
         // Never retry after beginning a network write, or after the controller grant is cancelled.
         bool negotiating = true;
@@ -364,6 +371,7 @@ public sealed partial class AgentServer
                         AccessCurrent(false) && (!shared || consentedDesktop != null);
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct,
                         video.Sequence, binding.State.Generation, Current);
+                    if (streamSender.Shutdown.IsCancellationRequested) return true;
                     video.LostAt = Environment.TickCount64;
                     video.LostSession = binding.State.SessionId;
                     video.FromSignIn = binding.SignIn;
@@ -382,7 +390,7 @@ public sealed partial class AgentServer
             }
         }
         catch (Exception ex) when (negotiating && !ct.IsCancellationRequested &&
-            (ex is IOException || ex is OperationCanceledException && binding.Stop.IsCancellationRequested)) { }
+            (ex is IOException || ex is OperationCanceledException && local.IsCancellationRequested)) { }
         if (video != null) return true;
         if (!CanRetryDesktopStart(request)) return false;
         await Wire.WriteAsync(network, Reply.Failure(request.Id, "session_changed", "Windows is switching desktops.") with { KeepAlive = true }, ct);

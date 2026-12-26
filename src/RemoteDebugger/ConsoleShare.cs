@@ -127,6 +127,12 @@ internal static class ConsoleShare
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
+            var sender = new DesktopStreamSender(userDesktopWaitMs: desktopWaitMs);
+            using var shutdown = new WindowsShutdown(() =>
+            {
+                try { control.WriteByte(WindowsShutdown.ShutdownSignal); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+                sender.NotifyShutdown();
+            });
             SupportConnectionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)
@@ -162,7 +168,7 @@ internal static class ConsoleShare
                     try
                     {
                         await Wire.WriteAsync(control, true, ct);
-                        await ServeAsync(transport, desktopWaitMs, ct);
+                        await ServeAsync(transport, sender, ct);
                     }
                     catch (Exception) when (ct.IsCancellationRequested) { }
                     catch (Exception) { lifetime.Cancel(); }
@@ -180,9 +186,8 @@ internal static class ConsoleShare
         finally { lifetime.Cancel(); if (!presenceTray) Native.ReleaseAllInput(); }
     }
 
-    private static async Task ServeAsync(DesktopTransport transport, long desktopWaitMs, CancellationToken ct)
+    private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
     {
-        var sender = new DesktopStreamSender(userDesktopWaitMs: desktopWaitMs);
         while (!ct.IsCancellationRequested)
         {
             var pipe = AgentServer.CreateDesktopPipe(transport);

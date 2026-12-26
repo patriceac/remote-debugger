@@ -265,6 +265,11 @@ internal static class UnattendedSupport
             watchVideo = IsPresence && watch && agent.WatchingConsoleVideo,
             watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : 0
         }, ct);
+        if (state.TryGetProperty("shuttingDown", out var ending) && ending.ValueKind == JsonValueKind.True)
+        {
+            agent.NotifyWindowsShutdown();
+            return false;
+        }
         ReadConsoleChange(state);
         if (IsPresence || agent.UsesDesktopTransport)
         {
@@ -350,6 +355,30 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     private readonly SemaphoreSlim consoleChanged = new(0, 1);
     private readonly SemaphoreSlim desktopChanged = new(0, 1);
+    private volatile bool shuttingDown;
+    private VerifiedProcessIdentity? shutdownOwner;
+    internal bool NotifyShutdown(VerifiedProcessIdentity? desktop)
+    {
+        // A desktop may only notify its current authenticated network owner.
+        // Only the Service Control Manager can permanently stop supervision.
+        if (desktop == null) shuttingDown = true;
+        else
+        {
+            var current = Volatile.Read(ref serviceConsole);
+            if (desktop.UserSid != configuration.RegisteredUserSid || current.SessionId != desktop.SessionId ||
+                desktop.SessionId != InteractiveProcessLauncher.ActiveConsoleSessionId ||
+                current.Transport is { } transport && transport.DesktopProcess != desktop) return false;
+            Volatile.Write(ref shutdownOwner, Volatile.Read(ref workerIdentity));
+        }
+        NotifyDesktopChange();
+        if (desktop != null || Volatile.Read(ref workerIdentity)?.SessionId != 0) return true;
+        // Keep the authenticated control pipe available until the network
+        // worker has sent its last packet, even when nobody is signed in.
+        try { Volatile.Read(ref worker)?.WaitForExit(700); }
+        catch (InvalidOperationException) { }
+        return true;
+    }
+
     private void NotifyDesktopChange()
     {
         try { desktopChanged.Release(); }
@@ -529,6 +558,8 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         if (caller.SessionId == 0 && args.Int("watchMs") is 25 or 150 && Owns(caller))
             await desktopChanged.WaitAsync(args.Int("watchMs"), ct);
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
+        if (shuttingDown || caller.SessionId == 0 && Interlocked.Exchange(ref shutdownOwner, null) == caller && args.Int("watchMs") > 0)
+            return new { active = false, shuttingDown = true };
         if (caller.SessionId == 0 || !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity)))
             return AttachConnection(caller, args);
         var console = InteractiveProcessLauncher.ConsoleSession();
@@ -585,7 +616,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                 {
                     lock (sync)
                     {
-                        if (disposed != 0) return;
+                        if (disposed != 0 || shuttingDown) return;
                         // A transient read failure at boot must not require the installer account to log in again.
                         if (profile == null && Environment.TickCount64 >= nextProfileRead && !UpdateActive()) LoadProfile();
                         if (!UpdateActive())

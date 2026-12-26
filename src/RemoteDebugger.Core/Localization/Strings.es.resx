@@ -1083,6 +1083,7 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>Error de conexión ({0})</value></data>
   <data name="ConnectionTimeout" xml:space="preserve"><value>Tiempo de conexión agotado</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Acceso denegado a la sesión de asistencia</value></data>
+  <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>El dispositivo remoto se está apagando. La sesión de asistencia ha finalizado.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Sesión de asistencia finalizada</value></data>
   <data name="ConnectionSignInInterrupted" xml:space="preserve"><value>Sesión interrumpida al iniciar sesión en Windows</value></data>
   <data name="ConnectionScreenInterrupted" xml:space="preserve"><value>Pantalla remota interrumpida</value></data>

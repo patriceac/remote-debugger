@@ -31,6 +31,17 @@ public sealed class DesktopGrantTests
     }
 
     [Fact]
+    public void OnlyTheLostUsersLogoffCanBridgeToANewSignedOutConsole()
+    {
+        var logoff = new WindowsConsoleChange(3, 10000, true, Guid.NewGuid().ToString("N"));
+        Assert.True(AgentServer.MatchesVideoSource(logoff, 3, 4, true));
+        Assert.False(AgentServer.MatchesVideoSource(logoff, 3, 4, false));
+        Assert.False(AgentServer.MatchesVideoSource(logoff, 2, 4, true));
+        Assert.False(AgentServer.MatchesVideoSource(logoff, 3, 0, true));
+        Assert.False(AgentServer.MatchesVideoSource(logoff with { SignedOut = false }, 3, 4, true));
+    }
+
+    [Fact]
     public void FirstRegisteredPipeCanArriveAfterLogonButCannotReplaceALostGrant()
     {
         var login = new ServiceConsole(3, ReceiverMode.Registered, 1, null);

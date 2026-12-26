@@ -389,10 +389,12 @@ public static class SupportPlatform
         }
     }
 
-    internal static async Task<NamedPipeClientStream> OpenBrokerPipeAsync(CancellationToken ct, System.Security.Principal.TokenImpersonationLevel impersonation = System.Security.Principal.TokenImpersonationLevel.None)
+    internal static async Task<NamedPipeClientStream> OpenBrokerPipeAsync(CancellationToken ct,
+        System.Security.Principal.TokenImpersonationLevel impersonation = System.Security.Principal.TokenImpersonationLevel.None,
+        bool startIfStopped = true)
     {
         // A service-launched helper can only attach to its running parent. Always verify its identity below.
-        if (!UnattendedSupport.ServiceDesktopWorker) await StartServiceAsync(ct);
+        if (startIfStopped && !UnattendedSupport.ServiceDesktopWorker) await StartServiceAsync(ct);
         var pipe = new NamedPipeClientStream(".", SupportPlatformPaths.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, impersonation);
         try
         {

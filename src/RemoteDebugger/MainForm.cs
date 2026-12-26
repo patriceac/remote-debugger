@@ -294,7 +294,7 @@ public sealed partial class MainForm : Forms.Form
         FormClosing += MainFormClosing;
         FormClosed += (_, e) =>
         {
-            if (e.CloseReason == Forms.CloseReason.WindowsShutDown && agent is { IsServiceDesktop: true } desktop)
+            if (e.CloseReason == Forms.CloseReason.WindowsShutDown && agent is { } desktop)
             {
                 desktop.Dispose();
                 agent = null;
@@ -867,6 +867,10 @@ public sealed partial class MainForm : Forms.Form
             SelectRole(1); SelectControllerPage(1); code.SetText("");
             connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.SessionEstablished); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter();
             StartHeartbeat(); _ = LoadInitialRemoteStateAsync(generation);
+        }
+        catch (RemoteOperationException ex) when (ex.Code == "device_shutting_down")
+        {
+            if (generation == operationGeneration) await EndRemoteSupportAsync(target, ex.Code);
         }
         catch (Exception ex)
         {
@@ -1604,7 +1608,10 @@ public sealed partial class MainForm : Forms.Form
         if (PrivateInternet) pairButton.Focus(); else code.Focus();
     }
 
+    private (string Fingerprint, long Until)? shutdownNotice;
     private string SelectedConnectionHint() =>
+        shutdownNotice is { } notice && selectedPeer?.Fingerprint == notice.Fingerprint && Environment.TickCount64 < notice.Until
+            ? UiText.Get("ConnectionRemoteShuttingDown") :
         !PrivateInternet ? UiText.EnterDisplayedCode :
         selectedPeer == null ? UiText.PrivateConnectInstructions :
         fleet.TryGetValue(DeviceKey(selectedPeer), out var device) && !device.Online
@@ -1680,6 +1687,11 @@ public sealed partial class MainForm : Forms.Form
             connectionState.SetText(() => UiText.SessionEstablished); SetFooterMessage(() => UiText.SessionEstablished); SetFooterDetail(() => UiText.LoadingMeasurements); RefreshFooter(); _ = LoadInitialRemoteStateAsync(generation);
         }
         catch (OperationCanceledException) { if (pairedClient != null) _ = EndSessionBestEffortAsync(pairedClient); if (generation == operationGeneration) { connectionState.SetText(() => UiText.ConnectionCancelledPeriod); SetFooterMessage(() => UiText.ConnectionCancelled); SetFooterDetail(() => UiText.RetryDisplayedCode); } }
+        catch (RemoteOperationException ex) when (ex.Code == "device_shutting_down" && pairedClient != null)
+        {
+            if (generation == operationGeneration) await EndRemoteSupportAsync(pairedClient, ex.Code);
+            if (freshPeer != null) throw;
+        }
         catch (Exception ex)
         {
             bool retained = pairedClient != null && await TryRetainFailedSynchronizationAsync(pairedClient, generation);
@@ -1929,6 +1941,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void StartHeartbeat()
     {
+        shutdownNotice = null;
         heartbeatLifetime?.Cancel(); heartbeatLifetime = new CancellationTokenSource(); heartbeatTask = HeartbeatLoopAsync(heartbeatLifetime.Token);
     }
 
@@ -1936,11 +1949,11 @@ public sealed partial class MainForm : Forms.Form
     {
         if (client is not { } target) return;
         WindowsConsolePosition? previous = null;
-        // Android shuts down all routes when sharing stops. Allow recovery for the phone's idle grace period.
-        var phoneGrace = TimeSpan.FromSeconds(30);
-        using var phoneDeadline = target.Connection.IsAndroid ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
-        phoneDeadline?.CancelAfter(phoneGrace);
-        var heartbeatToken = phoneDeadline?.Token ?? ct;
+        // A silent peer is unreachable, not proof of shutdown. Honor the receiver's reconnect window.
+        var grace = target.Connection.IsAndroid ? TimeSpan.FromSeconds(30) : SupportSession.HeartbeatTimeout + SupportSession.DisconnectGrace;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(grace);
+        var heartbeatToken = deadline.Token;
         while (!heartbeatToken.IsCancellationRequested && ReferenceEquals(target, client))
         {
             try
@@ -1948,6 +1961,7 @@ public sealed partial class MainForm : Forms.Form
                 var heartbeat = await target.HeartbeatAsync(heartbeatToken);
                 if (heartbeatToken.IsCancellationRequested || !ReferenceEquals(target, client)) break;
                 heartbeatHealthy = RemoteClient.CompatibleTarget(target.Connection, heartbeat);
+                if (heartbeatHealthy || !target.Connection.IsAndroid) deadline.CancelAfter(grace);
                 if (heartbeatHealthy && !target.Connection.IsAndroid)
                 {
                     var (changed, resume) = target.ObserveDesktopHeartbeat(heartbeat);
@@ -1968,7 +1982,6 @@ public sealed partial class MainForm : Forms.Form
                 else
                 {
                     RecordSupportContact(target, liveStream != null && liveFrameFresh ? target.ScreenRoute : target.HeartbeatRouteName);
-                    phoneDeadline?.CancelAfter(phoneGrace);
                     bool switchPhone = target.Connection.IsAndroid && target.ScreenRoute == "Relay" &&
                         target.HeartbeatRouteName == "Direct WAN" && target.Connection.PhoneWan?.Active == true;
                     bool restoreLan = target.RestoringLanAfterUpdate && target.ScreenRoute is ("Relay" or "Direct WAN") &&
@@ -2000,12 +2013,17 @@ public sealed partial class MainForm : Forms.Form
                 PostUi(() => { UpdateHeader(); RefreshInputStatus(); });
             }
             catch (OperationCanceledException) when (heartbeatToken.IsCancellationRequested) { break; }
-            catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "session_ended")
+            catch (RemoteOperationException ex) when (ex.Code is "device_shutting_down" or "session_ended")
+            {
+                if (!ct.IsCancellationRequested) await EndRemoteSupportAsync(target, ex.Code);
+                break;
+            }
+            catch (RemoteOperationException ex) when (ex.Code == "access_denied")
             {
                 if (!ct.IsCancellationRequested && ReferenceEquals(target, client))
                 {
                     var context = DiagnosticContext();
-                    if (ex.Code == "access_denied" && target.DesktopGeneration == 0 && previous != null && !powerBusy && !clientUpdateBusy &&
+                    if (target.DesktopGeneration == 0 && previous != null && !powerBusy && !clientUpdateBusy &&
                         PrivateInternet && isUpdateAdmin && selectedPeer is { } peer && peer.Fingerprint == target.Connection.Fingerprint)
                     {
                         if (await FollowConsoleAsync(target, peer, previous, ct) || ct.IsCancellationRequested ||
@@ -2049,7 +2067,7 @@ public sealed partial class MainForm : Forms.Form
             int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 100 : 1000;
             try { await target.DesktopChanged.WaitAsync(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
         }
-        if (phoneDeadline?.IsCancellationRequested == true && !ct.IsCancellationRequested && ReferenceEquals(target, client))
+        if (deadline.IsCancellationRequested && !ct.IsCancellationRequested && ReferenceEquals(target, client))
             await TerminateControllerSessionAsync(remoteSessionEnded: true);
     }
 
@@ -2152,6 +2170,11 @@ public sealed partial class MainForm : Forms.Form
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (RemoteOperationException ex) when (ex.Code is "device_shutting_down" or "session_ended")
+        {
+            if (!lifetime.IsCancellationRequested && ReferenceEquals(liveStream, lifetime))
+                await EndRemoteSupportAsync(target, ex.Code);
+        }
         catch (Exception ex)
         {
             if (ReferenceEquals(liveStream, lifetime))
@@ -2822,6 +2845,22 @@ public sealed partial class MainForm : Forms.Form
         return stopped;
     }
 
+    private async Task EndRemoteSupportAsync(RemoteClient target, string reason)
+    {
+        if (!ReferenceEquals(target, client) || (!supportSession && !pairingBusy) || terminating || quitting) return;
+        bool shutdown = reason == "device_shutting_down";
+        if (shutdown)
+        {
+            var connection = target.Connection;
+            diagnostics.Record("device_shutting_down", DiagnosticContext());
+            RemoteClient.ForgetGrant(root, saved => Safety.Equal(saved.Fingerprint, connection.Fingerprint)
+                && Safety.Equal(saved.Token, connection.Token));
+            shutdownNotice = (connection.Fingerprint, Environment.TickCount64 + 30_000);
+        }
+        if (await TerminateControllerSessionAsync(remoteSessionEnded: true) && shutdown && client == null)
+            connectionState.SetText(() => UiText.Get("ConnectionRemoteShuttingDown"));
+    }
+
     private async Task<bool> TerminateControllerSessionAsync(bool remoteSessionEnded = false)
     {
         if (terminating || (client == null && !pairingBusy)) return false;
@@ -2830,18 +2869,17 @@ public sealed partial class MainForm : Forms.Form
         terminating = true; operationGeneration++; terminateSession.Enabled = false; roleAgent.Enabled = roleController.Enabled = false;
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
         pairingLifetime?.Cancel(); clientUpdateLifetime?.Cancel(); heartbeatLifetime?.Cancel(); action?.Cancel(); fileTransferLifetime?.Cancel(); resumeViewingOnRestore = false; resumeViewingAfterMinimize = false;
-        StopStream(() => UiText.SupportEnded); QueueInput(new { kind = "release" });
+        StopStream(() => UiText.SupportEnded, releaseInput: !remoteSessionEnded);
+        if (!remoteSessionEnded) QueueInput(new { kind = "release" });
         RemoteClient? oldClient = client;
-        sessionGeneration++; supportSession = false; heartbeatHealthy = false;
+        InvalidateInputSession(releaseInput: false); supportSession = false; heartbeatHealthy = false;
         if (!quitting) { SelectRole(1); SelectControllerPage(0); }
         else RefreshControllerControls();
         bool confirmed = true;
         try
         {
-            if (oldClient?.Connection.IsAndroid == true)
-                _ = ClosePhoneControllerSessionAsync(oldClient, remoteSessionEnded);
-            else if (oldClient != null && remoteSessionEnded)
-                await Task.WhenAll(oldClient.CloseHeartbeatChannelAsync(), oldClient.CloseInputChannelAsync(), oldClient.CloseUpdateChannelAsync());
+            if (oldClient != null && (remoteSessionEnded || oldClient.Connection.IsAndroid))
+                _ = CloseControllerChannelsAsync(oldClient, remoteSessionEnded);
             else if (oldClient != null)
                 await EndWindowsSessionAsync(oldClient, updating);
         }
@@ -2867,9 +2905,9 @@ public sealed partial class MainForm : Forms.Form
         await target.EndSessionAsync(deadline.Token).WaitAsync(deadline.Token);
     }
 
-    private static async Task ClosePhoneControllerSessionAsync(RemoteClient target, bool remoteSessionEnded)
+    private static async Task CloseControllerChannelsAsync(RemoteClient target, bool remoteSessionEnded)
     {
-        // The local UI can accept another connection while the old phone transport closes.
+        // An offline endpoint must not block the UI while its channels close.
         try
         {
             if (remoteSessionEnded)
@@ -2880,7 +2918,7 @@ public sealed partial class MainForm : Forms.Form
                 await target.EndSessionAsync(deadline.Token).ConfigureAwait(false);
             }
         }
-        catch (Exception) { /* The phone releases an unreachable session after its idle grace period. */ }
+        catch (Exception) { /* Unreachable receivers release their own idle sessions. */ }
         finally { target.ClosePhoneWan(); }
     }
 
@@ -2939,7 +2977,7 @@ public sealed partial class MainForm : Forms.Form
             return;
         }
         // Windows may cancel the logoff. Only detach this desktop when FormClosed confirms it.
-        if (AllowDesktopLogoff(e.CloseReason, presenceView, agent?.IsServiceDesktop == true, supportSession || pairingBusy)) return;
+        if (AllowDesktopLogoff(e.CloseReason, presenceView || machineReceiver, agent is { IsServiceDesktop: true } or { Session.Connected: true }, supportSession || pairingBusy)) return;
         if (shutdownStarted) return;
         if (WindowLifetime.HideToTray(e.CloseReason, quitting))
         {

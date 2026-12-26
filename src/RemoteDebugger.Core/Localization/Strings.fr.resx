@@ -1083,6 +1083,7 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>Échec de la connexion ({0})</value></data>
   <data name="ConnectionTimeout" xml:space="preserve"><value>Délai de connexion dépassé</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Accès à la session d’assistance refusé</value></data>
+  <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>L’appareil distant s’éteint. La session d’assistance est terminée.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Session d’assistance terminée</value></data>
   <data name="ConnectionSignInInterrupted" xml:space="preserve"><value>Session interrompue à l’ouverture de Windows</value></data>
   <data name="ConnectionScreenInterrupted" xml:space="preserve"><value>Affichage distant interrompu</value></data>

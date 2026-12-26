@@ -55,12 +55,13 @@ public sealed class ServiceCaptureTests
     [Fact]
     public void CaptureThreadCannotMoveToAnotherWindowsTransition()
     {
-        JsonElement Pull(string transition = "A", int session = 2, long lost = 4488) =>
-            Json.Element(new { transition, session, lost });
+        JsonElement Pull(string transition = "A", int session = 2, long lost = 4488, bool fromSignIn = false) =>
+            Json.Element(new { transition, session, lost, fromSignIn });
         Assert.True(AgentServer.SameTransition(Pull(), Pull()));
         Assert.False(AgentServer.SameTransition(Pull(), Pull(transition: "B")));
         Assert.False(AgentServer.SameTransition(Pull(), Pull(session: 3)));
         Assert.False(AgentServer.SameTransition(Pull(), Pull(lost: 4490)));
+        Assert.False(AgentServer.SameTransition(Pull(), Pull(fromSignIn: true)));
     }
 
     private sealed class Duplex(MemoryStream input) : MemoryStream(input.ToArray())

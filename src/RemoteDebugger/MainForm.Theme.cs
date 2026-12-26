@@ -34,6 +34,8 @@ public sealed partial class MainForm
 
     protected override void WndProc(ref Forms.Message message)
     {
+        if (WindowsShutdown.Confirmed(message) && !presenceView && (agent != null || machineReceiver) && SignedOutDesktop.SessionEnding)
+            WindowsShutdown.Notify(agent);
         base.WndProc(ref message);
         if (message.Msg is 0x001a or 0x031a or 0x0015 && IsHandleCreated && !IsDisposed)
             BeginInvoke(AppTheme.RefreshSystem);

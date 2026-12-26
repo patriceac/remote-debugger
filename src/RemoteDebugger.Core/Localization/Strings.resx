@@ -1083,6 +1083,7 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>{0} connection failed</value></data>
   <data name="ConnectionTimeout" xml:space="preserve"><value>Connection timed out</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Support session access denied</value></data>
+  <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>The remote device is shutting down. Support ended.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Support session ended</value></data>
   <data name="ConnectionSignInInterrupted" xml:space="preserve"><value>Session interrupted during sign-in</value></data>
   <data name="ConnectionScreenInterrupted" xml:space="preserve"><value>Remote screen interrupted</value></data>

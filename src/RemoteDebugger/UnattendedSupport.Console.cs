@@ -263,8 +263,8 @@ internal sealed partial class UnattendedSupportHost
                     RequestConsoleScan();
                 var change = Volatile.Read(ref consoleChange);
                 var transitionTransport = leased ? signInTransport : null;
-                var transitionChange = transitionTransport != null && change != null && change.SessionId == console.Id &&
-                    change.IsFresh(Environment.TickCount64) ? change : null;
+                var transitionChange = transitionTransport != null && change != null && change.IsFresh(Environment.TickCount64) &&
+                    (change.SessionId == console.Id || change.SignedOut && mode == ReceiverMode.SignedOut) ? change : null;
                 if (caller.SessionId != 0)
                 {
                     if (caller.SessionId != console.Id || caller != signInTransport?.DesktopProcess ||

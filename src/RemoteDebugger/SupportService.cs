@@ -41,6 +41,7 @@ internal static class SupportService
 
         private void StopHost(bool windowsShutdown = false)
         {
+            if (windowsShutdown) host?.NotifySystemShutdown();
             lifetime?.Cancel();
             host?.Dispose(windowsShutdown);
             lifetime?.Dispose();
@@ -116,6 +117,9 @@ internal sealed class SupportBrokerHost : IDisposable
         shares.Reset();
         power.SessionChanged(change);
     }
+
+    internal bool NotifySystemShutdown(VerifiedProcessIdentity? desktop = null) =>
+        !power.RestartPending && unattended.NotifyShutdown(desktop);
 
     private async Task AcceptAsync()
     {
@@ -205,6 +209,8 @@ internal sealed class SupportBrokerHost : IDisposable
                         "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller,
                             request.Args.TryGetProperty("end", out var end) && end.ValueKind == JsonValueKind.True),
                         "unattended.attach" => await unattended.AttachAsync(caller, request.Args, requestTimeout.Token),
+                        "unattended.shutdown" when caller.SessionId > 0 && !unattended.Owns(caller) =>
+                            NotifySystemShutdown(caller),
                         "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
                             await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
                                 request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True

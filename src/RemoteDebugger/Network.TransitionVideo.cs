@@ -55,6 +55,11 @@ public sealed partial class AgentServer
         change != null && change.SessionId == session && change.IsFresh(now) && change.SignedOut != fromSignIn &&
         lostAt > 0 && now >= lostAt && now - lostAt < 12_000 && change.At >= lostAt - 1500;
 
+    // A replacement console can display only the verified sign-in screen for the user who just logged off.
+    internal static bool MatchesVideoSource(WindowsConsoleChange? change, int lostSession, int activeSession, bool signedOut) =>
+        change != null && lostSession > 0 && activeSession > 0 && change.SessionId == lostSession &&
+        (activeSession == lostSession || change.SignedOut && signedOut);
+
     internal static bool EndingWindow(int lostSession, int session, long lost, long now, long deadline, bool ending) =>
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
@@ -116,15 +121,20 @@ public sealed partial class AgentServer
         // Windows closes the user app before WTS sends SessionLogoff. Only a
         // positive OS shutdown signal in this exact leased console can bridge it.
         bool ending = id == "ending";
+        int lostSession = message.Int("session");
+        long lost = message.Long("lost");
+        bool fromSignIn = FromSignIn(message);
         if ((UnattendedSupport.TransitionDeadline <= Environment.TickCount64 || !ending && UnattendedSupport.TransitionChange?.Id != id)
             && !await UnattendedSupport.PublishHandoffAsync(this, ct)) return;
         var change = UnattendedSupport.TransitionChange;
         bool Current() => ending
-            ? EndingWindow(message.Int("session"), sessionId, message.Long("lost"), Environment.TickCount64,
+            ? EndingWindow(lostSession, sessionId, lost, Environment.TickCount64,
                 UnattendedSupport.TransitionDeadline, SignedOutDesktop.SessionEnding)
             : Environment.TickCount64 < UnattendedSupport.TransitionDeadline &&
-                change != null && change.Id == id && change.SessionId == sessionId &&
-                Environment.TickCount64 - change.At <= 13500 && UnattendedSupport.TransitionChange == change;
+                change != null && change.Id == id && UnattendedSupport.TransitionChange == change &&
+                MatchesTransition(change, lostSession, fromSignIn, lost, Environment.TickCount64) &&
+                MatchesVideoSource(change, lostSession, sessionId,
+                    change.SessionId != sessionId && !UnattendedSupport.IsLockScreenOnly && DesktopIsCurrent(transport, false));
         bool Allowed() => !ct.IsCancellationRequested && SupportEnabled && Current() &&
             sessionId == InteractiveProcessLauncher.ActiveConsoleSessionId && !PrivateAccess.IsRemoved(securityRoot, privateProfile) &&
             WindowsSharing.Enabled(WindowsSharingScope);
@@ -183,9 +193,12 @@ public sealed partial class AgentServer
         await Wire.WriteAsync(pipe, new TransitionReply(result), ct);
     }
 
+    private static bool FromSignIn(JsonElement message) =>
+        message.TryGetProperty("fromSignIn", out var from) && from.ValueKind == JsonValueKind.True;
+
     internal static bool SameTransition(JsonElement first, JsonElement next) =>
         first.Str("transition") == next.Str("transition") && first.Int("session") == next.Int("session") &&
-        first.Long("lost") == next.Long("lost");
+        first.Long("lost") == next.Long("lost") && FromSignIn(first) == FromSignIn(next);
 
     private async Task<bool> SendTransitionFrameAsync(Stream network, ConsoleVideo video, DesktopBinding? waiting, CancellationToken ct)
     {
@@ -201,7 +214,9 @@ public sealed partial class AgentServer
         { timing.State = active != video.LostSession ? "new_console" : serviceDesktop?.State.Mode + "_" + UnattendedSupport.VideoSource; return false; }
         var change = UnattendedSupport.TransitionChange;
         long now = Environment.TickCount64;
-        bool ending = !MatchesTransition(change, pipe.DesktopProcess.SessionId, video.FromSignIn, lost, now);
+        bool ending = !MatchesTransition(change, video.LostSession, video.FromSignIn, lost, now) ||
+            !MatchesVideoSource(change, video.LostSession, pipe.DesktopProcess.SessionId,
+                waiting?.State.Mode == ReceiverMode.SignedOut && waiting.State.Transport == pipe);
         if (ending && (video.FromSignIn || video.LostSession != pipe.DesktopProcess.SessionId || now - lost >= 12_000))
         { timing.State = "no_matching_change"; return false; }
         if (!ending) timing.Event ??= change!.At - lost;
@@ -221,7 +236,7 @@ public sealed partial class AgentServer
             }
             var local = video.Reader!;
             stage = "capture";
-            await Wire.WriteAsync(local, new { transition = ending ? "ending" : change!.Id, session = video.LostSession, lost }, timeout.Token);
+            await Wire.WriteAsync(local, new { transition = ending ? "ending" : change!.Id, session = video.LostSession, lost, fromSignIn = video.FromSignIn }, timeout.Token);
             reply = await Wire.ReadAsync<TransitionReply>(local, timeout.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or OperationCanceledException or

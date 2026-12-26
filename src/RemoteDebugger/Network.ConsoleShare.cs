@@ -73,7 +73,7 @@ public sealed partial class AgentServer
                     accepted = true;
                     consentedDesktop = transport;
                 }
-                _ = WatchConsentAsync(control, desktop);
+                _ = WatchConsentAsync(control, desktop, transport);
                 return true;
             }
             finally { if (!accepted) control.Dispose(); }
@@ -85,15 +85,24 @@ public sealed partial class AgentServer
         }
     }
 
-    private async Task WatchConsentAsync(Stream control, DesktopBinding? desktop)
+    private async Task WatchConsentAsync(Stream control, DesktopBinding? desktop, DesktopTransport accepted)
     {
         using (control)
         using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, desktop?.Stop.Token ?? default))
         {
             bool ended = false;
-            try { ended = await control.ReadAsync(new byte[1], lifetime.Token) == 1; }
+            byte[] signal = new byte[1];
+            try { ended = await control.ReadAsync(signal, lifetime.Token) == 1; }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { }
             if (stop.IsCancellationRequested) return;
+            if (ended && signal[0] == WindowsShutdown.ShutdownSignal)
+            {
+                if (desktop != serviceDesktop || consentedDesktop != accepted || lifetime.IsCancellationRequested) return;
+                NotifyWindowsShutdown();
+                // Retire this worker only. Do not cancel a pending power operation.
+                TerminationRequested?.Invoke(AgentStopReason.SupportEnded);
+                return;
+            }
             lock (authLock)
             {
                 if (!ended && desktop != serviceDesktop) return;

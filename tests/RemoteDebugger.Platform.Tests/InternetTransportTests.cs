@@ -538,6 +538,45 @@ public sealed class InternetTransportTests
         }
     }
 
+    [Theory]
+    [InlineData("windows", true, null, "device_shutting_down")]
+    [InlineData("android", false, "device_shutting_down", "device_shutting_down")]
+    [InlineData("android", false, null, "session_ended")]
+    public async Task TerminalVideoNoticesStopWithoutReopeningTheViewer(string platform, bool shuttingDown, string? error, string expected)
+    {
+        using var packets = new MemoryStream();
+        await Wire.WriteAsync(packets, Reply.Success("test", new { type = "stream_started", codec = "jpeg",
+            geometry = new DesktopGeometry(0, 0, 32, 32, "screen") }), default);
+        await Wire.WriteStreamPacketAsync(packets, new(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0,
+            JsonSerializer.SerializeToUtf8Bytes(new { type = "session_ended", error, shuttingDown }, Json.Options)), default);
+        int opens = 0;
+        var client = new RemoteClient(new Connection("127.0.0.1", 45832, new string('a', 64), "token", Platform: platform),
+            (_, _) => { opens++; return Task.FromResult<Stream>(new ViewerReplies(packets)); });
+        var ended = await Assert.ThrowsAsync<RemoteOperationException>(() => client.StreamAdaptiveAsync(
+            _ => throw new InvalidOperationException("Unexpected frame."), null));
+        Assert.Equal(expected, ended.Code);
+        Assert.False(MainForm.IsRecoverableStreamFailure(ended));
+        Assert.Equal(1, opens);
+    }
+
+    private sealed class ViewerReplies(MemoryStream input) : MemoryStream(input.ToArray())
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task ShutdownHeartbeatStopsBeforeReadingOrdinarySessionMetadata()
+    {
+        var stream = new ScriptedInputStream { SupportsPersistentHeartbeat = true };
+        var client = new RemoteClient(new Connection("127.0.0.1", 45832, new string('a', 64), "token"),
+            (_, _) => Task.FromResult<Stream>(stream));
+        await client.HeartbeatAsync();
+        stream.ShuttingDown = true;
+        var ended = await Assert.ThrowsAsync<RemoteOperationException>(() => client.HeartbeatAsync());
+        Assert.Equal("device_shutting_down", ended.Code);
+        Assert.True(stream.Disposed);
+    }
+
     [Fact]
     public async Task PersistentHeartbeatReusesOneAuthenticatedStream()
     {
@@ -1296,6 +1335,7 @@ public sealed class InternetTransportTests
         public int FailAfterRequests { get; init; } = int.MaxValue;
         public bool RejectUpdateOpen { get; init; }
         public bool SupportsPersistentHeartbeat { get; init; }
+        public bool ShuttingDown { get; set; }
         public bool SupportsBinaryChunks { get; init; }
         public bool Disposed { get; private set; }
         public override bool CanRead => true;
@@ -1349,7 +1389,8 @@ public sealed class InternetTransportTests
                 {
                     if (SupportsPersistentHeartbeat && request.Args.TryGetProperty("keepAlive", out var keepAlive) && keepAlive.ValueKind == JsonValueKind.True)
                         persistentHeartbeatEstablished = true;
-                    QueueReply(persistentHeartbeatEstablished
+                    if (ShuttingDown) QueueReply(Reply.Success(request.Id, new { shuttingDown = true }));
+                    else QueueReply(persistentHeartbeatEstablished
                         ? Reply.Success(request.Id, new { sent = true, persistent = true })
                         : Reply.Success(request.Id, new { sent = true, legacy = true }));
                 }

@@ -1008,6 +1008,14 @@ public sealed partial class AgentServer : IDisposable
                             if (directSource != null) automaticWan.ObserveDirect(directSource);
                         }
                         if (!authorized || session.ShouldExit) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
+                        else if (streamSender.Shutdown.IsCancellationRequested && r.Operation is "session.heartbeat" or "screen.stream")
+                        {
+                            reply = r.Operation == "session.heartbeat" ? Reply.Success(r.Id, new { shuttingDown = true })
+                                : Reply.Failure(r.Id, "device_shutting_down", "Windows is shutting down.");
+                            await Wire.WriteAsync(tls, reply, timeout.Token);
+                            streamSender.ShutdownSent.TrySetResult();
+                            return;
+                        }
                         else if (updateOnly && !IsUpdateSessionOperation(r.Operation))
                             reply = Reply.Failure(r.Id, "update_only", "This grant permits software updates only.");
                         else if (r.Operation == "update.release")
@@ -1325,7 +1333,7 @@ public sealed partial class AgentServer : IDisposable
 }
 
 // The consenting user process supplies only a stream and has no broker or desktop handoff.
-internal sealed class DesktopStreamSender(Action? activity = null, Action<string>? status = null,
+internal sealed partial class DesktopStreamSender(Action? activity = null, Action<string>? status = null,
     Func<bool>? waitingForRestart = null, Func<Stream, Request, StreamAcknowledgements?, CancellationToken, Task>? handoff = null,
     Func<SupportSessionSnapshot>? sessionSnapshot = null, long userDesktopWaitMs = 0)
 {
@@ -1534,6 +1542,7 @@ internal sealed class DesktopStreamSender(Action? activity = null, Action<string
 
             while (!ct.IsCancellationRequested)
             {
+                if (Shutdown.IsCancellationRequested) { await SendShutdownAsync(tls, ct); return; }
                 if (SignedOut && UnattendedSupport.DesktopPending && !DesktopCapture.SignInDesktopIsActive)
                 {
                     await handoff!(tls, request, acknowledgements, ct);
@@ -2080,6 +2089,14 @@ public sealed partial class RemoteClient
         }
         return includeWan && await TryPhoneWanAsync(relay, ct).ConfigureAwait(false);
     }
+    private static JsonElement CheckShutdown(JsonElement data)
+    {
+        if (data.Str("error") == "device_shutting_down" ||
+            data.TryGetProperty("shuttingDown", out var flag) && flag.ValueKind == JsonValueKind.True)
+            throw new RemoteOperationException("device_shutting_down", "The remote device is shutting down.");
+        return data;
+    }
+
     public async Task<JsonElement> HeartbeatAsync(CancellationToken ct = default)
     {
         if (discoverRoutes) await access.RequireAsync(AdminRoot, Connection.Fingerprint, ct).ConfigureAwait(false);
@@ -2093,7 +2110,7 @@ public sealed partial class RemoteClient
             {
                 var legacy = Require(await CallAsync("session.heartbeat", ct: timeout.Token, seconds: 5).ConfigureAwait(false));
                 HeartbeatRouteName = ActiveRoute;
-                return legacy;
+                return CheckShutdown(legacy);
             }
             if (discoverRoutes) await RefreshRoutesIfNeededAsync(timeout.Token).ConfigureAwait(false);
             if (heartbeatChannel != null && heartbeatRoute != Connection)
@@ -2104,13 +2121,13 @@ public sealed partial class RemoteClient
             {
                 // Allow time to reconnect before Android's 30-second sharing grace expires.
                 if (heartbeatRoute?.PhoneWan != null) timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                return Require(await heartbeatChannel.CallAsync("session.heartbeat", null, timeout.Token, 5).ConfigureAwait(false));
+                return CheckShutdown(Require(await heartbeatChannel.CallAsync("session.heartbeat", null, timeout.Token, 5).ConfigureAwait(false)));
             }
             string openingRoute = "";
             heartbeatChannel = new PersistentChannel(await OpenTransportAsync(timeout.Token, route => openingRoute = route).ConfigureAwait(false),
                 Connection.Token, controllerBinarySha256, "session.heartbeat");
             heartbeatRoute = Connection;
-            var data = await heartbeatChannel.OpenAsync(timeout.Token, 5).ConfigureAwait(false);
+            var data = CheckShutdown(await heartbeatChannel.OpenAsync(timeout.Token, 5).ConfigureAwait(false));
             HeartbeatRouteName = openingRoute;
             if (!data.TryGetProperty("persistent", out var persistent) || persistent.ValueKind != JsonValueKind.True)
             {
@@ -2556,6 +2573,11 @@ public sealed partial class RemoteClient
                 {
                     var control = JsonSerializer.Deserialize<JsonElement>(packet.Payload, Json.Options);
                     string type = control.Str("type");
+                    if (type == "session_ended")
+                    {
+                        CheckShutdown(control);
+                        throw new RemoteOperationException("session_ended", "The remote support session ended.");
+                    }
                     if (type == "stream_idle" && idleNotices)
                     {
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
