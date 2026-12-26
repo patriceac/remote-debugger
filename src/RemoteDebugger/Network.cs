@@ -1399,6 +1399,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             ? TimeSpan.FromMilliseconds(Math.Max(0, 1000d / StreamPolicy.InteractiveFps - work.TotalMilliseconds))
             : null;
 
+    // A small first JPEG keeps the original virtual coordinates. The next frame is full size,
+    // even on a static desktop or if the H.264 encoder cannot start.
+    internal static int PreviewWidth(int width, int height, int requested) =>
+        width >= 1600 && width % 2 == 0 && height % 2 == 0 && (requested <= 0 || width / 2 <= requested)
+            ? width / 2 : 0;
+
     private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
         int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps));
@@ -1450,6 +1456,17 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         };
         bool preview = controllerCanH264 && request.DesktopGeneration > 0 &&
             request.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
+        async Task<bool> SendPictureAsync(CapturedDesktop picture, int rate)
+        {
+            int width = preview && sequence == 0 && generation > 0 && state.Codec == "jpeg"
+                ? PreviewWidth(picture.Bitmap.Width, picture.Bitmap.Height, maxWidth) : 0;
+            if (width == 0) return await SendAdaptiveFrameAsync(tls, picture, state, sequence, rate, maxWidth, quality, ct);
+            using var scaler = new CaptureBuffer(jpegWidth: width);
+            previousFingerprint = null;
+            var starter = picture with { Bitmap = scaler.PrepareJpeg(picture.Bitmap), OwnsBitmap = false };
+            return await SendAdaptiveFrameAsync(tls, starter, state, sequence, rate, maxWidth, quality, ct);
+        }
+
         using var captureBuffer = new CaptureBuffer(mobileWan && !controllerCanH264 ? maxWidth : 0, liveDesktop && controllerCanH264,
             allowPrivileged: handoff != null, deferGpu: preview);
         using var reader = generation > 0 && SignedOut && UnattendedSupport.ServiceDesktopWorker
@@ -1486,8 +1503,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         void PrepareSignInEncoder(CapturedDesktop picture)
         {
             // The first visible JPEG must already be on the pipe before loading the encoder.
-            awaitingPaint = generation > 0 && !DesktopCapture.HasVisiblePixels(picture.Bitmap);
-            if (awaitingPaint) return;
+            awaitingPaint = false;
             var source = picture.Bitmap.Size;
             var target = H264Dimensions(picture, maxWidth);
             preparing = Task.Run(() => new H264Encoder(source.Width, source.Height, target.Width, target.Height,
@@ -1531,12 +1547,19 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                         capture = first.CaptureMethod, reason = state.FallbackReason, geometry = first.Geometry, signedOut = SignedOut,
                         jpegRegions = preview ? patchesAllowed : state.RegionsEnabled, streamIdle = idleNotices });
                     await Wire.WriteAsync(tls, start, ct);
-                    if (await SendAdaptiveFrameAsync(tls, first, state, sequence, fps, maxWidth, quality, ct)) sequence++;
+                    // A black lock surface is not a live input target. Keep the existing black
+                    // viewer and request another sample without encoding or transmitting pixels.
+                    awaitingPaint = reader != null && preview && !DesktopCapture.HasVisiblePixels(first.Bitmap);
+                    if (awaitingPaint) state.Geometry = first.Geometry;
+                    if (!awaitingPaint && await SendPictureAsync(first, fps)) sequence++;
                     else if (generation > 0) await NoSampleAsync();
                 }
                 // The new desktop has already been authorized. Show it before cold GPU/codec startup.
                 if (preview) await SendFirstAsync();
-                if (preview && SignedOut) PrepareSignInEncoder(first);
+                if (preview && SignedOut)
+                {
+                    if (!awaitingPaint) PrepareSignInEncoder(first);
+                }
                 else if (controllerCanH264)
                 {
                     try
@@ -1631,7 +1654,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                         await SendStreamControlAsync(tls, acknowledgements,
                             new { type = "stream_idle", desktopGeneration = generation, repaint }, ct, frameFollows: true);
                     }
-                    sent = await SendAdaptiveFrameAsync(tls, picture, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
+                    sent = await SendPictureAsync(picture, pacing.FramesPerSecond);
                     if (sent && awaitingPaint) PrepareSignInEncoder(picture);
                     unchanged = 0;
                 }
@@ -2598,6 +2621,8 @@ public sealed partial class RemoteClient
                 if (pending.DesktopGeneration == DesktopGeneration && SignInDesktopInput == pending.SignedOut && !ct.IsCancellationRequested)
                 {
                     ScreenSwitchingDesktop = false;
+                    if (videoStart is { Timing.ReleasedMs: null } ready && ready.Timing.Generation == pending.DesktopGeneration)
+                        videoStart = ready with { Timing = ready.Timing with { ReleasedMs = Environment.TickCount64 - ready.ReceivedAt } };
                     publish(pending);
                 }
                 else pending.Dispose();
@@ -2753,6 +2778,9 @@ public sealed partial class RemoteClient
                         image = null;
                         if (serviceVideo)
                         {
+                            if (videoStart is { Timing.PacketMs: null } first && first.Timing.Generation == desktop)
+                                videoStart = first with { Timing = first.Timing with { PacketMs = receivedAt - first.ReceivedAt,
+                                    DecodedMs = Environment.TickCount64 - first.ReceivedAt, FirstBytes = packet.Payload.Length } };
                             pending?.Dispose();
                             pending = decoded;
                             _ = PublishWhenReady();

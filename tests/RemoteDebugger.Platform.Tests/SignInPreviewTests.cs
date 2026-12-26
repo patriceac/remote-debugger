@@ -8,6 +8,16 @@ public sealed class SignInPreviewTests
         Assert.Throws<InputBlockedException>(() => new SignedOutDesktop.Reader());
 
     [Fact]
+    public void FirstJpegOnlyHalvesExactPixelPairsWithinTheRequestedWidth()
+    {
+        Assert.Equal(1280, DesktopStreamSender.PreviewWidth(2560, 1600, 1920));
+        Assert.Equal(960, DesktopStreamSender.PreviewWidth(1920, 1080, 1920));
+        Assert.Equal(0, DesktopStreamSender.PreviewWidth(2560, 1599, 1920));
+        Assert.Equal(0, DesktopStreamSender.PreviewWidth(3840, 2160, 1280));
+        Assert.Equal(0, DesktopStreamSender.PreviewWidth(1280, 800, 1920));
+    }
+
+    [Fact]
     public void BlackPreviewChargesForCaptureWorkAndStopsOnPaintOrDeadline()
     {
         var delay = DesktopStreamSender.SignInRepaintDelay(true, 0, TimeSpan.FromMilliseconds(10));
