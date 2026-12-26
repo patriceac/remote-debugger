@@ -4,7 +4,7 @@ The adapter runs on the controlling device over stdio and invokes the signed Rel
 CLI's persistent `connected --worker` process. Local controls use the desktop's
 existing same-user activation pipe. Both ends check the Windows session and
 executable path. Remote operations use the existing authenticated client, verified
-transfers, and provisioned administrator broker.
+transfers, and the active Windows account or provisioned administrator broker.
 
 Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
@@ -91,9 +91,10 @@ Inspect `local_status` again after an error. Never automatically repeat a local 
 
 For remote actions, call `remote_status` first and pass its opaque `targetId` to subsequent tools. Local `remote_reports` works independently.
 The CLI reloads the protected profile and checks the session before each action.
-The target includes the certificate and session token, plus the agent process and
-start time on Windows. Android grants a new token on each sharing approval.
-After a target change, inspect the new session before acting.
+The target is bound to the certificate and session token. On Windows it also
+includes the agent process, session start time and desktop generation when
+available. After a Windows user switch, call `remote_status` again before acting.
+Android grants a new token on each sharing approval.
 
 ### Android
 
@@ -130,7 +131,7 @@ diagnostics are Windows-only. No USB debugging or ADB is required.
 | `remote_process_info` | Actual executable path, hash and version for a PID |
 | `remote_file_info` | Remote size, hash and version |
 | `remote_screenshot` | JPEG and geometry on either platform. Monitor, width and quality options apply to Windows. |
-| `remote_run` | Named executable and argument array run by the provisioned administrator broker |
+| `remote_run` | Named executable and argument array run under the Windows permissions available for the active session |
 | `remote_upload` | Resumable upload with SHA-256 verification |
 | `remote_download` | Verified download before replacing the local destination |
 
@@ -148,11 +149,13 @@ agent replay cache prevents repeated execution; the adapter never automatically
 retries commands. Transfers use existing hash-bound resume state.
 
 Read-only annotations help clients present permissions but do not enforce the
-operator's intent. `remote_run` uses `maintenance.session` and fails if Admin
-maintenance or the protected broker is unavailable; it never starts provisioning
-or requests UAC. Explicitly naming PowerShell or cmd still launches a shell;
-commands must stay within the authorized support task. Desktop input remains
-in the existing CLI workflow.
+operator's intent. `remote_run` sends `command` to the active Windows desktop
+only when the authenticated heartbeat explicitly reports `userCommands: true`.
+It then runs with that user's Windows permissions. Otherwise the CLI sends
+`maintenance.session`, which requires administrator maintenance and a provisioned
+broker. The CLI never retries under a different identity, starts provisioning or
+requests UAC. PowerShell and cmd must be named explicitly. Keep commands within
+the authorized support task.
 
 ## Guarded CLI and tests
 
@@ -169,6 +172,6 @@ The Node unit tests use the SDK's in-memory transport and fake CLI responses.
 `ConnectedCliTests` test guards, arguments, cancellation and success rules without
 launching an application. `./scripts/Test-Mcp.ps1` uses the Hyper-V SYSTEM broker
 in a disconnected VM: real stdio handshake, no-session behavior, confirmed
-diagnostics and transfers, and fail-closed `remote_run` when the agent lacks a
-provisioned administrator broker. A provisioned VM run also verifies that
-`remote_run` executes as LocalSystem.
+diagnostics and transfers, and rejection of administrator commands when the
+broker is unavailable. A provisioned VM run also verifies that the administrator
+broker executes commands as LocalSystem.

@@ -35,16 +35,46 @@ public sealed partial class AgentServer
         operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
 
+    internal static bool IsDesktopTool(string operation, bool adminTools) =>
+        ConsoleShare.IsUserOperation(operation) || adminTools && operation is "maintenance.session" or "maintenance.elevated";
+
+    internal static bool CanUseSharedTools(ServiceConsole console, DesktopTransport? share, bool windows, bool enabled) =>
+        windows && enabled && console is { Mode: ReceiverMode.Presence, SessionId: > 0 } &&
+        share is { UserTools: true, ServiceOwned: false } && share.DesktopProcess.SessionId == console.SessionId &&
+        share.DesktopProcess.UserSid != UnattendedSupport.SystemSid;
+
+    // Capture the exact authorized user pipe. A later account switch must never retarget this request.
+    private DesktopTransport? SharedTools(DesktopBinding? desktop, string? mobileKey)
+    {
+        if (desktop is not { Ready: true, State.Mode: ReceiverMode.Presence }) return null;
+        var share = consentedDesktop;
+        if (share == null || desktop != serviceDesktop || !desktop.Available ||
+            !CanUseSharedTools(desktop.State, share, mobileKey == null, WindowsSharing.Enabled(WindowsSharingScope))) return null;
+        return share;
+    }
+
+    private static bool UseUserCommands(DesktopBinding? desktop, DesktopTransport? share)
+    {
+        if (share != null) return !share.AdminTools;
+        if (desktop == null) return !UnattendedSupport.IsWorker && DesktopCapture.UserDesktopIsActive &&
+            !WindowsAdmin.CurrentUserIsAdministrator();
+        return desktop is { Ready: true, State.Mode: ReceiverMode.Registered, State.Transport: { } registered } &&
+            InteractiveProcessLauncher.IsConsoleUnlocked(desktop.State.SessionId, registered.DesktopProcess.UserSid) &&
+            !WindowsAdmin.IsConsoleAdministrator(desktop.State.SessionId, registered.DesktopProcess.UserSid);
+    }
+
     private bool CanMaintainInstallation() =>
         !updateOnly && Session.Connected && Session.Ready && privateProfile != null && AccessCurrent(false) &&
         (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
         WindowsAdmin.ReceiverIsAdministrator();
 
-    private object SessionMaintenanceStatus() => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
+    private object SessionMaintenanceStatus(DesktopTransport? share) => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
+        share is { AdminTools: true } && WindowsAdmin.ReceiverIsAdministrator()
+            ? new MaintenanceSessionStatus(true, true, false, "Administrator support is ready for this Windows session.") :
         serviceDesktop is { Ready: true, State.Mode: ReceiverMode.Registered, Maintenance: { } status } &&
         WindowsAdmin.ReceiverIsAdministrator() ? status :
         CanMaintainInstallation()
-            ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. General commands require the registered desktop.")
+            ? new MaintenanceSessionStatus(false, true, false, "RD verification and repair are available. Administrator commands require an approved desktop.")
             : new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required);
 
     // Called after the private ticket, controller certificate and pairing proof have been verified.
@@ -116,10 +146,10 @@ public sealed partial class AgentServer
         }
     }
 
-    // The local helper receives just one display request per pipe, never the network grant.
-    private async Task<Stream> OpenShareAsync(Request r, CancellationToken ct)
+    // The helper receives one request per pipe, never the network grant.
+    private async Task<Stream> OpenShareAsync(Request r, CancellationToken ct, DesktopTransport? pinned = null)
     {
-        var target = consentedDesktop ?? throw new UnauthorizedAccessException("Screen sharing ended.");
+        var target = pinned ?? consentedDesktop ?? throw new UnauthorizedAccessException("Screen sharing ended.");
         var pipe = await OpenDesktopAsync(target, ct);
         try
         {

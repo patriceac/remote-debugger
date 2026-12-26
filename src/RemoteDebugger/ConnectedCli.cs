@@ -108,8 +108,10 @@ internal static class ConnectedCli
             if (!android && (state.Int("processId") <= 0 || !DateTimeOffset.TryParse(session.Str("startedUtc"), out _)))
                 throw new RemoteOperationException("invalid_reply", "The agent did not identify its support session.");
             // Android grants a fresh token after each screen-sharing approval, already bound in ConnectionId.
+            // The Windows service can keep the same process and grant across a change of user.
+            long generation = android ? 0 : state.Long("desktopGeneration");
             target = remote.ConnectionId + "." + Safety.Hash(android ? "android|" + state.Str("machine")
-                : state.Int("processId") + "|" + session.Str("startedUtc"));
+                : state.Int("processId") + "|" + session.Str("startedUtc") + (generation > 0 ? "|" + generation : ""));
             if (expected.Length > 0 && !Safety.Equal(target, expected))
                 throw new RemoteOperationException("target_changed", "The support session changed. Call remote_status again.");
 
@@ -149,7 +151,10 @@ internal static class ConnectedCli
                     : await remote.DownloadAsync(args.Str("remotePath"), args.Str("localPath"), budget.Token);
                 return new(id, true, target, machine, data, RpcOk: true);
             }
-            var reply = await remote.CallAsync(operation, args, budget.Token, id, seconds);
+            string rpc = !android && operation == "maintenance.session" &&
+                state.TryGetProperty("userCommands", out var userCommands) && userCommands.ValueKind == JsonValueKind.True
+                ? "command" : operation;
+            var reply = await remote.CallAsync(rpc, args, budget.Token, id, seconds);
             int? exit = reply.Data.ValueKind == JsonValueKind.Object && reply.Data.TryGetProperty("exitCode", out var code) ? code.GetInt32() : null;
             bool succeeded = reply.Ok && (operation != "maintenance.session" || exit == 0);
             return new(id, succeeded, target, machine, reply.Data,

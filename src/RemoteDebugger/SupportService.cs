@@ -214,7 +214,7 @@ internal sealed class SupportBrokerHost : IDisposable
                         "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
                             await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
                                 request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
-                                    ? unattended.SharingScope : null, requestTimeout.Token),
+                                    ? unattended.SharingScope : null, ServeSharedAdminAsync, requestTimeout.Token),
                         "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
                         var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
                         "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
@@ -264,7 +264,7 @@ internal sealed class SupportBrokerHost : IDisposable
 
     private async Task<object> MaintainInstallationAsync(VerifiedProcessIdentity caller, Request request, CancellationToken ct)
     {
-        // Only fixed installed files. A shared desktop never gets a general command lease.
+        // The network worker can only request checks of fixed installed files.
         bool worker = caller.SessionId == 0;
         var desktop = worker ? shares.SharedDesktop : caller;
         if (desktop == null || request.Args.ValueKind != JsonValueKind.Object || request.Args.EnumerateObject().Any())
@@ -332,7 +332,23 @@ internal sealed class SupportBrokerHost : IDisposable
         return new { sent = true };
     }
 
-    private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime)
+    private async Task ServeSharedAdminAsync(NamedPipeServerStream pipe, VerifiedProcessIdentity desktop, string scope)
+    {
+        using (pipe)
+        {
+            bool Current() => unattended.Enabled && shares.SharedDesktop == desktop &&
+                WindowsSharing.Enabled(scope) &&
+                SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) && pid == desktop.ProcessId &&
+                ProcessIdentity.Capture(desktop.ProcessId) == desktop;
+            var lease = desktop.CreateLease();
+            lease.Validate();
+            try { await ServeMaintenanceAsync(pipe, lease, lifetime, Current); }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Shared administrator session ended: " + ex.GetType().Name); }
+        }
+    }
+
+    private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime,
+        Func<bool>? stillApproved = null)
     {
         while (!lifetime.IsCancellationRequested && pipe.IsConnected)
         {
@@ -349,8 +365,15 @@ internal sealed class SupportBrokerHost : IDisposable
             // A lease can outlive a lock or fast user switch. Check the actual console
             // token for every command, including requests from older desktop clients.
             int generation = Volatile.Read(ref sessionGeneration);
-            bool Allowed() => WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
-                generation == Volatile.Read(ref sessionGeneration);
+            bool Allowed()
+            {
+                try
+                {
+                    return WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
+                        (stillApproved == null || stillApproved()) && generation == Volatile.Read(ref sessionGeneration);
+                }
+                catch (Exception) { return false; }
+            }
             if (!Allowed())
             {
                 await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "administrator_required", WindowsAdmin.Required), lifetime);

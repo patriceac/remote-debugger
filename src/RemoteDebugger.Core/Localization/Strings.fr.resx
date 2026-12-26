@@ -1218,8 +1218,8 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>Impossible d’enregistrer le mode de contrôle.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Fermer et effacer la conversation (Échap)</value></data>
   <data name="WindowsSharing" xml:space="preserve"><value>Tous les utilisateurs Windows</value></data>
-  <data name="WindowsSharingHelp" xml:space="preserve"><value>Les PC d’assistance autorisés peuvent voir et contrôler l’écran de chaque utilisateur connecté. Chacun reçoit une notification et peut mettre fin à l’assistance.</value></data>
-  <data name="WindowsSharingConfirm" xml:space="preserve"><value>Autoriser les PC d’assistance approuvés à voir et contrôler l’écran de chaque utilisateur Windows de ce PC sans redemander son accord ? Chacun recevra une notification et pourra mettre fin à l’assistance. Vous pouvez désactiver cette option dans Donner le contrôle.</value></data>
+  <data name="WindowsSharingHelp" xml:space="preserve"><value>Les PC Windows autorisés peuvent contrôler l’écran, accéder aux fichiers et lancer des diagnostics et des commandes avec les droits de l’utilisateur connecté.</value></data>
+  <data name="WindowsSharingConfirm" xml:space="preserve"><value>Autoriser les PC Windows approuvés à assister tous les utilisateurs de ce PC sans demander leur accord à chaque fois ? Ils pourront contrôler l’écran, accéder aux fichiers et lancer des diagnostics et des commandes avec les droits de l’utilisateur connecté. Chacun recevra une notification et pourra choisir « Terminer l’assistance ». Vous pouvez désactiver cette option dans « Donner le contrôle ».</value></data>
   <data name="WindowsSharingDisable" xml:space="preserve"><value>Demander de nouveau l’accord des autres utilisateurs Windows avant de partager leur écran ?</value></data>
   <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows n’a pas pu enregistrer cette autorisation. Réessayez avec un compte administrateur local.</value></data>
   <data name="WindowsMaintenance" xml:space="preserve"><value>Maintenance admin</value></data>

@@ -18,7 +18,8 @@ internal sealed class ConsoleShareBroker
     private int generation;
     private sealed record Bootstrap(NamedPipeServerStream Pipe, Process Helper, long Started) : IDisposable
     {
-        public void Dispose() { Pipe.Dispose(); Helper.Dispose(); }
+        internal bool RetainPipe;
+        public void Dispose() { if (!RetainPipe) Pipe.Dispose(); Helper.Dispose(); }
     }
 
     private sealed record Pending(int Session, string Sid, CancellationTokenSource Stop)
@@ -139,7 +140,8 @@ internal sealed class ConsoleShareBroker
         catch (Exception ex) { Trace.WriteLine("Receiver tray closed: " + ex.GetType().Name); }
     }
 
-    internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, string? scope, CancellationToken ct)
+    internal async Task<DesktopTransport> PrepareAsync(VerifiedProcessIdentity caller, SupportConfiguration config, string controller, string? scope,
+        Func<NamedPipeServerStream, VerifiedProcessIdentity, string, Task> serveAdmin, CancellationToken ct)
     {
         if (!ProcessIdentity.IsLocalSystem(caller) || !AgentServer.ValidPrivateIdentity(controller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||
             !string.Equals(config.RegisteredApplicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
@@ -167,14 +169,21 @@ internal sealed class ConsoleShareBroker
             ProcessIdentity.Capture(caller.ProcessId) != caller || !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("The desktop share process or console changed.");
 
-        var transport = new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), caller.ProcessId, desktop);
         string? machineScope = WindowsSharing.Enabled(scope) ? scope : null;
+        var transport = new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), caller.ProcessId, desktop,
+            UserTools: machineScope != null, AdminTools: machineScope != null && WindowsAdmin.IsActiveAdministrator(session, userSid));
         await Wire.WriteAsync(pipe, new ConsoleShareRequest(transport, IsApproved(session, userSid, controller), machineScope), deadline.Token);
         if (!await Wire.ReadAsync<bool>(pipe, deadline.Token) || helper.HasExited ||
             !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("Screen sharing was not approved.");
         Remember(session, userSid, controller, started, machineScope, scope == null ? null : desktop);
+        if (transport.AdminTools)
+        {
+            // Keep the already verified per-process pipe. Never grant the network worker a command lease.
+            bootstrap.RetainPipe = true;
+            _ = serveAdmin(pipe, desktop, machineScope!);
+        }
         return transport;
     }
 

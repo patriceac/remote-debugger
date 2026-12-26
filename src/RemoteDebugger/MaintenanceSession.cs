@@ -36,6 +36,15 @@ public sealed class MaintenanceSession(string root) : IDisposable
         ? new MaintenanceSessionStatus(false, CurrentStatus.BrokerAvailable, false, WindowsAdmin.Required)
         : CurrentStatus with { InputReady = input.Ready };
 
+    // Called only during initialization, on the verified broker pipe for this desktop share.
+    internal void AttachSharedBroker(NamedPipeClientStream broker)
+    {
+        if (pipe != null || !broker.IsConnected || !WindowsAdmin.ReceiverIsAdministrator())
+            throw new UnauthorizedAccessException(WindowsAdmin.Required);
+        pipe = broker;
+        status = new(true, true, false, "Administrator support is ready for this Windows session.");
+    }
+
     internal async Task PrepareAsync(CancellationToken ct)
     {
         if (!Enabled || Volatile.Read(ref disposed) != 0) return;

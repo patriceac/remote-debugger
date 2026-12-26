@@ -999,6 +999,9 @@ public sealed partial class AgentServer : IDisposable
                         }
                         if (persistentCommand) timeout.CancelAfter(TimeSpan.FromMinutes(6));
                         bool lockRequested = RequestsScreenLock(r);
+                        var tools = authorized && !updateOnly && !resumePending &&
+                            (r.Operation is "session.heartbeat" or "maintenance.status" || IsDesktopTool(r.Operation, true))
+                            ? SharedTools(binding, mobileKey) : null;
                         bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready &&
                             (!UnattendedSupport.IsWorker && Environment.UserInteractive || binding is { Ready: true, State.Mode: ReceiverMode.Registered });
                         if (resumePending && (resumed?.ExpiresUtc ?? restartAuthorization!.ExpiresUtc) <= DateTimeOffset.UtcNow) { session.End(); authorized = false; }
@@ -1042,6 +1045,19 @@ public sealed partial class AgentServer : IDisposable
                                 "status" => Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, desktopReady = false }),
                                 _ => Reply.Failure(r.Id, r.Operation == "screen.stream" ? "stream_failed" : "session_changed", "Windows is switching desktops.")
                             };
+                        else if (tools != null && binding != null && IsDesktopTool(r.Operation, tools.AdminTools))
+                        {
+                            // Never dispatch user commands in the service process, even on a pipe failure.
+                            using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding.Stop.Token);
+                            await using var pipe = await OpenShareAsync(r, share.Token, tools);
+                            if (r.Operation is "file.upload" or "file.download")
+                            {
+                                timeout.CancelAfter(TimeSpan.FromHours(12));
+                                await RelayDesktopAsync(tls, pipe, share.Token);
+                                return;
+                            }
+                            reply = await Wire.ReadAsync<Reply>(pipe, share.Token);
+                        }
                         else if (binding != null && !OwnerOperation(r.Operation) && !DesktopRequestAllowed(binding.State.Mode, r.Operation))
                             reply = Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user.");
                         else if (binding != null && mobileKey == null && r.Operation == "screen.stream" && r.DesktopGeneration > 0 &&
@@ -1084,7 +1100,7 @@ public sealed partial class AgentServer : IDisposable
                             reply = await CallSharedDesktopAsync(r, share.Token);
                         }
                         else if (r.Operation == "maintenance.status")
-                            reply = Reply.Success(r.Id, SessionMaintenanceStatus());
+                            reply = Reply.Success(r.Id, SessionMaintenanceStatus(tools));
                         else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
                             reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false,
                                 signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null,
@@ -1106,8 +1122,9 @@ public sealed partial class AgentServer : IDisposable
                                 : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat,
                                     desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
                                     followDesktop = binding != null && mobileKey == null,
-                                    screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered,
-                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
+                                    screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered && tools == null,
+                                    userCommands = mobileKey == null && UseUserCommands(binding, tools), clipboardAvailable = tools == null,
+                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus(tools) });
                         }
                         else if (r.Operation == "session.disconnect")
                         {
@@ -1291,6 +1308,8 @@ public sealed partial class AgentServer : IDisposable
                         else if (r.Operation == "cancel") { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
                         else if (WindowsAdmin.IsInstallationTask(r.Operation) && !CanMaintainInstallation())
                             reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
+                        else if (r.Operation == "command" && (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive))
+                            reply = Reply.Failure(r.Id, "session_changed", "The active Windows desktop is unavailable.");
                         else if ((r.Operation is "maintenance.session" or "maintenance.elevated") &&
                             (UnattendedSupport.IsWorker || !WindowsAdmin.ReceiverIsAdministrator()))
                             reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);

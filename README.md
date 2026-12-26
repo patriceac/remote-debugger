@@ -14,13 +14,15 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place on Windows and update the enrolled Android app without uninstalling it. Version 0.9.5 reuses the existing device certificates. See [device enrollment and migration](docs/SECURITY_SETUP.md). On your Windows controller, choose **Take control**, select the device and click **Connect**.
 
-Windows 0.9.38 keeps an approved private receiver visible across Windows users. Each connection shows the usual ten-second notice. Another user can approve screen, keyboard and mouse sharing from the first request for that controller. Reconnecting during the same sign-in shows only the connection notice. End Support is also available from the tray. Ending support locally, locking, or switching users clears approval. Files, clipboard, commands and administrator access stay unavailable during these shares.
+An approved private receiver stays available when Windows users switch accounts. A local administrator can enable **Give control → All Windows users** so approved Windows PCs can control the screen, access files and run diagnostics and commands with the permissions of whoever is signed in. Each user sees a connection notice and can choose **End support** from the notice or the tray.
+
+With **All Windows users** off, another Windows user can approve screen, keyboard and mouse sharing only. That approval applies to the same controller during the current sign-in. Ending support locally, locking Windows or switching users clears it.
 
 On Windows 0.9.39 and later, **Update all** asks each available, outdated PC to check the private feed immediately. Enrolled PCs install the latest signed publication. Older enrolled receivers show **Waiting for auto-update** until they pick up this capability on their regular schedule. PCs awaiting enrollment still use the direct transfer.
 
 Starting with Windows 0.9.41, the support service can enroll an approved PC for automatic updates using its existing private receiver identity, even before sign-in or while another Windows user is signed in. Support permissions stay the same.
 
-Windows 0.9.42 keeps discovery replies received before a scan times out and rechecks a PC missed during a user switch. If Windows confirms another account is locked, an approved Windows controller can reach only the sign-in screen. Unlocking ends that connection. Sharing the user's desktop requires a new request and their approval.
+When another account is locked, an approved Windows controller can reach only the sign-in screen. After unlock, Remote Debugger checks the active account and its sharing permissions before granting desktop access.
 
 The updater checks the private feed every 12 hours, including before sign-in. The next check time survives restarts and early manual checks. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
@@ -47,7 +49,7 @@ The focused viewer captures Windows shortcuts remotely. **Ctrl+Alt+F12** or **Ct
 
 Connections prefer LAN, then a saved WAN address, then a temporary router mapping if the receiving PC has [automatic WAN](docs/INTERNET.md#automatic-wan-on-a-windows-pc) enabled. The private relay remains available when direct access fails. A saved hostname or IPv4 address can include a port (default TCP 45832). Failed routes have a cooldown and are reconsidered when the network changes. An unchanged desktop reduces capture polling and still responds to a fresh-frame request after a connection interruption.
 
-The interactive agent uses the logged-in user's session. Initial setup automatically requests Windows elevation and installs an automatic Windows service for Private-network rules, administrator operations, elevated-window input, and silent signed updates. Once the device has been approved, enabled receiving access also works before Windows sign-in, including the sign-in screen, keyboard and mouse. The service hands the connection back to the original unelevated tray application at sign-in. No Windows password or automatic Windows sign-in is required. See [installation and publisher enrollment](docs/INSTALLATION.md).
+The interactive agent uses the logged-in user's session. Initial setup automatically requests Windows elevation and installs an automatic Windows service for Private-network rules, administrator operations, elevated-window input, and silent signed updates. Once the device has been approved, enabled receiving access also works before Windows sign-in, including the sign-in screen, keyboard and mouse. At sign-in, the service routes support to the active user’s desktop according to that account’s permissions. No Windows password or automatic Windows sign-in is required. See [installation and publisher enrollment](docs/INSTALLATION.md).
 
 Only one desktop instance runs per Windows user session. Launching the app again restores the existing window, including from the system tray, and preserves its workspace and language. The guard applies across portable and installed copies. CLI commands and service helpers can still run alongside the desktop app.
 

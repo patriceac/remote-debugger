@@ -10,11 +10,12 @@ public sealed partial class MainForm
     { Name = "shareClipboard", Checked = true, AutoSize = true, ForeColor = PrimaryText, Anchor = Forms.AnchorStyles.Left }.WithText(() => UiText.ShareClipboard);
     private DesktopClipboard? localClipboard;
     private CancellationTokenSource? clipboardLifetime;
-    private bool ClipboardConnected => supportSession && heartbeatHealthy && DesktopToolsAvailable && !clientUpdateBusy && !powerBusy && !terminating && !IsDisposed;
+    private bool ClipboardConnected => supportSession && heartbeatHealthy && DesktopToolsAvailable && client?.ClipboardAvailable == true && !clientUpdateBusy && !powerBusy && !terminating && !IsDisposed;
 
     private void RefreshClipboardSharing()
     {
         LoadViewerPreferences();
+        shareClipboard.Enabled = client?.ClipboardAvailable != false;
         if (!ClipboardConnected || !shareClipboard.Checked)
         {
             clipboardLifetime?.Cancel();

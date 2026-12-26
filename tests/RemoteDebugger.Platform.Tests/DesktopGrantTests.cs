@@ -70,6 +70,25 @@ public sealed class DesktopGrantTests
     }
 
     [Fact]
+    public void MachineToolsRequireAnApprovedWindowsControllerAndTheCurrentUserPipe()
+    {
+        var console = new ServiceConsole(3, ReceiverMode.Presence, 2, null);
+        var user = new VerifiedProcessIdentity(125, 10000, 2, "S-1-5-21-1002", @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe");
+        var share = new DesktopTransport("desktop", "proof", 123, user, UserTools: true);
+        Assert.True(AgentServer.CanUseSharedTools(console, share, true, true));
+        Assert.False(AgentServer.CanUseSharedTools(console, share with { UserTools = false }, true, true));
+        Assert.False(AgentServer.CanUseSharedTools(console, share, false, true));
+        Assert.False(AgentServer.CanUseSharedTools(console, share, true, false));
+        Assert.False(AgentServer.CanUseSharedTools(console with { SessionId = 3 }, share, true, true));
+        Assert.False(AgentServer.CanUseSharedTools(console with { Mode = ReceiverMode.LockScreen }, share, true, true));
+        Assert.False(AgentServer.CanUseSharedTools(console with { Mode = ReceiverMode.SignedOut }, share, true, true));
+        Assert.True(AgentServer.IsDesktopTool("command", false));
+        Assert.False(AgentServer.IsDesktopTool("maintenance.session", false));
+        Assert.True(AgentServer.IsDesktopTool("maintenance.session", true));
+        Assert.False(AgentServer.IsDesktopTool("maintenance.open", true));
+    }
+
+    [Fact]
     public void DesktopRequiresAFreshGrantBoundToTheReceiverAndController()
     {
         var now = DateTimeOffset.UtcNow;

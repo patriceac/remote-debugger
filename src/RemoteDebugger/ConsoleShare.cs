@@ -10,11 +10,20 @@ using Forms = System.Windows.Forms;
 namespace RemoteDebugger;
 
 // Runs as the person at the keyboard. It gets neither the machine's enrollment
-// nor a controller token, and has no network listener or maintenance channel.
+// nor a controller token. Only an approved administrator can use the existing broker pipe.
 internal static class ConsoleShare
 {
     internal static bool IsDesktopOperation(string operation) =>
         operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";
+
+    // Keep this separate from desktop operations, which are also used at sign-in.
+    internal static bool IsUserOperation(string operation) => operation is
+        "status" or "system" or "processes" or "process.info" or "network" or "services" or "events" or "history" or
+        "windows" or "ui.inspect" or "command" or "start" or "stop" or "restart" or "cancel" or
+        "files" or "file.info" or "file.read" or "file.upload" or "file.download" or
+        "upload.begin" or "upload.chunk" or "upload.status" or "upload.commit" or "upload.abort" or
+        "shell.dropTarget" or "shell.selection" or "shell.positionDesktop" or
+        "files.manifest" or "files.conflicts" or "files.createDirectories";
 
     private static Forms.NotifyIcon Tray(Icon icon, string status) =>
         new() { Icon = icon, Text = "Remote Debugger — " + status };
@@ -146,7 +155,7 @@ internal static class ConsoleShare
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
-            if (transport.DesktopProcess.ProcessId != self.Id) return 3;
+            if (transport.DesktopProcess.ProcessId != self.Id || transport.DesktopProcess.SessionId != session) return 3;
             // Never acknowledge a share during Welcome.
             long WaitForDesktop()
             {
@@ -232,7 +241,11 @@ internal static class ConsoleShare
                 try
                 {
                     await handshake;
-                    await ServeAsync(transport, sender, control, visible.Task, ct);
+                    using var tools = transport.UserTools && request.MachineScope != null
+                        ? new ConsoleUserOperations(Vault.DefaultRoot, () => closed is { IsCompleted: false } && Authorized(),
+                            transport.AdminTools ? bootstrap : null)
+                        : null;
+                    await ServeAsync(transport, sender, control, visible.Task, tools, ct);
                 }
                 catch (Exception) when (ct.IsCancellationRequested) { }
                 catch (Exception) { lifetime.Cancel(); }
@@ -246,6 +259,8 @@ internal static class ConsoleShare
                     if (ct.IsCancellationRequested || !Authorized()) { CloseShare(); return; }
                     closed = control.ReadAsync(new byte[1], ct).AsTask();
                     if (closed.IsCompleted) { CloseShare(); return; }
+                    // Interrupt in-flight tools as soon as the verified control pipe closes.
+                    _ = closed.ContinueWith(_ => lifetime.Cancel(), ct, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
                     visible.SetResult();
                     tray.Visible = true;
@@ -263,7 +278,7 @@ internal static class ConsoleShare
     }
 
     private static async Task ServeAsync(DesktopTransport transport, DesktopStreamSender sender, Stream control,
-        Task? visible, CancellationToken ct)
+        Task? visible, ConsoleUserOperations? tools, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -276,18 +291,25 @@ internal static class ConsoleShare
                 await accepting;
             }
             catch { pipe.Dispose(); throw; }
-            _ = ServeOneAsync(pipe, transport, sender, ct);
+            _ = ServeOneAsync(pipe, transport, sender, tools, ct);
         }
     }
 
-    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender, CancellationToken ct)
+    private static async Task ServeOneAsync(NamedPipeServerStream pipe, DesktopTransport transport, DesktopStreamSender sender,
+        ConsoleUserOperations? tools, CancellationToken ct)
     {
         using (pipe)
         try
         {
             await AgentServer.VerifyDesktopClientAsync(pipe, transport, ct);
             var r = await Wire.ReadAsync<Request>(pipe, ct);
-            if (!Guid.TryParse(r.Id, out _) || !IsDesktopOperation(r.Operation) || !DesktopCapture.UserDesktopIsActive ||
+            if (!IsDesktopOperation(r.Operation))
+            {
+                if (tools != null) await tools.ServeAsync(pipe, r, ct);
+                else await Wire.WriteAsync(pipe, Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available."), ct);
+                return;
+            }
+            if (!Guid.TryParse(r.Id, out _) || !DesktopCapture.UserDesktopIsActive ||
                 InteractiveProcessLauncher.ActiveConsoleSessionId != transport.DesktopProcess.SessionId) return;
             if (r.Operation == "screen.stream")
             {

@@ -7,6 +7,7 @@ public sealed partial class RemoteClient
 {
     internal bool DesktopReady { get; private set; } = true;
     internal bool FollowsDesktop { get; private set; }
+    internal bool ClipboardAvailable { get; private set; } = true;
     // A control message can retire a decoder before its replacement paints. The window
     // belongs to this single service stream handoff, never to the next user desktop.
     internal volatile object? TransitionWindow;
@@ -57,6 +58,7 @@ public sealed partial class RemoteClient
 
     private (bool Changed, bool Resume) ApplyDesktopHeartbeat(JsonElement heartbeat)
     {
+        ClipboardAvailable = !heartbeat.TryGetProperty("clipboardAvailable", out var clipboard) || clipboard.ValueKind == JsonValueKind.True;
         if (heartbeat.TryGetProperty("screenShareOnly", out var sharing))
             ScreenShareOnly = sharing.ValueKind == JsonValueKind.True;
         long next = heartbeat.Long("desktopGeneration");
