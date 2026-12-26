@@ -2557,6 +2557,8 @@ public sealed partial class RemoteClient
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
     {
+        // First-use extraction must not consume the receiver's handshake timeout.
+        bool h264 = await Task.Run(FfmpegRuntime.IsAvailable, ct);
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
         string openedRoute = "";
         await using var tls = await OpenViewerTransportAsync(connecting.Token, route => openedRoute = route);
@@ -2574,7 +2576,7 @@ public sealed partial class RemoteClient
             long desktop = DesktopGeneration;
             await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
             {
-                codec = "auto", h264 = FfmpegRuntime.IsAvailable(), fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
+                codec = "auto", h264, fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
                 serviceVideo = followDesktop, transitionVideo = followDesktop,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,

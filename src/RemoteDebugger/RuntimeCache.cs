@@ -14,9 +14,14 @@ internal static class RuntimeCache
     private const string Value = "RuntimeCache";
     internal sealed record Sweep(int Removed, long Bytes, int Remaining);
     private sealed record Bundle(string Sha256, string Name, string? Previous, Sweep System, Sweep Users);
-    internal static readonly string[] Libraries = ["avcodec-63.dll", "avdevice-63.dll", "avfilter-12.dll", "avformat-63.dll",
-        "avutil-61.dll", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll", "swresample-7.dll",
-        "swscale-10.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
+    // The service no longer needs to unpack FFmpeg. Recognize older full bundles as well.
+    internal static readonly Dictionary<string, long> CodecSizes = new()
+    {
+        ["avcodec-63.dll"] = 118445056, ["avdevice-63.dll"] = 4048384, ["avfilter-12.dll"] = 36683264,
+        ["avformat-63.dll"] = 23643648, ["avutil-61.dll"] = 3030528, ["swresample-7.dll"] = 738816, ["swscale-10.dll"] = 2370048
+    };
+    internal static readonly string[] Libraries = [.. CodecSizes.Keys, "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
+        "PresentationNative_cor3.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
 
     internal static void AfterCommit()
     {
@@ -97,7 +102,11 @@ internal static class RuntimeCache
         var ancestors = new Stack<string>();
         for (var d = cache; d.Parent != null; d = d.Parent) ancestors.Push(d.FullName);
         foreach (var path in ancestors) chain.Open(path);
-        var sizes = Libraries.ToDictionary(name => name, name => new FileInfo(Path.Combine(active.FullName, name)).Length);
+        var sizes = Libraries.ToDictionary(name => name, name =>
+        {
+            var file = new FileInfo(Path.Combine(active.FullName, name));
+            return file.Exists ? file.Length : CodecSizes[name];
+        });
         var dirs = cache.GetDirectories().Where(BundleDir).OrderByDescending(d => d.CreationTimeUtc).ToArray();
         var current = dirs.FirstOrDefault(d => d.Name == active.Name) ?? active;
         var older = dirs.Where(d => d.Name != active.Name && d.CreationTimeUtc < current.CreationTimeUtc).ToArray();

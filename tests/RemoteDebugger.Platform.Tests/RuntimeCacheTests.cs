@@ -76,6 +76,28 @@ public sealed class RuntimeCacheTests
     }
 
     [Fact]
+    public void ServiceBeforeFirstVideoCanPruneOlderFullBundles()
+    {
+        var root = Directory.CreateTempSubdirectory("rd-bundles-");
+        try
+        {
+            var active = Copy(root.CreateSubdirectory("RemoteDebugger.Support"), 'c');
+            var cache = root.CreateSubdirectory("RemoteDebugger");
+            var stale = Copy(cache, 'a'); var rollback = Copy(cache, 'b');
+            foreach (var (dll, bytes) in RuntimeCache.CodecSizes)
+            {
+                File.Delete(Path.Combine(active.FullName, dll));
+                foreach (var old in new[] { stale, rollback })
+                    using (var file = File.OpenWrite(Path.Combine(old.FullName, dll))) file.SetLength(bytes);
+            }
+            Assert.Equal(1, RuntimeCache.Prune(active, cache, rollback.Name).Removed);
+            Assert.Equal(rollback.Name, Assert.Single(cache.GetDirectories()).Name);
+            Assert.Equal(RuntimeCache.Libraries.Length - RuntimeCache.CodecSizes.Count, active.GetFiles().Length);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void SiblingCacheWithoutCurrentOrRollbackKeepsNewestOlderBundle()
     {
         var root = Directory.CreateTempSubdirectory("rd-bundles-");

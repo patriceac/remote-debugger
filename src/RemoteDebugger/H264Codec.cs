@@ -43,8 +43,40 @@ internal static unsafe class FfmpegRuntime
         catch { return false; }
     }
 
+    private static void ExtractCodecs(DirectoryInfo active)
+    {
+        PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, active.Root.FullName);
+        System.Reflection.Assembly? payload = null;
+        foreach (var (name, length) in RuntimeCache.CodecSizes)
+        {
+            string target = Path.Combine(active.FullName, name);
+            bool Ready() => new FileInfo(target) is { Exists: true } file &&
+                !file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.Length == length;
+            if (Ready()) continue;
+            payload ??= System.Reflection.Assembly.Load("RemoteDebugger.Codecs");
+            using var source = payload.GetManifestResourceStream(name) ?? throw new InvalidDataException(name);
+            if (source.Length != length) throw new InvalidDataException(name);
+            string temp = target + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) source.CopyTo(output);
+                try { File.Move(temp, target); }
+                catch (IOException) when (Ready()) { } // Another desktop helper finished first.
+            }
+            finally { File.Delete(temp); }
+        }
+    }
+
     private static string FindLibrariesPath()
     {
+        // The Windows service must register with SCM before the expensive video extraction.
+        string root = Environment.GetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR") ?? Path.Combine(Path.GetTempPath(), ".net");
+        if (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is string paths &&
+            RuntimeCache.FindActive(paths, Path.Combine(root, Path.GetFileNameWithoutExtension(Environment.ProcessPath!))) is { } active)
+        {
+            ExtractCodecs(active);
+            return active.FullName;
+        }
         var candidates = new List<string>();
         if (AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is string nativeSearch)
             candidates.AddRange(nativeSearch.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

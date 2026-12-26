@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  <!-- A managed resource stays inside the single-file app until video is requested. -->
+  <ItemGroup>
+    <PackageReference Include="FFmpeg.GPL" Version="20260918.1.0" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+    <EmbeddedResource Include="$(PkgFFmpeg_GPL)\runtimes\win-x64\native\*.dll" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -176,6 +176,11 @@ public static class Program
         try
         {
             string verb = args.FirstOrDefault() ?? "help", config = Option("--connection", RemoteClient.DefaultPath);
+            if (verb == "check-video")
+            {
+                try { FfmpegRuntime.EnsureAvailable(); return 0; }
+                catch (Exception ex) { Console.WriteLine(ex.GetBaseException().Message); return 1; }
+            }
             if (verb == "updater-status")
             {
                 var devices = await UpdaterEnrollment.StatusAsync(Option("--data-root", Vault.DefaultRoot), ct.Token);
