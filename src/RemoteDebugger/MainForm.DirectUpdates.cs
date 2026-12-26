@@ -19,7 +19,9 @@ public sealed partial class MainForm
         directUpdateTimer.Stop();
         if (UpdateTrial.IsPending || AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
             RosterBusy || fleetRefreshing || FleetBusy) return;
-        directUpdateSchedule.Refresh(PendingDirectUpdates().Select(device => DeviceKey(device.Peer) + ":" + ExecutableIdentity.Sha256), DateTimeOffset.UtcNow);
+        var pending = PendingDirectUpdates();
+        string Key(FleetDevice device) => DeviceKey(device.Peer) + ":" + ExecutableIdentity.Sha256;
+        directUpdateSchedule.Refresh(pending.Select(Key), DateTimeOffset.UtcNow, pending.Where(device => device.Online).Select(Key));
         if (directUpdateSchedule.DueUtc is not { } due) return;
         directUpdateTimer.Interval = (int)Math.Clamp((due - DateTimeOffset.UtcNow).TotalMilliseconds, 1, int.MaxValue);
         directUpdateTimer.Start();

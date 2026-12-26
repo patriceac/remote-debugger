@@ -81,7 +81,7 @@ internal static partial class SupportInstaller
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 FirewallManager.RemoveAsync(deadline.Token).GetAwaiter().GetResult();
                 if (configuration != null) RemoveRegisteredStartup(configuration.RegisteredUserSid);
-                WindowsSharing.Clear();
+                WindowsSharing.Clear(uninstall: true);
                 DeleteIfExists(UserStartupLink);
                 DeleteOwnedDirectory(SupportPlatformPaths.InstallDirectory, SupportPlatformPaths.ProductDirectory);
                 DeleteOwnedDirectory(SupportPlatformPaths.StateDirectory, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));

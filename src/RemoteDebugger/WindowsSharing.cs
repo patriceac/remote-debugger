@@ -32,10 +32,11 @@ internal static class WindowsSharing
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 
-    internal static void Clear()
+    internal static void Clear(bool uninstall = false)
     {
         using var key = Registry.LocalMachine.OpenSubKey(Key, writable: true);
         key?.DeleteValue(Value, throwOnMissingValue: false);
+        if (uninstall) key?.DeleteValue("RuntimeCache", throwOnMissingValue: false);
     }
 
     internal static async Task ChangeAsync(string scope, bool enable)

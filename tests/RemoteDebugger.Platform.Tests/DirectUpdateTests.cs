@@ -57,6 +57,11 @@ public sealed class DirectUpdateTests
         schedule.Defer(now); // Offline, busy, or failed: leave it pending.
         schedule.Refresh(["pc:release1"], now.AddMinutes(1));
         Assert.Equal(now.AddHours(12), schedule.DueUtc);
+        schedule.Refresh(["pc:release1"], now.AddMinutes(2), ["pc:release1"]);
+        Assert.Equal(now.AddMinutes(2), schedule.DueUtc);
+        schedule.Defer(now.AddMinutes(2));
+        schedule.Refresh(["pc:release1"], now.AddMinutes(3), ["pc:release1"]);
+        Assert.Equal(now.AddHours(12).AddMinutes(2), schedule.DueUtc);
         schedule.Refresh([], now.AddHours(12));
         Assert.Null(schedule.DueUtc);
         schedule.Refresh([], now.AddDays(1));

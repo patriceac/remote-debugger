@@ -1,3 +1,7 @@
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using RemoteDebugger.Core;
@@ -6,46 +10,73 @@ namespace RemoteDebugger;
 
 internal static class RuntimeCache
 {
-    private sealed record Bundle(string Sha256, string Name, string? Previous);
+    private const string Key = @"HKEY_LOCAL_MACHINE\SOFTWARE\RemoteDebugger";
+    private const string Value = "RuntimeCache";
+    internal sealed record Sweep(int Removed, long Bytes, int Remaining);
+    private sealed record Bundle(string Sha256, string Name, string? Previous, Sweep System, Sweep Users);
     internal static readonly string[] Libraries = ["avcodec-63.dll", "avdevice-63.dll", "avfilter-12.dll", "avformat-63.dll",
         "avutil-61.dll", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll", "swresample-7.dll",
         "swscale-10.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
 
-    internal static void AfterUpdate(string? root)
+    internal static void AfterCommit()
     {
         using var background = BackgroundWork.ForThread();
         try
         {
-            bool service = root == null;
-            string executable = service ? SupportPlatformPaths.ServiceExecutable : SupportPlatformPaths.ApplicationExecutable;
-            if (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
-                !string.Equals(Environment.ProcessPath, executable, StringComparison.OrdinalIgnoreCase) ||
+            using var identity = WindowsIdentity.GetCurrent();
+            if (Environment.UserInteractive || !identity.IsSystem || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
+                !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase) ||
                 AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is not string paths) return;
-            // Never scan user-writable Temp as SYSTEM. Only the service's own private extraction is eligible.
-            if (service)
-            {
-                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
-                if (Environment.UserInteractive || !identity.IsSystem) return;
-            }
-            else if (!Environment.UserInteractive || Native.IsElevated()) return;
-            string journal = Path.Combine(WindowsFeed.Install, "installed.json");
-            if (!File.Exists(journal)) return;
-            var installed = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(journal));
-            string hash = installed.Str("sha256");
-            string temp = service ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemTemp") : Path.GetTempPath();
-            string cache = Path.Combine(temp, ".net", Path.GetFileNameWithoutExtension(executable));
-            var active = FindActive(paths, cache);
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string[] temps = [Path.Combine(windows, "SystemTemp"), Path.Combine(windows, "Temp")];
+            var active = temps.Select(t => FindActive(paths, Path.Combine(t, ".net", "RemoteDebugger.Support"))).FirstOrDefault(d => d != null);
             if (active == null) return;
-            PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, Path.GetPathRoot(cache)!);
-            string index = Path.Combine(root ?? WindowsFeed.Data, "runtime-cache.json");
-            if (service) PrivilegedPathSafety.RequireUnderNonReparseRoot(index, SupportPlatformPaths.ProductDirectory);
-            // Only a new extraction needs the expensive verification and cleanup.
-            if (File.Exists(index) && JsonSerializer.Deserialize<Bundle>(File.ReadAllBytes(index), Json.Options)
-                is { } known && known.Sha256 == hash && known.Name == active.Name) return;
-            if (hash != ExecutableIdentity.Sha256) return;
-            Prune(active, index, hash, installed.GetProperty("hashes")[service ? 1 : 0].GetString());
+            PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, active.Root.FullName);
+            // The installed application and service are byte-identical single-file bundles.
+            string app = SupportPlatformPaths.ApplicationExecutable, hash = ExecutableIdentity.Sha256;
+            if (InstalledImages.ConnectionHash(app, InstalledImages.RecordPath, app, SupportPlatformPaths.ServiceExecutable) != hash) return;
+            var old = Registry.GetValue(Key, Value, null) is string json ? JsonSerializer.Deserialize<Bundle>(json, Json.Options) : null;
+            string? previous = old?.Name == active.Name ? old.Previous : old?.Name;
+            var system = SweepTemps(active, temps, previous);
+            var users = SweepTemps(active, ProfileTemps(), previous);
+            // Record only bundle IDs and aggregate counts, never account names or paths.
+            Registry.SetValue(Key, Value, JsonSerializer.Serialize(new Bundle(hash, active.Name, previous, system, users), Json.Options));
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Runtime cleanup deferred: " + ex.GetType().Name); }
+    }
+
+    private static IEnumerable<string> ProfileTemps()
+    {
+        // ProfileList includes signed-out users. Never accept a TEMP path from a user-controlled hive.
+        using var profiles = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList");
+        if (profiles == null) yield break;
+        foreach (string sid in profiles.GetSubKeyNames())
+        {
+            if (!Regex.IsMatch(sid, @"\AS-1-(?:\d+-)+\d+\z")) continue;
+            using var key = profiles.OpenSubKey(sid);
+            if (key?.GetValue("ProfileImagePath") is string profile && Regex.IsMatch(profile, @"\A[A-Za-z]:\\") &&
+                new DriveInfo(profile[..3]).DriveType == DriveType.Fixed)
+                yield return Path.Combine(profile, @"AppData\Local\Temp");
+        }
+    }
+
+    internal static Sweep SweepTemps(DirectoryInfo active, IEnumerable<string> temps, string? previous)
+    {
+        int removed = 0, remaining = 0;
+        long bytes = 0;
+        foreach (string temp in temps.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string product in new[] { "RemoteDebugger", "RemoteDebugger.Support" })
+        {
+            try
+            {
+                var sweep = Prune(active, new DirectoryInfo(Path.Combine(temp, ".net", product)), previous);
+                removed += sweep.Removed;
+                bytes += sweep.Bytes;
+                remaining += sweep.Remaining;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return new(removed, bytes, remaining);
     }
 
     // The single-file host lists its extraction directory both with and without a trailing slash.
@@ -55,32 +86,82 @@ internal static class RuntimeCache
             .DistinctBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
             .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
 
-    internal static void Prune(DirectoryInfo active, string? index, string hash, string? rollback)
+    internal static Sweep Prune(DirectoryInfo active, DirectoryInfo cache, string? previous)
     {
         static bool BundleDir(DirectoryInfo d) => !d.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
             Regex.IsMatch(d.Name, @"\A[A-Za-z0-9_+]{31}=\z");
-        if (!BundleDir(active) || string.IsNullOrEmpty(rollback)) return;
-        var old = File.Exists(index) ? JsonSerializer.Deserialize<Bundle>(File.ReadAllBytes(index), Json.Options) : null;
-        string? previous = old?.Sha256 == rollback ? old.Name : old?.Sha256 == hash ? old.Previous : null;
-        var current = new Bundle(hash, active.Name, previous);
-        if (index != null && old != current) UpdateTrial.Write(index, current);
-        var older = active.Parent!.EnumerateDirectories().Where(d => BundleDir(d) && d.CreationTimeUtc < active.CreationTimeUtc)
-            .OrderByDescending(d => d.CreationTimeUtc);
-        // The first upgrade has no bundle index. Keep the newest previous extraction as well.
-        foreach (var dir in older.Skip(1))
+        if (!BundleDir(active)) return new(0, 0, 0);
+        // Keep every directory open without write/delete sharing. A user must not be able to
+        // substitute a junction or rename an ancestor between validation and SYSTEM deletion.
+        using var chain = new Pins();
+        var ancestors = new Stack<string>();
+        for (var d = cache; d.Parent != null; d = d.Parent) ancestors.Push(d.FullName);
+        foreach (var path in ancestors) chain.Open(path);
+        var sizes = Libraries.ToDictionary(name => name, name => new FileInfo(Path.Combine(active.FullName, name)).Length);
+        var dirs = cache.GetDirectories().Where(BundleDir).OrderByDescending(d => d.CreationTimeUtc).ToArray();
+        var current = dirs.FirstOrDefault(d => d.Name == active.Name) ?? active;
+        var older = dirs.Where(d => d.Name != active.Name && d.CreationTimeUtc < current.CreationTimeUtc).ToArray();
+        // On first use the previous ID is unknown. Keep the newest previous extraction for rollback.
+        string? keep = older.FirstOrDefault(d => d.Name == previous)?.Name ?? older.FirstOrDefault()?.Name;
+        int removed = 0;
+        long bytes = 0;
+        foreach (var dir in older)
         {
-            if (string.Equals(dir.Name, previous, StringComparison.OrdinalIgnoreCase)) continue;
+            if (dir.Name == keep) continue;
             try
             {
+                using var bundle = new Pins();
+                bundle.Open(dir.FullName, delete: true);
                 var files = dir.GetFileSystemInfos();
-                if (files.Length != Libraries.Length || files.Any(f => f is not FileInfo dll || !Libraries.Contains(dll.Name) ||
-                    dll.Attributes.HasFlag(FileAttributes.ReparsePoint) || dll.Length != new FileInfo(Path.Combine(active.FullName, dll.Name)).Length)) continue;
-                foreach (var file in files)
-                    using (File.Open(file.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
-                foreach (var file in files) file.Delete();
-                dir.Delete();
+                if (files.Length > sizes.Count || files.Any(f => f is not FileInfo || !sizes.ContainsKey(f.Name))) continue;
+                foreach (var file in files) bundle.Open(file.FullName, delete: true, length: sizes[file.Name]);
+                bundle.Delete();
+                removed++;
+                bytes += files.Sum(file => sizes[file.Name]);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
+        return new(removed, bytes, dirs.Length - removed);
+    }
+
+    private sealed class Pins : IDisposable
+    {
+        private readonly Stack<SafeFileHandle> handles = new();
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        private struct Info
+        {
+            public FileAttributes Attributes;
+            public long Created, Accessed, Written;
+            public uint Volume, High, Low, Links;
+            public long Id;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+        [DllImport("kernel32.dll")]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+        [DllImport("kernel32.dll")]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref int value, uint size);
+
+        public void Open(string path, bool delete = false, long? length = null)
+        {
+            const uint readAttributes = 0x80, deleteAccess = 0x10000, openReparsePoint = 0x200000, backupSemantics = 0x2000000;
+            var handle = CreateFile(path, readAttributes | (delete ? deleteAccess : 0), length == null ? FileShare.Read : FileShare.None,
+                IntPtr.Zero, FileMode.Open, openReparsePoint | backupSemantics, IntPtr.Zero);
+            handles.Push(handle);
+            if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info) || info.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                info.Attributes.HasFlag(FileAttributes.Directory) != (length == null) ||
+                length != null && (info.Links != 1 || ((long)info.High << 32 | info.Low) != length)) throw new IOException();
+        }
+
+        public void Delete()
+        {
+            // Validate and exclusively open the entire set before deleting by handle, directory last.
+            int delete = 1;
+            while (handles.TryPop(out var handle))
+                using (handle)
+                    if (!SetFileInformationByHandle(handle, 4 /* FileDispositionInfo */, ref delete, sizeof(int))) throw new IOException();
+        }
+
+        public void Dispose() { foreach (var handle in handles) handle.Dispose(); }
     }
 }
