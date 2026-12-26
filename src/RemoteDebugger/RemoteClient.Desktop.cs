@@ -7,7 +7,16 @@ public sealed partial class RemoteClient
 {
     internal bool DesktopReady { get; private set; } = true;
     internal bool FollowsDesktop { get; private set; }
-    internal volatile object? TransitionSource;
+    // A control message can retire a decoder before its replacement paints. The window
+    // belongs to this single service stream handoff, never to the next user desktop.
+    internal volatile object? TransitionWindow;
+    internal volatile WindowsPreview? TransitionSource;
+    internal sealed class WindowsPreview(object window, string progress)
+    {
+        internal bool CanHold { get; } = progress is "welcome" or "signing_out";
+        internal bool Visible(object? currentWindow, bool currentSource, long ageMs) =>
+            window == currentWindow && ageMs >= 0 && (CanHold ? ageMs < 6000 : currentSource && ageMs < 500);
+    }
     private long desktopObservations;
     private readonly object desktopGate = new();
     private TaskCompletionSource? desktopObserved;

@@ -5,13 +5,29 @@ using Xunit;
 
 public sealed class ServiceCaptureTests
 {
-    [Fact]
-    public void WelcomeRequiresANewDesktopPresentationAfterVerification()
+    [Theory]
+    [InlineData("welcome", true)]
+    [InlineData("signing_out", true)]
+    [InlineData("desktop", false)]
+    [InlineData("", false)]
+    public void OnlyVerifiedWindowsProgressSurvivesItsSourceWithinOneHandoff(string progress, bool hold)
     {
-        Assert.False(DxgiCapture.FreshPresentation(0, 100, 120)); // pointer only
-        Assert.False(DxgiCapture.FreshPresentation(100, 100, 120));
-        Assert.False(DxgiCapture.FreshPresentation(121, 100, 120));
-        Assert.True(DxgiCapture.FreshPresentation(115, 100, 120));
+        var window = new object();
+        var preview = new RemoteClient.WindowsPreview(window, progress);
+        Assert.True(preview.Visible(window, true, 99));
+        Assert.Equal(hold, preview.Visible(window, false, 100));
+        Assert.Equal(hold, preview.Visible(window, false, 3544));
+        Assert.False(preview.Visible(new object(), true, 5));
+        Assert.False(preview.Visible(null, false, 5));
+        Assert.False(preview.Visible(window, true, 6000));
+    }
+
+    [Fact]
+    public void SlowSamplingKeepsTheReaderButNeverPublishesAStaleImage()
+    {
+        Assert.True(AgentServer.FreshSample(1000, 1240));
+        Assert.False(AgentServer.FreshSample(1000, 1500));
+        Assert.False(AgentServer.FreshSample(1000, 999));
     }
 
     [Fact]
@@ -52,15 +68,15 @@ public sealed class ServiceCaptureTests
         Assert.Null(gate.Begin(old, 0));
         old.Stage = "postcheck";
         Assert.Equal("postcheck", gate.Begin(fresh, AgentServer.TransitionTimeoutMs - 1));
-        Assert.Equal("postcheck", gate.Begin(Pull(3), 500));
-        Assert.Null(gate.Begin(fresh, 500));
-        Assert.Equal("desktop", gate.Begin(Pull(), 1000)); // never a third concurrent read
+        Assert.Equal("postcheck", gate.Begin(Pull(3), AgentServer.TransitionTimeoutMs));
+        Assert.Null(gate.Begin(fresh, AgentServer.TransitionTimeoutMs));
+        Assert.Equal("desktop", gate.Begin(Pull(), AgentServer.TransitionTimeoutMs * 2)); // never a third concurrent read
         Assert.True(gate.End(fresh));
-        Assert.Null(gate.Begin(fresh, 1010));
+        Assert.Null(gate.Begin(fresh, AgentServer.TransitionTimeoutMs * 2 + 10));
         Assert.False(gate.End(old)); // no late image
         Assert.True(gate.End(fresh));
         var later = Pull(3);
-        Assert.Null(gate.Begin(later, 1100));
+        Assert.Null(gate.Begin(later, AgentServer.TransitionTimeoutMs * 2 + 100));
         Assert.True(gate.End(later));
     }
 

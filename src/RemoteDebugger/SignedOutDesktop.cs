@@ -30,10 +30,8 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage,
-        bool welcome, out bool gpu)
+    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage)
     {
-        gpu = false;
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
             DesktopCapture.OnSignInDesktop &&
             (UnattendedSupport.LockScreenSession is not { } locked ||
@@ -59,20 +57,16 @@ internal static class SignedOutDesktop
                 GetWindowThreadProcessId(window, out var current) != 0 && current == pid;
         }
         if (!SameWindow()) return null;
-        stage(welcome ? "surface" : "copy");
+        stage("copy");
         var captured = DateTimeOffset.UtcNow;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        // A pointer update, cached texture or surface from before foreground validation is never a live frame.
-        var surface = welcome ? scaler.FreshSurface(screens[0].DeviceName, bounds.Size, start) : null;
-        gpu = surface != null;
-        if (welcome && !SameWindow()) return null;
-        stage("copy");
-        var bitmap = surface ?? pixels.Capture(bounds);
+        // A persistent DC follows the bound desktop without rebuilding a duplicator on every switch.
+        var bitmap = pixels.Capture(bounds);
         if (!SameWindow()) return null;
         stage("layout_check");
         if (layout != DesktopCapture.LayoutId()) return null;
         stage("encode");
-        using var image = new CapturedDesktop(gpu ? bitmap : scaler.PrepareJpeg(bitmap), captured,
+        using var image = new CapturedDesktop(scaler.PrepareJpeg(bitmap), captured,
             new(bounds.X, bounds.Y, bounds.Width, bounds.Height, layout), "",
             System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, OwnsBitmap: false);
         var jpeg = DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);

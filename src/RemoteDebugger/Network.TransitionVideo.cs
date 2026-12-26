@@ -64,7 +64,8 @@ public sealed partial class AgentServer
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
-    internal const int TransitionTimeoutMs = 220;
+    internal const int TransitionTimeoutMs = 1500;
+    internal static bool FreshSample(long requested, long now) => now >= requested && now - requested < 500;
     private readonly TransitionGate sampling = new();
     internal sealed class TransitionRead(JsonElement message)
     {
@@ -155,19 +156,20 @@ public sealed partial class AgentServer
             return SignedOutDesktop.Invoke(() =>
             {
                 using var pixels = new GdiFrameBuffer();
-                using var scaler = new CaptureBuffer(jpegWidth: 1280, deferGpu: true) { WaitForRepaint = true };
+                using var scaler = new CaptureBuffer(jpegWidth: 1280);
                 read.Stage = "permission";
                 while (Allowed())
                 {
                     read.Stage = "desktop_check";
                     if (!DesktopCapture.OnSignInDesktop) return "desktop_changed";
-                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value,
-                        fromSignIn && !ending, out bool gpu);
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
                     read.Stage = "lease";
-                    if (image == null || !Allowed()) return "no_confirmed_logon_ui";
+                    if (!Allowed()) return "change_expired";
                     // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
                     if (!sampling.End(read)) return "superseded";
-                    Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : gpu ? "gpu_live" : "live", image), ct).GetAwaiter().GetResult();
+                    // Losing the foreground for a sample must not destroy the bound capture thread.
+                    var state = image == null ? "no_sample" : ending ? "ending_live" : "live";
+                    Wire.WriteAsync(pipe, new TransitionReply(state, image), ct).GetAwaiter().GetResult();
                     setup.CancelAfter(TimeSpan.FromSeconds(2));
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
                     if (!SameTransition(message, next)) return "change_expired";
@@ -226,27 +228,38 @@ public sealed partial class AgentServer
         if (!ending) timing.Event ??= change!.At - lost;
         TransitionReply? reply = null;
         var stage = "connect";
+        string id = ending ? "ending" : change!.Id;
+        bool CurrentSource() => serviceDesktop == waiting && serviceDesktop is not { Ready: true, Available: true } &&
+            UnattendedSupport.TransitionTransport == pipe && UnattendedSupport.TransitionChange == change &&
+            pipe.DesktopProcess.SessionId == InteractiveProcessLauncher.ActiveConsoleSessionId;
         long requestedAt = now;
         try
         {
             var changed = waiting?.CaptureChanged.Token ?? default;
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, changed.IsCancellationRequested ? default : changed);
-            // Starting the new console process can take longer than a capture.
-            // A desktop change still cancels the connect immediately.
-            timeout.CancelAfter(video.Source == pipe ? TransitionTimeoutMs : replacement ? 1500 : 400);
-            if (video.Source != pipe)
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, streamSender.Shutdown,
+                changed.IsCancellationRequested ? default : changed);
+            if (video.Source != pipe || video.SourceChange != id)
             {
                 video.ReleaseSource();
+                timeout.CancelAfter(replacement ? 1500 : 400);
                 video.Reader = await OpenDesktopAsync(pipe, timeout.Token);
                 video.Source = pipe;
+                video.SourceChange = id;
                 requestedAt = Environment.TickCount64;
                 if (replacement) timing.NewPipe ??= requestedAt - lost;
-                timeout.CancelAfter(400);
             }
+            if (!CurrentSource()) return false;
             var local = video.Reader!;
             stage = "capture";
-            await Wire.WriteAsync(local, new { transition = ending ? "ending" : change!.Id, session = video.LostSession, lost, fromSignIn = video.FromSignIn }, timeout.Token);
-            reply = await Wire.ReadAsync<TransitionReply>(local, timeout.Token);
+            // One pull in flight. Its lifetime follows the source, independently of image freshness.
+            timeout.CancelAfter(TransitionTimeoutMs);
+            await Wire.WriteAsync(local, new { transition = id, session = video.LostSession, lost, fromSignIn = video.FromSignIn }, timeout.Token);
+            var pull = Wire.ReadAsync<TransitionReply>(local, timeout.Token);
+            while (!pull.IsCompleted && await Task.WhenAny(pull, Task.Delay(50, timeout.Token)) != pull)
+            {
+                if (timeout.IsCancellationRequested || !CurrentSource()) { timeout.Cancel(); break; }
+            }
+            reply = await pull;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or OperationCanceledException or
             UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)
@@ -257,16 +270,21 @@ public sealed partial class AgentServer
         }
         finally { timing.Pulled(now, Environment.TickCount64, reply?.State); }
         timing.State = reply.State;
-        bool StillLive() => Environment.TickCount64 - requestedAt < 500 && WatchingConsoleVideo && serviceDesktop == waiting &&
-            serviceDesktop is not { Ready: true, Available: true } && UnattendedSupport.TransitionTransport == pipe &&
-            UnattendedSupport.TransitionChange == change && WindowsSharing.Enabled(WindowsSharingScope) &&
-            pipe.DesktopProcess.SessionId == InteractiveProcessLauncher.ActiveConsoleSessionId;
-        if (reply.Image is not { } jpeg || !StillLive()) return false;
+        bool Allowed() => CurrentSource() && WatchingConsoleVideo && WindowsSharing.Enabled(WindowsSharingScope);
+        if (!Allowed()) return false;
+        if (reply.Image is not { } jpeg) return reply.State == "no_sample";
+        if (!FreshSample(requestedAt, Environment.TickCount64)) { timing.State = "late_sample"; return true; }
+        // Only a confirmed progress screen on the outgoing console may span a source gap.
+        // Never extend a credential screen from a freshly attached replacement console.
+        string? progress = replacement ? null : ending ? "signing_out" : video.FromSignIn ? "welcome" : null;
+        if (video.ShowingTransition && progress != video.Progress) return false;
         if (!video.ShowingTransition)
         {
-            await streamSender.SendStreamControlAsync(network, video.Acks, new { type = "transition_video", geometry = jpeg.Frame.Geometry }, ct, frameFollows: true);
+            await streamSender.SendStreamControlAsync(network, video.Acks, new { type = "transition_video", geometry = jpeg.Frame.Geometry, windowsProgress = progress }, ct, frameFollows: true);
+            video.Progress = progress;
             video.ShowingTransition = true;
-            if (!StillLive()) return false;
+            if (!Allowed()) return false;
+            if (!FreshSample(requestedAt, Environment.TickCount64)) return true;
         }
         await Wire.WriteStreamPacketAsync(network, new(StreamPacketKind.Jpeg, video.Sequence, jpeg.Frame.CapturedUtc,
             jpeg.Frame.CaptureEncodeMs, jpeg.Bytes), ct);

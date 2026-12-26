@@ -38,9 +38,35 @@ internal static class ConsoleShare
         return 0;
     }
 
-    // The form's thread has no message pump until after this handshake.
+    // The bootstrap read must also work before the notice has a message loop.
     internal static Task<ConsoleShareRequest> ReadRequestAsync(Stream stream, CancellationToken ct) =>
         Task.Run(() => Wire.ReadAsync<ConsoleShareRequest>(stream, ct), ct);
+
+    private static void PrepareNotice(SupportConnectionNotice notice)
+    {
+        _ = notice.Handle;
+        foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+    }
+
+    internal static void WarmLockedNotice(SupportConnectionNotice notice, Task incoming)
+    {
+        try
+        {
+            PrepareNotice(notice);
+            // Paint only RD's controls. Shown and its countdown still wait for approval.
+            using var surface = new Bitmap(notice.Width, notice.Height);
+            notice.DrawToBitmap(surface, notice.ClientRectangle);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ArgumentException)
+        { Trace.WriteLine("Notice preparation deferred: " + ex.GetType().Name); }
+        // Pump during locked standby. The bootstrap read wakes this wait immediately.
+        var ready = ((IAsyncResult)incoming).AsyncWaitHandle;
+        while (!ready.WaitOne(50))
+        {
+            Forms.Application.DoEvents();
+            if (notice.IsDisposed) throw new OperationCanceledException();
+        }
+    }
 
     internal static int Run(string name, bool presenceTray = false)
     {
@@ -65,7 +91,6 @@ internal static class ConsoleShare
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             Json.Options.MakeReadOnly(populateMissingResolver: true);
             var incoming = ReadRequestAsync(bootstrap, ct);
-            // Prepare the notice while waiting. Create its handles only during the approved handshake.
             using var notice = new SupportConnectionNotice();
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
@@ -81,6 +106,8 @@ internal static class ConsoleShare
             }
             bool prepared = !incoming.IsCompleted;
             if (prepared) PrepareStandby();
+            if (!incoming.IsCompleted && InteractiveProcessLauncher.SessionLocked(session) == true)
+                WarmLockedNotice(notice, incoming);
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
@@ -98,15 +125,10 @@ internal static class ConsoleShare
             // A cold login can deliver the request immediately. Use Welcome for the same preparation.
             bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
             var waiting = prepareDuringUnlock ? Task.Run(WaitForDesktop, ct) : null;
-            void PrepareNotice()
-            {
-                _ = notice.Handle;
-                foreach (Forms.Control child in notice.Controls) _ = child.Handle;
-            }
             if (prepareDuringUnlock)
             {
                 if (!prepared) PrepareStandby();
-                PrepareNotice();
+                if (!notice.IsHandleCreated) PrepareNotice(notice);
             }
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
@@ -131,7 +153,7 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            if (!notice.IsHandleCreated) PrepareNotice();
+            if (!notice.IsHandleCreated) PrepareNotice(notice);
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();

@@ -9,6 +9,9 @@ public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedM
 
 public sealed record DesktopSetupTiming(long WaitMs, long PipeMs, long ConfirmMs);
 
+public sealed record ViewerHandoffTiming(long Generation, int TransitionFrames, long? FirstTransitionMs,
+    long FirstDesktopMs, long ElapsedMs, long MaxGapMs, long MaxVisibleGapMs, long MaxBlackMs);
+
 public sealed record TransitionVideoTiming(string State, long? EventMs, long? FirstMs, long? LastMs, int Frames, long MaxGapMs = 0,
     IReadOnlyDictionary<string, long>? WaitMs = null, int BusyReplies = 0, long MaxPullMs = 0, long MaxBetweenPullsMs = 0,
     long? NewConsoleMs = null, long? NewPipeMs = null);
@@ -17,7 +20,8 @@ public sealed record SupportDiagnosticContext(string Machine, string Role, strin
     string Route = "", bool Connected = false, bool FreshFrame = false, bool InputEnabled = false,
     bool InputSuspended = false, bool Focused = false, double? FrameAgeMs = null,
     string ScreenRoute = "", string ScreenTransport = "", string HeartbeatTransport = "",
-    string PeerFingerprint = "", bool SigningIn = false, DesktopHandoffTiming? DesktopTiming = null);
+    string PeerFingerprint = "", bool SigningIn = false, DesktopHandoffTiming? DesktopTiming = null,
+    ViewerHandoffTiming? ViewerTiming = null);
 public sealed record DiagnosticEvent(DateTimeOffset At, string Name, SupportDiagnosticContext Context,
     string? ErrorCode = null, string? ExceptionType = null, int? HResult = null, string? StackTrace = null);
 public sealed record IncidentReport(string Id, DateTimeOffset FirstSeen, DateTimeOffset LastSeen, int Occurrences,

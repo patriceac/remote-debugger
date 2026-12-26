@@ -134,12 +134,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
         }
         finally { half.UnlockBits(dst); }
     }
-    internal Bitmap? FreshSurface(string device, Size size, long verified)
-    {
-        var frame = Get(size);
-        return verified > 0 && CaptureGpu(device, ref frame, verified) != null ? frame : null;
-    }
-    public string? CaptureGpu(string device, ref Bitmap target, long freshAfter = 0)
+    public string? CaptureGpu(string device, ref Bitmap target)
     {
         if (deferGpu) { deferGpu = false; return null; }
         try
@@ -151,7 +146,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             }
             if (gpu == null) return null;
             var half = HalfSize(target.Size);
-            var fingerprint = gpu.Capture(target, half, WaitForRepaint ? 16u : 0u, freshAfter);
+            var fingerprint = gpu.Capture(target, half, WaitForRepaint ? 16u : 0u);
             if (half != null) target = half;
             return fingerprint;
         }

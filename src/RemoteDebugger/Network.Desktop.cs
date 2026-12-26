@@ -237,14 +237,17 @@ public sealed partial class AgentServer
         internal long? LostAt;
         internal int LostSession;
         internal bool FromSignIn, ShowingTransition;
+        internal string? Progress;
         internal readonly TransitionTiming Transition = new();
         internal DesktopTransport? Source;
+        internal string? SourceChange;
         internal Stream? Reader;
         internal void ReleaseSource()
         {
             Reader?.Dispose();
             Reader = null;
             Source = null;
+            SourceChange = null;
         }
         public void Dispose() => ReleaseSource();
     }
@@ -296,8 +299,13 @@ public sealed partial class AgentServer
             bool waiting = source is not { Ready: true, Available: true };
             if (waiting && video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, source, ct))
             {
-                idleAt = Environment.TickCount64 + 1000;
-                int remaining = (int)Math.Max(0, 35 - (Environment.TickCount64 - tick));
+                if (Environment.TickCount64 >= idleAt)
+                {
+                    if (video.Transition.Last is not { } last || tick - video.LostAt - last >= 900)
+                        await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
+                    idleAt = Environment.TickCount64 + 1000;
+                }
+                int remaining = (int)Math.Max(0, 33 - (Environment.TickCount64 - tick));
                 if (remaining > 0) await captureReady.WaitAsync(remaining, ct);
                 continue;
             }
@@ -314,7 +322,8 @@ public sealed partial class AgentServer
                 await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
                 idleAt = Environment.TickCount64 + 1000;
             }
-            await captureReady.WaitAsync(25, ct);
+            // During the initial gap poll for the first verified source at display cadence.
+            await captureReady.WaitAsync(video.LostAt is { } lost && Environment.TickCount64 - lost < 350 ? 8 : 25, ct);
         }
     }
 
@@ -377,7 +386,7 @@ public sealed partial class AgentServer
                     video.FromSignIn = binding.SignIn;
                     video.Transition.Reset();
                     await streamSender.SendStreamControlAsync(network, video.Acks,
-                        new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
+                        new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct, frameFollows: true);
                     return true;
                 }
                 negotiating = false;

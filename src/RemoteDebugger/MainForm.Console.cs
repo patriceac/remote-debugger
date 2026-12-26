@@ -54,13 +54,49 @@ public sealed partial class MainForm
         return false;
     }
 
-    private object? displayedTransition;
-    private long transitionExpires;
-    private bool TransitionVisible => displayedTransition != null && Environment.TickCount64 < transitionExpires &&
-        heartbeatHealthy && supportSession && liveStream is { IsCancellationRequested: false } &&
-        client is { FollowsDesktop: true, ScreenSwitchingDesktop: true } owner && displayedTransition == owner.TransitionSource;
+    // Measure only images drawn by the PictureBox. Replacements before Paint
+    // supersede the pending sample, and window repaints never add a frame.
+    private ViewerHandoff? viewerHandoff;
+    internal sealed class ViewerHandoff
+    {
+        internal readonly Stopwatch Clock = Stopwatch.StartNew();
+        private (long Generation, bool Transition)? pending;
+        private int transitions;
+        private long? firstTransition, firstDesktop, blackSince;
+        private long last, lastVisible, maxGap, maxVisibleGap, maxBlack;
 
-    private async Task ExpireTransitionAsync(object source)
+        internal void Queue(long generation, bool transition) => pending = (generation, transition);
+
+        internal ViewerHandoffTiming? Painted(long elapsed, Bitmap? image)
+        {
+            // Count an actual empty paint, not a clear superseded before WM_PAINT.
+            if (image == null) { pending = null; blackSince ??= elapsed; return null; }
+            if (pending == null && blackSince == null) return null;
+            bool visible = HasSignInPaint(image);
+            if (!visible) blackSince ??= elapsed;
+            else if (blackSince is { } since) { maxBlack = Math.Max(maxBlack, elapsed - since); blackSince = null; }
+            if (pending is not { } frame) return null;
+            pending = null;
+            maxGap = Math.Max(maxGap, elapsed - last);
+            last = elapsed;
+            if (frame.Transition) { transitions++; firstTransition ??= elapsed; }
+            else firstDesktop ??= elapsed;
+            if (!visible) return null;
+            maxVisibleGap = Math.Max(maxVisibleGap, elapsed - lastVisible);
+            lastVisible = elapsed;
+            return frame.Transition ? null : new(frame.Generation, transitions, firstTransition,
+                firstDesktop ?? elapsed, elapsed, maxGap, maxVisibleGap, maxBlack);
+        }
+    }
+
+    private RemoteClient.WindowsPreview? displayedTransition;
+    private long transitionReceived;
+    private bool TransitionVisible => displayedTransition != null && !liveFrameFresh && geometry == null && displayedFrame != null &&
+        heartbeatHealthy && supportSession && liveStream is { IsCancellationRequested: false } &&
+        client is { FollowsDesktop: true } owner && displayedTransition.Visible(owner.TransitionWindow,
+            owner.ScreenSwitchingDesktop && owner.TransitionSource == displayedTransition, Environment.TickCount64 - transitionReceived);
+
+    private async Task ExpireTransitionAsync(RemoteClient.WindowsPreview source)
     {
         while (displayedTransition == source && !IsDisposed)
         {
@@ -84,7 +120,11 @@ public sealed partial class MainForm
 
     private void WaitForDesktopFrame(bool replacingNow = false)
     {
-        if (liveFrameFresh) diagnostics.Record("desktop_handoff_started", DiagnosticContext());
+        if (liveFrameFresh)
+        {
+            viewerHandoff = new();
+            diagnostics.Record("desktop_handoff_started", DiagnosticContext());
+        }
         liveFrameFresh = liveBadge.Visible = false;
         ClearReconnectWarning();
         if (replacingNow || TransitionVisible) return;

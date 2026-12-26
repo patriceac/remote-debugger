@@ -5,6 +5,41 @@ using Xunit;
 public sealed class GdiFrameBufferTests
 {
     [Fact]
+    public void HandoffCountsPaintedFramesOnceAndSeparatesBlackFromVisibleGaps()
+    {
+        var handoff = new MainForm.ViewerHandoff();
+        using var bitmap = new Bitmap(160, 100);
+        bitmap.SetPixel(80, 50, Color.White);
+        Assert.Null(handoff.Painted(10, null));
+        handoff.Queue(0, transition: true);
+        handoff.Queue(0, transition: true); // Replaced before Paint.
+        Assert.Null(handoff.Painted(60, bitmap));
+        Assert.Null(handoff.Painted(150, bitmap)); // Window repainted the same image.
+        bitmap.SetPixel(80, 50, Color.Black);
+        handoff.Queue(7, transition: false);
+        Assert.Null(handoff.Painted(240, bitmap));
+        Assert.Null(handoff.Painted(275, null)); // Still black, not a new gap.
+        bitmap.SetPixel(80, 50, Color.White);
+        handoff.Queue(7, transition: false);
+        Assert.Equal(new RemoteDebugger.Core.ViewerHandoffTiming(7, 1, 60, 240, 310, 180, 250, 70),
+            handoff.Painted(310, bitmap));
+    }
+
+    [Fact]
+    public void HoldingAWindowsPictureDoesNotHideTheFreshFrameGap()
+    {
+        var handoff = new MainForm.ViewerHandoff();
+        using var bitmap = new Bitmap(160, 100);
+        bitmap.SetPixel(80, 50, Color.White);
+        handoff.Queue(0, transition: true);
+        Assert.Null(handoff.Painted(80, bitmap));
+        Assert.Null(handoff.Painted(420, bitmap));
+        handoff.Queue(8, transition: false);
+        Assert.Equal(new RemoteDebugger.Core.ViewerHandoffTiming(8, 1, 80, 460, 460, 380, 380, 0),
+            handoff.Painted(460, bitmap));
+    }
+
+    [Fact]
     public void ABlackLockFrameIsNotCountedAsTheWindowsPicture()
     {
         using var bitmap = new Bitmap(160, 100);

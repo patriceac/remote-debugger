@@ -2539,7 +2539,8 @@ public sealed partial class RemoteClient
         DecodedStreamFrame? pending = null;
         bool betweenSources = false;
         DesktopGeometry? previewGeometry = null;
-        object? previewSource = null;
+        object? window = null;
+        WindowsPreview? previewSource = null;
         long lastSequence = -1;
         Task? PublishWhenReady()
         {
@@ -2588,6 +2589,7 @@ public sealed partial class RemoteClient
                         pending?.Dispose(); pending = null;
                         TransitionSource = previewSource = null;
                         previewGeometry = null;
+                        if (serviceVideo && !betweenSources) TransitionWindow = window = new object();
                         betweenSources = serviceVideo;
                         SignalDesktopChange();
                         desktopSwitching?.Invoke();
@@ -2601,7 +2603,7 @@ public sealed partial class RemoteClient
                             throw new InvalidDataException("Unexpected transition video.");
                         previewGeometry = control.GetProperty("geometry").Deserialize<DesktopGeometry>(Json.Options)
                             ?? throw new InvalidDataException("Missing transition geometry.");
-                        TransitionSource = previewSource = new object();
+                        TransitionSource = previewSource = new WindowsPreview(window!, control.Str("windowsProgress"));
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
                         continue;
                     }
@@ -2712,6 +2714,7 @@ public sealed partial class RemoteClient
         }
         finally
         {
+            if (window != null) Interlocked.CompareExchange(ref TransitionWindow, null, window);
             if (previewSource != null) Interlocked.CompareExchange(ref TransitionSource, null, previewSource);
             pending?.Dispose(); canvas?.Dispose(); decoder?.Dispose();
         }

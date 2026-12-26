@@ -2189,6 +2189,7 @@ public sealed partial class MainForm : Forms.Form
             if (ReferenceEquals(liveStream, lifetime))
             {
                 liveStream = null;
+                viewerHandoff = null;
                 ClearTransition();
                 monitor.Enabled = true;
                 liveFrameFresh = false;
@@ -2208,6 +2209,7 @@ public sealed partial class MainForm : Forms.Form
         var target = client;
         var running = liveStream;
         liveStream = null;
+        viewerHandoff = null;
         ClearTransition();
         running?.Cancel();
         streamFailed = resumeStreamButton.Visible = false; monitor.Enabled = true;
@@ -2224,6 +2226,7 @@ public sealed partial class MainForm : Forms.Form
             return;
         }
         ClearReconnectWarning();
+        displayedTransition = null;
         geometry = frame.Geometry; using var ms = new MemoryStream(Convert.FromBase64String(frame.Data)); using var image = Image.FromStream(ms); ShowFrame(new BitmapLease(new Bitmap(image))); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
         if (liveStream != null && streamStartedUtc is { } started)
         {
@@ -2258,15 +2261,18 @@ public sealed partial class MainForm : Forms.Form
         {
             // A decoded frame can still be queued on the UI thread after switching devices.
             if (stream != liveStream || generation != sessionGeneration || stream.IsCancellationRequested) return;
+            // Keep the existing, view-only Windows picture until the new source has pixels.
+            // A blank sample never extends its lifetime or counts as a fresh presentation.
+            if (frame.SignedOut && displayedTransition is { CanHold: true } && TransitionVisible && !HasSignInPaint(frame.Pixels)) return;
             if (frame.TransitionSource is { } source)
             {
-                if (!heartbeatHealthy || !supportSession || client is not { FollowsDesktop: true, ScreenSwitchingDesktop: true } target ||
+                if (!frame.SignedOut || !heartbeatHealthy || !supportSession || client is not { FollowsDesktop: true, ScreenSwitchingDesktop: true } target ||
                     target.TransitionSource != source || Environment.TickCount64 - frame.ReceivedAt >= 500) return;
                 if (liveFrameFresh) WaitForDesktopFrame(replacingNow: true);
                 geometry = null;
                 ShowFrame(frame.TakeImage(), frame);
                 streamOverlay.Visible = false;
-                transitionExpires = frame.ReceivedAt + 500;
+                transitionReceived = frame.ReceivedAt;
                 if (displayedTransition != source)
                 {
                     displayedTransition = source;

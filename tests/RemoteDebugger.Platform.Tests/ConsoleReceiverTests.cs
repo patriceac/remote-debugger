@@ -7,6 +7,22 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConsoleReceiverTests
 {
     [Fact]
+    public void LockedStandbyPumpsMessagesWithoutShowingOrApprovingTheNotice()
+    {
+        using var notice = new SupportConnectionNotice();
+        var incoming = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var limit = new CancellationTokenSource(3000);
+        using var expiry = limit.Token.Register(() => incoming.TrySetCanceled());
+        bool shown = false;
+        notice.Shown += (_, _) => shown = true;
+        notice.HandleCreated += (_, _) => notice.BeginInvoke(() => incoming.TrySetResult());
+        ConsoleShare.WarmLockedNotice(notice, incoming.Task);
+        Assert.True(incoming.Task.IsCompletedSuccessfully);
+        Assert.True(notice.IsHandleCreated);
+        Assert.False(shown || notice.Visible || notice.AccessApproved);
+    }
+
+    [Fact]
     public async Task ShareHandshakeDoesNotRequireTheNoticeMessageLoop()
     {
         using var limit = new CancellationTokenSource(3000);

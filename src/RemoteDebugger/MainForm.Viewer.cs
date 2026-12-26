@@ -59,6 +59,8 @@ public sealed partial class MainForm
     private void ShowFrame(BitmapLease image, DecodedStreamFrame? frame = null)
     {
         var previous = displayedFrame;
+        if (frame == null) viewerHandoff = null;
+        else viewerHandoff?.Queue(frame.DesktopGeneration, frame.TransitionSource != null);
         if (WanLatency.Enabled) pendingPaint = frame == null ? null : (frame.Sequence, frame.CapturedUtc);
         chatSignedOutFrame = frame?.SignedOut == true;
         chatFrameNumber++;
@@ -111,11 +113,17 @@ public sealed partial class MainForm
     private void InitializeViewer()
     {
         // PictureBox raises Paint after drawing its image. A replaced frame never counts as painted.
-        if (WanLatency.Enabled) screen.Paint += (_, _) =>
+        screen.Paint += (_, _) =>
         {
             if (pendingPaint is { } frame && screen.Image != null)
                 WanLatency.Frame("paint", frame.Sequence, frame.Source);
             pendingPaint = null;
+            if (viewerHandoff is { } handoff &&
+                handoff.Painted(handoff.Clock.ElapsedMilliseconds, screen.Image as Bitmap) is { } timing)
+            {
+                viewerHandoff = null;
+                diagnostics.Record("desktop_handoff_painted", DiagnosticContext() with { ViewerTiming = timing });
+            }
         };
         fullScreenToolbarTimer.Tick += (_, _) => RefreshFullScreenToolbar();
         resourceRefreshTimer.Tick += async (_, _) => { if (CanRefreshResourcesAutomatically()) await RefreshResourcesAsync(automatic: true); };

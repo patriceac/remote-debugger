@@ -1031,7 +1031,7 @@ public sealed class InternetTransportTests
                     Observe(3, false);
                     await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
                     await ControlAsync(new { type = "stream_idle" });
-                    await ControlAsync(new { type = "transition_video", geometry = signIn });
+                    await ControlAsync(new { type = "transition_video", geometry = signIn, windowsProgress = "welcome" });
                     await FrameAsync(signIn, 1);
                     await transitionPresented.Task.WaitAsync(ct);
                     Observe(4, true);
@@ -1115,6 +1115,7 @@ public sealed class InternetTransportTests
                     if (frame.TransitionSource != null)
                     {
                         Assert.Same(client.TransitionSource, frame.TransitionSource);
+                        Assert.True(frame.TransitionSource.CanHold);
                         Assert.True(client.ScreenSwitchingDesktop);
                         Assert.True(frame.SignedOut);
                         Assert.Equal(0, frame.DesktopGeneration);

@@ -299,7 +299,8 @@ internal sealed class DecodedStreamFrame : IDisposable
     public int Bytes { get; }
     public bool SignedOut { get; init; }
     public long DesktopGeneration { get; init; }
-    internal object? TransitionSource { get; init; }
+    internal RemoteClient.WindowsPreview? TransitionSource { get; init; }
+    internal Bitmap Pixels => image?.Image ?? throw new ObjectDisposedException(nameof(DecodedStreamFrame));
     internal long ReceivedAt { get; init; }
     public BitmapLease TakeImage()
     {
