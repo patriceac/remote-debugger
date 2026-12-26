@@ -55,6 +55,11 @@ public sealed class UnattendedSupportTests
         var closing = new UnattendedSupportHost.VideoWarmup(cold: false);
         closing.Exited(1000, 0x40010004);
         Assert.False(closing.Needed(ReceiverMode.Presence, false, 1200));
+        var logoff = new WindowsConsoleChange(3, 1400, true, "logoff");
+        Assert.True(closing.Retiring(3, logoff, 1450));
+        Assert.False(closing.Retiring(4, logoff, 1450));
+        Assert.False(closing.Retiring(3, logoff, 2400));
+        Assert.False(lease.Retiring(3, logoff, 1450));
         lease.Exited(1000, 1);
         Assert.False(lease.Needed(ReceiverMode.Presence, false, 1099));
         Assert.False(lease.Needed(ReceiverMode.Disabled, false, 1100));

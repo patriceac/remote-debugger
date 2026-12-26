@@ -69,7 +69,6 @@ public sealed partial class AgentServer
     internal sealed class TransitionRead(JsonElement message)
     {
         internal readonly JsonElement Message = message;
-        internal SignedOutDesktop.CaptureDesktop Desktop = new();
         internal volatile string Stage = "desktop";
     }
 
@@ -89,7 +88,6 @@ public sealed partial class AgentServer
                     retiring = active;
                 }
                 else if (retiring != null && !SameTransition(retiring.Message, read.Message)) return retiring.Stage;
-                if (retiring != null) read.Desktop = retiring.Desktop;
                 active = read;
                 started = now;
                 read.Stage = "desktop";
@@ -157,18 +155,19 @@ public sealed partial class AgentServer
             return SignedOutDesktop.Invoke(() =>
             {
                 using var pixels = new GdiFrameBuffer();
-                using var scaler = new CaptureBuffer(jpegWidth: 1280);
+                using var scaler = new CaptureBuffer(jpegWidth: 1280, deferGpu: true) { WaitForRepaint = true };
                 read.Stage = "permission";
                 while (Allowed())
                 {
                     read.Stage = "desktop_check";
                     if (!DesktopCapture.OnSignInDesktop) return "desktop_changed";
-                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
+                    var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value,
+                        fromSignIn && !ending, out bool gpu);
                     read.Stage = "lease";
                     if (image == null || !Allowed()) return "no_confirmed_logon_ui";
                     // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
                     if (!sampling.End(read)) return "superseded";
-                    Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : "live", image), ct).GetAwaiter().GetResult();
+                    Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : gpu ? "gpu_live" : "live", image), ct).GetAwaiter().GetResult();
                     setup.CancelAfter(TimeSpan.FromSeconds(2));
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
                     if (!SameTransition(message, next)) return "change_expired";
@@ -176,7 +175,7 @@ public sealed partial class AgentServer
                     read.Stage = "permission";
                 }
                 return "change_expired";
-            }, read.Desktop);
+            });
         }
         string result;
         try { result = Capture(); }

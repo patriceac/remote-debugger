@@ -18,6 +18,9 @@ internal sealed class DxgiCapture : IDisposable
     private bool hasFrame;
     private long version;
     internal long ReadyTicks { get; private set; }
+    internal long PresentedAt { get; private set; }
+    internal static bool FreshPresentation(long presentedAt, long verified, long now) =>
+        verified > 0 && presentedAt > verified && presentedAt <= now;
     private readonly string identity = Guid.NewGuid().ToString("N");
 
     private DxgiCapture(IDXGIAdapter adapter, IDXGIOutput1 output, Size size, bool allowGraphicsCapture)
@@ -63,6 +66,7 @@ internal sealed class DxgiCapture : IDisposable
     // one fresh frame before falling back to GDI.
     public string Capture(Bitmap target, Bitmap? half, uint waitMs)
     {
+        PresentedAt = 0;
         if (Acquire(target, half, waitMs) is { } frame) return frame;
         Thread.Sleep(20); // An immediate retry can return the same uninitialised surface.
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
@@ -91,7 +95,9 @@ internal sealed class DxgiCapture : IDisposable
                 if (description.Width != target.Width || description.Height != target.Height || description.Format != Format.B8G8R8A8_UNorm)
                     throw new InvalidOperationException("Desktop duplication geometry changed.");
                 context!.CopyResource(staging!, texture);
-                return ReadPixels(target, half);
+                var pixels = ReadPixels(target, half);
+                if (pixels != null) PresentedAt = info.LastPresentTime;
+                return pixels;
             }
         }
         finally { duplication.ReleaseFrame().CheckError(); }

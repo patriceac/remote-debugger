@@ -30,8 +30,10 @@ internal static class SignedOutDesktop
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
 
-    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage)
+    internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage,
+        bool welcome, out bool gpu)
     {
+        gpu = false;
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
             DesktopCapture.OnSignInDesktop &&
             (UnattendedSupport.LockScreenSession is not { } locked ||
@@ -57,15 +59,20 @@ internal static class SignedOutDesktop
                 GetWindowThreadProcessId(window, out var current) != 0 && current == pid;
         }
         if (!SameWindow()) return null;
-        stage("copy");
+        stage(welcome ? "surface" : "copy");
         var captured = DateTimeOffset.UtcNow;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        var bitmap = pixels.Capture(bounds);
+        // A pointer update, cached texture or surface from before foreground validation is never a live frame.
+        var surface = welcome ? scaler.FreshSurface(screens[0].DeviceName, bounds.Size, start) : null;
+        gpu = surface != null;
+        if (welcome && !SameWindow()) return null;
+        stage("copy");
+        var bitmap = surface ?? pixels.Capture(bounds);
         if (!SameWindow()) return null;
         stage("layout_check");
         if (layout != DesktopCapture.LayoutId()) return null;
         stage("encode");
-        using var image = new CapturedDesktop(scaler.PrepareJpeg(bitmap), captured,
+        using var image = new CapturedDesktop(gpu ? bitmap : scaler.PrepareJpeg(bitmap), captured,
             new(bounds.X, bounds.Y, bounds.Width, bounds.Height, layout), "",
             System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds, OwnsBitmap: false);
         var jpeg = DesktopCapture.EncodeJpeg(image, 1280, 68, 0, includeBase64: false);
@@ -125,35 +132,7 @@ internal static class SignedOutDesktop
         return point;
     }
 
-    // A replacement read of the same transition can use the live thread's desktop.
-    // The last thread releases it. No image or permission is retained.
-    internal sealed class CaptureDesktop
-    {
-        private nint handle;
-        private int users;
-        internal nint Acquire()
-        {
-            lock (this)
-            {
-                if (handle == 0) handle = OpenInputDesktop(0, false, 0x01FF);
-                if (handle == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-                users++;
-                return handle;
-            }
-        }
-
-        internal void Release()
-        {
-            lock (this)
-            {
-                if (--users != 0) return;
-                CloseDesktop(handle);
-                handle = 0;
-            }
-        }
-    }
-
-    internal static T Invoke<T>(Func<T> action, CaptureDesktop? transition = null)
+    internal static T Invoke<T>(Func<T> action)
     {
         if (!NeedsDispatch) return action();
         T result = default!;
@@ -165,7 +144,7 @@ internal static class SignedOutDesktop
         {
             try
             {
-                desktop = transition?.Acquire() ?? OpenInputDesktop(0, false, 0x01FF);
+                desktop = OpenInputDesktop(0, false, 0x01FF);
                 if (desktop == IntPtr.Zero || !SetThreadDesktop(desktop)) throw new Win32Exception(Marshal.GetLastWin32Error());
                 bound = true;
                 if (UnattendedSupport.IsWorker && (!DesktopCapture.OnSignInDesktop ||
@@ -178,11 +157,7 @@ internal static class SignedOutDesktop
         }) { IsBackground = true, Name = "Remote Debugger sign-in desktop" };
         thread.Start();
         thread.Join();
-        if (desktop != IntPtr.Zero)
-        {
-            if (transition != null) transition.Release();
-            else CloseDesktop(desktop);
-        }
+        if (desktop != IntPtr.Zero) CloseDesktop(desktop);
         error?.Throw();
         return result;
     }

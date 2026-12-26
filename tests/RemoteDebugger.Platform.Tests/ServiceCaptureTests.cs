@@ -6,6 +6,15 @@ using Xunit;
 public sealed class ServiceCaptureTests
 {
     [Fact]
+    public void WelcomeRequiresANewDesktopPresentationAfterVerification()
+    {
+        Assert.False(DxgiCapture.FreshPresentation(0, 100, 120)); // pointer only
+        Assert.False(DxgiCapture.FreshPresentation(100, 100, 120));
+        Assert.False(DxgiCapture.FreshPresentation(121, 100, 120));
+        Assert.True(DxgiCapture.FreshPresentation(115, 100, 120));
+    }
+
+    [Fact]
     public void InputDesktopCheckRequiresTheBoundDesktopAndItsName()
     {
         Assert.False(DesktopCapture.OnInputDesktop("invalid-desktop"));
@@ -44,9 +53,7 @@ public sealed class ServiceCaptureTests
         old.Stage = "postcheck";
         Assert.Equal("postcheck", gate.Begin(fresh, AgentServer.TransitionTimeoutMs - 1));
         Assert.Equal("postcheck", gate.Begin(Pull(3), 500));
-        Assert.NotSame(old.Desktop, fresh.Desktop);
         Assert.Null(gate.Begin(fresh, 500));
-        Assert.Same(old.Desktop, fresh.Desktop);
         Assert.Equal("desktop", gate.Begin(Pull(), 1000)); // never a third concurrent read
         Assert.True(gate.End(fresh));
         Assert.Null(gate.Begin(fresh, 1010));
@@ -54,7 +61,7 @@ public sealed class ServiceCaptureTests
         Assert.True(gate.End(fresh));
         var later = Pull(3);
         Assert.Null(gate.Begin(later, 1100));
-        Assert.NotSame(old.Desktop, later.Desktop);
+        Assert.True(gate.End(later));
     }
 
     [Fact]

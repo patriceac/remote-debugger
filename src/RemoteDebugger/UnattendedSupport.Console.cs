@@ -28,7 +28,9 @@ internal sealed partial class UnattendedSupportHost
     // launch consumes its attempt before starting the process.
     internal sealed class VideoWarmup(bool cold)
     {
-        private bool pending = cold, replaced;
+        private bool pending = cold, replaced, closing;
+        internal bool Retiring(int session, WindowsConsoleChange? change, long now) =>
+            closing && change is { SignedOut: true } && change.SessionId == session && now - change.At is >= 0 and < 1000;
         private long retryAt;
         internal bool Needed(ReceiverMode mode, bool running, long now) =>
             pending && !running && now >= retryAt && mode is ReceiverMode.Presence or ReceiverMode.Registered;
@@ -37,7 +39,8 @@ internal sealed partial class UnattendedSupportHost
         {
             // An explicit termination can arrive while WTS still names the outgoing user.
             // Don't start another process in that session while Windows is closing it.
-            if (replaced || exitCode == 0x40010004 /* DBG_TERMINATE_PROCESS */) return;
+            if (exitCode == 0x40010004 /* DBG_TERMINATE_PROCESS */) closing = true;
+            if (replaced || closing) return;
             retryAt = now + 100;
             replaced = pending = true;
         }
@@ -113,6 +116,8 @@ internal sealed partial class UnattendedSupportHost
         bool leased = ObserveConsole(console, mode);
         SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
         bool signIn = NeedsSignInHelper(mode, signInHelper != null);
+        // WTS can still report the outgoing session as signed out until the new console attaches.
+        if (mode == ReceiverMode.SignedOut && warmup?.Retiring(console.Id, Volatile.Read(ref consoleChange), Environment.TickCount64) == true) return;
         if (!signIn && (!leased || warmup?.Needed(mode, signInHelper != null, Environment.TickCount64) != true ||
             !VideoLeaseCurrent(videoSession, console.Id, videoDeadline, Environment.TickCount64) ||
             InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || InteractiveProcessLauncher.SessionLocked(console.Id) != false ||

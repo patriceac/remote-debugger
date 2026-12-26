@@ -134,6 +134,12 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
         }
         finally { half.UnlockBits(dst); }
     }
+    internal Bitmap? FreshSurface(string device, Size size, long verified)
+    {
+        var frame = Get(size);
+        return CaptureGpu(device, ref frame) != null && gpu != null &&
+            DxgiCapture.FreshPresentation(gpu.PresentedAt, verified, Stopwatch.GetTimestamp()) ? frame : null;
+    }
     public string? CaptureGpu(string device, ref Bitmap target)
     {
         if (deferGpu) { deferGpu = false; return null; }
