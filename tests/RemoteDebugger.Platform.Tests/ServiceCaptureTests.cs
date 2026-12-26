@@ -8,18 +8,39 @@ public sealed class ServiceCaptureTests
     [Fact]
     public void ClosingAnIdlePipeCannotReleaseTheNextCapture()
     {
-        AgentServer.TransitionRead? active = null;
-        var old = new AgentServer.TransitionRead();
-        var next = new AgentServer.TransitionRead();
-        Assert.Null(old.Begin(ref active));
+        var gate = new AgentServer.TransitionGate();
+        var message = Json.Element(new { transition = "A", session = 2, lost = 4488 });
+        var old = new AgentServer.TransitionRead(message);
+        var next = new AgentServer.TransitionRead(message);
+        Assert.Null(gate.Begin(old, 0));
         old.Stage = "copy";
-        Assert.Equal("copy", next.Begin(ref active));
-        old.End(ref active); // JPEG complete, waiting on the pipe
-        Assert.Null(next.Begin(ref active));
-        old.End(ref active); // previous pipe closed
-        Assert.Equal("desktop", old.Begin(ref active));
-        next.End(ref active);
-        Assert.Null(old.Begin(ref active));
+        Assert.Equal("copy", gate.Begin(next, 15));
+        Assert.True(gate.End(old)); // JPEG complete, waiting on the pipe
+        Assert.Null(gate.Begin(next, 32));
+        Assert.False(gate.End(old)); // previous pipe closed
+        Assert.Equal("desktop", gate.Begin(old, 48));
+        Assert.True(gate.End(next));
+        Assert.Null(gate.Begin(old, 64));
+    }
+
+    [Fact]
+    public void OneTimedOutPullCanBeReplacedOnlyWithinTheSameTransition()
+    {
+        var gate = new AgentServer.TransitionGate();
+        static AgentServer.TransitionRead Pull(int session = 2) =>
+            new(Json.Element(new { transition = "A", session, lost = 4488 }));
+        var old = Pull();
+        var fresh = Pull();
+        Assert.Null(gate.Begin(old, 0));
+        old.Stage = "postcheck";
+        Assert.Equal("postcheck", gate.Begin(fresh, AgentServer.TransitionTimeoutMs - 1));
+        Assert.Equal("postcheck", gate.Begin(Pull(3), 500));
+        Assert.Null(gate.Begin(fresh, 500));
+        Assert.Equal("desktop", gate.Begin(Pull(), 1000)); // never a third concurrent read
+        Assert.True(gate.End(fresh));
+        Assert.Null(gate.Begin(fresh, 1010));
+        Assert.False(gate.End(old)); // no late image
+        Assert.True(gate.End(fresh));
     }
 
     [Fact]

@@ -64,7 +64,11 @@ internal static class ConsoleShare
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             Json.Options.MakeReadOnly(populateMissingResolver: true);
             var incoming = ReadRequestAsync(bootstrap, ct);
-            // No HWND on a blocked STA during Welcome or while waiting for unlock.
+            // Prepare the notice while waiting. Create its handles only during the approved handshake.
+            using var notice = new SupportConnectionNotice();
+            using var context = new Forms.ApplicationContext();
+            using var icon = MainForm.LoadApplicationIcon();
+            using var tray = Tray(icon, UiText.SupportActive);
             static void PrepareStandby()
             {
                 foreach (var type in new[] { typeof(ConsoleShareRequest), typeof(Request), typeof(Reply), typeof(DesktopGeometry), typeof(bool) })
@@ -117,10 +121,6 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
-            using var notice = new SupportConnectionNotice();
-            using var context = new Forms.ApplicationContext();
-            using var icon = MainForm.LoadApplicationIcon();
-            using var tray = Tray(icon, UiText.SupportActive);
             _ = notice.Handle;
             foreach (Forms.Control child in notice.Controls) _ = child.Handle;
             handshake.GetAwaiter().GetResult();

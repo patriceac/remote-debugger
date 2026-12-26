@@ -48,15 +48,22 @@ internal static class SignedOutDesktop
         if (screens.Length == 0) return null;
         var bounds = screens[0].Bounds;
         var layout = DesktopCapture.LayoutId();
-        bool SameWindow() => Current() && window == GetForegroundWindow() && !owner.HasExited &&
-            GetWindowThreadProcessId(window, out var current) != 0 && current == pid;
+        bool SameWindow()
+        {
+            stage("desktop_check");
+            if (!Current()) return false;
+            stage("window_check");
+            return window == GetForegroundWindow() && !owner.HasExited &&
+                GetWindowThreadProcessId(window, out var current) != 0 && current == pid;
+        }
         if (!SameWindow()) return null;
         stage("copy");
         var captured = DateTimeOffset.UtcNow;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
         var bitmap = pixels.Capture(bounds);
-        stage("postcheck");
-        if (!SameWindow() || layout != DesktopCapture.LayoutId()) return null;
+        if (!SameWindow()) return null;
+        stage("layout_check");
+        if (layout != DesktopCapture.LayoutId()) return null;
         stage("encode");
         using var image = new CapturedDesktop(scaler.PrepareJpeg(bitmap), captured,
             new(bounds.X, bounds.Y, bounds.Width, bounds.Height, layout), "",

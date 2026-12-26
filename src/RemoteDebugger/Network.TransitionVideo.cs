@@ -59,17 +59,47 @@ public sealed partial class AgentServer
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
-    private TransitionRead? sampling;
-    internal sealed class TransitionRead
+    internal const int TransitionTimeoutMs = 220;
+    private readonly TransitionGate sampling = new();
+    internal sealed class TransitionRead(JsonElement message)
     {
+        internal readonly JsonElement Message = message;
         internal volatile string Stage = "desktop";
-        internal string? Begin(ref TransitionRead? active)
+    }
+
+    // One active read and at most one expired native call still unwinding.
+    internal sealed class TransitionGate
+    {
+        private TransitionRead? active, retiring;
+        private long started;
+        internal string? Begin(TransitionRead read, long now)
         {
-            Stage = "desktop";
-            return Interlocked.CompareExchange(ref active, this, null)?.Stage;
+            lock (this)
+            {
+                if (active != null)
+                {
+                    if (retiring != null || active == read || now - started < TransitionTimeoutMs ||
+                        !SameTransition(active.Message, read.Message)) return active.Stage;
+                    retiring = active;
+                }
+                else if (retiring != null && !SameTransition(retiring.Message, read.Message)) return retiring.Stage;
+                active = read;
+                started = now;
+                read.Stage = "desktop";
+                return null;
+            }
         }
-        // A retired pipe can finish after a replacement has started reading.
-        internal void End(ref TransitionRead? active) => Interlocked.CompareExchange(ref active, null, this);
+
+        internal bool End(TransitionRead read)
+        {
+            lock (this)
+            {
+                if (retiring == read) retiring = null;
+                if (active != read) return false;
+                active = null;
+                return true;
+            }
+        }
     }
 
     // This request exists only on the attested local pipe. It has no controller
@@ -99,10 +129,9 @@ public sealed partial class AgentServer
             sessionId == InteractiveProcessLauncher.ActiveConsoleSessionId && !PrivateAccess.IsRemoved(securityRoot, privateProfile) &&
             WindowsSharing.Enabled(WindowsSharingScope);
         if (!Current()) { await Wire.WriteAsync(pipe, new TransitionReply(ending ? "not_ending" : "change_expired"), ct); return; }
-        // A blocked Windows read cannot be cancelled by closing the pipe. Never
-        // pile up more reads behind it or deliver a late reply on a different pipe.
-        var read = new TransitionRead();
-        if (read.Begin(ref sampling) is { } stage)
+        // A new verified pipe may replace a timed-out sample from this same transition.
+        var read = new TransitionRead(message);
+        if (sampling.Begin(read, Environment.TickCount64) is { } stage)
         {
             await Wire.WriteAsync(pipe, new TransitionReply("busy_" + stage), ct);
             return;
@@ -124,12 +153,12 @@ public sealed partial class AgentServer
                     var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
                     if (image == null || !Allowed()) return "no_confirmed_logon_ui";
                     // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
-                    read.End(ref sampling);
+                    if (!sampling.End(read)) return "superseded";
                     Wire.WriteAsync(pipe, new TransitionReply(ending ? "ending_live" : "live", image), ct).GetAwaiter().GetResult();
                     setup.CancelAfter(TimeSpan.FromSeconds(2));
                     var next = Wire.ReadAsync<JsonElement>(pipe, ct).GetAwaiter().GetResult();
                     if (!SameTransition(message, next)) return "change_expired";
-                    if (read.Begin(ref sampling) is { } busy) return "busy_" + busy;
+                    if (sampling.Begin(read, Environment.TickCount64) is { } busy) return "busy_" + busy;
                 }
                 return "change_expired";
             });
@@ -148,7 +177,7 @@ public sealed partial class AgentServer
             };
             result = $"blocked_{read.Stage}_{reason}";
         }
-        finally { read.End(ref sampling); }
+        finally { sampling.End(read); }
         await Wire.WriteAsync(pipe, new TransitionReply(result), ct);
     }
 
@@ -180,7 +209,8 @@ public sealed partial class AgentServer
         {
             var changed = waiting?.CaptureChanged.Token ?? default;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, changed.IsCancellationRequested ? default : changed);
-            timeout.CancelAfter(400);
+            // Allow for initial pipe verification. A warm pull need not wait as long.
+            timeout.CancelAfter(video.Source == pipe ? TransitionTimeoutMs : 400);
             if (video.Source != pipe)
             {
                 video.ReleaseSource();

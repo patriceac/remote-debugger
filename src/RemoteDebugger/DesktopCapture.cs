@@ -212,9 +212,9 @@ public static class DesktopCapture
     public static object Monitors() => Forms.Screen.AllScreens.Select((s, i) => new { index = i, device = s.DeviceName, primary = s.Primary, x = s.Bounds.X, y = s.Bounds.Y, width = s.Bounds.Width, height = s.Bounds.Height }).ToArray();
     public static string LayoutId()
     {
+        var screens = Forms.Screen.AllScreens;
         lock (layoutGate)
         {
-            var screens = Forms.Screen.AllScreens;
             if (screens.Length == previousLayout.Length && screens.Select((s, i) => previousLayout[i] == (s.DeviceName, s.Bounds, s.Primary)).All(equal => equal)) return previousLayoutId;
             previousLayout = screens.Select(s => (s.DeviceName, s.Bounds, s.Primary)).ToArray();
             previousLayoutId = Safety.Hash(Json.Text(screens.Select((s, i) => new { index = i, device = s.DeviceName, primary = s.Primary, x = s.Bounds.X, y = s.Bounds.Y, width = s.Bounds.Width, height = s.Bounds.Height })));
