@@ -104,6 +104,26 @@ public sealed class RemoteScreenViewTests
         Assert.True(view.ShouldForwardMouseMove(new(160, 90), 33));
     }
 
+    [Fact]
+    public void MissingFramePaintsSolidBlackUntilLiveVideoReturns()
+    {
+        using var frame = new Bitmap(32, 18);
+        using var rendered = new Bitmap(32, 18);
+        using var view = new RemoteScreenView { Size = frame.Size, BackColor = Color.LightGray, Image = frame };
+        using (var graphics = Graphics.FromImage(frame)) graphics.Clear(Color.Red);
+        view.DrawToBitmap(rendered, view.ClientRectangle);
+        Assert.Equal(Color.Red.ToArgb(), rendered.GetPixel(16, 9).ToArgb());
+        view.Image = null;
+        view.DrawToBitmap(rendered, view.ClientRectangle);
+        for (int y = 0; y < rendered.Height; y++)
+            for (int x = 0; x < rendered.Width; x++)
+                Assert.Equal(Color.Black.ToArgb(), rendered.GetPixel(x, y).ToArgb());
+        using (var graphics = Graphics.FromImage(frame)) graphics.Clear(Color.Blue);
+        view.Image = frame;
+        view.DrawToBitmap(rendered, view.ClientRectangle);
+        Assert.Equal(Color.Blue.ToArgb(), rendered.GetPixel(16, 9).ToArgb());
+    }
+
     [Theory]
     [InlineData(240, 120, 0, 60)]
     [InlineData(120, 240, 60, 0)]

@@ -15,9 +15,9 @@ public sealed partial class MainForm
         {
             // Only the desktop changed. Keep the authenticated session and its heartbeat.
             operationGeneration++;
-            if (target.FollowsDesktop && liveStream != null)
-                WaitForDesktopFrame();
-            else StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
+            if (!target.FollowsDesktop || liveStream == null)
+                StopStream(() => UiText.WaitingFreshFrame, releaseInput: false);
+            WaitForDesktopFrame();
             InvalidateInputSession(releaseInput: false);
             ClearControllerDesktop(keepTransition: TransitionVisible);
             LoadDiagnosticTemplate();
@@ -74,10 +74,9 @@ public sealed partial class MainForm
         if (displayedTransition == null) return;
         displayedTransition = null;
         ClearDisplayedFrame();
-        streamOverlay.Visible = true;
         if (liveStream != null)
         {
-            streamOverlay.SetText(() => UiText.WaitingFreshFrame);
+            streamOverlay.Visible = false;
             streamStatus.SetText(() => UiText.WaitingFreshFrame);
             RefreshInputStatus();
         }
@@ -90,9 +89,9 @@ public sealed partial class MainForm
         ClearReconnectWarning();
         if (replacingNow || TransitionVisible) return;
         displayedTransition = null;
+        geometry = null;
         ClearDisplayedFrame();
-        streamOverlay.SetText(() => UiText.WaitingFreshFrame);
-        streamOverlay.Visible = true;
+        streamOverlay.Visible = false;
         streamStatus.SetText(() => UiText.WaitingFreshFrame);
         RefreshInputStatus();
     }

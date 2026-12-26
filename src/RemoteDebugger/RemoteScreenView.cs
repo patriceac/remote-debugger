@@ -86,8 +86,8 @@ internal sealed class RemoteScreenView : PictureBox
 
     private void PaintMargins(PaintEventArgs e)
     {
+        if (Image == null) { e.Graphics.Clear(Color.Black); return; }
         base.OnPaintBackground(e);
-        if (Image == null) return;
         float scale = DeviceDpi / 96f;
         // Blend the black stripes with a solid background once, then draw them in one pass.
         const int alpha = 40;

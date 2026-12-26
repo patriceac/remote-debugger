@@ -2063,8 +2063,7 @@ public sealed partial class MainForm : Forms.Form
         if (liveStream != null || client == null || trayVisible || rolePages.SelectedIndex != 1) return;
         if (!client.DesktopReady)
         {
-            streamOverlay.SetText(() => UiText.WaitingFreshFrame); streamOverlay.Visible = true;
-            streamStatus.SetText(() => UiText.WaitingFreshFrame);
+            WaitForDesktopFrame();
             return;
         }
         if (WindowState == Forms.FormWindowState.Minimized) { resumeViewingAfterMinimize = true; return; }
