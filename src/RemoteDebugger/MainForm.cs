@@ -2300,7 +2300,8 @@ public sealed partial class MainForm : Forms.Form
             if (awaitingSignInPaint && frame.SignedOut && displayedFrame is { } surface && DesktopCapture.HasVisiblePixels(surface.Image))
             {
                 awaitingSignInPaint = false;
-                diagnostics.Record("sign_in_nonblack_frame", DiagnosticContext());
+                diagnostics.Record("sign_in_nonblack_frame",
+                    DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
             }
             if (string.IsNullOrEmpty(streamCodec)) streamCodec = frame.Codec.Equals("h264", StringComparison.OrdinalIgnoreCase) ? "H.264" : "JPEG";
             if (liveStream != null && streamStartedUtc is { } started)

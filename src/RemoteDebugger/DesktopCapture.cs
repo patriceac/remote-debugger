@@ -32,7 +32,8 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     private int gpuRetries;
     private PrivilegedInputSession? privileged;
     internal int? RequiredConsoleSession { get; } = allowPrivileged ? null : CurrentSession();
-    private static int CurrentSession() { using var self = Process.GetCurrentProcess(); return self.SessionId; }
+    private static int CurrentSession() => ProcessIdentity.ProcessIdToSessionId(Environment.ProcessId, out var session) && session > 0
+        ? session : throw new InputBlockedException("No interactive Windows session.");
     public bool UsesGpu => gpu != null;
     internal string Method => gpu?.Method ?? "GDI";
     internal long GpuReadyTicks => gpu?.ReadyTicks ?? 0;

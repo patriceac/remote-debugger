@@ -249,10 +249,14 @@ internal static class UnattendedSupport
         }
     }
 
+    private static int transitionPrepared;
     private static void ReadServiceConsole(JsonElement state, AgentServer agent)
     {
         if (IsPresence && state.TryGetProperty("serviceConsole", out var value))
             agent.ObserveServiceConsole(value.Deserialize<ServiceConsole>(Json.Options) ?? throw new InvalidDataException());
+        else if (ServiceDesktopWorker && TransitionDeadline > Environment.TickCount64 &&
+            Interlocked.Exchange(ref transitionPrepared, 1) == 0)
+            _ = Task.Run(AgentServer.PrepareTransitionCapture);
     }
 
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct, bool watch = false)

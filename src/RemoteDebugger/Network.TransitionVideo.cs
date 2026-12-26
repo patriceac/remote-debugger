@@ -10,21 +10,19 @@ public sealed partial class AgentServer
         privateProfile != null && Volatile.Read(ref privateRemoved) == 0 && SupportEnabled && !updateOnly &&
         Session is { Connected: true, Ready: true } && AccessCurrent(false);
 
-    private sealed class TransitionTiming
+    internal sealed class TransitionTiming
     {
         private readonly Dictionary<string, long> waits = new();
         private long lastCheck;
         private string? state;
-        internal string State
+        internal string State { set => Mark(value, Environment.TickCount64); }
+        internal void Mark(string value, long now)
         {
-            set
-            {
-                var now = Environment.TickCount64;
-                if (state != null) waits[state] = waits.GetValueOrDefault(state) + now - lastCheck;
-                state = value;
-                lastCheck = now;
-            }
+            if (state != null) waits[state] = waits.GetValueOrDefault(state) + now - lastCheck;
+            state = value;
+            lastCheck = now;
         }
+        internal void Begin(long lost) { if (state == null) Mark("initial_source", lost); }
         internal long? Event, First, Last, NewConsole, NewPipe;
         internal int Count;
         internal long MaxGap;
@@ -64,6 +62,23 @@ public sealed partial class AgentServer
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
+
+    // Exercise only the local codec and serializer. No desktop, pipe or retained image.
+    internal static void PrepareTransitionCapture()
+    {
+        try
+        {
+            using var blank = new CapturedDesktop(new System.Drawing.Bitmap(16, 16), DateTimeOffset.UtcNow,
+                new(0, 0, 16, 16, ""), "", 0);
+            _ = DesktopCapture.HasVisiblePixels(blank.Bitmap);
+            var jpeg = DesktopCapture.EncodeJpeg(blank, 1280, 68, 0, includeBase64: false);
+            _ = JsonSerializer.SerializeToUtf8Bytes(new TransitionReply("live", jpeg), Json.Options);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ArgumentException or
+            InvalidOperationException or NotSupportedException or IOException)
+        { System.Diagnostics.Trace.WriteLine("Transition preparation deferred: " + ex.GetType().Name); }
+    }
+
     internal const int TransitionTimeoutMs = 1500;
     internal static bool FreshSample(long requested, long now) => now >= requested && now - requested < 500;
     private readonly TransitionGate sampling = new();
@@ -209,6 +224,7 @@ public sealed partial class AgentServer
         var timing = video.Transition;
         if (video.LostAt is not { } lost || !WatchingConsoleVideo)
         { timing.State = "inactive"; return false; }
+        timing.Begin(lost);
         uint active = InteractiveProcessLauncher.ActiveConsoleSessionId;
         if (active is 0 or uint.MaxValue)
         { timing.State = "console_detached"; return false; }
@@ -240,6 +256,7 @@ public sealed partial class AgentServer
                 changed.IsCancellationRequested ? default : changed);
             if (video.Source != pipe || video.SourceChange != id)
             {
+                if (timing.Count == 0) timing.State = "initial_pipe";
                 video.ReleaseSource();
                 timeout.CancelAfter(replacement ? 1500 : 400);
                 video.Reader = await OpenDesktopAsync(pipe, timeout.Token);
@@ -251,6 +268,7 @@ public sealed partial class AgentServer
             if (!CurrentSource()) return false;
             var local = video.Reader!;
             stage = "capture";
+            if (timing.Count == 0) timing.State = "initial_capture";
             // One pull in flight. Its lifetime follows the source, independently of image freshness.
             timeout.CancelAfter(TransitionTimeoutMs);
             await Wire.WriteAsync(local, new { transition = id, session = video.LostSession, lost, fromSignIn = video.FromSignIn }, timeout.Token);

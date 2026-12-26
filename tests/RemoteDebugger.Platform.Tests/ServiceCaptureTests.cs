@@ -5,6 +5,24 @@ using Xunit;
 
 public sealed class ServiceCaptureTests
 {
+    [Fact]
+    public void FirstTransitionTimingSeparatesSourcePipeAndCaptureAcrossRetries()
+    {
+        var timing = new AgentServer.TransitionTiming();
+        timing.Begin(100);
+        timing.Mark("initial_pipe", 120);
+        timing.Mark("initial_capture", 135);
+        timing.Mark("blank_surface", 185);
+        timing.Begin(100);
+        timing.Mark("initial_capture", 195);
+        timing.Mark("ending_live", 215);
+        var waits = timing.Snapshot()!.WaitMs!;
+        Assert.Equal(20, waits["initial_source"]);
+        Assert.Equal(15, waits["initial_pipe"]);
+        Assert.Equal(70, waits["initial_capture"]);
+        Assert.Equal(10, waits["blank_surface"]);
+    }
+
     [Theory]
     [InlineData("welcome", true)]
     [InlineData("signing_out", true)]

@@ -51,16 +51,32 @@ internal static class ConsoleShare
 
     internal static void WarmLockedNotice(SupportConnectionNotice notice, Task incoming)
     {
-        // JIT the adaptive sender's async body without invoking it or reading the desktop.
+        // JIT the first stream path without invoking it. No pipe or desktop is opened here.
         try
         {
-            const BindingFlags member = BindingFlags.Instance | BindingFlags.NonPublic;
-            var state = typeof(DesktopStreamSender).GetMethod("StreamAdaptiveAsync", member)
-                ?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
-            if (state?.GetMethod(nameof(IAsyncStateMachine.MoveNext), member | BindingFlags.Public) is { } body)
-                RuntimeHelpers.PrepareMethod(body.MethodHandle);
+            static void Prepare(Type owner, string method)
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+                var state = owner.GetMethod(method, flags)?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType;
+                if (state?.GetMethod(nameof(IAsyncStateMachine.MoveNext), flags | BindingFlags.Public) is { } body)
+                    RuntimeHelpers.PrepareMethod(body.MethodHandle);
+            }
+            Prepare(typeof(AgentServer), nameof(AgentServer.VerifyDesktopClientAsync));
+            Prepare(typeof(ConsoleShare), nameof(ServeAsync));
+            Prepare(typeof(ConsoleShare), nameof(ServeOneAsync));
+            Prepare(typeof(DesktopStreamSender), nameof(DesktopStreamSender.StreamAsync));
+            Prepare(typeof(DesktopStreamSender), "StreamAdaptiveAsync");
+            Prepare(typeof(DesktopStreamSender), "SendAdaptiveFrameAsync");
+
+            // Metadata alone doesn't run the JSON constructors or load the JPEG encoder.
+            _ = JsonSerializer.Deserialize<ConsoleShareRequest>("""{"transport":{"desktopProcess":{}}}"""u8, Json.Options);
+            _ = JsonSerializer.Deserialize<Request>("""{"args":{}}"""u8, Json.Options);
+            using var sample = new CapturedDesktop(new Bitmap(16, 16), DateTimeOffset.UnixEpoch, new(0, 0, 16, 16, ""), "", 0);
+            _ = DesktopCapture.EncodeJpeg(sample, 16, 65, 0, includeBase64: false);
+            _ = JsonSerializer.SerializeToUtf8Bytes(Reply.Success("", sample.Geometry), Json.Options);
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException or AmbiguousMatchException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException or
+            AmbiguousMatchException or JsonException or System.Runtime.InteropServices.ExternalException or IOException)
         { Trace.WriteLine("Sender preparation deferred: " + ex.GetType().Name); }
         try
         {
@@ -107,6 +123,7 @@ internal static class ConsoleShare
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
             using var tray = Tray(icon, UiText.SupportActive);
+            using var timer = new Forms.Timer { Interval = 250 };
             static void PrepareStandby()
             {
                 foreach (var type in new[] { typeof(ConsoleShareRequest), typeof(Request), typeof(Reply), typeof(DesktopGeometry), typeof(bool) })
@@ -119,7 +136,10 @@ internal static class ConsoleShare
             bool prepared = !incoming.IsCompleted;
             if (prepared) PrepareStandby();
             if (!incoming.IsCompleted && InteractiveProcessLauncher.SessionLocked(session) == true)
+            {
+                timer.Start(); // No handlers until the broker supplies a verified request.
                 WarmLockedNotice(notice, incoming);
+            }
             var request = incoming.GetAwaiter().GetResult();
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
@@ -144,7 +164,6 @@ internal static class ConsoleShare
             }
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
-            using var timer = new Forms.Timer { Interval = 250 };
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
             {
@@ -165,17 +184,18 @@ internal static class ConsoleShare
                 await AgentServer.VerifyDesktopClientAsync(control, transport, ct);
             }, ct);
 
+            var sender = new DesktopStreamSender(userDesktopWaitMs: desktopWaitMs);
+            using var shutdown = new WindowsShutdown(() =>
+            {
+                if (!handshake.IsCompletedSuccessfully) return;
+                try { control.WriteByte(WindowsShutdown.ShutdownSignal); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+                sender.NotifyShutdown();
+            });
             if (!notice.IsHandleCreated) PrepareNotice(notice);
             handshake.GetAwaiter().GetResult();
             var closed = control.ReadAsync(new byte[1], ct).AsTask();
             ct.ThrowIfCancellationRequested();
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-            var sender = new DesktopStreamSender(userDesktopWaitMs: desktopWaitMs);
-            using var shutdown = new WindowsShutdown(() =>
-            {
-                try { control.WriteByte(WindowsShutdown.ShutdownSignal); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
-                sender.NotifyShutdown();
-            });
             SupportConnectionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)

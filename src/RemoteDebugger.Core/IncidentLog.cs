@@ -5,7 +5,9 @@ namespace RemoteDebugger.Core;
 
 public sealed record DesktopHandoffTiming(long Generation, long? LostToObservedMs, long ObservedToReadyMs,
     long ReadyToCaptureMs, long? GeometryToDisplayMs = null, long UserDesktopWaitMs = 0, TransitionVideoTiming? Transition = null,
-    DesktopSetupTiming? Setup = null);
+    DesktopSetupTiming? Setup = null, LockRepaintTiming? Repaint = null);
+
+public sealed record LockRepaintTiming(long ElapsedMs, int Polls, int Busy, int OffDesktop, long MaxCaptureMs, long MaxWaitMs);
 
 public sealed record DesktopSetupTiming(long WaitMs, long PipeMs, long ConfirmMs);
 

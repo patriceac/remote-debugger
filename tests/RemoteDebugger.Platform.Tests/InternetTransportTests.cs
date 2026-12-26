@@ -1022,12 +1022,17 @@ public sealed class InternetTransportTests
                 Assert.Equal(serviceOwned, request.Args.GetProperty("serviceVideo").GetBoolean());
                 Assert.Equal(serviceOwned, request.Args.GetProperty("transitionVideo").GetBoolean());
                 await Wire.WriteAsync(stream, Reply.Success(request.Id, new { type = "stream_started", codec = "jpeg", geometry = signIn, signedOut = true, streamIdle = true,
-                    serviceVideo = continuous, desktopGeneration = 2 }), ct);
+                    serviceVideo = continuous, desktopGeneration = 2, desktopTiming = new DesktopHandoffTiming(2, 0, 0, 10) }), ct);
                 await FrameAsync(signIn);
                 await signInPresented.Task.WaitAsync(ct);
                 await ControlAsync(new { type = "stream_idle" });
                 if (continuous)
                 {
+                    var repaint = new LockRepaintTiming(81, 3, 0, 1, 16, 5);
+                    await ControlAsync(new { type = "stream_idle", desktopGeneration = 1, repaint });
+                    Assert.Null(client.VideoTiming(2)?.Repaint);
+                    await ControlAsync(new { type = "stream_idle", desktopGeneration = 2, repaint });
+                    Assert.Equal(repaint, client.VideoTiming(2)?.Repaint);
                     Observe(3, false);
                     await ControlAsync(new { type = "desktop_switching", serviceVideo = true, followDesktop = false });
                     await ControlAsync(new { type = "stream_idle" });

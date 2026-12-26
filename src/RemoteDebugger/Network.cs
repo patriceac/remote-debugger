@@ -1412,11 +1412,14 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
         long sessionStart = locked ? sessionSnapshot?.Invoke().StartedUtc?.UtcTicks ?? 0 : 0;
         long nextClockCheck = 0;
+        bool awaitingPaint = false;
+        int polls = 0, busy = 0, offDesktop = 0;
+        long maxCapture = 0, maxWait = 0;
         void CheckClock()
         {
             if (!locked || Environment.TickCount64 < nextClockCheck || ct.IsCancellationRequested ||
                 sessionSnapshot?.Invoke() is not { Connected: true, StartedUtc: { } active } || active.UtcTicks != sessionStart) return;
-            nextClockCheck = Environment.TickCount64 + 250;
+            nextClockCheck = Environment.TickCount64 + (awaitingPaint ? 35 : 250);
             SignedOutDesktop.DismissClock(sessionStart);
         }
         long nextWake = Environment.TickCount64 + 15000;
@@ -1478,7 +1481,6 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             return result;
         }
         Task<H264Encoder>? preparing = null;
-        bool awaitingPaint = false;
         void PrepareSignInEncoder(CapturedDesktop picture)
         {
             // The first visible JPEG must already be on the pipe before loading the encoder.
@@ -1566,9 +1568,10 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 }
                 if (SignedOut && !DesktopCapture.SignInDesktopIsActive)
                 {
+                    if (awaitingPaint) offDesktop++;
                     CheckClock();
                     previousFingerprint = null;
-                    await Task.Delay(100, ct);
+                    await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
                     continue;
                 }
                 var started = System.Diagnostics.Stopwatch.StartNew();
@@ -1588,13 +1591,17 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
                 BitmapCaptureResult capture;
                 captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.UsesGpu && Environment.TickCount64 < state.InteractiveUntil;
+                long sampleStart = Environment.TickCount64;
+                if (awaitingPaint) { polls++; maxWait = Math.Max(maxWait, started.ElapsedMilliseconds); }
                 try { capture = Capture(previousFingerprint, captureBuffer); }
                 catch (Exception ex) when (SignedOut && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
+                    if (awaitingPaint) busy++;
                     if (generation > 0) await NoSampleAsync();
-                    await Task.Delay(100, ct);
+                    await Task.Delay(awaitingPaint && Environment.TickCount64 - capturedAt < 3000 ? 12 : 100, ct);
                     continue;
                 }
+                if (awaitingPaint) maxCapture = Math.Max(maxCapture, Environment.TickCount64 - sampleStart);
                 previousFingerprint = capture.Fingerprint;
                 if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
                 bool sent = false;
@@ -1613,6 +1620,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                             await SendCodecChangeAsync(tls, state, ct);
                         }
                         else { state.Encoder?.Dispose(); state.Encoder = null; }
+                    }
+                    if (awaitingPaint && idleNotices && DesktopCapture.HasVisiblePixels(picture.Bitmap))
+                    {
+                        var repaint = new LockRepaintTiming(Environment.TickCount64 - capturedAt, polls, busy, offDesktop, maxCapture, maxWait);
+                        await SendStreamControlAsync(tls, acknowledgements,
+                            new { type = "stream_idle", desktopGeneration = generation, repaint }, ct, frameFollows: true);
                     }
                     sent = await SendAdaptiveFrameAsync(tls, picture, state, sequence, pacing.FramesPerSecond, maxWidth, quality, ct);
                     if (sent && awaitingPaint) PrepareSignInEncoder(picture);
@@ -2600,6 +2613,12 @@ public sealed partial class RemoteClient
                     }
                     if (type == "stream_idle" && idleNotices)
                     {
+                        if (signedOut && serviceVideo && !betweenSources && control.Long("desktopGeneration") == desktop &&
+                            videoStart is { } startInfo && startInfo.Timing.Generation == desktop && control.TryGetProperty("repaint", out var detail))
+                        {
+                            try { videoStart = startInfo with { Timing = startInfo.Timing with { Repaint = detail.Deserialize<LockRepaintTiming>(Json.Options) } }; }
+                            catch (JsonException) { } // An optional measurement cannot block a live repaint.
+                        }
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
                         continue;
                     }
