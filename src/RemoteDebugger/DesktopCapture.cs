@@ -201,8 +201,17 @@ public static class DesktopCapture
     public static object State() { var state = ReadDesktopState(); return new { inputDesktop = state.Input, threadDesktop = state.Thread, available = state.Available }; }
     internal static bool UserDesktopIsActive => ReadDesktopState() is { Available: true, Input: "Default" };
     internal static bool SignInDesktopIsActive => ReadDesktopState().Input.Equals("Winlogon", StringComparison.OrdinalIgnoreCase);
-    internal static bool OnSignInDesktop => ReadDesktopState() is { Available: true } state &&
-        state.Input.Equals("Winlogon", StringComparison.OrdinalIgnoreCase);
+    [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", ExactSpelling = true)]
+    private static extern bool GetDesktopFlag(IntPtr desktop, int index, out int value, int size, out int needed);
+
+    // Query the bound object directly. Opening a new input desktop can stall during Welcome.
+    internal static bool OnInputDesktop(string name)
+    {
+        var desktop = GetThreadDesktop(GetCurrentThreadId());
+        return desktop != IntPtr.Zero && DesktopName(desktop).Equals(name, StringComparison.OrdinalIgnoreCase) &&
+            GetDesktopFlag(desktop, 6 /* UOI_IO */, out int active, sizeof(int), out _) && active != 0;
+    }
+    internal static bool OnSignInDesktop => OnInputDesktop("Winlogon");
     internal static bool IsAvailable => ReadDesktopState().Available;
     internal static bool IsDefaultDesktop => ReadDesktopState().Thread.Equals("Default", StringComparison.OrdinalIgnoreCase);
     public static void RequireDesktop()

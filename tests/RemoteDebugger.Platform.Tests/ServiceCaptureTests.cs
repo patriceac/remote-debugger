@@ -6,6 +6,15 @@ using Xunit;
 public sealed class ServiceCaptureTests
 {
     [Fact]
+    public void InputDesktopCheckRequiresTheBoundDesktopAndItsName()
+    {
+        Assert.False(DesktopCapture.OnInputDesktop("invalid-desktop"));
+        if (!DesktopCapture.UserDesktopIsActive) return;
+        Assert.True(DesktopCapture.OnInputDesktop("Default"));
+        Assert.False(DesktopCapture.OnSignInDesktop);
+    }
+
+    [Fact]
     public void ClosingAnIdlePipeCannotReleaseTheNextCapture()
     {
         var gate = new AgentServer.TransitionGate();

@@ -1889,7 +1889,7 @@ public sealed partial class RemoteClient
     private readonly string? suppliedHash;
     private string controllerBinarySha256 => suppliedHash ?? ExecutableIdentity.Sha256;
     private readonly Func<Connection, CancellationToken, Task<Stream>> transportFactory;
-    private readonly RpcConnectionPool commands;
+    private readonly RpcConnectionPool commands, ownerCommands;
     private readonly SemaphoreSlim inputGate = new(1, 1);
     private readonly SemaphoreSlim inputWindow = new(4, 4);
     private readonly SemaphoreSlim updateGate = new(1, 1);
@@ -1942,6 +1942,7 @@ public sealed partial class RemoteClient
         discoverRoutes = transportFactory == null;
         this.transportFactory = transportFactory ?? ((target, ct) => OpenAuthenticatedTransportOnceAsync(target, AdminRoot, ct));
         commands = new(OpenTransportAsync);
+        ownerCommands = new(OpenTransportAsync, capacity: 1);
     }
     public static RemoteClient Load(string? path = null) => new(JsonSerializer.Deserialize<Connection>(Vault.Read(path ?? DefaultPath), Json.Options)!)
         { AdminRoot = Path.GetDirectoryName(Path.GetFullPath(path ?? DefaultPath))! };
@@ -2125,9 +2126,10 @@ public sealed partial class RemoteClient
         }
         finally { heartbeatGate.Release(); }
     }
+    private Task ClearCommandChannelsAsync() => Task.WhenAll(commands.ClearAsync(), ownerCommands.ClearAsync());
     internal async Task CloseHeartbeatChannelAsync()
     {
-        await commands.ClearAsync().ConfigureAwait(false);
+        await ClearCommandChannelsAsync().ConfigureAwait(false);
         await heartbeatGate.WaitAsync().ConfigureAwait(false);
         try { var channel = heartbeatChannel; heartbeatChannel = null; legacyHeartbeats = false; if (channel != null) await channel.DisposeAsync().ConfigureAwait(false); }
         finally { heartbeatGate.Release(); }
@@ -2172,8 +2174,13 @@ public sealed partial class RemoteClient
         long generation = DesktopGeneration;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300) + 15));
         if (discoverRoutes) await RefreshRoutesIfNeededAsync(timeout.Token).ConfigureAwait(false);
-        var request = new Request(id ?? Guid.NewGuid().ToString(), Connection.Token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, controllerBinarySha256, DesktopGeneration: generation);
-        return await commands.CallAsync(request, timeout.Token, Connection).ConfigureAwait(false);
+        var target = Connection;
+        var request = new Request(id ?? Guid.NewGuid().ToString(), target.Token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, controllerBinarySha256, DesktopGeneration: generation);
+        // A forwarded socket stays with that desktop. The service must still receive its own requests.
+        if (!target.IsAndroid && AgentServer.OwnerOperation(operation))
+            return await ownerCommands.CallAsync(request, timeout.Token, target).ConfigureAwait(false);
+        object key = !target.IsAndroid && generation > 0 ? (target, generation) : target;
+        return await commands.CallAsync(request, timeout.Token, key).ConfigureAwait(false);
     }
     public async Task<Reply> SendInputAsync(object? args = null, CancellationToken ct = default, int? seconds = null, bool? fromSignInDesktop = null)
     {

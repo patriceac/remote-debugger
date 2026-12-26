@@ -157,6 +157,6 @@ public sealed partial class RemoteClient
     internal async Task ReleaseUpdateAsync(CancellationToken ct)
     {
         try { Require(await CallAsync("update.release", ct: ct, seconds: 35)); }
-        finally { await CloseUpdateChannelAsync(); await commands.ClearAsync(); }
+        finally { await CloseUpdateChannelAsync(); await ClearCommandChannelsAsync(); }
     }
 }

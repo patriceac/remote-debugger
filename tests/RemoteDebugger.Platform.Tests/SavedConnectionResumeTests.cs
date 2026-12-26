@@ -162,6 +162,36 @@ public sealed class SavedConnectionResumeTests
     }
 
     [Fact]
+    public async Task ConnectedCliKeepsHeartbeatsOnOwner()
+    {
+        int opens = 0, calls = 0;
+        var client = new RemoteClient(Target(new('a', 64), new('b', 64)), new string('c', 64), (_, _) =>
+        {
+            opens++;
+            bool forwarded = false;
+            return Task.FromResult<Stream>(new ReplyStream(request =>
+            {
+                calls++;
+                if (forwarded && request.Operation == "session.heartbeat")
+                    return Reply.Failure(request.Id, "session_changed", "Windows changed desktops.");
+                forwarded |= request.Operation == "status";
+                return Reply.Success(request.Id, new { machine = "TEST-PC", processId = 42, binaryMatched = true,
+                    session = new { connected = true, startedUtc = "2026-09-20T12:00:00Z" },
+                    desktopGeneration = 3, desktopReady = true, signedOut = true }) with { KeepAlive = true };
+            }));
+        });
+        var remote = new ConnectedRemote(client);
+        for (int i = 0; i < 3; i++)
+        {
+            var status = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "status" }), () => remote, default);
+            Assert.True(status.Ok, status.Message);
+        }
+        await client.CloseHeartbeatChannelAsync();
+        Assert.Equal(2, opens);
+        Assert.Equal(6, calls);
+    }
+
+    [Fact]
     public async Task SuccessfulLanPairingClearsTheEarlierResumeRouteFailure()
     {
         var target = Target(new('a', 64), new('b', 64)) with { DirectHost = "127.0.0.1", DirectPort = 45832 };

@@ -27,7 +27,9 @@ public sealed partial class MainForm
             finally { refreshingMonitorLabels = false; }
             headerCharts.Reset(); fullScreenCharts.Reset();
             var closing = target.ClearDesktopChannelsAsync();
-            if (!closing.IsCompleted) await Task.WhenAny(closing, Task.Delay(500, ct));
+            // The input gate serializes teardown. Keep polling for the replacement desktop in the meantime.
+            if (!closing.IsCompleted && (!target.FollowsDesktop || target.DesktopReady))
+                await Task.WhenAny(closing, Task.Delay(500, ct));
         }
         if (ct.IsCancellationRequested || terminating || !supportSession || !ReferenceEquals(client, target)) return;
         if (controllerPages.SelectedIndex > 1 && !DesktopToolsAvailable) SelectControllerPage(1);

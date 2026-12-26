@@ -300,6 +300,7 @@ public sealed partial class AgentServer
             {
                 video.ShowingTransition = false;
                 await streamSender.SendStreamControlAsync(network, acks, new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
+                idleAt = Environment.TickCount64 + 1000;
             }
             if (video.Started && Environment.TickCount64 >= idleAt)
             {

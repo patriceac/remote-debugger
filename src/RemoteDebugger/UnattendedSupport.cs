@@ -50,6 +50,7 @@ internal static class UnattendedSupport
     internal static string Root => Path.Combine(SupportPlatformPaths.StateDirectory, "Unattended");
     internal static string ProfilePath => Path.Combine(Root, "profile.dpapi");
     internal static bool IsWorker { get; private set; }
+    internal static bool ServiceDesktopWorker { get; private set; }
     internal static bool IsPresence { get; private set; }
     private static int lockScreenSession;
     internal static int? LockScreenSession => Volatile.Read(ref lockScreenSession) is > 0 and var id ? id : null;
@@ -185,8 +186,8 @@ internal static class UnattendedSupport
         {
             // Overlap cold, read-only setup with the broker handshake. Only the exact
             // process started by the protected service may proceed past the checks below.
-            bool serviceDesktop = Environment.GetCommandLineArgs().Contains("--service-desktop");
-            if (serviceDesktop)
+            ServiceDesktopWorker = Environment.GetCommandLineArgs().Contains("--service-desktop");
+            if (ServiceDesktopWorker)
             {
                 _ = Task.Run(() => ExecutableIdentity.Sha256);
                 Json.Options.MakeReadOnly(populateMissingResolver: true);
@@ -201,7 +202,7 @@ internal static class UnattendedSupport
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
             if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(sessionId);
-            if (serviceDesktop)
+            if (ServiceDesktopWorker)
             {
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
                 if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;

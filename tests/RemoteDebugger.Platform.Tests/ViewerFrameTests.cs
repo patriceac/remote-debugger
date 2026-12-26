@@ -24,6 +24,19 @@ public sealed class ViewerFrameTests
     }
 
     [Fact]
+    public void NumericViewerKeySendsOneLiteralDigitWithSignInFocusGuard()
+    {
+        ViewerFrame? last = Frame() with { SignedOut = true };
+        var key = Click with { Operation = "local.viewer_key", Key = "1", X = -1, Y = -1 };
+        key.Validate();
+        var input = Json.Element(ViewerFrame.Consume(ref last, key, 4, true, Desktop, 600));
+        Assert.Equal("text", input.Str("kind"));
+        Assert.Equal("1", input.Str("text"));
+        Assert.True(input.GetProperty("viewerLogon").GetBoolean());
+        Assert.Null(last);
+    }
+
+    [Fact]
     public void ViewerRefusesStaleOrRetargetedActionsAndUnlistedKeys()
     {
         foreach (var old in new[] { Frame() with { Session = "old" }, Frame() with { Generation = 3 },

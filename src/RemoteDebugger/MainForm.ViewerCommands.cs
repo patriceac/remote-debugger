@@ -24,6 +24,8 @@ internal sealed record ViewerFrame(string Id, string Session, long Generation, b
             throw new RemoteOperationException("stale_frame", "Inspect the current Windows viewer again.");
         if (command.Operation == "local.viewer_key" && VirtualKey(command.Key) is > 0 and var key)
         {
+            // The unshifted number row produces punctuation on layouts such as French AZERTY.
+            if (key is >= '0' and <= '9') return new { kind = "text", text = command.Key, viewerLogon = signedOut };
             object Key(string kind) => new { kind, virtualKey = key, viewerLogon = signedOut };
             return new { kind = "batch", events = new[] { Key("keyDown"), Key("keyUp") } };
         }

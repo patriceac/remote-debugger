@@ -128,7 +128,9 @@ public static class Native
         using var owner = Process.GetProcessById((int)pid);
         if (!SignedOutDesktop.IsLogonUi((int)InteractiveProcessLauncher.ActiveConsoleSessionId, owner.SessionId,
             owner.MainModule?.FileName)) return false;
-        if (action.Str("kind") == "keyDown" && action.Int("virtualKey") is >= 48 and <= 57)
+        bool literal = action.Str("kind") == "text";
+        if (literal && (action.Str("text") is not { Length: 1 } text || !char.IsAsciiDigit(text[0]))) return false;
+        if (literal || action.Str("kind") == "keyDown" && action.Int("virtualKey") is >= 48 and <= 57)
         {
             var field = AutomationElement.FocusedElement;
             if (field == null || field.Current.ProcessId != pid || !field.Current.IsPassword ||

@@ -149,8 +149,10 @@ public sealed partial class AgentServer
                 using var scaler = new CaptureBuffer(jpegWidth: 1280);
                 while (Allowed())
                 {
-                    if (!DesktopCapture.SignInDesktopIsActive) return "desktop_changed";
+                    read.Stage = "desktop_check";
+                    if (!DesktopCapture.OnSignInDesktop) return "desktop_changed";
                     var image = SignedOutDesktop.CaptureLogonUi(sessionId, pixels, scaler, value => read.Stage = value);
+                    read.Stage = "lease";
                     if (image == null || !Allowed()) return "no_confirmed_logon_ui";
                     // The JPEG owns its bytes. An idle pipe must not hold up the next capture.
                     if (!sampling.End(read)) return "superseded";
