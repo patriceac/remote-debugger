@@ -29,7 +29,13 @@ internal sealed class ConnectedRemote : IConnectedRemote
 
     public async Task<Reply> CallAsync(string operation, object args, CancellationToken ct, string id, int seconds)
     {
-        if (operation != "ui.input") return await client.CallAsync(operation, args, ct, id, seconds);
+        if (operation != "ui.input")
+        {
+            var reply = await client.CallAsync(operation, args, ct, id, seconds);
+            if (operation == "session.heartbeat" && !IsAndroid && reply.Ok && RemoteClient.WindowsSessionReady(reply.Data))
+                client.ObserveDesktopHeartbeat(reply.Data);
+            return reply;
+        }
         // Android requires ui.input.open on the same socket. It closes idle channels after 35s.
         try { return await client.SendInputAsync(args, ct, seconds); }
         finally { await client.CloseInputChannelAsync(); }
@@ -65,7 +71,8 @@ internal static class ConnectedCli
             if (operation.StartsWith("local.", StringComparison.Ordinal))
             {
                 if (localScope != null) ArgumentException.ThrowIfNullOrWhiteSpace(localScope);
-                var command = new LocalCommand(id, operation, expected, args.Str("view"), args.Str("role"), args.Str("sessionId"), seconds, args.Str("deviceId"));
+                var command = new LocalCommand(id, operation, expected, args.Str("view"), args.Str("role"), args.Str("sessionId"), seconds, args.Str("deviceId"),
+                    args.Str("frameId"), args.Int("x", -1), args.Int("y", -1), args.Str("key"));
                 command.Validate();
                 using var desktop = SingleInstance.ForCurrentSession(localScope != null, localScope);
                 return await desktop.SendLocalAsync(command, ct);
@@ -179,6 +186,9 @@ internal static class ConnectedCli
             "local.connect" => ["deviceId"],
             "local.view" => ["view"],
             "local.end_support" => ["role", "sessionId"],
+            "local.viewer_frame" => ["sessionId"],
+            "local.viewer_click" => ["sessionId", "frameId", "x", "y"],
+            "local.viewer_key" => ["sessionId", "frameId", "key"],
             "reports" => ["reportId"],
             "process.info" => ["pid"],
             "file.info" => ["path"],

@@ -2392,7 +2392,7 @@ public sealed partial class MainForm : Forms.Form
         RemoteClient? target = client;
         if (target == null || !supportSession) { applied?.TrySetResult(false); return; }
         string kind = Json.Element(value).Str("kind");
-        if (kind is not ("move" or "pointerLeave" or "keepAlive" or "release")) StopChatTask();
+        if (kind is not ("move" or "pointerLeave" or "keepAlive" or "release")) { viewerFrame = null; StopChatTask(); }
         if ((clientUpdateBusy || powerBusy && !selectingSignInField) && kind != "release") { applied?.TrySetResult(false); return; }
         if (kind == "release") { ReleaseHeldInputForCurrentSession(); return; }
         if (target.ScreenSwitchingDesktop || !target.DesktopReady) { applied?.TrySetResult(false); return; }

@@ -10,6 +10,9 @@ const timeoutSeconds = timeout.default(60);
 const requestId = z.string().uuid().optional().describe('Optional UUID for tracking this request. Android input is not deduplicated.');
 const base = { targetId, timeoutSeconds, requestId };
 const local = { targetId: localTargetId, timeoutSeconds, requestId };
+const viewer = { ...local, sessionId: z.string().regex(/^[A-F0-9]{64}$/).describe('Copy data.controller.sessionId from a fresh local_status.') };
+const frameId = z.string().regex(/^[a-f0-9]{32}$/).describe('Copy the single-use frameId from the latest local_viewer_frame in this session.');
+const viewerRules = 'Only with operator authorization. Confirm the intended Windows PC using local_status and remote_status. Observe local_viewer_frame before and after each action. Never retry automatically or act on unrelated prompts. Enter secrets only with explicit authorization for that device and account.';
 const parameters = shape => z.object(shape).strict();
 const touch = { ...base, layoutId: z.string().uuid().describe('Copy geometry.layoutId from a fresh remote_screenshot. Use phone geometry pixels for all points.') };
 const coordinate = z.number().int().min(0).max(2147483647);
@@ -30,6 +33,16 @@ export const definitions = [
   { name: 'local_view', operation: 'local.view', readOnly: false,
     description: 'Restore the local window, hide it in the tray, or show Give control or Take control. This does not pair or select a remote device.',
     schema: parameters({ ...local, view: z.enum(['restore', 'tray', 'give_control', 'take_control']) }) },
+  { name: 'local_viewer_frame', operation: 'local.viewer_frame', readOnly: true,
+    description: 'Read the active Windows viewer image and get a fresh frameId. ' + viewerRules,
+    schema: parameters(viewer) },
+  { name: 'local_viewer_click', operation: 'local.viewer_click', readOnly: false,
+    description: 'Click once at (x, y) in the encoded viewer image, in pixels. ' + viewerRules,
+    schema: parameters({ ...viewer, frameId, x: coordinate, y: coordinate }) },
+  { name: 'local_viewer_key', operation: 'local.viewer_key', readOnly: false,
+    description: 'Send one listed key to the active Windows viewer. ' + viewerRules,
+    schema: parameters({ ...viewer, frameId, key: z.enum(['enter', 'escape', 'tab', 'space', 'backspace', 'left', 'right', 'up', 'down',
+      '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) }) },
   { name: 'local_devices', operation: 'local.devices', readOnly: true,
     description: 'List available Windows PCs and Android phones through the enrolled Windows client. Match the requested name and platform, then use the returned deviceId with local_connect.',
     schema: parameters(local) },
@@ -100,11 +113,17 @@ export async function invokeTool(definition, raw, run, signal) {
     reply = { ...reply, id: request.id, ok: false, error: 'invalid_reply', message: 'The CLI result did not confirm the requested operation and target.' };
   if (definition.operation === 'maintenance.session' && reply.ok && reply.exitCode !== 0)
     reply = { ...reply, ok: false, error: 'command_failed', message: 'The remote command did not exit successfully.' };
-  if (definition.operation.startsWith('android.') && reply.ok && reply.data?.applied !== true)
-    reply = { ...reply, ok: false, error: 'input_rejected', message: 'Android did not confirm the input. Check the screen before taking further action.' };
+  const viewerInput = definition.operation === 'local.viewer_click' || definition.operation === 'local.viewer_key';
+  const viewerFrame = definition.operation === 'local.viewer_frame';
+  if ((viewerFrame || viewerInput) && reply.ok && (reply.data?.sessionId !== args.sessionId ||
+      (viewerFrame ? !frameId.safeParse(reply.data.frameId).success : reply.data.frameId !== args.frameId)))
+    reply = { ...reply, ok: false, error: 'invalid_reply', message: 'The viewer did not confirm the requested session and frame.' };
+  if (viewerFrame && !reply.ok) reply = { ...reply, data: null };
+  if ((viewerInput || definition.operation.startsWith('android.')) && reply.ok && reply.data?.applied !== true)
+    reply = { ...reply, ok: false, error: 'input_rejected', message: 'Input was not confirmed. Check the screen before taking further action. Never retry automatically.' };
   const content = [];
-  if (definition.operation === 'screenshot' && reply.ok) {
-    const { data: image, ...metadata } = reply.data;
+  if ((definition.operation === 'screenshot' || viewerFrame) && reply.ok) {
+    const { data: image, ...metadata } = reply.data ?? {};
     if (typeof image !== 'string' || image.length === 0)
       reply = { ...reply, ok: false, error: 'invalid_image', message: 'The agent did not return screenshot data.' };
     else {

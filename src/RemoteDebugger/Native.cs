@@ -118,6 +118,25 @@ public static class Native
         { return ("", false); }
     }
 
+    // The local viewer must never direct its sign-in actions to an elevation prompt.
+    private static bool ViewerLogonReady(JsonElement action)
+    {
+        if (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || UnattendedSupport.DesktopPending ||
+            !DesktopCapture.OnSignInDesktop) return false;
+        var window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0) return false;
+        using var owner = Process.GetProcessById((int)pid);
+        if (!SignedOutDesktop.IsLogonUi((int)InteractiveProcessLauncher.ActiveConsoleSessionId, owner.SessionId,
+            owner.MainModule?.FileName)) return false;
+        if (action.Str("kind") == "keyDown" && action.Int("virtualKey") is >= 48 and <= 57)
+        {
+            var field = AutomationElement.FocusedElement;
+            if (field == null || field.Current.ProcessId != pid || !field.Current.IsPassword ||
+                !field.Current.IsEnabled || !field.Current.HasKeyboardFocus) return false;
+        }
+        return !owner.HasExited && GetForegroundWindow() == window && DesktopCapture.OnSignInDesktop;
+    }
+
     internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
     private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException("Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally."); }
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
@@ -237,6 +256,9 @@ public static class Native
             string kind = a.Str("kind");
             if (kind == "release") { ReleaseAllInput(requireSuccess: true); return; }
             if (kind == "keepAlive") return;
+            if (a.TryGetProperty("viewerLogon", out var logon) && logon.ValueKind == JsonValueKind.True &&
+                kind is not ("keyUp" or "up") && !ViewerLogonReady(a))
+                throw new InputBlockedException("Windows sign-in focus could not be verified.");
             if (kind == "revealRestartSignIn")
             {
                 if (!RestartSignInStatus(a).LockScreen) throw new InputBlockedException("The Windows lock screen changed.");

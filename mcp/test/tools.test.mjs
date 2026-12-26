@@ -19,7 +19,13 @@ test('real SDK handshake discovers typed tools and propagates no-session failure
   try {
     await server.connect(serverTransport); await client.connect(clientTransport);
     const tools = (await client.listTools()).tools;
-    assert.equal(tools.length, 20);
+    assert.equal(tools.length, 23);
+    assert.equal(tools.find(t => t.name === 'local_viewer_frame').annotations.readOnlyHint, true);
+    for (const name of ['local_viewer_click', 'local_viewer_key']) {
+      const tool = tools.find(t => t.name === name);
+      assert.equal(tool.annotations.idempotentHint, false);
+      assert.ok(['targetId', 'sessionId', 'frameId'].every(field => tool.inputSchema.required.includes(field)));
+    }
     assert.equal(tools.find(t => t.name === 'local_status').annotations.readOnlyHint, true);
     assert.equal(tools.find(t => t.name === 'local_view').annotations.destructiveHint, false);
     const devices = tools.find(t => t.name === 'local_devices');
@@ -78,6 +84,53 @@ test('local and remote IDs cannot cross boundaries and local tools reject unscop
     ['local_end_support', end, { targetId: 'local-' + 'b'.repeat(32) }], ['local_end_support', end, { targetId: localId, rpcOk: false }]]) {
     const result = await invokeTool(definition(name), input, async request => ({ ...success(request), ...reply }));
     assert.equal(result.structuredContent.error, 'invalid_reply');
+  }
+});
+
+test('Windows viewer returns one image and rejects mismatched or invalid frame metadata', async () => {
+  const frameId = 'a'.repeat(32);
+  const input = { targetId: localId, sessionId };
+  const metadata = { sessionId, frameId, encodedWidth: 1200, encodedHeight: 800, inputAllowed: true, signedOut: false };
+  const frame = definition('local_viewer_frame');
+  for (const override of [null, { sessionId: deviceId }, { frameId: frameId.toUpperCase() }, { data: '' }]) {
+    const result = await invokeTool(frame, input, async request => {
+      assert.equal(request.operation, 'local.viewer_frame');
+      assert.equal(request.targetId, localId);
+      assert.deepEqual(request.args, { sessionId });
+      return { ...success(request), targetId: localId, data: { ...metadata, data: '/9j/2Q==', ...override } };
+    });
+    assert.equal(result.isError, !!override);
+    assert.equal(result.content.length, override ? 1 : 2);
+    assert.ok(!result.content[0].text.includes('/9j/2Q=='));
+    if (!override) {
+      assert.deepEqual(result.structuredContent.data, metadata);
+      assert.deepEqual(result.content[1], { type: 'image', data: '/9j/2Q==', mimeType: 'image/jpeg' });
+    }
+  }
+});
+
+test('Windows viewer actions require a single confirmed input on the observed session and frame', async () => {
+  const frameId = 'a'.repeat(32);
+  const observed = { targetId: localId, sessionId, frameId };
+  for (const [name, action] of [['click', { x: 0, y: 30 }], ['key', { key: 'tab' }]]) {
+    const tool = definition('local_viewer_' + name);
+    const input = { ...observed, ...action };
+    for (const invalid of [{ targetId }, { sessionId: sessionId.toLowerCase() }, { frameId: undefined },
+      { frameId: frameId.toUpperCase() }, { text: 'extra' }, { keys: ['tab'] },
+      ...(name === 'click' ? [{ x: -1 }, { y: 0.1 }] : [{ key: 'ctrl' }, { key: '12' }, { key: ['a'] }])])
+      assert.equal(tool.schema.safeParse({ ...input, ...invalid }).success, false);
+    for (const override of [null, { applied: false }, { applied: undefined }, { sessionId: deviceId }, { frameId: 'b'.repeat(32) }]) {
+      let calls = 0;
+      const result = await invokeTool(tool, input, async request => {
+        calls++;
+        assert.equal(request.operation, 'local.viewer_' + name);
+        assert.equal(request.targetId, localId);
+        assert.deepEqual(request.args, { sessionId, frameId, ...action });
+        return { ...success(request), targetId: localId, data: { sessionId, frameId, applied: true, ...override } };
+      });
+      assert.equal(calls, 1);
+      assert.equal(result.isError, !!override);
+    }
   }
 });
 

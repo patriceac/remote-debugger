@@ -2,20 +2,27 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-internal sealed record LocalCommand(string Id, string Operation, string TargetId, string View, string Role, string SessionId, int TimeoutSeconds, string DeviceId = "")
+internal sealed record LocalCommand(string Id, string Operation, string TargetId, string View, string Role, string SessionId, int TimeoutSeconds, string DeviceId = "",
+    string FrameId = "", int X = -1, int Y = -1, string Key = "")
 {
     internal void Validate()
     {
         bool noAction = View == "" && Role == "" && SessionId == "";
+        bool viewer = Role == "" && View == "" && PairingExchange.ValidHash(SessionId);
+        bool frame = viewer && Guid.TryParseExact(FrameId, "N", out _);
         bool valid = Operation switch
         {
             "local.status" => TargetId == "" && noAction,
+            "local.viewer_frame" => viewer,
+            "local.viewer_click" => frame && X >= 0 && Y >= 0 && Key == "",
+            "local.viewer_key" => frame && X == -1 && Y == -1 && ViewerFrame.VirtualKey(Key) != 0,
             "local.devices" => noAction,
             "local.connect" => noAction && DeviceId is { Length: 64 } && DeviceId.All(char.IsAsciiHexDigitUpper),
             "local.view" => View is "restore" or "tray" or "give_control" or "take_control" && Role == "" && SessionId == "",
             "local.end_support" => Role is "receiver" or "controller" && PairingExchange.ValidHash(SessionId) && View == "",
             _ => false
         };
+        if (Operation is not ("local.viewer_click" or "local.viewer_key") && (FrameId != "" || X != -1 || Y != -1 || Key != "")) valid = false;
         if (!valid || (Operation != "local.connect" && DeviceId != "") || !Guid.TryParse(Id, out _) || TimeoutSeconds is < 1 or > 300)
             throw new ArgumentException("Invalid local client command.");
         if (Operation != "local.status" && (TargetId is not { Length: 38 } || !TargetId.StartsWith("local-", StringComparison.Ordinal)
@@ -58,6 +65,8 @@ public sealed partial class MainForm
                         ShowWorkspace();
                     }
                 }
+                else if (request.Operation is "local.viewer_frame" or "local.viewer_click" or "local.viewer_key")
+                    data = await ViewerCommandAsync(request, ct);
                 else if (request.Operation == "local.end_support")
                 {
                     var snapshot = agent?.Session;

@@ -141,6 +141,27 @@ public sealed class SavedConnectionResumeTests
     }
 
     [Fact]
+    public async Task ConnectedCliTracksWindowsDesktopGeneration()
+    {
+        int generation = 3;
+        var sent = new List<long>();
+        var client = new RemoteClient(Target(new('a', 64), new('b', 64)), new string('c', 64),
+            (_, _) => Task.FromResult<Stream>(new ReplyStream(request =>
+            {
+                sent.Add(request.DesktopGeneration);
+                return Reply.Success(request.Id, new { machine = "TEST-PC", processId = 42, binaryMatched = true,
+                    session = new { connected = true, startedUtc = "2026-09-20T12:00:00Z" }, desktopGeneration = generation, desktopReady = true });
+            })));
+        var remote = new ConnectedRemote(client);
+        var status = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "status" }), () => remote, default);
+        Assert.True(status.Ok);
+        generation++;
+        var shot = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "screenshot", targetId = status.TargetId }), () => remote, default);
+        Assert.True(shot.Ok);
+        Assert.Equal(new long[] { 0, 3, 3, 4 }, sent);
+    }
+
+    [Fact]
     public async Task SuccessfulLanPairingClearsTheEarlierResumeRouteFailure()
     {
         var target = Target(new('a', 64), new('b', 64)) with { DirectHost = "127.0.0.1", DirectPort = 45832 };
