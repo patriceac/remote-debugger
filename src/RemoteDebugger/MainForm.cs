@@ -2277,6 +2277,7 @@ public sealed partial class MainForm : Forms.Form
                 if (displayedTransition != source)
                 {
                     displayedTransition = source;
+                    screen.Update();
                     streamStatus.SetText(() => StreamStatusWithRoute("JPEG"));
                     RefreshInputStatus();
                     diagnostics.Record("transition_video_started", DiagnosticContext());
@@ -2289,14 +2290,20 @@ public sealed partial class MainForm : Forms.Form
             geometry = frame.Geometry;
             ClearReconnectWarning();
             bool firstDesktopFrame = !liveFrameFresh && client?.FollowsDesktop == true;
-            ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
+            ShowFrame(frame.TakeImage(), frame); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false;
             if (firstDesktopFrame)
             {
                 lastStreamStatistics = 0;
                 awaitingSignInPaint = frame.SignedOut;
                 diagnostics.Record("desktop_frame_presented",
                     DiagnosticContext() with { DesktopTiming = client?.VideoTiming(frame.DesktopGeneration) });
+                if (viewerHandoff != null)
+                {
+                    screen.Update();
+                    _ = LoadMonitorsAsync(operationGeneration);
+                }
             }
+            RefreshInputStatus();
             if (awaitingSignInPaint && frame.SignedOut && displayedFrame is { } surface && DesktopCapture.HasVisiblePixels(surface.Image))
             {
                 awaitingSignInPaint = false;

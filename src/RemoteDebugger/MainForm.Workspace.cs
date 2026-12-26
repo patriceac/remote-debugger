@@ -67,14 +67,14 @@ public sealed partial class MainForm
         MinimumSize = new Size(Math.Min((int)(1060 * scale), working.Width), Math.Min((int)(720 * scale), working.Height));
     }
 
-    private void LoadDiagnosticTemplate()
+    private void LoadDiagnosticTemplate(bool refreshControls = true)
     {
         if (operations.SelectedItem is not string operation) return;
         if (operation == "windows") pid.Value = 0; // List all windows until explicitly filtered.
         arguments.SetText(WorkspacePresentation.EditableArguments(Templates[operation]));
         diagnosticState.SetText(() => supportSession ? UiText.ReadyToRun : ConnectToContinue);
         output.SetText("");
-        RefreshControllerControls();
+        if (refreshControls) RefreshControllerControls();
     }
 
     private void RefreshControllerControls()

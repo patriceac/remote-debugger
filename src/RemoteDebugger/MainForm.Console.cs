@@ -20,7 +20,7 @@ public sealed partial class MainForm
             WaitForDesktopFrame();
             InvalidateInputSession(releaseInput: false);
             ClearControllerDesktop(keepTransition: TransitionVisible);
-            LoadDiagnosticTemplate();
+            LoadDiagnosticTemplate(refreshControls: false);
             transferWindow?.Hide();
             refreshingMonitorLabels = true;
             try { monitor.Items.Clear(); }
@@ -36,7 +36,9 @@ public sealed partial class MainForm
         if (resume)
         {
             if (controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
-            _ = LoadMonitorsAsync(operationGeneration);
+            // Let the first authorized image use the new pipe before requesting monitor labels.
+            if (!target.FollowsDesktop || liveStream == null || viewerHandoff == null)
+                _ = LoadMonitorsAsync(operationGeneration);
         }
         RefreshControllerControls();
     }
