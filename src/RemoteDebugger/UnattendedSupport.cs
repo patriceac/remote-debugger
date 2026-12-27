@@ -40,8 +40,21 @@ internal sealed record DesktopTransport(string Name, string Proof, int NetworkPr
 
 internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int SessionId, DesktopTransport? Transport)
 {
-    internal ServiceConsole Observe(ReceiverMode mode, int session, bool loginChanged) =>
-        !loginChanged && Mode == mode && SessionId == session ? this : new(Generation + 1, mode, session, null);
+    // Only the broker remembers the user's listener while Windows owns the lock screen.
+    // The network worker receives just the active pipe and grants each generation separately.
+    private DesktopTransport? parked { get; init; }
+    internal DesktopTransport? RegisteredPipe => Mode == ReceiverMode.Registered ? Transport : parked;
+    internal ServiceConsole WithRegisteredPipe(DesktopTransport? pipe) =>
+        Mode == ReceiverMode.LockScreen ? this with { parked = pipe } : this with { Transport = pipe };
+
+    internal ServiceConsole Observe(ReceiverMode mode, int session, bool loginChanged)
+    {
+        bool sameLogin = !loginChanged && SessionId == session;
+        if (sameLogin && Mode == mode) return this;
+        var next = new ServiceConsole(Generation + 1, mode, session, null);
+        return sameLogin && mode is ReceiverMode.Registered or ReceiverMode.LockScreen
+            ? next.WithRegisteredPipe(RegisteredPipe) : next;
+    }
 }
 
 internal static class UnattendedSupport
@@ -414,15 +427,15 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     {
         if (!enabled || session <= 0) return ReceiverMode.Disabled;
         if (user == null) return ReceiverMode.SignedOut;
+        // A locked account still has a user token, including the registered account.
+        if (isPrivate && user.Length > 0 && locked == true) return ReceiverMode.LockScreen;
         if (user == owner) return ReceiverMode.Registered;
-        if (!isPrivate || user.Length == 0) return ReceiverMode.Disabled;
-        // A locked account still has a user token. Never infer a lock from a failed query.
-        return locked == true ? ReceiverMode.LockScreen : ReceiverMode.Presence;
+        return isPrivate && user.Length > 0 ? ReceiverMode.Presence : ReceiverMode.Disabled;
     }
 
     private ReceiverMode ReceiverFor((int Id, string? UserSid) console) =>
         ReceiverFor(Enabled, console.Id, console.UserSid, configuration.RegisteredUserSid, profile?.Internet?.IsProtected == true,
-            console.UserSid != null && console.UserSid != configuration.RegisteredUserSid
+            console.UserSid != null && profile?.Internet?.IsProtected == true
                 ? InteractiveProcessLauncher.SessionLocked(console.Id) : null);
 
     // Both kinds of pipe-only sign-in helper have the same strict broker allowlist.
@@ -503,12 +516,13 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             directDesktop = null;
             if (UseServiceConnection(console.Id, ReceiverMode.Registered))
             {
-                EnsureConnection(console, ReceiverMode.Registered);
-                var target = serviceConsole.Transport;
+                EnsureConnection(console, ReceiverFor(console));
+                var target = serviceConsole.RegisteredPipe;
+                if (target != null && !DesktopIsAlive(target.DesktopProcess)) target = null;
                 if (target != null && target.DesktopProcess != caller)
                     throw new UnauthorizedAccessException("A different desktop process owns this connection.");
                 target ??= CreateServiceTransport(caller);
-                serviceConsole = serviceConsole with { Transport = target };
+                serviceConsole = serviceConsole.WithRegisteredPipe(target);
                 NotifyDesktopChange();
                 return new { released = false, desktopTransport = target, cancelledRestartId = cancelled?.OperationId };
             }
@@ -540,9 +554,11 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             {
                 if (caller.UserSid != configuration.RegisteredUserSid)
                     throw new UnauthorizedAccessException("This desktop does not own the connection.");
-                if (caller == serviceConsole.Transport?.DesktopProcess)
+                if (caller == serviceConsole.RegisteredPipe?.DesktopProcess)
                 {
-                    if (end) StopWorker(); else DetachDesktop();
+                    if (end) StopWorker();
+                    else if (serviceConsole.Mode == ReceiverMode.Registered) DetachDesktop();
+                    else serviceConsole = serviceConsole.WithRegisteredPipe(null);
                 }
                 else if (end && caller == previousDesktop && Environment.TickCount64 < previousEndDeadline) StopWorker();
                 return new { released = true };
@@ -739,6 +755,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         videoScope = null; // The enrollment identity can change only after stopping its owner.
         ClearVideoLease();
         DetachDesktop();
+        serviceConsole = serviceConsole.WithRegisteredPipe(null);
         previousDesktop = null;
         ownerRelayConnected = false;
         if (worker == null) return;

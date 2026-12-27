@@ -172,6 +172,9 @@ internal sealed partial class UnattendedSupportHost
         if (current != serviceConsole)
         {
             DetachDesktop(keepSignIn: reuse);
+            if (current.RegisteredPipe is { } listener && (listener.NetworkProcessId != workerIdentity?.ProcessId ||
+                listener.DesktopProcess.UserSid != console.UserSid || !DesktopIsAlive(listener.DesktopProcess)))
+                current = current.WithRegisteredPipe(null);
             if (signIn && reuse) current = current with { Transport = signInTransport };
             consoleSid = console.UserSid;
             Volatile.Write(ref serviceConsole, current);
@@ -237,7 +240,7 @@ internal sealed partial class UnattendedSupportHost
         {
             var console = ReadServiceConsole();
             bool current = workerIdentity is { SessionId: 0 } owner && worker is { HasExited: false } &&
-                serviceConsole is { Mode: ReceiverMode.Registered, Transport: { } transport } &&
+                serviceConsole.RegisteredPipe is { } transport &&
                 transport.DesktopProcess == caller && transport.Name == pipe && transport.NetworkProcessId == owner.ProcessId &&
                 caller.UserSid == configuration.RegisteredUserSid && caller.SessionId == console.Id && console.UserSid == caller.UserSid &&
                 Volatile.Read(ref loggedOffSession) != caller.SessionId && Enabled;

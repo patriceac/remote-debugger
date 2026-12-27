@@ -198,7 +198,10 @@ public sealed class UnattendedSupportTests
         Assert.Equal(ReceiverMode.Presence, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, false));
         Assert.Equal(ReceiverMode.Presence, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, null));
         Assert.Equal(ReceiverMode.LockScreen, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, true, true));
-        Assert.Equal(ReceiverMode.Registered, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, true, true));
+        Assert.Equal(ReceiverMode.LockScreen, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, true, true));
+        Assert.Equal(ReceiverMode.Registered, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, true, false));
+        Assert.Equal(ReceiverMode.Registered, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, true, null));
+        Assert.Equal(ReceiverMode.Registered, UnattendedSupportHost.ReceiverFor(true, 2, owner, owner, false, true));
         Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(false, 2, other, owner, true, true));
         Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(true, 0, other, owner, true, true));
         Assert.Equal(ReceiverMode.Disabled, UnattendedSupportHost.ReceiverFor(true, 2, other, owner, false, true));
@@ -256,6 +259,15 @@ public sealed class UnattendedSupportTests
         var active = new ServiceConsole(3, ReceiverMode.Registered, 1, pipe);
         Assert.Equal(active, Json.Element(active).Deserialize<ServiceConsole>(Json.Options));
         Assert.Same(active, active.Observe(ReceiverMode.Registered, 1, false));
+        var locked = active.Observe(ReceiverMode.LockScreen, 1, false);
+        Assert.Null(locked.Transport);
+        Assert.Same(pipe, locked.RegisteredPipe);
+        Assert.Null(Json.Element(locked).Deserialize<ServiceConsole>(Json.Options)!.RegisteredPipe);
+        var unlocked = locked.Observe(ReceiverMode.Registered, 1, false);
+        Assert.Equal(active.Generation + 2, unlocked.Generation);
+        Assert.Same(pipe, unlocked.Transport);
+        Assert.Null(locked.Observe(ReceiverMode.Registered, 1, true).Transport);
+        Assert.Null(locked.Observe(ReceiverMode.Registered, 2, false).Transport);
         foreach (var next in new[] { active.Observe(ReceiverMode.Registered, 1, true),
             active.Observe(ReceiverMode.Registered, 2, false), active.Observe(ReceiverMode.SignedOut, 1, false),
             active.Observe(ReceiverMode.Presence, 1, false), active.Observe(ReceiverMode.Disabled, 0, false) })
