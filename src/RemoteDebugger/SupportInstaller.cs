@@ -507,20 +507,8 @@ internal static partial class SupportInstaller
 
     private static void ConfigureService()
     {
-        string binaryCommand = $"\"{SupportPlatformPaths.ServiceExecutable}\" --platform-service";
-        var create = RunSc(false, "create", SupportPlatformPaths.ServiceName, "binPath=", binaryCommand, "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
-        if (create.ExitCode != 0 && !create.Stdout.Contains("1073", StringComparison.Ordinal) && !create.Stderr.Contains("1073", StringComparison.Ordinal))
-            throw new InvalidOperationException("Windows could not create the support service: " + create.Stderr + create.Stdout);
-        RunSc(true, "config", SupportPlatformPaths.ServiceName, "binPath=", binaryCommand, "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
-        RunSc(true, "description", SupportPlatformPaths.ServiceName, "Remote Debugger signed-out support, desktop handoff, maintenance, and transactional updates.");
-        RunSc(true, "sidtype", SupportPlatformPaths.ServiceName, "unrestricted");
-        RunSc(true, "failure", SupportPlatformPaths.ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/15000//");
-        // Registered desktop user may query and demand-start the broker, but may
-        // not stop, reconfigure, delete, or change its security descriptor.
-        var configuration = JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options)!;
-        string fullControl = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
-        string sddl = $"D:(A;;{fullControl};;;SY)(A;;{fullControl};;;BA)(A;;CCLCRPRC;;;{configuration.RegisteredUserSid})(A;;CCLC;;;IU)";
-        RunSc(true, "sdset", SupportPlatformPaths.ServiceName, sddl);
+        var config = JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options)!;
+        SupportServiceRegistration.Configure(config.RegisteredUserSid);
     }
 
     // Feed upgrades replace the binaries without running ConfigureService. The desktop
@@ -561,24 +549,8 @@ internal static partial class SupportInstaller
         throw new System.TimeoutException($"Support service remained {last?.ToString() ?? "unavailable"} and did not reach RUNNING within 60 seconds.");
     }
 
-    private static (int ExitCode, string Stdout, string Stderr) RunSc(bool required, params string[] arguments)
-    {
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"))
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        foreach (string argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new IOException("Service Control Manager command did not start.");
-        string stdout = process.StandardOutput.ReadToEnd();
-        string stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (required && process.ExitCode != 0)
-            throw new InvalidOperationException($"Service Control Manager rejected '{arguments[0]}': {stderr}{stdout}");
-        return (process.ExitCode, stdout, stderr);
-    }
+    private static (int ExitCode, string Stdout, string Stderr) RunSc(bool required, params string[] arguments) =>
+        SupportServiceRegistration.RunSc(required, arguments);
 
     private static void WriteConfiguration(SupportConfiguration configuration)
     {
@@ -598,16 +570,6 @@ internal static partial class SupportInstaller
         UpdateTrial.Write(SupportPlatformPaths.ProvisioningReceiptPath, receipt);
     }
 
-    private static void SecureDirectory(string path, string userSid, bool allowUserRead)
-    {
-        Directory.CreateDirectory(path);
-        var security = new DirectorySecurity();
-        security.SetAccessRuleProtection(true, false);
-        const InheritanceFlags inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-        if (allowUserRead)
-            security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(userSid), FileSystemRights.ReadAndExecute, inheritance, PropagationFlags.None, AccessControlType.Allow));
-        new DirectoryInfo(path).SetAccessControl(security);
-    }
+    private static void SecureDirectory(string path, string userSid, bool allowUserRead) =>
+        SupportServiceRegistration.SecureDirectory(path, userSid, allowUserRead);
 }

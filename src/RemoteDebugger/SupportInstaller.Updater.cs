@@ -92,7 +92,7 @@ internal static partial class SupportInstaller
     }
 
     private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
-    private static readonly Version UpdaterMigrationVersion = new(1, 0, 8, 0);
+    private static readonly Version UpdaterMigrationVersion = new(1, 1, 0, 0);
 
     // Alternate users cannot read the updater's private files. Its protected
     // service registration is visible to them and contains no credentials.

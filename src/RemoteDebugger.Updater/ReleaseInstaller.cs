@@ -17,20 +17,52 @@ namespace RemoteDebugger.Updater;
 // or arguments. The previous slot remains intact while a new slot is prepared.
 internal sealed class ReleaseJournal(string root, string data, params string[] targets)
 {
-    internal sealed record Entry(string Version, string Sha256, int Slot, bool Restart, bool Relaunch, string?[] Hashes);
+    internal sealed record Entry(string Version, string Sha256, int Slot, bool Restart, bool Relaunch, string?[] Hashes, string? HeldBackSha256 = null);
     private string Pending => Path.Combine(root, "applying.json");
     private string Installed => Path.Combine(root, "installed.json");
     private string Failed => Path.Combine(root, "failed.json");
-    private string Backup(int slot, int index) => Path.Combine(data, $"rollback-{slot}-{index}");
+    private string Backup(int slot, int index) =>
+        PrivilegedPathSafety.RequireUnderNonReparseRoot(Path.Combine(data, $"rollback-{slot}-{index}"), data);
     private static Entry? Read(string path) => !File.Exists(path) ? null :
         JsonSerializer.Deserialize<Entry>(File.ReadAllBytes(path), Durable.Json) ?? throw new InvalidDataException("Invalid update record.");
     internal Entry? Current => Read(Pending);
     internal Entry? Previous => Read(Installed);
     internal string? FailedSha256 => Read(Failed)?.Sha256;
 
-    internal void Begin(string version, string sha256, bool restart, bool relaunch)
+    internal void QuarantineDamagedDecisions()
     {
-        if (File.Exists(Pending)) throw new InvalidOperationException("An interrupted release must be recovered first.");
+        foreach (string path in new[] { Installed, Failed })
+        {
+            try
+            {
+                if (Read(path) is not { } entry || (Version.TryParse(entry.Version, out var version) && version.Build >= 0 &&
+                    entry.Sha256 is { Length: 64 } && entry.Sha256.All(char.IsAsciiHexDigitUpper))) continue;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException) { }
+            Durable.Replace(path, Path.Combine(data, Path.GetFileName(path) + ".damaged"));
+        }
+    }
+
+    internal (string App, string Service, string Hash) RollbackPair(string version, string sha256)
+    {
+        if (Previous is not { Slot: 0 or 1, Hashes: [string hash, string second, ..] } last ||
+            last.Version != version || last.Sha256 != sha256 || hash != second || hash == sha256)
+            throw new InvalidDataException("No matching rollback pair for this release.");
+        string app = Backup(last.Slot, 0), service = Backup(last.Slot, 1);
+        if (Package.Hash(app) != hash || Package.Hash(service) != hash)
+            throw new InvalidDataException("Damaged rollback pair.");
+        return (app, service, hash);
+    }
+
+    internal void Begin(string version, string sha256, bool restart, bool relaunch,
+        string? heldBack = null, bool repair = false)
+    {
+        if (File.Exists(Pending))
+        {
+            if (!repair) throw new InvalidOperationException("An interrupted release must be recovered first.");
+            // A damaged rollback slot must not permanently block an explicitly authorized forward repair.
+            Durable.Copy(Pending, Path.Combine(data, "interrupted.json"));
+        }
         int slot = Previous?.Slot == 0 ? 1 : 0;
         var hashes = new string?[targets.Length];
         for (int i = 0; i < targets.Length; i++)
@@ -41,10 +73,18 @@ internal sealed class ReleaseJournal(string root, string data, params string[] t
             hashes[i] = Package.Hash(copy);
             if (hashes[i] != Package.Hash(targets[i])) throw new IOException("Rollback copy did not verify.");
         }
-        Durable.Write(Pending, new Entry(version, sha256, slot, restart, relaunch, hashes));
+        Durable.Write(Pending, new Entry(version, sha256, slot, restart, relaunch, hashes, heldBack));
     }
 
-    internal void Commit() => Durable.Replace(Pending, Installed);
+    internal void Commit()
+    {
+        var next = Current ?? throw new InvalidOperationException("Missing release decision.");
+        if (next.Sha256 == FailedSha256) File.Delete(Failed);
+        // Repairing in place must not replace the only prior release with a copy of the broken one.
+        if (next.HeldBackSha256 == null && Previous is { } last && last.Version == next.Version && last.Sha256 == next.Sha256)
+            File.Delete(Pending);
+        else Durable.Replace(Pending, Installed);
+    }
     internal void DeferBeforeSwap() => File.Delete(Pending);
     internal bool Unchanged(Entry entry) => targets.Select(path => File.Exists(path) ? Package.Hash(path) : null)
         .SequenceEqual(entry.Hashes);
@@ -94,7 +134,7 @@ internal sealed class ReleaseJournal(string root, string data, params string[] t
     }
 }
 
-internal sealed class ReleaseInstaller(string publisher)
+internal sealed partial class ReleaseInstaller(string publisher)
 {
     private static readonly string Build = Path.Combine(Paths.Product, "build-info.json");
     private readonly ReleaseJournal journal = new(Paths.Install, Paths.Data, Paths.Application, Paths.Service, Paths.Configuration, Build);
@@ -109,12 +149,17 @@ internal sealed class ReleaseInstaller(string publisher)
         return new FileStream(Paths.Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    internal static bool Busy(bool retire = false)
+    private static bool SupportActiveOrRemoving()
     {
-        if (File.Exists(Path.Combine(Paths.Install, "removing")) ||
-            File.Exists(Path.Combine(Paths.Product, "Support", "pending-update.json"))) return true;
+        if (File.Exists(Path.Combine(Paths.Install, "removing"))) return true;
         if (EventWaitHandle.TryOpenExisting(WindowsFeed.SessionEvent, out var active))
             using (active) if (active.WaitOne(0)) return true;
+        return false;
+    }
+
+    internal static bool Busy(bool retire = false)
+    {
+        if (SupportActiveOrRemoving() || File.Exists(Path.Combine(Paths.Product, "Support", "pending-update.json"))) return true;
         string transactions = Path.Combine(Path.GetDirectoryName(Paths.Configuration)!, "transactions");
         return Directory.Exists(transactions) && Directory.EnumerateFiles(transactions, "*.json").Any(path => LegacyBusy(path, Paths.Application, retire));
     }
@@ -167,30 +212,45 @@ internal sealed class ReleaseInstaller(string publisher)
         throw new InvalidDataException("No protected support registration is available.");
     }
 
-    internal string Apply(string stagedPath, string version, string sha256)
+    internal string Apply(string stagedPath, string version, string sha256) =>
+        Install(stagedPath, version, sha256, Operation.Update);
+
+    private string Install(string stagedPath, string version, string sha256, Operation operation)
     {
         FileStream held;
         try { held = Lock(); }
         catch (IOException ex) when ((ex.HResult & 0xFFFF) == 32) { return "deferred"; }
         using var guard = held;
-        if (journal.Current != null || sha256 == FailedSha256 || Busy(retire: true)) return "deferred";
-        PrivilegedPathSafety.RequireUnderNonReparseRoot(stagedPath, Paths.Data);
+        bool repair = operation == Operation.Repair;
+        if ((!repair && journal.Current != null) || (operation == Operation.Update && IsBlocked(sha256)) ||
+            (repair ? SupportActiveOrRemoving() : Busy(retire: true))) return "deferred";
+        string? heldBack = null;
+        if (operation == Operation.Rollback)
+        {
+            heldBack = sha256;
+            (stagedPath, version, sha256) = RollbackSource(version, sha256);
+        }
+        else PrivilegedPathSafety.RequireUnderNonReparseRoot(stagedPath, Paths.Data);
         using var source = File.OpenRead(stagedPath);
         Package.Verify(stagedPath, version, sha256, publisher);
         var config = Configuration();
         var next = UpdatePolicy.ReleaseVersion(version);
-        if (LastInstalled is { } last && next <= UpdatePolicy.ReleaseVersion(last.Version)) return "deferred";
         string[] images = [Paths.Application, Paths.Service];
-        foreach (string file in images)
-            if (Trusted(file) && next <= UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(file).FileVersion)) return "deferred";
-        using var broker = new ServiceController("RemoteDebuggerSupport");
+        if (repair) CheckRepair(version, sha256, config);
+        if (operation == Operation.Update)
+        {
+            if (LastInstalled is { } last && next <= UpdatePolicy.ReleaseVersion(last.Version)) return "deferred";
+            foreach (string file in images)
+                if (Trusted(file) && next <= UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(file).FileVersion)) return "deferred";
+        }
+        using var broker = new ServiceController(SupportServiceRegistration.Name);
         bool relaunch = Desktop(false) || StartsAtSignIn(config);
         try
         {
             // Reserve and verify both images before disturbing a running desktop.
             FileStream Stage(string file)
             {
-                string tmp = file + ".upgrade";
+                string tmp = PrivilegedPathSafety.RequireUnderNonReparseRoot(file + ".upgrade", Paths.Product);
                 Durable.Copy(stagedPath, tmp);
                 // Pin the verified name until a reader that allows the rename owns the same file.
                 using var pinned = File.OpenRead(tmp);
@@ -199,7 +259,8 @@ internal sealed class ReleaseInstaller(string publisher)
             }
             using var application = Stage(Paths.Application);
             using var service = Stage(Paths.Service);
-            journal.Begin(version, sha256, broker.Status != ServiceControllerStatus.Stopped, relaunch);
+            if (repair && !PrepareRepair()) return "deferred";
+            journal.Begin(version, sha256, BrokerRunning(broker), relaunch, heldBack, repair);
             if (Busy()) { journal.DeferBeforeSwap(); return "deferred"; }
             try
             {
@@ -211,6 +272,7 @@ internal sealed class ReleaseInstaller(string publisher)
                 ReleaseJournal.ReplaceTarget(Paths.Configuration + ".upgrade", Paths.Configuration, config["registeredUserSid"]!.ToString());
                 string? sourceCommit = FileVersionInfo.GetVersionInfo(stagedPath).ProductVersion?.Split('+').ElementAtOrDefault(1);
                 Durable.Write(Build, new { version, sourceCommit, executableSha256 = sha256 });
+                if (repair) SupportServiceRegistration.Configure(config["registeredUserSid"]!.ToString());
                 Start(broker);
                 journal.Commit();
             }
@@ -231,7 +293,7 @@ internal sealed class ReleaseInstaller(string publisher)
             foreach (string file in images) File.Delete(file + ".upgrade");
         }
         if (relaunch) Relaunch(config);
-        return "installed";
+        return operation == Operation.Rollback ? "rolledBack" : "installed";
     }
 
     internal bool Recover()
@@ -240,7 +302,7 @@ internal sealed class ReleaseInstaller(string publisher)
         using var guard = Lock();
         if (journal.Current is not { } entry) return false;
         if (Busy()) throw new IOException("Update recovery postponed while the installation is in use.");
-        using var broker = new ServiceController("RemoteDebuggerSupport");
+        using var broker = new ServiceController(SupportServiceRegistration.Name);
         Restore(broker, entry);
         return true;
     }
@@ -264,14 +326,18 @@ internal sealed class ReleaseInstaller(string publisher)
 
     private bool Trusted(string file)
     {
-        try { AuthenticodeVerifier.VerifyPinnedTrusted(file, publisher); return true; }
+        try
+        {
+            AuthenticodeVerifier.VerifyPinnedTrusted(file, publisher);
+            return FileVersionInfo.GetVersionInfo(file) is { ProductName: "RemoteDebugger", OriginalFilename: "RemoteDebugger.dll" };
+        }
         catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); return false; }
     }
 
     private static void Stop(ServiceController broker)
     {
-        broker.Refresh();
-        if (broker.Status == ServiceControllerStatus.Stopped) return;
+        if (!BrokerRunning(broker)) return;
+        RequireBrokerRegistration();
         try
         {
             if (broker.Status != ServiceControllerStatus.StopPending) broker.Stop(false);
@@ -312,8 +378,13 @@ internal sealed class ReleaseInstaller(string publisher)
 
     private static void Start(ServiceController broker)
     {
+        RequireBrokerRegistration();
+        broker.Refresh();
         broker.Start();
         broker.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(60));
+        using var process = Process.GetProcessById(BrokerProcess(broker));
+        if (process.SessionId != 0 || !string.Equals(process.MainModule?.FileName, Paths.Service, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Unexpected running support service.");
     }
 
     private static bool Desktop(bool stop)

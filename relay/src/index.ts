@@ -1,5 +1,6 @@
 import { deviceProof, digest, isFingerprint as validFingerprint } from "./device";
 import { WindowsMigration } from "./windows-migration";
+import { maintenanceRequest, releaseVersion, WindowsJobs, type AdminAction, type UpdaterAction } from "./maintenance";
 import { DurableObject } from "cloudflare:workers";
 import { pairingRequest, readBody, type PairingInput, type PairingResult } from "./pairing";
 export { PairingRoom } from "./pairing";
@@ -31,7 +32,6 @@ type Device = { fingerprint: string; name: string; platform: "android" | "window
 type RosterChange = { remove?: string; approve?: Device };
 type MobileGrant = { key: string; expires: number };
 type WindowsReport = { version: string; updaterVersion: string; state: string; sha256: string };
-const releaseVersion = (s: unknown) => typeof s === "string" && /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(s);
 const grantLifetime = 90 * 86400;
 function device(fingerprint: unknown, name: unknown, platform: unknown): Device | null {
   if (!validFingerprint(fingerprint) ||
@@ -150,6 +150,19 @@ export default {
       const key = path.slice("/v1/windows/".length);
       if (url.search) return reply(400);
       if (delegated) return reply(403);
+      if (key === "jobs" || key.startsWith("jobs/")) {
+        return maintenanceRequest(request, key, directory, env.ANDROID_RELEASE, {
+          actor: () => actor,
+          authorize: async raw => {
+            const status = await authenticate(raw);
+            return status === 204 ? controller() : status;
+          },
+          verify: async (signature, message) => {
+            const authority = await controllerKey(env.CONTROLLER_PUBLIC_KEY ?? controllerPublicKey);
+            return verifyController(authority, signature, message);
+          }
+        });
+      }
       const post = key === "enroll" || key === "report";
       if (request.method !== (post ? "POST" : "GET")) return reply(405);
       if (!post && key !== "status" && key !== "latest.json" && !/^[A-F0-9]{64}\/(?:[0-9]|[12][0-9]|3[01])\.bin$/.test(key))
@@ -322,6 +335,7 @@ export default {
 // members can take part in support, even when they have never been online.
 export class ClientDirectory extends DurableObject<RelayEnv> {
   private readonly upgrades = new WindowsMigration(this.ctx, fp => this.access(fp) === 204 && this.windowsAdmin(fp, false));
+  private readonly jobs = new WindowsJobs(this.ctx.storage.sql);
   private revision = 0;
   private ready = false;
   private readonly pending = new Set<string>();
@@ -373,6 +387,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     this.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed", Math.floor(Date.now() / 1000) + grantLifetime);
     this.sql.exec("CREATE TABLE IF NOT EXISTS device_grants (ticket TEXT PRIMARY KEY, controller TEXT, receiver TEXT, mobile INTEGER, expires INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS windows_updaters (fingerprint TEXT PRIMARY KEY, updater TEXT UNIQUE NOT NULL, version TEXT, updaterVersion TEXT, state TEXT, sha256 TEXT, reportedUtc TEXT) WITHOUT ROWID");
+    this.jobs.initialize();
     for (const row of this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM migration_pending")) this.pending.add(row.fingerprint);
     this.ready = true;
     return true;
@@ -476,6 +491,7 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
   }
 
   private approve(item: Device) {
+    this.jobs.revoke(item.fingerprint);
     this.sql.exec("DELETE FROM windows_updaters WHERE updater=?", item.fingerprint);
     this.sql.exec("DELETE FROM roster_removed WHERE fingerprint=?", item.fingerprint);
     this.sql.exec("INSERT OR IGNORE INTO members VALUES (?, ?, ?, ?)", item.fingerprint, item.name, item.platform, Date.now());
@@ -490,9 +506,29 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     if (this.access(actor) !== 204 || !this.windowsAdmin(actor, false) || this.membership(updater) !== 403) return 403;
     const owner = this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM windows_updaters WHERE updater=?", updater).toArray()[0];
     if (owner) return owner.fingerprint === actor ? 204 : 409;
-    // Rotation invalidates the old certificate and its report together.
+    // Rotation invalidates the old certificate, its queued orders and its report together.
+    this.retireUpdater(actor);
     this.sql.exec("INSERT OR REPLACE INTO windows_updaters (fingerprint,updater) VALUES (?,?)", actor, updater);
     return 204;
+  }
+
+  private retireUpdater(fingerprint: string) {
+    for (const row of this.sql.exec<{ updater: string }>("SELECT updater FROM windows_updaters WHERE fingerprint=?", fingerprint))
+      this.jobs.revoke(row.updater);
+  }
+
+  adminJobs(actor: string, command: AdminAction) {
+    if (this.access(actor) !== 204 || !this.windowsAdmin(actor, false)) return 403;
+    return this.jobs.admin(actor, command);
+  }
+
+  updaterJobs(proof: { fingerprint: string; nonce: string; expires: number }, command: UpdaterAction) {
+    const status = this.authorizeUpdater(proof.fingerprint, proof.nonce, proof.expires);
+    return status === 204 ? this.jobs.updater(proof.fingerprint, command) : status;
+  }
+
+  softwarePackage(id: string, signature: string, index: number | null) {
+    return this.initialize() ? this.jobs.package(id, signature, index) : null;
   }
 
   authorizeUpdater(updater: string, nonce: string, expires: number, report?: WindowsReport) {
@@ -563,6 +599,8 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
       await this.ctx.blockConcurrencyWhile(async () => {
         await this.env.PAIRING.getByName(scope).revoke(removed);
         this.ctx.storage.transactionSync(() => {
+          this.retireUpdater(removed);
+          this.jobs.revoke(removed, removed);
           this.sql.exec("DELETE FROM members WHERE fingerprint=?", removed);
           this.sql.exec("DELETE FROM windows_updaters WHERE fingerprint=? OR updater=?", removed, removed);
           this.upgrades.retire(removed, false);

@@ -36,7 +36,7 @@ internal sealed class ReleaseFeed(X509Certificate2 identity)
         return identity;
     }
 
-    private async Task<byte[]> SendAsync(string route, CancellationToken ct, byte[]? body = null)
+    internal async Task<byte[]> SendAsync(string route, CancellationToken ct, byte[]? body = null)
     {
         var requestPath = "/v1/windows/" + route;
         using var message = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, WindowsFeed.Origin + requestPath);

@@ -212,10 +212,20 @@ public sealed partial class MainForm
         identity.Controls.Add(selectedIcon, 0, 0); identity.Controls.Add(identityText, 1, 0);
         var actions = new Forms.ContextMenuStrip { ShowImageMargin = false };
         AppTheme.ConfigureMenu(actions);
+        var maintenance = actions.Items.Add("", null, (_, _) =>
+        {
+            if (!CanMaintainComputer || selectedPeer is not { } target) return;
+            using var dialog = new MaintenanceForm(this, root, DeviceDisplayName(target), target.Fingerprint);
+            dialog.ShowModal(this);
+        });
+        maintenance.Name = "maintainComputer";
         var remove = actions.Items.Add("", null, async (_, _) => await RemoveSelectedComputerAsync());
         remove.Name = "removeComputer";
         deviceActions.Click += (_, _) =>
         {
+            maintenance.Text = UiText.Get("MaintTitle") + "…";
+            maintenance.Visible = CanMaintainComputer;
+            remove.Enabled = CanRemoveComputer;
             remove.Text = UiText.Get("ConnectionRemoveComputer");
             remove.ForeColor = AppTheme.Ink(DestructiveText);
             actions.Show(deviceActions, new Point(deviceActions.Width, deviceActions.Height), Forms.ToolStripDropDownDirection.BelowLeft);
@@ -284,6 +294,9 @@ public sealed partial class MainForm
         stack.SizeChanged += (_, _) => LayoutContent(); viewport.SizeChanged += (_, _) => LayoutContent();
         return viewport;
     }
+
+    private bool CanMaintainComputer => PrivateInternet && isUpdateAdmin && selectedPeer is { IsAndroid: false } peer &&
+        MaintenanceOrder.Hash(peer.Fingerprint) && !RosterBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !terminating && !quitting;
 
     private bool CanRemoveComputer => !RosterBusy && isUpdateAdmin && !supportSession && !pairingBusy && !clientUpdateBusy &&
         !FleetBusy && !fleetRefreshing && !wakeBusy && !terminating && !quitting;
@@ -421,7 +434,7 @@ public sealed partial class MainForm
             PrivateInternet && selected is { Online: true, SignInReady: true } ? UiText.Get("ConnectionConnectSignIn") : UiText.Connect);
         deviceActions.AccessibleName = UiText.Get("ConnectionDeviceActions");
         deviceActions.Visible = selectedPeer != null && selected != null;
-        deviceActions.Enabled = deviceActions.Visible && CanRemoveComputer;
+        deviceActions.Enabled = deviceActions.Visible && (CanRemoveComputer || CanMaintainComputer);
         if (connectionActionRule != null) connectionActionRule.Visible = !hideConnectAction;
         if (connectionPairRow != null) connectionPairRow.Visible = !updating && !hideConnectAction;
         connectionSettingsNote.Visible = pairingBusy || clientUpdateBusy || FleetBusy;

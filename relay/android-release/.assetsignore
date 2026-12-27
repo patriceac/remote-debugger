@@ -10,3 +10,10 @@
 !/windows/[0-9A-F]*/[0-9].bin
 !/windows/[0-9A-F]*/[12][0-9].bin
 !/windows/[0-9A-F]*/3[01].bin
+!/software/
+!/software/latest.json
+!/software/[0-9A-F]*/
+!/software/[0-9A-F]*/manifest.json
+!/software/[0-9A-F]*/[0-9].bin
+!/software/[0-9A-F]*/[12][0-9].bin
+!/software/[0-9A-F]*/3[01].bin

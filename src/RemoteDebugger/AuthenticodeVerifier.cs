@@ -194,7 +194,34 @@ internal static class AuthenticodeVerifier
     private static AuthenticodeSignatureInfo Build(X509Certificate2 certificate, int status) =>
         new(certificate.GetCertHashString(HashAlgorithmName.SHA256), certificate.Subject, status == Success, true, status);
 
-    private static int VerifyTrust(string path)
+    // MSI/MSIX may use a Windows SIP instead of an embedded PE signature.
+    // Read the leaf from the exact chain WinVerifyTrust selected.
+    internal static X509Certificate2 CatalogSigner(string path)
+    {
+        X509Certificate2? signer = null;
+        int trust = VerifyTrust(path, state =>
+        {
+            nint provider = WTHelperProvDataFromStateData(state);
+            nint chain = provider == 0 ? 0 : WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+            nint certificate = chain == 0 ? 0 : WTHelperGetProvCertFromChain(chain, 0);
+            if (certificate != 0 && Marshal.PtrToStructure<ProviderCertificate>(certificate).Context is var context && context != 0)
+                signer = new X509Certificate2(context);
+        });
+        if (trust != Success || signer == null)
+        {
+            signer?.Dispose();
+            throw new UnauthorizedAccessException("Windows could not verify the installer publisher.");
+        }
+        return signer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderCertificate { internal uint Size; internal IntPtr Context; }
+    [DllImport("wintrust.dll")] private static extern nint WTHelperProvDataFromStateData(nint state);
+    [DllImport("wintrust.dll")] private static extern nint WTHelperGetProvSignerFromChain(nint data, uint index, bool counter, uint counterIndex);
+    [DllImport("wintrust.dll")] private static extern nint WTHelperGetProvCertFromChain(nint signer, uint index);
+
+    private static int VerifyTrust(string path, Action<IntPtr>? readSigner = null)
     {
         IntPtr pathPointer = Marshal.StringToCoTaskMemUni(Path.GetFullPath(path));
         IntPtr filePointer = IntPtr.Zero;
@@ -209,9 +236,16 @@ internal static class AuthenticodeVerifier
                 FileInfo = filePointer, StateAction = 1, ProviderFlags = 0x00000004 | 0x00001000
             };
             int result = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
-            data.StateAction = 2;
-            _ = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
-            return result;
+            try
+            {
+                if (result == Success) readSigner?.Invoke(data.StateData);
+                return result;
+            }
+            finally
+            {
+                data.StateAction = 2;
+                _ = WinVerifyTrust(IntPtr.Zero, GenericVerifyV2, ref data);
+            }
         }
         finally
         {

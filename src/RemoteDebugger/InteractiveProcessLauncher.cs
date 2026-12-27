@@ -108,6 +108,8 @@ internal static class InteractiveProcessLauncher
             using var identity = new WindowsIdentity(sessionToken.DangerousGetHandle());
             if (!string.Equals(identity.User?.Value, expectedUserSid, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Interactive session user changed during update.");
+            if (arguments is ["--user-software", _] && (inputHelper || !UserSoftware.StandardUser(identity)))
+                throw new UnauthorizedAccessException("Software installation requires an unelevated interactive token.");
             using var serviceIdentity = WindowsIdentity.GetCurrent();
             if (inputHelper && !serviceIdentity.IsSystem) throw new UnauthorizedAccessException("Only the provisioned service can launch interactive input.");
             if (!DuplicateTokenEx(inputHelper ? serviceIdentity.AccessToken : sessionToken, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out var primary))

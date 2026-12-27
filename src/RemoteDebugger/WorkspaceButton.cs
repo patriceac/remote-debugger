@@ -7,6 +7,7 @@ namespace RemoteDebugger;
 internal sealed class WorkspaceButton : Button
 {
     private bool hovered, pressed;
+    internal Color GradientEnd { get; init; }
     public string Glyph { get; set; } = "";
     public string TrailingGlyph { get; set; } = "";
     public bool RailStyle { get; set; }
@@ -46,7 +47,9 @@ internal sealed class WorkspaceButton : Button
         path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
         path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90); path.CloseFigure();
         Color fill = !Enabled && !RailStyle ? AppTheme.Background(Color.FromArgb(238, 242, 245)) : pressed ? ControlPaint.Dark(BackColor, .08f) : hovered && Enabled ? ControlPaint.Light(BackColor, .08f) : BackColor;
-        using var brush = new SolidBrush(fill); e.Graphics.FillPath(brush, path);
+        using Brush brush = !Enabled || GradientEnd.IsEmpty ? new SolidBrush(fill) :
+            new LinearGradientBrush(bounds, fill, GradientEnd, LinearGradientMode.Vertical);
+        e.Graphics.FillPath(brush, path);
         bool selectedRole = RailStyle && Selected && Name == "roleController";
         if (selectedRole || FlatAppearance.BorderSize > 0 || Focused && !DisclosureStyle)
         {

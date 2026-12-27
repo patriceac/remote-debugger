@@ -2,4 +2,5 @@
 <ItemGroup Condition="'$(UpdaterPayload)' != ''">
   <EmbeddedResource Include="$(UpdaterPayload)" LogicalName="RemoteDebugger.Updater.exe" />
 </ItemGroup>
+<ItemGroup><PackageReference Include="LZMA-SDK" Version="22.1.1" /></ItemGroup>
 </Project>

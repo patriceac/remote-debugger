@@ -1,0 +1,220 @@
+using RemoteDebugger.Core;
+using Forms = System.Windows.Forms;
+
+namespace RemoteDebugger;
+
+internal sealed class AddApplicationForm : MaintenanceDialog
+{
+    internal CatalogEntry? Added { get; private set; }
+    private readonly MaintenanceClient client;
+    private readonly Forms.TextBox query = new() { BorderStyle = Forms.BorderStyle.None, MaxLength = 100 };
+    private readonly Forms.ListBox results = new()
+    {
+        Name = "packageResults", BackColor = Color.White, ForeColor = Ink, BorderStyle = Forms.BorderStyle.None, IntegralHeight = false, DrawMode = Forms.DrawMode.OwnerDrawFixed
+    };
+    private readonly Forms.Panel review;
+    private readonly WorkspaceLabel title;
+    private readonly WorkspaceLabel[] values;
+    private CatalogCandidate? candidate;
+    private bool busy;
+
+    internal AddApplicationForm(Forms.Form owner, MaintenanceClient client, bool browse)
+        : base(owner, T("AddTitle"), T("Catalog"), UiGlyph.Package, T("Search"), T("Browse"))
+    {
+        Name = "addApplicationDialog";
+        this.client = client;
+        query.Name = "searchWinGet";
+        query.Font = Face(21);
+        query.AccessibleName = T("Search");
+        query.PlaceholderText = T("SearchHint");
+        var field = ConnectionField.Wrap(query, fill: Color.FromArgb(253, 253, 254));
+        field.Dock = Forms.DockStyle.None;
+        Place(field, 0, 17, 604, 55, Body);
+        var search = ActionButton("search", "", 4, 4, 47, 47, parent: field);
+        search.Glyph = "\uE721";
+        search.AccessibleName = T("Search");
+        query.Left = Px(58);
+        query.Width = Px(532);
+        results.ItemHeight = Px(82);
+        results.AccessibleName = T("Search");
+        results.DisplayMember = nameof(WingetResult.Name);
+        Place(results, 0, 101, 604, 169, Body);
+        results.DrawItem += DrawResult;
+        review = Place(new Forms.Panel { Visible = false }, 35, 122, 604, 367);
+        title = Caption("packageName", "", 0, 10, 603, 52, parent: review);
+        title.Font = Face(29, true);
+        values = new[] { "AppVersion", "Publisher", "Source", "Installer" }.Select((key, index) =>
+        {
+            int y = 81 + index * 45;
+            Caption(key, T(key), 0, y, 208, 38, parent: review);
+            return Caption(key + "Value", "", 212, y, 390, 38, parent: review);
+        }).ToArray();
+        Place(UiGlyph.Icon("\uE73E", 41, Color.FromArgb(0, 135, 117)), 0, 275, 42, 42, review);
+        Caption("verifiedSignature", T("Verified"), 60, 278, 535, 38, parent: review);
+        FirstTab.Click += (_, _) => query.Focus();
+        SecondTab.Click += (_, _) => Browse();
+        search.Click += async (_, _) => await SearchAsync();
+        query.TextChanged += (_, _) => { results.Items.Clear(); Primary.Enabled = false; SetStatus(""); };
+        query.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode == Forms.Keys.Enter) { e.SuppressKeyPress = true; await SearchAsync(); }
+            else if (e.KeyCode == Forms.Keys.Down && results.Items.Count > 0) results.Focus();
+        };
+        results.SelectedIndexChanged += (_, _) => Primary.Enabled = !busy && results.SelectedIndex >= 0;
+        results.DoubleClick += (_, _) => { if (Primary.Enabled) Primary.PerformClick(); };
+        Primary.Click += async (_, _) =>
+        {
+            if (candidate != null) await SaveAsync();
+            else if (results.SelectedItem is WingetResult result)
+                await ReviewAsync(ct => CatalogSources.DownloadAsync(result, ct));
+        };
+        Secondary.Click += (_, _) => { if (candidate != null && !busy) ShowSearch(); };
+        Shown += (_, _) => { if (browse) Browse(); else query.Focus(); };
+        ShowSearch();
+    }
+
+    private void DrawResult(object? sender, Forms.DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= results.Items.Count || results.Items[e.Index] is not WingetResult result) return;
+        bool selected = e.State.HasFlag(Forms.DrawItemState.Selected);
+        using var background = new SolidBrush(AppTheme.Background(Color.White));
+        e.Graphics.FillRectangle(background, e.Bounds);
+        if (selected)
+        {
+            using var brush = new SolidBrush(AppTheme.Dark ? Color.FromArgb(21, 71, 79) : Color.FromArgb(215, 244, 246));
+            using var outline = ControlRegions.RoundedPath(e.Bounds, Px(6));
+            e.Graphics.FillPath(brush, outline);
+        }
+        const Forms.TextFormatFlags flags = Forms.TextFormatFlags.SingleLine | Forms.TextFormatFlags.NoPadding |
+            Forms.TextFormatFlags.NoPrefix | Forms.TextFormatFlags.VerticalCenter | Forms.TextFormatFlags.EndEllipsis;
+        int w = e.Bounds.Width - Px(40), y = e.Bounds.Y + Px(7);
+        using var strong = Face(22, true);
+        using var sub = Face(19.5f);
+        Forms.TextRenderer.DrawText(e.Graphics, result.Name, strong, new Rectangle(Px(20), y, w - Px(152), Px(34)), AppTheme.Ink(Ink), flags);
+        Forms.TextRenderer.DrawText(e.Graphics, result.Version, sub, new Rectangle(Px(20) + w - Px(148), y, Px(148), Px(34)), AppTheme.Ink(Ink), flags | Forms.TextFormatFlags.Right);
+        Forms.TextRenderer.DrawText(e.Graphics, result.Id, sub, new Rectangle(Px(20), y + Px(33), w, Px(32)), AppTheme.Ink(Muted), flags);
+    }
+
+    private void ShowSearch()
+    {
+        candidate?.Dispose();
+        candidate = null;
+        review.Visible = false;
+        Body.Visible = true;
+        SetTabsVisible(true);
+        SelectTab(false);
+        Hint.Text = T("PerUser");
+        Secondary.Text = UiText.Cancel;
+        Secondary.DialogResult = Forms.DialogResult.Cancel;
+        Primary.Text = T("Review");
+        Primary.Enabled = results.SelectedIndex >= 0;
+        SetStatus("");
+        query.Focus();
+    }
+
+    private void ShowReview(CatalogEntry entry)
+    {
+        Body.Visible = false;
+        SetTabsVisible(false);
+        title.Text = entry.Name;
+        values[0].Text = entry.Version;
+        values[1].Text = entry.Publisher;
+        values[2].Text = entry.Source == "winget" ? "WinGet" : T("File");
+        values[3].Text = entry.Kind switch { "inno" => "Inno Setup", "msi" => "Windows Installer (MSI)",
+            "msix" => "MSIX", "nsis" => "NSIS", _ => "—" };
+        Tips.SetToolTip(values[1], entry.Publisher + Environment.NewLine + entry.PublisherSha256);
+        Tips.SetToolTip(values[2], entry.Source == "winget" ? entry.WingetId : Path.GetFileName(candidate?.FileName));
+        Tips.SetToolTip(title, entry.Name + Environment.NewLine + entry.Sha256);
+        Hint.Text = T("ReviewHint");
+        review.Visible = true;
+        Secondary.Text = T("Back");
+        Secondary.DialogResult = Forms.DialogResult.None;
+        Primary.Text = T("Add");
+        SetStatus("");
+    }
+
+    private async void Browse()
+    {
+        if (busy) return;
+        SelectTab(true);
+        using var picker = new Forms.OpenFileDialog
+        {
+            Title = T("Browse"), Filter = T("Installer") + "|*.exe;*.msi;*.msix", CheckFileExists = true, RestoreDirectory = true
+        };
+        if (picker.ShowDialog(this) == Forms.DialogResult.OK) await ReviewAsync(ct => CatalogSources.InspectAsync(picker.FileName, ct));
+        if (!IsDisposed && candidate == null) SelectTab(false);
+    }
+
+    private void SetBusy(bool value)
+    {
+        busy = value;
+        FirstTab.Enabled = SecondTab.Enabled = Body.Enabled = !value;
+        Secondary.Enabled = !value || candidate == null;
+        Primary.Enabled = !value && (candidate != null || results.SelectedIndex >= 0);
+    }
+
+    private async Task SearchAsync()
+    {
+        string term = query.Text.Trim();
+        if (busy || term.Length < 2) return;
+        var ct = Lifetime.Token;
+        SetBusy(true);
+        results.Items.Clear();
+        SetStatus(T("Searching"));
+        try
+        {
+            var matches = await CatalogSources.SearchAsync(term, ct);
+            if (ct.IsCancellationRequested) return;
+            results.Items.AddRange(matches);
+            if (matches.Length != 0) results.SelectedIndex = 0;
+            SetStatus(matches.Length == 0 ? T("NoResults") : "");
+        }
+        catch (Exception ex) { if (!ct.IsCancellationRequested) SetStatus(T("Unavailable"), true, detail: ex.Message); }
+        finally { if (!ct.IsCancellationRequested) { SetBusy(false); query.Focus(); } }
+    }
+
+    private async Task ReviewAsync(Func<CancellationToken, Task<CatalogCandidate>> inspect)
+    {
+        if (busy) return;
+        var ct = Lifetime.Token;
+        SetBusy(true);
+        SetStatus(T("Checking"));
+        try
+        {
+            var result = await inspect(ct);
+            if (ct.IsCancellationRequested) { result.Dispose(); return; }
+            candidate = result;
+            ShowReview(result.Entry);
+        }
+        catch (Exception ex) { if (!ct.IsCancellationRequested) SetStatus(T("Rejected"), true, detail: ex.Message); }
+        finally { if (!ct.IsCancellationRequested) SetBusy(false); }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy || candidate == null) return;
+        var ct = Lifetime.Token;
+        SetBusy(true);
+        SetStatus(UiText.Format(T("Uploading"), 0));
+        try
+        {
+            Added = await client.AddAsync(candidate, ct, new Progress<int>(p =>
+            {
+                if (!ct.IsCancellationRequested && busy) SetStatus(UiText.Format(T("Uploading"), p));
+            }));
+            if (!ct.IsCancellationRequested) DialogResult = Forms.DialogResult.OK;
+        }
+        catch (Exception ex) { if (!ct.IsCancellationRequested) SetStatus(T("Failed"), true, detail: ex.Message); }
+        finally
+        {
+            if (!ct.IsCancellationRequested) SetBusy(false);
+            else candidate.Dispose();
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !busy) candidate?.Dispose();
+        base.Dispose(disposing);
+    }
+}

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { SELF } from "cloudflare:test";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
@@ -36,7 +37,7 @@ const directory = env.DIRECTORY.getByName("private-clients-" + scope);
 beforeEach(async () => {
   await runInDurableObject(directory, (_, state) => {
     const sql = state.storage.sql;
-    sql.exec("DROP TABLE IF EXISTS windows_upgrade; DROP TABLE IF EXISTS windows_updaters; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
+    sql.exec("DROP TABLE IF EXISTS software_parts; DROP TABLE IF EXISTS software_catalog; DROP TABLE IF EXISTS windows_presence; DROP TABLE IF EXISTS windows_jobs; DROP TABLE IF EXISTS windows_upgrade; DROP TABLE IF EXISTS windows_updaters; DROP TABLE IF EXISTS members; DROP TABLE IF EXISTS roster; DROP TABLE IF EXISTS roster_removed; " +
       "DROP TABLE IF EXISTS mobile_selection; DROP TABLE IF EXISTS mobile_controllers; DROP TABLE IF EXISTS mobile_cutoffs; DROP TABLE IF EXISTS device_grants; DROP TABLE IF EXISTS migration_pending");
     sql.exec("CREATE TABLE roster (fingerprint TEXT PRIMARY KEY, name TEXT, platform TEXT, seen INTEGER)");
     for (const row of seed) sql.exec("INSERT INTO roster VALUES (?,?,?,0)", row.fingerprint, row.name, row.platform);
@@ -224,6 +225,211 @@ describe("phone setup", () => {
     expect(new TextDecoder().decode(await download.arrayBuffer())).toBe("/receiver.apk");
     expect((await redeem()).status).toBe(410);
     expect((await SELF.fetch("https://relay/receiver.apk")).status).toBe(401);
+  });
+});
+
+describe("Windows maintenance", () => {
+  const path = "windows/jobs", root = "https://relay/v1/" + path;
+  const assets = { ...env, ANDROID_RELEASE: { fetch: async (req: Request) => new Response(new URL(req.url).pathname) } as Fetcher };
+  const submit = (body: object) => post(path, body, pc, true);
+  const cancel = (id: string) => post(path + "/cancel", { id }, pc, true);
+  const report = (id: string, state: string, detail = "") => post(path + "/report", { id, state, detail }, outsider);
+  const presence = (account: string) => post(path + "/presence", { account, accountName: account ? "Home\\Player" : "" }, outsider);
+  async function get(route: string, actor = pc, admin = true) {
+    const url = root + "/" + route;
+    return relay.fetch(new Request(url, { headers: { ...await deviceHeaders(actor, url), ...admin && await signedHeaders(url) } }), assets);
+  }
+  async function poll() { return (await (await get("poll", outsider, false)).json<{ jobs: object[] }>()).jobs; }
+  async function order(changes: object = {}) {
+    const issued = Math.floor(Date.now() / 1000);
+    const value = { id: crypto.randomUUID().replaceAll("-", ""), actor: pc.fingerprint, target: outsider.fingerprint,
+      operation: "repair", packageId: "remote-debugger", version: "0.11.0", sha256: secret(), account: "-", issued, expires: issued + 3600, ...changes };
+    const message = ["RemoteDebugger.Maintenance.v1", ...Object.values(value)].join("|");
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await authority(), new TextEncoder().encode(message));
+    return { ...value, signature: toBase64(signature) };
+  }
+  beforeEach(async () => { expect((await post("windows/enroll", { updater: outsider.fingerprint }, pc)).status).toBe(204); });
+
+  const catalog = (route: string, body: object, admin = true) => post(path + "/catalog/" + route, body, pc, admin);
+  const list = async () => (await get("catalog")).json<object[]>();
+  async function entry(bytes: Uint8Array, changes: object = {}) {
+    const sha = sha256(bytes);
+    const data = { id: "app-" + sha.toLowerCase(), name: "Éditeur", version: "2.0.0-beta+4", kind: "inno", source: "file",
+      wingetId: "", publisher: "Publisher", publisherSha256: secret(), sha256: sha, size: bytes.length, ...changes };
+    const canonical = ["RemoteDebugger.Catalog.v1", ...Object.values(data)].join("|");
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await authority(), new TextEncoder().encode(canonical));
+    return { ...data, signature: toBase64(signature) };
+  }
+
+  it("authenticates every catalog mutation, hashes all chunks, and pins downloads to a live account order", async () => {
+    const bytes = new Uint8Array(1024 * 1024 + 3).fill(27);
+    const e = await entry(bytes, { kind: "msi", source: "winget", wingetId: "Publisher.Editor" });
+    const tail = toBase64(bytes.slice(-3).buffer), first = Buffer.from(bytes.subarray(0, -3)).toString("base64");
+    const part = (index: number, data: string, admin = true) => catalog(e.sha256 + "/" + index, { data }, admin);
+    const commit = () => catalog("commit", { id: e.id });
+    const remove = () => catalog("remove", { id: e.id });
+    const account = secret(), install = { operation: "install", packageId: e.id, account, version: e.version, sha256: e.sha256 };
+    const job = await order(install);
+    expect((await get("catalog", pc, false)).status).toBe(403);
+    expect((await get("catalog", phone)).status).toBe(403);
+    expect((await catalog("start", e, false)).status).toBe(403);
+    expect((await catalog("start", { ...e, publisher: "Someone else" })).status).toBe(403);
+    expect((await catalog("start", { ...e, flags: "/run" })).status).toBe(400);
+    expect((await catalog("start", await entry(bytes, { name: "Bad|name" }))).status).toBe(400);
+    expect((await catalog("start", e)).status).toBe(204);
+    expect((await catalog("start", await entry(bytes))).status).toBe(409);
+    expect((await part(1, tail, false)).status).toBe(403);
+    expect((await part(1, "AAA=")).status).toBe(400);
+    expect((await part(1, tail)).status).toBe(204);
+    expect((await commit()).status).toBe(409);
+    expect((await submit(job)).status).toBe(409);
+    expect(await list()).toEqual([]);
+    expect((await part(1, "AAAA")).status).toBe(204);
+    expect((await part(0, first)).status).toBe(204);
+    expect((await commit()).status).toBe(422);
+    expect((await part(1, tail)).status).toBe(204);
+    expect((await commit()).status).toBe(204);
+    await evictDurableObject(directory);
+    expect(await list()).toEqual([e]);
+    expect((await catalog("start", e)).status).toBe(204);
+    expect((await part(1, tail)).status).toBe(204);
+    expect((await part(1, "AAAA")).status).toBe(409);
+    expect((await commit()).status).toBe(204);
+    expect((await submit(await order({ ...install, operation: "repair", account: "-" }))).status).toBe(400);
+    expect((await submit(await order({ ...install, version: "1.0" }))).status).toBe(409);
+    expect((await presence(account)).status).toBe(204);
+    const game = await order({ operation: "install", packageId: "solitaire-collection", account, version: "1.4.0" });
+    expect((await submit(game)).status).toBe(204);
+    expect((await report(game.id, "pendingActivation")).status).toBe(204);
+    expect((await submit(job)).status).toBe(204);
+    expect(await poll()).toEqual([{ ...job, state: "queued" }]);
+    expect((await remove()).status).toBe(409);
+    const read = (file: string, signature = job.signature) => relay.fetch(new Request(root + "/package/" + job.id + "/" + file,
+      { headers: { "X-Software-Order": signature } }), assets);
+    expect((await read("0.bin")).status).toBe(403);
+    expect((await report(job.id, "downloading")).status).toBe(204);
+    expect((await read("0.bin", game.signature)).status).toBe(403);
+    expect(await (await read("manifest.json")).json()).toEqual(e);
+    const copy = new Uint8Array(bytes.length);
+    copy.set(new Uint8Array(await (await read("0.bin")).arrayBuffer()));
+    copy.set(new Uint8Array(await (await read("1.bin")).arrayBuffer()), 1024 * 1024);
+    expect(sha256(copy)).toBe(e.sha256);
+    expect((await read("2.bin")).status).toBe(404);
+    expect((await report(job.id, "pendingActivation")).status).toBe(409);
+    expect((await report(job.id, "installed")).status).toBe(204);
+    expect((await read("0.bin")).status).toBe(403);
+    expect(await poll()).toEqual([{ ...game, state: "pendingActivation" }]);
+    expect((await remove()).status).toBe(204);
+    expect(await list()).toEqual([]);
+    expect((await submit(await order(install))).status).toBe(409);
+    await runInDurableObject(directory, (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) n FROM software_parts").one().n).toBe(0);
+    });
+  });
+
+  it("bounds disk reservation, expires partial uploads, and removes unfinished data on controller revocation", async () => {
+    const first = await entry(new Uint8Array([0]), { size: 512 * 1024 * 1024, kind: "msix" });
+    const second = await entry(new Uint8Array([1]), { size: 512 * 1024 * 1024, kind: "nsis" });
+    expect((await catalog("start", first)).status).toBe(204);
+    expect((await catalog("start", second)).status).toBe(507);
+    await runInDurableObject(directory, (_, state) => { state.storage.sql.exec("UPDATE software_catalog SET touched=0"); });
+    expect((await catalog("start", second)).status).toBe(204);
+    await devices({ remove: pc.fingerprint });
+    await runInDurableObject(directory, (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) n FROM software_catalog").one().n).toBe(0);
+    });
+  });
+
+  it("binds controller authority, device, operation and exact release to a replay-safe, cancellable order", async () => {
+    const job = await order();
+    expect((await post(path, job, pc)).status).toBe(403);
+    const delegated = await signedHeaders(root);
+    expect((await SELF.fetch(root, { method: "POST", body: JSON.stringify(job), headers: {
+      ...await deviceHeaders(pc, root, JSON.stringify(job)), ...delegated, "X-Controller-Delegation": "phone"
+    } })).status).toBe(403);
+    expect((await get("status", phone)).status).toBe(403);
+    expect((await get("latest.json", pc, false)).status).toBe(403);
+    expect(await (await get("latest.json")).text()).toBe("/windows/latest.json");
+    expect(await (await get("software.json")).text()).toBe("/software/latest.json");
+    expect((await submit({ ...job, sha256: secret() })).status).toBe(403);
+    expect((await submit(await order({ target: secret() }))).status).toBe(403);
+    expect((await submit(await order({ actor: phone.fingerprint }))).status).toBe(403);
+    expect((await submit(await order({ expires: job.issued - 1 }))).status).toBe(400);
+    expect((await submit(await order({ issued: job.issued, expires: job.issued + 7 * 86400 + 1 }))).status).toBe(400);
+    expect((await submit(await order({ packageId: "solitaire-collection" }))).status).toBe(400);
+    expect((await submit({ ...job, args: "unsafe" })).status).toBe(400);
+    expect((await submit(job)).status).toBe(204);
+    expect((await submit(await order({ operation: "rollback" }))).status).toBe(409);
+    expect((await get("poll", pc, false)).status).toBe(403);
+    const once = await deviceHeaders(outsider, root + "/poll");
+    expect((await SELF.fetch(root + "/poll", { headers: once })).status).toBe(200);
+    expect((await SELF.fetch(root + "/poll", { headers: once })).status).toBe(403);
+    expect(await poll()).toEqual([{ ...job, state: "queued" }]);
+    expect((await report(job.id, "pendingActivation")).status).toBe(409);
+    expect((await report(job.id, "waiting")).status).toBe(204);
+    expect((await cancel(job.id)).status).toBe(204);
+    await evictDurableObject(directory);
+    expect((await submit(job)).status).toBe(409);
+    expect((await report(job.id, "installing")).status).toBe(409);
+    expect(await poll()).toEqual([]);
+    expect(await (await get("status")).json()).toMatchObject({
+      jobs: [{ order: job, state: "cancelled" }], devices: [{ target: outsider.fingerprint, account: "", active: false }]
+    });
+  });
+
+  it("keeps software per account, serves only its authorized chunks, and verifies activation separately", async () => {
+    const account = secret(), game = { operation: "install", packageId: "solitaire-collection", account, version: "1.4.0" };
+    const job = await order(game), rd = await order(), id = job.id;
+    const asset = (file: string, signature = job.signature) => relay.fetch(new Request(root + "/package/" + id + "/" + file,
+      { headers: { "X-Software-Order": signature } }), assets);
+    expect((await submit(job)).status).toBe(204);
+    expect((await submit(rd)).status).toBe(204);
+    expect((await presence(secret())).status).toBe(204);
+    expect(await poll()).toEqual([{ ...rd, state: "queued" }]);
+    expect((await report(id, "installing")).status).toBe(403);
+    expect((await presence(account)).status).toBe(204);
+    expect(await poll()).toContainEqual({ ...job, state: "queued" });
+    expect((await asset("0.bin")).status).toBe(403);
+    expect((await report(id, "downloading")).status).toBe(204);
+    expect((await cancel(id)).status).toBe(409);
+    expect((await asset("0.bin", rd.signature)).status).toBe(403);
+    expect((await asset("32.bin")).status).toBe(404);
+    expect(new TextDecoder().decode(await (await asset("0.bin")).arrayBuffer())).toBe("/software/" + job.sha256 + "/0.bin");
+    expect((await presence("")).status).toBe(204);
+    expect(await (await get("status")).json()).toMatchObject({ devices: [{ account, active: false }] });
+    expect((await asset("0.bin")).status).toBe(403);
+    expect((await presence(account)).status).toBe(204);
+    expect((await report(id, "installing")).status).toBe(204);
+    expect((await report(id, "pendingActivation")).status).toBe(204);
+    expect((await report(id, "downloading")).status).toBe(409);
+    expect((await asset("0.bin")).status).toBe(403);
+    expect(await (await asset("manifest.json")).text()).toBe("/software/" + job.sha256 + "/manifest.json");
+    expect((await submit(await order(game))).status).toBe(409);
+    const newer = await order({ ...game, version: "1.4.1" });
+    expect((await submit(newer)).status).toBe(204);
+    expect(await poll()).toEqual([{ ...rd, state: "queued" }, { ...newer, state: "queued" }]);
+    expect((await report(newer.id, "installed")).status).toBe(204);
+    expect((await report(newer.id, "installed")).status).toBe(204);
+    expect((await report(newer.id, "failed")).status).toBe(409);
+    expect((await asset("manifest.json")).status).toBe(403);
+    expect(await poll()).toEqual([{ ...rd, state: "queued" }]);
+  });
+
+  it("retires the old target on rotation and revokes package access when its owner is removed", async () => {
+    const old = await order();
+    expect((await submit(old)).status).toBe(204);
+    for (const updater of [secret(), outsider.fingerprint])
+      expect((await post("windows/enroll", { updater }, pc)).status).toBe(204);
+    expect(await poll()).toEqual([]);
+    const account = secret(), job = await order({ operation: "install", packageId: "solitaire-collection", account });
+    expect((await presence(account)).status).toBe(204);
+    expect((await submit(job)).status).toBe(204);
+    expect((await report(job.id, "downloading")).status).toBe(204);
+    await devices({ remove: pc.fingerprint });
+    expect((await get("poll", outsider, false)).status).toBe(403);
+    expect((await relay.fetch(new Request(root + "/package/" + job.id + "/0.bin", {
+      headers: { "X-Software-Order": job.signature }
+    }), assets)).status).toBe(403);
   });
 });
 

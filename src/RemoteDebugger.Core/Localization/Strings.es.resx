@@ -1229,4 +1229,70 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="WindowsMaintenanceShared" xml:space="preserve"><value>Hay un administrador conectado. Los controladores autorizados pueden comprobar o reparar Remote Debugger durante la asistencia.</value></data>
   <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows muestra la pantalla de inicio de sesión. Conéctate para continuar.</value></data>
   <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Ir al inicio de sesión</value></data>
+  <data name="MaintTitle" xml:space="preserve"><value>Mantenimiento</value></data>
+  <data name="MaintSoftware" xml:space="preserve"><value>Software</value></data>
+  <data name="MaintInstalledVersion" xml:space="preserve"><value>Versión instalada</value></data>
+  <data name="MaintAccount" xml:space="preserve"><value>Cuenta de Windows</value></data>
+  <data name="MaintVersion" xml:space="preserve"><value>Versión disponible</value></data>
+  <data name="MaintRestore" xml:space="preserve"><value>Restaurar</value></data>
+  <data name="MaintPrevious" xml:space="preserve"><value>Versión firmada anterior</value></data>
+  <data name="MaintRepairOption" xml:space="preserve"><value>Reparar Remote Debugger</value></data>
+  <data name="MaintRollbackOption" xml:space="preserve"><value>Volver a la versión anterior</value></data>
+  <data name="MaintRepairHint" xml:space="preserve"><value>Reinstala la versión firmada y repara el servicio de asistencia. Las sesiones activas permanecen abiertas.</value></data>
+  <data name="MaintRollbackHint" xml:space="preserve"><value>Restaura la última copia verificada de Remote Debugger en este equipo. Las sesiones activas permanecen abiertas.</value></data>
+  <data name="MaintSolitaireHint" xml:space="preserve"><value>La partida actual seguirá abierta. La nueva versión se iniciará la próxima vez que se abra Solitaire.</value></data>
+  <data name="MaintInstallHint" xml:space="preserve"><value>Instala en la cuenta de Windows seleccionada sin privilegios de administrador.</value></data>
+  <data name="MaintInstall" xml:space="preserve"><value>Instalar</value></data>
+  <data name="MaintInstallUpdate" xml:space="preserve"><value>Actualizar</value></data>
+  <data name="MaintRepair" xml:space="preserve"><value>Reparar</value></data>
+  <data name="MaintRollback" xml:space="preserve"><value>Restaurar</value></data>
+  <data name="MaintRollbackConfirm" xml:space="preserve"><value>¿Restaurar la versión anterior verificada de Remote Debugger en {0}? La versión actual dejará de instalarse automáticamente.</value></data>
+  <data name="MaintInstallReady" xml:space="preserve"><value>Listo para instalar</value></data>
+  <data name="MaintRepairReady" xml:space="preserve"><value>Listo para reparar</value></data>
+  <data name="MaintRollbackReady" xml:space="preserve"><value>Listo para restaurar</value></data>
+  <data name="MaintUnavailable" xml:space="preserve"><value>Servicio no disponible</value></data>
+  <data name="MaintUnenrolled" xml:space="preserve"><value>Actualizador sin registrar</value></data>
+  <data name="MaintChanged" xml:space="preserve"><value>Cambió la cuenta o el equipo. Vuelve a abrir.</value></data>
+  <data name="MaintNoAccount" xml:space="preserve"><value>Esperando inicio de sesión</value></data>
+  <data name="MaintNoRelease" xml:space="preserve"><value>Versión no disponible</value></data>
+  <data name="MaintQueued" xml:space="preserve"><value>En cola</value></data>
+  <data name="MaintWaiting" xml:space="preserve"><value>Esperando al equipo</value></data>
+  <data name="MaintDownloading" xml:space="preserve"><value>Descargando…</value></data>
+  <data name="MaintInstalling" xml:space="preserve"><value>Instalando…</value></data>
+  <data name="MaintNextLaunch" xml:space="preserve"><value>Se activará al abrir</value></data>
+  <data name="MaintInstalled" xml:space="preserve"><value>Instalado</value></data>
+  <data name="MaintRolledBack" xml:space="preserve"><value>Versión restaurada</value></data>
+  <data name="MaintSuperseded" xml:space="preserve"><value>Solicitud reemplazada</value></data>
+  <data name="MaintCancelled" xml:space="preserve"><value>Cancelado</value></data>
+  <data name="MaintRevoked" xml:space="preserve"><value>Acceso revocado</value></data>
+  <data name="MaintExpired" xml:space="preserve"><value>Solicitud caducada</value></data>
+  <data name="MaintFailed" xml:space="preserve"><value>Error en la solicitud</value></data>
+  <data name="MaintChoose" xml:space="preserve"><value>Elige una aplicación</value></data>
+  <data name="MaintSearchMore" xml:space="preserve"><value>Buscar en WinGet…</value></data>
+  <data name="MaintBrowseMore" xml:space="preserve"><value>Examinar…</value></data>
+  <data name="MaintRemove" xml:space="preserve"><value>Quitar del catálogo</value></data>
+  <data name="MaintRemoveConfirm" xml:space="preserve"><value>¿Quitar {0} del catálogo privado? Se conservarán las instalaciones existentes.</value></data>
+  <data name="MaintAddTitle" xml:space="preserve"><value>Añadir aplicación</value></data>
+  <data name="MaintCatalog" xml:space="preserve"><value>Catálogo privado</value></data>
+  <data name="MaintSearch" xml:space="preserve"><value>Buscar en WinGet</value></data>
+  <data name="MaintBrowse" xml:space="preserve"><value>Examinar</value></data>
+  <data name="MaintSearchHint" xml:space="preserve"><value>Escribe un nombre y pulsa Intro</value></data>
+  <data name="MaintPerUser" xml:space="preserve"><value>Solo se admiten instalaciones por usuario.</value></data>
+  <data name="MaintReview" xml:space="preserve"><value>Revisar</value></data>
+  <data name="MaintReviewHint" xml:space="preserve"><value>El instalador se guardará en el catálogo privado. Todavía no se instalará nada.</value></data>
+  <data name="MaintAppVersion" xml:space="preserve"><value>Versión</value></data>
+  <data name="MaintPublisher" xml:space="preserve"><value>Editor</value></data>
+  <data name="MaintSource" xml:space="preserve"><value>Origen</value></data>
+  <data name="MaintInstaller" xml:space="preserve"><value>Instalador</value></data>
+  <data name="MaintFile" xml:space="preserve"><value>Archivo local</value></data>
+  <data name="MaintVerified" xml:space="preserve"><value>Firma verificada</value></data>
+  <data name="MaintBack" xml:space="preserve"><value>Volver</value></data>
+  <data name="MaintAdd" xml:space="preserve"><value>Añadir al catálogo</value></data>
+  <data name="MaintNoResults" xml:space="preserve"><value>Sin resultados</value></data>
+  <data name="MaintSearching" xml:space="preserve"><value>Buscando…</value></data>
+  <data name="MaintChecking" xml:space="preserve"><value>Verificando…</value></data>
+  <data name="MaintUploading" xml:space="preserve"><value>Enviando · {0} %</value></data>
+  <data name="MaintRejected" xml:space="preserve"><value>Instalador no disponible o incompatible</value></data>
+  <data name="MaintInUse" xml:space="preserve"><value>Esperando el cierre</value></data>
+  <data name="MaintOtherJob" xml:space="preserve"><value>Hay otra tarea pendiente</value></data>
 </root>

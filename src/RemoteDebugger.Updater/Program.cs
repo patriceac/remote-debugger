@@ -22,7 +22,8 @@ internal sealed class UpdateService : ServiceBase
         Run(new UpdateService { ServiceName = WindowsFeed.ServiceName, CanShutdown = true });
     }
 
-    protected override void OnStart(string[] args) => worker = Task.Run(() => RunAsync(stop.Token));
+    protected override void OnStart(string[] args) => worker = Task.WhenAll(
+        Task.Run(() => RunAsync(stop.Token)), Task.Run(() => new MaintenancePoller().RunAsync(stop.Token)));
     protected override void OnCustomCommand(int command) => SignalCheck(command, checkNow);
     internal static void SignalCheck(int command, SemaphoreSlim wake)
     {
@@ -120,7 +121,8 @@ internal sealed class UpdateService : ServiceBase
                 ?? throw new InvalidDataException();
             baseline = new(seed.Version, seed.Sha256, pin);
         }
-        if (installer.LastInstalled is { } last && (UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version) ||
+        if (installer.LastInstalled is { } last && (installer.HeldBackSha256 == baseline.Sha256 ||
+            UpdatePolicy.ReleaseVersion(last.Version) > UpdatePolicy.ReleaseVersion(baseline.Version) ||
             (last.Version == baseline.Version && last.Sha256 != baseline.Sha256)))
             baseline = new(last.Version, last.Sha256, pin);
         var release = await feed.CheckAsync(publisher, ct);
@@ -153,7 +155,7 @@ internal sealed class UpdateService : ServiceBase
         // On first enrollment prove the complete download path with the installed
         // release. Never reinstall identical bytes just to test the updater.
         bool first = !File.Exists(WindowsFeed.Receipt);
-        bool newer = release.IsNewer(baseline.Version, installer.FailedSha256);
+        bool newer = release.IsNewer(baseline.Version, installer.FailedSha256) && release.Sha256 != installer.HeldBackSha256;
         if (first && !newer && (release.Version != baseline.Version || release.Sha256 != baseline.Sha256))
             throw new InvalidDataException("Waiting for the enrolled release.");
         try

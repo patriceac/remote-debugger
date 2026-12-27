@@ -61,6 +61,20 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         catch { key.Dispose(); throw; }
     }
 
+    internal CatalogEntry Sign(CatalogEntry entry)
+    {
+        RequireController();
+        using var key = Open();
+        return entry.Sign(key);
+    }
+
+    internal MaintenanceOrder Sign(MaintenanceOrder order)
+    {
+        RequireController();
+        using var key = Open();
+        return order.Sign(key);
+    }
+
     public string Sign(string nonce, string target, string operation, string binary)
     {
         using var key = Open();

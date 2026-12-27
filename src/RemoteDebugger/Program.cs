@@ -9,6 +9,7 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--user-software", var jobId]) return (int)UserSoftware.RunAsync(jobId).GetAwaiter().GetResult();
         if (args is ["--recover-update"]) return SupportInstaller.UpdateGuard.Recover();
         if (args is ["--installer-begin-upgrade" or "--installer-commit-upgrade" or "--installer-abort-upgrade", var owner] &&
             int.TryParse(owner, out int pid)) return SupportInstaller.UpdateGuard.Installer(args[0], pid);
@@ -180,6 +181,38 @@ public static class Program
             {
                 try { FfmpegRuntime.EnsureAvailable(); return 0; }
                 catch (Exception ex) { Console.WriteLine(ex.GetBaseException().Message); return 1; }
+            }
+            if (verb is "catalog-list" or "catalog-search" or "catalog-review" or "catalog-add" or "catalog-remove")
+            {
+                var admin = new MaintenanceClient(Option("--data-root", Vault.DefaultRoot));
+                var result = await admin.CatalogCommandAsync(verb, Option("--query"), Option("--file"),
+                    Option("--winget"), Option("--version"), Option("--id"), ct.Token);
+                Console.WriteLine(Json.Text(result));
+                return 0;
+            }
+            if (verb == "maintenance-check-local")
+            {
+                string root = Vault.DefaultRoot;
+                var admin = new UpdateAdminStore(root);
+                admin.RequireController();
+                var fingerprint = AgentServer.StoredFingerprint(root) ?? throw new InvalidOperationException("No local identity.");
+                var updater = File.ReadAllText(WindowsFeed.Enrolled);
+                var rows = await UpdaterEnrollment.StatusAsync(root, ct.Token);
+                if (!rows.EnumerateArray().Any(row => row.Str("fingerprint") == fingerprint && row.Str("updater") == updater))
+                    throw new InvalidOperationException("No matching local updater.");
+                var peer = new Peer(Environment.MachineName, "127.0.0.1", 45832, fingerprint);
+                var local = RemoteClient.ForDiscoveredPeer(peer, root, directOnly: true);
+                var data = await local.AdminRequestAsync("admin.checkNow", ct.Token, new { updater });
+                Console.WriteLine(Json.Text(new { ok = true, data }));
+                return 0;
+            }
+            if (verb is "maintenance-status" or "maintenance-repair" or "maintenance-rollback" or "maintenance-install" or "maintenance-cancel")
+            {
+                var admin = new MaintenanceClient(Option("--data-root", Vault.DefaultRoot));
+                var result = await admin.CommandAsync(verb, Option("--device"), Option("--account"),
+                    Option("--package"), Option("--id"), ct.Token);
+                Console.WriteLine(Json.Text(result));
+                return 0;
             }
             if (verb == "updater-status")
             {

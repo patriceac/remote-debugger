@@ -104,6 +104,7 @@ internal sealed class SupportBrokerHost : IDisposable
         RuntimeCache.AfterCommit();
         try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
+        _ = Task.Run(() => SoftwareDelivery.ListenAsync(configuration, lifetime), lifetime);
         await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime);
         if (UpdaterEnrollment.Ready && File.Exists(WindowsFeed.Enrolled)) await MachineUpdateCheck.ListenAsync(lifetime);
     }
