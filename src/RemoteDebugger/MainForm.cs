@@ -167,6 +167,7 @@ public sealed partial class MainForm : Forms.Form
     private bool changingAdminMaintenance;
     private long nextRoleCheck;
     private string ConnectionPath => Path.Combine(root, "controller.connection");
+    private bool movingOrSizing;
     private readonly Forms.Timer renderTimer = new() { Interval = 250 };
     private readonly Forms.Timer inputRecoveryTimer = new() { Interval = 750 };
     private readonly Forms.Timer cursorTimer = new() { Interval = 50 };
@@ -301,6 +302,9 @@ public sealed partial class MainForm : Forms.Form
             }
             DisposeResources();
         };
+        // Windows sends the same begin/end pair for title-bar moves and border drags.
+        ResizeBegin += (_, _) => { movingOrSizing = true; SuspendLayout(); };
+        ResizeEnd += (_, _) => { movingOrSizing = false; ResumeLayout(true); };
         Resize += (_, _) => { RefreshIdlePriority(); UpdateMinimizedViewing(); RefreshDiscoveryIfDue(); };
         VisibleChanged += (_, _) => { RefreshIdlePriority(); RefreshDiscoveryIfDue(); };
         ResumeLayout(true);
@@ -1196,7 +1200,7 @@ public sealed partial class MainForm : Forms.Form
         SampleDiagnostics();
         RefreshPowerHold();
         UpdateSupportConnectionNotice();
-        if (!Visible || WindowState == Forms.FormWindowState.Minimized) return;
+        if (movingOrSizing || !Visible || WindowState == Forms.FormWindowState.Minimized) return;
         UpdateAgentState(); if (PrivateInternet) UpdatePrivateAgentState(); UpdateInternetState(); UpdateAgentPresentation(); UpdateHeader(); RefreshControllerControls(); RefreshFooter(); RefreshInputStatus();
         if (fleetRefreshing || fleet.Values.Any(device => NeedsFleetProgressAnimation(device.State))) peers.Invalidate();
         if (updateProgressArea.Visible && updateProgressFill.BackColor == AppTheme.Background(Teal)) RefreshUpdateProgress();

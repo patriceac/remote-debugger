@@ -130,6 +130,7 @@ public sealed partial class MainForm
         peers.ShowItemToolTips = true;
         peerActivityTimer.Tick += (_, _) =>
         {
+            if (movingOrSizing) return;
             if (peers.Visible && WindowState != Forms.FormWindowState.Minimized) peers.Invalidate();
             else peerActivityTimer.Stop();
         };
