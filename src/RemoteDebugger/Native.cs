@@ -32,6 +32,7 @@ public static class Native
         return false;
     }
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
@@ -233,6 +234,23 @@ public static class Native
             }
         }
         HandleInput(a); return new { sent = true };
+    }
+
+    // Some tray helpers leave a few-pixel window in the foreground after sign-in.
+    internal static bool IsFocusPlaceholder(Rectangle bounds, Point click) =>
+        bounds.Width is > 0 and <= 4 && bounds.Height is > 0 and <= 4 && !bounds.Contains(click);
+
+    internal static void RestoreDesktopFocusForClick(Point click)
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == 0 || !GetWindowRect(foreground, out var r) ||
+            !IsFocusPlaceholder(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom), click)) return;
+
+        using var user = WindowsIdentity.GetCurrent();
+        if (user.IsSystem || !user.IsAuthenticated || !DesktopCapture.UserDesktopIsActive) return;
+        var shell = GetShellWindow();
+        if (shell != 0 && shell != foreground && GetForegroundWindow() == foreground)
+            SetForegroundWindow(shell); // Windows decides. Never synthesize a second click.
     }
 
     internal static void InjectPointer(Point point, string kind, string button, int delta)

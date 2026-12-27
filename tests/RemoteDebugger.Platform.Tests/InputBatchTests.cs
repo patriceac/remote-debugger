@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Drawing;
 using System.Text.Json;
 using System.Threading.Channels;
 using RemoteDebugger;
@@ -9,6 +10,18 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class InputBatchTests
 {
+    [Fact]
+    public void OnlyTinyForegroundWindowsOutsideTheClickNeedFocusRecovery()
+    {
+        var helper = new Rectangle(32, 32, 2, 2);
+        var click = new Point(426, 1170);
+        Assert.True(Native.IsFocusPlaceholder(helper, click));
+        Assert.False(Native.IsFocusPlaceholder(helper, helper.Location));
+        Assert.False(Native.IsFocusPlaceholder(new Rectangle(0, 0, 800, 600), click));
+        Assert.False(Native.IsFocusPlaceholder(new Rectangle(0, 0, 2, 80), click));
+        Assert.False(Native.IsFocusPlaceholder(Rectangle.Empty, click));
+    }
+
     [Fact]
     public void OnlyMatchingSharedPointerEventsBecomeOneClick()
     {

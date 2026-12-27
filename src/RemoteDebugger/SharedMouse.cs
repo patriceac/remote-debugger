@@ -86,6 +86,8 @@ internal sealed class SharedMouse
             // A drag belongs to its starter until release. Contending presses are dropped, never queued for later.
             if (localButtons.Count == 0 && (kind != "click" || remoteButtons.Count == 0))
             {
+                if (kind is "down" or "click" && button == "left" && remoteButtons.Count == 0)
+                    Native.RestoreDesktopFocusForClick(remote);
                 if (kind == "click")
                 {
                     Native.InjectPointer(remote, kind, button, 0);
