@@ -95,11 +95,18 @@ internal static partial class SupportInstaller
     private static void RequireNoActiveUpdate()
     {
         if (File.Exists(WindowsFeed.Pending)) throw new InvalidOperationException("Finish the independent update before changing the installation.");
-        if (!Directory.Exists(SupportPlatformPaths.TransactionsDirectory)) return;
-        foreach (string path in Directory.EnumerateFiles(SupportPlatformPaths.TransactionsDirectory, "*.json"))
+        CheckUpdateHistory(SupportPlatformPaths.TransactionsDirectory, SupportPlatformPaths.ApplicationExecutable, !UpdateTrial.IsPending);
+    }
+
+    internal static void CheckUpdateHistory(string directory, string application, bool allowRetirement)
+    {
+        if (!Directory.Exists(directory)) return;
+        foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
         {
             var transaction = JsonSerializer.Deserialize<PrivilegedUpdateTransaction>(File.ReadAllText(path), Json.Options)
                 ?? throw new InvalidDataException("Unreadable update transaction.");
+            if (allowRetirement && transaction.State == UpdateTransactionState.RunningPendingRemoteHealth &&
+                LegacyUpdateHistory.Superseded(path, application, retire: true)) continue;
             if (!CanUninstall(transaction.State)) throw new InvalidOperationException("Finish or cancel the active agent update before changing the installation.");
         }
     }

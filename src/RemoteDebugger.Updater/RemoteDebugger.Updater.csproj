@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.7</Version>
+    <Version>1.0.8</Version>
     <AssemblyName>RemoteDebugger.Updater</AssemblyName>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -13,6 +13,7 @@
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
     <!-- Compile these checks into the updater. It must not load the product or its dependencies. -->
     <Compile Include="../RemoteDebugger.Core/UpdatePolicy.cs" Link="UpdatePolicy.cs" />
+    <Compile Include="../RemoteDebugger/LegacyUpdateHistory.cs" Link="LegacyUpdateHistory.cs" />
     <Compile Include="../RemoteDebugger/PrivilegedPathSafety.cs" Link="PrivilegedPathSafety.cs" />
     <Compile Include="../RemoteDebugger/AuthenticodeVerifier.cs" Link="AuthenticodeVerifier.cs" />
     <Compile Include="../RemoteDebugger/WindowsFeed.cs" Link="WindowsFeed.cs" />

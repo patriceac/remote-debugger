@@ -11,6 +11,37 @@ public sealed class TransactionalUpdateTests
         new string('A', 64), "0.9.11.0", new string('B', 64));
 
     [Fact]
+    public void SetupRetiresOnlyProvenObsoleteHealthWaitsBeforeTheFirstSwap()
+    {
+        string dir = Directory.CreateTempSubdirectory("rd-setup-").FullName;
+        try
+        {
+            string app = Path.Combine(dir, "RemoteDebugger.exe");
+            File.WriteAllText(app, "installed");
+            var now = DateTimeOffset.UtcNow;
+            var installed = Release with { Path = app, Size = new FileInfo(app).Length, FileVersion = "0.9.8.0",
+                Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(app))) };
+            string Write(int state, ExecutableSnapshot candidate, int days)
+            {
+                string transactionId = candidate.Sha256[..32].ToLowerInvariant();
+                string path = Path.Combine(dir, transactionId + ".json");
+                File.WriteAllText(path, Json.Text(new { transactionId, state, candidate, updatedUtc = now.AddDays(-days),
+                    reconnectExpiresUtc = now.AddDays(-days).AddMinutes(5) }));
+                return path;
+            }
+            string old = Write(5, Release with { FileVersion = "0.9.6.0" }, 2);
+            Assert.Throws<InvalidOperationException>(() => SupportInstaller.CheckUpdateHistory(dir, app, true));
+            Write(6, installed, 1);
+            Assert.Throws<InvalidOperationException>(() => SupportInstaller.CheckUpdateHistory(dir, app, false));
+            SupportInstaller.CheckUpdateHistory(dir, app, true);
+            Assert.True(File.Exists(old + ".superseded"));
+            File.WriteAllText(app, "0.10.1");
+            SupportInstaller.CheckUpdateHistory(dir, app, false);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void FirstUpgradeRequiresARestorableDesktop()
     {
         var old = Release with { FileVersion = "0.9.10.0", Sha256 = new('D', 64) };

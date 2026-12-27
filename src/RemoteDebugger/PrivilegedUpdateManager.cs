@@ -231,9 +231,11 @@ internal sealed class PrivilegedUpdateManager : IDisposable
         string transactionId = args.Str("transactionId");
         if (transactionId.Length == 0)
         {
+            // A newer completion must not hide an older record still blocking installation.
             var latest = Directory.EnumerateFiles(SupportPlatformPaths.TransactionsDirectory, "*.json")
-                .Select(path => (Path: path, Write: File.GetLastWriteTimeUtc(path))).OrderByDescending(item => item.Write).FirstOrDefault();
-            return latest.Path == null ? new { active = false } : Describe(Load(Path.GetFileNameWithoutExtension(latest.Path)));
+                .Select(path => Load(Path.GetFileNameWithoutExtension(path)))
+                .OrderBy(t => SupportInstaller.CanUninstall(t.State)).ThenByDescending(t => t.UpdatedUtc).FirstOrDefault();
+            return latest == null ? new { active = false } : Describe(latest);
         }
         if (!Guid.TryParseExact(transactionId, "N", out _)) throw new ArgumentException("Invalid update transaction id.");
         return File.Exists(TransactionPath(transactionId)) ? Describe(Load(transactionId)) : new { active = false, transactionId };
@@ -453,7 +455,10 @@ internal sealed class PrivilegedUpdateManager : IDisposable
                 ForceState(transaction.TransactionId, UpdateTransactionState.AwaitingStartupHealth, "Service resumed an interrupted update health check.", transaction.NewProcessId);
                 await AwaitStartupHealthOrRollbackAsync(Load(transaction.TransactionId), transactionCancellation);
             }
-            else await RollbackAsync(transaction, "Service recovered an interrupted executable replacement.");
+            // Never restore a legacy backup over an unrelated later installation.
+            else if (transaction.State != UpdateTransactionState.RunningPendingRemoteHealth ||
+                     UpdatePolicy.FixedHexEquals(target.Sha256, transaction.Previous.Sha256))
+                await RollbackAsync(transaction, "Service recovered an interrupted executable replacement.");
         }
         catch (OperationCanceledException) when (serviceLifetime.IsCancellationRequested) { }
         catch (OperationCanceledException)

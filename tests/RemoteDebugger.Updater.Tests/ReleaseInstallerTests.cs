@@ -142,6 +142,43 @@ public sealed class ReleaseInstallerTests : IDisposable
     }
 
     [Fact]
+    public void OnlyAnExpiredHealthWaitSupersededByTheInstalledReleaseCanBeRetired()
+    {
+        string app = Path.Combine(root, "RemoteDebugger.exe");
+        File.WriteAllText(app, "new");
+        var now = DateTimeOffset.UtcNow;
+        string Record(int state, string hash, string version, DateTimeOffset updatedUtc, DateTimeOffset reconnectExpiresUtc)
+        {
+            string transactionId = hash[..32].ToLowerInvariant();
+            string path = Path.Combine(root, transactionId + ".json");
+            var candidate = new { path = app, size = 3, sha256 = hash, fileVersion = version, signerThumbprint = new string('A', 64) };
+            Durable.Write(path, new { transactionId, state, candidate, updatedUtc, reconnectExpiresUtc });
+            File.SetLastWriteTimeUtc(path, updatedUtc.UtcDateTime);
+            return path;
+        }
+
+        string previous = new('B', 64);
+        string Pending(int state, DateTimeOffset expiry) => Record(state, previous, "0.9.7.0", now.AddDays(-2), expiry);
+        string completed = Record(6, Package.Hash(app), "0.9.8.0", now.AddDays(-1), now.AddDays(-1).AddMinutes(5));
+        string proof = File.ReadAllText(completed);
+        Assert.True(ReleaseInstaller.LegacyBusy(Pending(4, now.AddDays(-1)), app, retire: true));
+        Assert.True(ReleaseInstaller.LegacyBusy(Pending(5, now.AddMinutes(5)), app, retire: true));
+        string old = Pending(5, now.AddDays(-1)), backup = Path.ChangeExtension(old, ".backup.exe");
+        File.WriteAllText(backup, "old");
+        string original = File.ReadAllText(old);
+        File.WriteAllText(app, "bad");
+        Assert.True(ReleaseInstaller.LegacyBusy(old, app, retire: true));
+        File.WriteAllText(app, "new");
+        Assert.False(ReleaseInstaller.LegacyBusy(old, app));
+        Assert.Equal(original, File.ReadAllText(old));
+        Assert.False(ReleaseInstaller.LegacyBusy(old, app, retire: true));
+        Assert.False(File.Exists(old));
+        Assert.Equal(original, File.ReadAllText(old + ".superseded"));
+        Assert.Equal(proof, File.ReadAllText(completed));
+        Assert.Equal("old", File.ReadAllText(backup));
+    }
+
+    [Fact]
     public void StaleStagingAndDamagedHistoryDoNotBlockForwardRepair()
     {
         string path = Path.Combine(root, "legacy.json");

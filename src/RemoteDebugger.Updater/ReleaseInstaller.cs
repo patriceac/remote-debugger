@@ -109,17 +109,17 @@ internal sealed class ReleaseInstaller(string publisher)
         return new FileStream(Paths.Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
-    internal static bool Busy()
+    internal static bool Busy(bool retire = false)
     {
         if (File.Exists(Path.Combine(Paths.Install, "removing")) ||
             File.Exists(Path.Combine(Paths.Product, "Support", "pending-update.json"))) return true;
         if (EventWaitHandle.TryOpenExisting(WindowsFeed.SessionEvent, out var active))
             using (active) if (active.WaitOne(0)) return true;
         string transactions = Path.Combine(Path.GetDirectoryName(Paths.Configuration)!, "transactions");
-        return Directory.Exists(transactions) && Directory.EnumerateFiles(transactions, "*.json").Any(LegacyBusy);
+        return Directory.Exists(transactions) && Directory.EnumerateFiles(transactions, "*.json").Any(path => LegacyBusy(path, Paths.Application, retire));
     }
 
-    internal static bool LegacyBusy(string path)
+    internal static bool LegacyBusy(string path, string? application = null, bool retire = false)
     {
         try
         {
@@ -129,6 +129,8 @@ internal sealed class ReleaseInstaller(string publisher)
             {
                 if (state is UpdateTransactionState.Completed or UpdateTransactionState.RolledBack or
                     UpdateTransactionState.Cancelled or UpdateTransactionState.Failed) return false;
+                if (state == UpdateTransactionState.RunningPendingRemoteHealth)
+                    return !LegacyUpdateHistory.Superseded(path, application ?? Paths.Application, retire);
                 if (state is not UpdateTransactionState.Staged) return true;
                 int id = record.GetProperty("clientProcessId").GetInt32();
                 long started = record.GetProperty("clientStartTicks").GetInt64();
@@ -171,7 +173,7 @@ internal sealed class ReleaseInstaller(string publisher)
         try { held = Lock(); }
         catch (IOException ex) when ((ex.HResult & 0xFFFF) == 32) { return "deferred"; }
         using var guard = held;
-        if (Busy() || journal.Current != null || sha256 == FailedSha256) return "deferred";
+        if (journal.Current != null || sha256 == FailedSha256 || Busy(retire: true)) return "deferred";
         PrivilegedPathSafety.RequireUnderNonReparseRoot(stagedPath, Paths.Data);
         using var source = File.OpenRead(stagedPath);
         Package.Verify(stagedPath, version, sha256, publisher);
