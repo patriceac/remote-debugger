@@ -1126,7 +1126,7 @@ public sealed partial class AgentServer : IDisposable
                                     // 0.9.91 controllers need this flag to select the user command path.
                                     userCommands = mobileKey == null && (tools != null || (binding == null ? !UnattendedSupport.IsWorker : binding is { Ready: true, State.Mode: ReceiverMode.Registered })),
                                     clipboardAvailable = tools == null,
-                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = SessionMaintenanceStatus() });
+                                    console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = await HeartbeatMaintenanceAsync(timeout.Token) });
                         }
                         else if (r.Operation == "session.disconnect")
                         {

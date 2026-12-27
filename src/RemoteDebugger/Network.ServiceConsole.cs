@@ -20,6 +20,7 @@ public sealed partial class AgentServer
         internal readonly CancellationTokenSource CaptureChanged = new();
         internal volatile bool Ready;
         internal volatile MaintenanceSessionStatus? Maintenance;
+        internal string? Failure;
         internal bool Started; // guarded by authLock
         internal bool SignIn => State.Mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
         internal bool Available => !Stop.IsCancellationRequested && State.SessionId > 0 &&
@@ -123,7 +124,7 @@ public sealed partial class AgentServer
                 if (!ct.IsCancellationRequested) await TerminateAsync();
                 return;
             }
-            lifetime.CancelAfter(TimeSpan.FromSeconds(15));
+            lifetime.CancelAfter(TimeSpan.FromSeconds(desktop.State.Mode == ReceiverMode.Registered ? 30 : 15));
             desktop.RequestAt = Environment.TickCount64;
             await using var control = await OpenDesktopAsync(desktop.State.Transport!, ct);
             desktop.PipeAt = Environment.TickCount64;
@@ -143,7 +144,11 @@ public sealed partial class AgentServer
             InvalidOperationException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
         {
             if (!desktop.Stop.IsCancellationRequested && !stop.IsCancellationRequested && !grant.IsCancellationRequested)
+            {
+                desktop.Failure = (desktop.PipeAt == 0 ? "pipe" : desktop.ReadyAt == 0 ? "grant" : "keepalive")
+                    + ":" + ex.GetType().Name;
                 await DesktopLostAsync(desktop);
+            }
         }
     }
 

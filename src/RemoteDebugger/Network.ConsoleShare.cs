@@ -55,6 +55,26 @@ public sealed partial class AgentServer
         (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
         WindowsAdmin.ReceiverIsAdministrator();
 
+    // Account lookup is advisory here. Never hold the desktop pipe or heartbeat open for it.
+    private Task<object>? maintenanceProbe;
+    private async Task<object> HeartbeatMaintenanceAsync(CancellationToken ct)
+    {
+        Task<object> probe;
+        lock (authLock)
+        {
+            if (maintenanceProbe is { IsCompleted: false })
+                return new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required);
+            probe = maintenanceProbe = Task.Run(SessionMaintenanceStatus);
+        }
+        return await BoundedMaintenanceAsync(probe, ct);
+    }
+
+    internal static async Task<object> BoundedMaintenanceAsync(Task<object> probe, CancellationToken ct)
+    {
+        try { return await probe.WaitAsync(TimeSpan.FromMilliseconds(200), ct); }
+        catch (TimeoutException) { return new MaintenanceSessionStatus(false, false, false, WindowsAdmin.Required); }
+    }
+
     private object SessionMaintenanceStatus() => !UnattendedSupport.ScreenOnly ? Operations.Maintenance.Status :
         serviceDesktop is { Ready: true, State.Mode: ReceiverMode.Registered, Maintenance: { } status } &&
         WindowsAdmin.ReceiverIsAdministrator() ? status :

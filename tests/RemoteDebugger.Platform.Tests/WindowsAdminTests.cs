@@ -5,6 +5,16 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class WindowsAdminTests
 {
     [Fact]
+    public async Task SlowAccountLookupCannotBlockHeartbeatOrAdvertisePrivileges()
+    {
+        var pending = new TaskCompletionSource<object>();
+        var status = Assert.IsType<MaintenanceSessionStatus>(
+            await AgentServer.BoundedMaintenanceAsync(pending.Task, CancellationToken.None));
+        Assert.False(status.Active || status.BrokerAvailable || status.InputReady);
+        Assert.False(pending.Task.IsCompleted);
+    }
+
+    [Fact]
     public void SignInNeverInheritsThePreviousDesktopsPrivileges()
     {
         Assert.True(AgentServer.IsSignInOperation("screen.stream", false));

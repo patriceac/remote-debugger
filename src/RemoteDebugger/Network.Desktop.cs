@@ -155,7 +155,7 @@ public sealed partial class AgentServer
                 if (!DesktopIsCurrent(transport)) return;
                 if (connected) session.Observe();
                 else session.Disconnect();
-                await Wire.WriteAsync(pipe, Operations.Maintenance.Status, control.Token);
+                await Wire.WriteAsync(pipe, await HeartbeatMaintenanceAsync(control.Token), control.Token);
             }
         }
         finally

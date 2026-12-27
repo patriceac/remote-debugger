@@ -45,6 +45,7 @@ public sealed partial class AgentServer
                     serviceOwned = serviceDesktop != null,
                     desktopGeneration = serviceDesktop?.State.Generation,
                     desktopAttached = serviceDesktop?.Available,
+                    desktopReady = serviceDesktop?.Ready, desktopFailure = serviceDesktop?.Failure, desktopSetup = serviceDesktop?.Setup,
                     receiverMode = serviceDesktop?.State.Mode switch {
                         ReceiverMode.Registered => "desktop", ReceiverMode.SignedOut => "signedOut", ReceiverMode.LockScreen => "lockScreen",
                         ReceiverMode.Disabled => "switching", _ => UnattendedSupport.IsLockScreenOnly ? "lockScreen" :
