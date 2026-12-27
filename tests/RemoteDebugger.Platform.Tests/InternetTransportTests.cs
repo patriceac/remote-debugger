@@ -1004,6 +1004,7 @@ public sealed class InternetTransportTests
             var signInPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var transitionPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var desktopPresented = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var signIn = new DesktopGeometry(0, 0, 32, 32, "sign-in");
             var desktop = new DesktopGeometry(0, 0, 48, 32, "desktop");
             string id = "";
@@ -1087,6 +1088,20 @@ public sealed class InternetTransportTests
                     Observe(5, true);
                 }
                 await desktopPresented.Task.WaitAsync(ct);
+                if (continuous)
+                {
+                    Assert.True(request.Args.GetProperty("desktopPause").GetBoolean());
+                    var beforePrompt = client.InputEpoch;
+                    int receipts = 0;
+                    await using var acks = new StreamAcknowledgements(stream, ct, () => receipts++);
+                    await new DesktopStreamSender().WaitForUserDesktopAsync(stream, acks, () => receipts == 2, ct);
+                    Assert.True(client.UserDesktopPaused);
+                    Assert.True(client.ScreenSwitchingDesktop);
+                    Assert.Equal(5, client.DesktopGeneration);
+                    await FrameAsync(desktop, 3);
+                    await resumed.Task.WaitAsync(ct);
+                    Assert.NotSame(beforePrompt, client.InputEpoch);
+                }
 
                 async Task ControlAsync(object value)
                 {
@@ -1147,7 +1162,9 @@ public sealed class InternetTransportTests
                         Assert.Equal(resumedCodec, frame.Codec);
                         Assert.Equal(id, client.ScreenTransportId);
                         Assert.Equal("Direct LAN", client.ScreenRoute);
-                        desktopPresented.SetResult();
+                        Assert.False(client.UserDesktopPaused);
+                        if (frame.Sequence == 3) resumed.SetResult();
+                        else desktopPresented.SetResult();
                     }
                 }
                 return Task.CompletedTask;

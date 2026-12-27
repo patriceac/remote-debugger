@@ -1431,6 +1431,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         bool liveDesktop = idleNotices && !mobileWan && !SignedOut;
+        bool canPause = liveDesktop && request.Args.TryGetProperty("desktopPause", out var pause) && pause.ValueKind == JsonValueKind.True;
         bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
@@ -1638,6 +1639,17 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 long sampleStart = Environment.TickCount64;
                 if (awaitingPaint) { polls++; maxWait = Math.Max(maxWait, started.ElapsedMilliseconds); }
                 try { capture = Capture(previousFingerprint, captureBuffer); }
+                catch (Exception ex) when (canPause && ex is (InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception) &&
+                    !SignedOutDesktop.SessionEnding && !DesktopCapture.UserDesktopIsActive)
+                {
+                    captureBuffer.ResetAfterDesktopSwitch();
+                    previousFingerprint = null;
+                    state.Regions = null;
+                    await WaitForUserDesktopAsync(tls, acknowledgements,
+                        static () => DesktopCapture.UserDesktopIsActive || SignedOutDesktop.SessionEnding, ct);
+                    if (generation > 0) await NoSampleAsync();
+                    continue;
+                }
                 catch (Exception ex) when (SignedOut && ex is InputBlockedException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     if (awaitingPaint) busy++;
@@ -1740,6 +1752,21 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 catch (Exception) { } // Encoder initialization failed after the source retired.
             }
         }
+    }
+
+    // Keep ACKs and cancellation live without capturing pixels from a different desktop.
+    internal async Task WaitForUserDesktopAsync(Stream stream, StreamAcknowledgements acks, Func<bool> ready, CancellationToken ct)
+    {
+        long next = 0;
+        do
+        {
+            if (Environment.TickCount64 >= next)
+            {
+                await SendStreamControlAsync(stream, acks, new { type = "stream_idle", desktopUnavailable = true }, ct);
+                next = Environment.TickCount64 + 1000;
+            }
+            await Task.Delay(100, ct);
+        } while (!Shutdown.IsCancellationRequested && !ready());
     }
 
     private sealed class AdaptiveStreamState(StreamAcknowledgements acknowledgements)
@@ -2021,7 +2048,10 @@ public sealed partial class RemoteClient
     internal bool SignInDesktopInput { get; set; }
     internal long DesktopGeneration { get; set; }
     internal bool ScreenShareOnly { get; set; }
-    internal bool ScreenSwitchingDesktop { get; set; }
+    private volatile bool switchingDesktop;
+    internal volatile bool UserDesktopPaused;
+    internal volatile object InputEpoch = new();
+    internal bool ScreenSwitchingDesktop { get => switchingDesktop || UserDesktopPaused; set => switchingDesktop = value; }
     internal bool RestoringLanAfterUpdate { get; set; }
     internal string ScreenTransportId { get; private set; } = "";
     internal string HeartbeatTransportId => heartbeatChannel?.Id ?? "";
@@ -2292,6 +2322,12 @@ public sealed partial class RemoteClient
     public async Task<Reply> SendInputAsync(object? args = null, CancellationToken ct = default, int? seconds = null, bool? fromSignInDesktop = null)
     {
         RequireController();
+        var epoch = InputEpoch;
+        void RequireCurrentDesktop()
+        {
+            if (UserDesktopPaused || epoch != InputEpoch) throw new OperationCanceledException("Windows changed desktops.");
+        }
+        RequireCurrentDesktop();
         bool signInDesktop = fromSignInDesktop ?? SignInDesktopInput;
         long generation = DesktopGeneration;
         int inputSeconds = seconds ?? SupportOperationTimeouts.InputSeconds(Json.Element(args ?? new { }).Str("kind"));
@@ -2313,6 +2349,7 @@ public sealed partial class RemoteClient
                     await channel.OpenAsync(timeout.Token, inputSeconds).ConfigureAwait(false);
                     inputChannel = channel;
                 }
+                RequireCurrentDesktop();
                 if (channel.Generation != generation || generation != DesktopGeneration)
                     throw new OperationCanceledException("Windows changed desktops.");
                 var payload = Json.Element(args ?? new { });
@@ -2321,6 +2358,7 @@ public sealed partial class RemoteClient
                     Reply? last = null;
                     foreach (var item in payload.GetProperty("events").EnumerateArray())
                     {
+                        RequireCurrentDesktop();
                         last = await (await channel.BeginCallAsync("ui.input", item, timeout.Token, inputSeconds, signInDesktop).ConfigureAwait(false)).ConfigureAwait(false);
                         if (!last.Ok) break;
                     }
@@ -2577,7 +2615,7 @@ public sealed partial class RemoteClient
             await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
             {
                 codec = "auto", h264, fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
-                serviceVideo = followDesktop, transitionVideo = followDesktop,
+                serviceVideo = followDesktop, transitionVideo = followDesktop, desktopPause = liveDesktop && desktopSwitching != null,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
                 jpegRegions = liveDesktop && interactive
@@ -2643,6 +2681,7 @@ public sealed partial class RemoteClient
                     return (desktopObserved ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
                 if (pending.DesktopGeneration == DesktopGeneration && SignInDesktopInput == pending.SignedOut && !ct.IsCancellationRequested)
                 {
+                    UserDesktopPaused = false;
                     ScreenSwitchingDesktop = false;
                     if (videoStart is { Timing.ReleasedMs: null } ready && ready.Timing.Generation == pending.DesktopGeneration)
                         videoStart = ready with { Timing = ready.Timing with { ReleasedMs = Environment.TickCount64 - ready.ReceivedAt } };
@@ -2675,6 +2714,14 @@ public sealed partial class RemoteClient
                     }
                     if (type == "stream_idle" && idleNotices)
                     {
+                        if (!signedOut && !betweenSources && !UserDesktopPaused && desktopSwitching != null &&
+                            control.TryGetProperty("desktopUnavailable", out var paused) && paused.ValueKind == JsonValueKind.True)
+                        {
+                            pending?.Dispose(); pending = null;
+                            UserDesktopPaused = true;
+                            InputEpoch = new(); // The same login can return without a generation change.
+                            desktopSwitching();
+                        }
                         if (signedOut && serviceVideo && !betweenSources && control.Long("desktopGeneration") == desktop &&
                             videoStart is { } startInfo && startInfo.Timing.Generation == desktop && control.TryGetProperty("repaint", out var detail))
                         {
@@ -2686,6 +2733,7 @@ public sealed partial class RemoteClient
                     }
                     if (type == "desktop_switching")
                     {
+                        UserDesktopPaused = false;
                         pending?.Dispose(); pending = null;
                         TransitionSource = previewSource = null;
                         previewGeometry = null;
@@ -2808,7 +2856,7 @@ public sealed partial class RemoteClient
                             pending = decoded;
                             _ = PublishWhenReady();
                         }
-                        else publish(decoded);
+                        else { UserDesktopPaused = false; publish(decoded); }
                     }
                     if (!acknowledged) await Wire.WriteAsync(tls, new { sequence = packet.Sequence }, ct);
                 }

@@ -160,6 +160,12 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             return null;
         }
     }
+    internal void ResetAfterDesktopSwitch()
+    {
+        gpu?.Dispose(); gpu = null;
+        nextGpuAttempt = gpuRetries = 0;
+        deferGpu = true; // Get a fresh first frame before restarting desktop duplication.
+    }
     public void Dispose() { gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
 }
 internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fingerprint);

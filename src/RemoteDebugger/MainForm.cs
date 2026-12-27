@@ -2068,7 +2068,8 @@ public sealed partial class MainForm : Forms.Form
                     DelayReconnectWarning(() => UiText.SessionRetrying); liveBadge.Visible = false; UpdateHeader(); RefreshInputStatus(); RefreshFooter();
                 });
             }
-            int delay = target.DesktopGeneration == 0 ? 5000 : target.ScreenSwitchingDesktop || !target.DesktopReady ? 35 : 1000;
+            int delay = target.DesktopGeneration == 0 ? 5000 : target.UserDesktopPaused ? 1000 :
+                target.ScreenSwitchingDesktop || !target.DesktopReady ? 35 : 1000;
             try { await target.DesktopChanged.WaitAsync(delay, heartbeatToken); } catch (OperationCanceledException) { break; }
         }
         if (deadline.IsCancellationRequested && !ct.IsCancellationRequested && ReferenceEquals(target, client))
@@ -2157,6 +2158,12 @@ public sealed partial class MainForm : Forms.Form
                         {
                             if (!ReferenceEquals(liveStream, lifetime) || !ReferenceEquals(target, client)) return;
                             if (target.ScreenSwitchingDesktop) WaitForDesktopFrame();
+                            if (target.UserDesktopPaused)
+                            {
+                                viewerFrame = null;
+                                streamOverlay.SetText(() => UiText.Get("WaitingForUserDesktop"));
+                                streamOverlay.Visible = true;
+                            }
                             ReleaseHeldInputForCurrentSession();
                         }));
                 }
@@ -2289,6 +2296,7 @@ public sealed partial class MainForm : Forms.Form
                 }
                 return;
             }
+            if (client?.UserDesktopPaused == true) return;
             if (client is { FollowsDesktop: true } owner && (owner.ScreenSwitchingDesktop || !owner.DesktopReady || frame.DesktopGeneration != owner.DesktopGeneration)) return;
             displayedTransition = null;
             geometry = frame.Geometry;
@@ -2537,7 +2545,7 @@ public sealed partial class MainForm : Forms.Form
             var batch = new List<QueuedInput> { item };
             if (kind is not ("release" or "secureAttention"))
                 batch.AddRange(inputQueue.TakePending(kind == "down" && PairClicks(item) ? 1 : 15,
-                    next => next.Generation == item.Generation && next.SignInDesktop == item.SignInDesktop &&
+                    next => next.Generation == item.Generation && next.InputEpoch == item.InputEpoch && next.SignInDesktop == item.SignInDesktop &&
                     ReferenceEquals(next.Client, item.Client) && (!PairClicks(next) || Json.Element(next.Payload).Str("kind") != "down")));
             bool pipeline = batch.All(value => CanPipelineInput(Json.Element(value.Payload).Str("kind")));
             if (!pipeline) { await Task.WhenAll(inFlight); inFlight.Clear(); }
@@ -2554,7 +2562,7 @@ public sealed partial class MainForm : Forms.Form
             RemoteClient target = item.Client;
             bool release = Json.Element(item.Payload).Str("kind") == "release";
             if (!supportSession || item.Generation != sessionGeneration || !ReferenceEquals(target, client) ||
-                target.ScreenSwitchingDesktop || !target.DesktopReady || !release && inputState.Suspended)
+                item.InputEpoch != target.InputEpoch || target.ScreenSwitchingDesktop || !target.DesktopReady || !release && inputState.Suspended)
             { foreach (var queued in batch) queued.Applied?.TrySetResult(false); return; }
             try
             {
@@ -3253,6 +3261,7 @@ public sealed partial class MainForm : Forms.Form
 
     private sealed record QueuedInput(RemoteClient Client, int Generation, object Payload, TaskCompletionSource<bool>? Applied = null)
     {
+        public object InputEpoch { get; } = Client.InputEpoch;
         public bool SignInDesktop { get; } = Client.SignInDesktopInput;
     }
     private sealed record MonitorChoice(int Index, Func<string> Name) { public override string ToString() => Name(); }

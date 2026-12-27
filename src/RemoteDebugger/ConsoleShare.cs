@@ -121,8 +121,9 @@ internal static class ConsoleShare
             ApplicationConfiguration.Initialize();
             using var self = Process.GetCurrentProcess();
             int session = self.SessionId;
-            bool Active() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
-                InteractiveProcessLauncher.SessionLocked(session) == false && DesktopCapture.OnInputDesktop("Default");
+            bool SameUnlockedSession() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
+                InteractiveProcessLauncher.SessionLocked(session) == false;
+            bool Active() => SameUnlockedSession() && DesktopCapture.OnInputDesktop("Default");
             var ct = lifetime.Token;
             using var bootstrap = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             bootstrap.ConnectAsync(ct).GetAwaiter().GetResult();
@@ -233,7 +234,9 @@ internal static class ConsoleShare
             notice.EndSupportRequested += EndSupport;
             timer.Tick += (_, _) =>
             {
-                if (ct.IsCancellationRequested || closed?.IsCompleted == true || !Active()) CloseShare();
+                // An established share can wait for a local Windows prompt. Authorization still requires Default.
+                bool active = closed == null ? Active() : SameUnlockedSession();
+                if (ct.IsCancellationRequested || closed?.IsCompleted == true || !active) CloseShare();
                 else if (request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope))
                     EndSupport(null, EventArgs.Empty);
             };

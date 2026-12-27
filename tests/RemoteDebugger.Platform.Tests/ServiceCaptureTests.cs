@@ -136,6 +136,23 @@ public sealed class ServiceCaptureTests
     }
 
     [Fact]
+    public async Task CancellingPausedVideoStopsAfterAnIdleNoticeWithoutSendingPixels()
+    {
+        using var lifetime = new CancellationTokenSource();
+        using var replies = new MemoryStream();
+        await Wire.WriteAsync(replies, new { sequence = -1 }, default);
+        using var viewer = new Duplex(replies);
+        await using var acks = new StreamAcknowledgements(viewer, lifetime.Token, lifetime.Cancel);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new DesktopStreamSender().WaitForUserDesktopAsync(viewer, acks, () => false, lifetime.Token));
+        viewer.Output.Position = 0;
+        var packet = await Wire.ReadStreamPacketAsync(viewer.Output, default);
+        Assert.Equal(StreamPacketKind.Control, packet.Kind);
+        Assert.Equal("stream_idle", JsonSerializer.Deserialize<JsonElement>(packet.Payload).Str("type"));
+        Assert.Equal(viewer.Output.Length, viewer.Output.Position);
+    }
+
+    [Fact]
     public async Task GeometryCanPrecedeTheFirstFrameButStillNeedsAnExplicitAcknowledgement()
     {
         using var replies = new MemoryStream();
