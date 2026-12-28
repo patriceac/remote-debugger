@@ -60,9 +60,14 @@ public sealed partial class MainForm
         updateProgressFill.Dock = System.Windows.Forms.DockStyle.None;
         updateProgressFill.Bounds = UpdateProgressBounds(updateProgressTrack.ClientRectangle, progress);
         updateProgressText.SetText(ConnectionStageTitle(stage));
-        updateExplanation.SetText(stage == "transferring"
-            ? fleetUpdate?.Detail ?? UpdateProgressDescription(connectedUpdateReport!)
-            : UiText.Get(stage == "restarting" ? "ConnectionWaitingForComputer" : "ConnectionPreparingHelp"));
+        updateExplanation.SetText(stage switch
+        {
+            "transferring" when fleetUpdate is { IndependentUpdater: true } => $"{fleetUpdate.Percent}% · {fleetUpdate.Detail}",
+            "transferring" => fleetUpdate?.Detail ?? UpdateProgressDescription(connectedUpdateReport!),
+            "checking" => UiText.Get("ConnectionConfirmationPending"),
+            "restarting" => UiText.Get("ConnectionWaitingForComputer"),
+            _ => UiText.Get("ConnectionPreparingHelp")
+        });
         updateElapsed.SetText(FormatTransferEta(tracker.Elapsed));
         remainingCaption.SetText(() => UiText.Get(progress.Estimated ? "ConnectionEstimatedRemaining" : "ConnectionRemaining"));
         updateRemaining.SetText(progress.Remaining is { } eta ? FormatTransferEta(eta) : "—");
@@ -74,6 +79,7 @@ public sealed partial class MainForm
 
     private static string ConnectionStageTitle(string stage) => stage switch
     {
+        "checking" => UiText.CheckingVersion,
         "transferring" => UiText.Get("ConnectionTransferring"), "verifying" => UiText.Get("ConnectionVerifying"),
         "restarting" => UiText.Get("ConnectionRestarting"), "finalizing" => UiText.Reconnecting, "complete" => UiText.VersionSynchronized,
         _ => UiText.PreparingUpdate

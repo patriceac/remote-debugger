@@ -468,10 +468,27 @@ describe("certificate-bound private relay", () => {
     expect((await enroll()).status).toBe(204);
     expect((await get("status", pc)).status).toBe(403);
     expect((await get("status", phone, true)).status).toBe(403);
-    expect(await (await get("status", pc, true)).json()).toEqual([{
+    const status = async () => (await get("status", pc, true)).json<object[]>();
+    const baseline = await status();
+    expect(baseline).toEqual([{
       ...report, fingerprint: pc.fingerprint, updater: outsider.fingerprint, reportedUtc: expect.any(String)
     }]);
+    const next = secret();
+    const progress = (downloadedBytes: number) => [{ ...baseline[0], downloadSha256: next, downloadedBytes, progressUtc: expect.any(String) }];
+    expect((await get(next + "/0.bin")).status).toBe(200);
+    expect((await get(next + "/2.bin")).status).toBe(200); // Skipping a part proves nothing.
+    expect((await get(sha + "/1.bin")).status).toBe(200);
+    expect(await status()).toEqual(progress(0));
+    await evictDurableObject(directory);
+    expect((await get(next + "/1.bin")).status).toBe(200);
+    expect(await status()).toEqual(progress(16 * 1024 * 1024));
+    expect((await get("latest.json")).status).toBe(200);
+    expect(await status()).toEqual(baseline);
+    expect((await get(next + "/0.bin")).status).toBe(200);
     expect((await enroll(secret())).status).toBe(204);
+    await runInDurableObject(directory, (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) n FROM windows_downloads").one().n).toBe(0);
+    });
     expect((await get("latest.json")).status).toBe(403);
     expect(await (await get("status", pc, true)).json()).toEqual([]);
     expect((await enroll()).status).toBe(204);

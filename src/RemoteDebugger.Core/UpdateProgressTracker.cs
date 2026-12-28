@@ -23,10 +23,14 @@ public sealed class UpdateProgressTracker(IDictionary<string, double> timings, T
         if (stage != Stage)
         {
             double elapsed = Elapsed.TotalSeconds;
-            // The independent updater reports installing only after staging and verifying the package.
-            if (Stage == "checking" && stage == "restarting")
-                completed.AddRange(["transferring", "verifying"]);
-            if (CompletedStep(Stage, stage) && !completed.Contains(Stage)) completed.Add(Stage);
+            if (Stage == "checking" && stage is "transferring" or "restarting") MarkComplete("preparing");
+            // Installing confirms the independent updater has finished staging and verification.
+            if (stage == "restarting" && Stage is "checking" or "transferring")
+            {
+                MarkComplete("transferring");
+                MarkComplete("verifying");
+            }
+            else if (CompletedStep(Stage, stage)) MarkComplete(Stage);
             if (IsEstimatedStage(Stage) && CompletedStep(Stage, stage) && elapsed >= .25 && elapsed < 3600)
                 timings[TimingKey(Stage)] = timings.TryGetValue(TimingKey(Stage), out double previous) && Valid(previous)
                     ? (previous + elapsed) / 2 : elapsed;
@@ -37,6 +41,11 @@ public sealed class UpdateProgressTracker(IDictionary<string, double> timings, T
                 ? learned : 0;
         }
         if (stage == "transferring") transferRate.Report(transferredBytes, totalBytes);
+    }
+
+    private void MarkComplete(string stage)
+    {
+        if (!completed.Contains(stage)) completed.Add(stage);
     }
 
     public UpdateStepProgress Snapshot()
@@ -69,7 +78,7 @@ public sealed class UpdateProgressTracker(IDictionary<string, double> timings, T
         "preparing" => next is "transferring" or "verifying" or "finalizing" or "complete" or "current",
         "transferring" => next is "verifying" or "restarting" or "finalizing" or "complete",
         "verifying" => next is "restarting" or "finalizing" or "complete",
-        "restarting" => next is "finalizing" or "complete",
+        "restarting" => next is "finalizing" or "complete" or "current",
         "finalizing" => next is "complete" or "current",
         _ => false
     };

@@ -43,11 +43,35 @@ public sealed class UpdateProgressTrackerTests
     {
         var tracker = new UpdateProgressTracker(new Dictionary<string, double>());
         foreach (var stage in new[] { "hashing", "queued", "preparing", "checking" }) tracker.Report(stage);
+        Assert.DoesNotContain("preparing", tracker.CompletedStages);
         Assert.DoesNotContain("verifying", tracker.CompletedStages);
         tracker.Report("restarting");
+        Assert.Contains("preparing", tracker.CompletedStages);
         Assert.Contains("transferring", tracker.CompletedStages);
         Assert.Contains("verifying", tracker.CompletedStages);
         Assert.DoesNotContain("restarting", tracker.CompletedStages);
+    }
+
+    [Fact]
+    public void IndependentDownloadUsesConfirmedChunksUntilInstallation()
+    {
+        const long mib = 1024 * 1024;
+        var clock = new Clock();
+        var tracker = new UpdateProgressTracker(new Dictionary<string, double>(), clock);
+        tracker.Report("preparing");
+        tracker.Report("checking");
+        Assert.DoesNotContain("preparing", tracker.CompletedStages);
+        tracker.Report("transferring", 16 * mib, 200 * mib);
+        Assert.Equal(new[] { "preparing" }, tracker.CompletedStages);
+        clock.Advance(24 * 60);
+        Assert.Equal(8, tracker.Snapshot().Percent);
+        tracker.Report("transferring", 192 * mib, 200 * mib);
+        Assert.Equal(96, tracker.Snapshot().Percent);
+        tracker.Report("restarting");
+        Assert.Equal(new[] { "preparing", "transferring", "verifying" }, tracker.CompletedStages);
+        Assert.Null(tracker.Snapshot().Percent);
+        tracker.Report("current");
+        Assert.Equal(100, tracker.Snapshot().Percent);
     }
 
     [Fact]

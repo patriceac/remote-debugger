@@ -31,7 +31,7 @@ public sealed partial class MainForm
             LastRoute = route.Length > 0 ? route : LastRoute
         };
         internal bool CanUseDirectUpdates => !IndependentUpdater && Peer.HasEndpoint && !Peer.IsAndroid && PairingExchange.ValidHash(Peer.Fingerprint);
-        internal bool CanUpdateManually => Online && !Peer.IsAndroid && State is "available" or "legacy" or "failed" or "published";
+        internal bool CanUpdateManually => Online && !Peer.IsAndroid && State is "available" or "legacy" or "failed" or "published" or "pending";
         internal bool NeedsDirectUpdate(string controllerSha256, DirectEndpoint? wan) => CanUseDirectUpdates
             && (wan != null || KnownDirectAddress != null) && !Safety.Equal(VerifiedUpdateSha256, controllerSha256);
         internal Peer DirectPeer => KnownDirectAddress is { } address ? Peer with { Host = address.Host, Port = address.Port } : Peer;
@@ -239,7 +239,7 @@ public sealed partial class MainForm
         "phone" => UiText.Available,
         "current" => UiText.ClientUpToDate, "newer" or "conflict" => UiText.UpdateControllerFirst,
         "available" => UiText.UpdateAvailable, "offline" => UiText.DeviceOffline,
-        "scheduled" => UiText.Get("UpdateScheduled"),
+        "scheduled" => UiText.Get("UpdateScheduled"), "pending" => UiText.Get("ConnectionConfirmationPending"),
         "published" => UiText.Get("LatestPublished"),
         "legacy" => UiText.InitialUpdateRequired, "busy" => UiText.DeviceInUse,
         "failed" => UiText.UpdateIncomplete, "queued" => UiText.UpdateQueued,
@@ -394,13 +394,13 @@ public sealed partial class MainForm
                 bool updated = false;
                 try
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
                     if (initial.IndependentUpdater)
                     {
-                        await CheckFeedNowAsync(target, device, controller, timeout.Token);
+                        await CheckFeedNowAsync(target, device, controller, lifetime.Token);
                         return;
                     }
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(SupportOperationTimeouts.ControllerSynchronizationSeconds));
                     if (initial.State == "legacy")
                     {
                         await target.PairAsync("", timeout.Token);
@@ -469,29 +469,59 @@ public sealed partial class MainForm
             .FirstOrDefault(row => Safety.Equal(row.Str("fingerprint"), device.Peer.Fingerprint));
 
         var previousReport = await ReportAsync();
-        string previous = previousReport.Str("reportedUtc");
         var ack = await target.AdminRequestAsync("admin.checkNow", ct, new { updater = previousReport.Str("updater") });
         if (!ack.TryGetProperty("requested", out var requested) || requested.ValueKind != JsonValueKind.True)
             throw new InvalidOperationException(UiText.UpdateIncomplete);
-        RecordDevice(device with { State = "checking" });
-        // An acknowledgement only wakes the service. Wait for a fresh report, even across a restart.
-        long started = Environment.TickCount64;
-        while (device.State == "restarting" || Environment.TickCount64 - started < 180_000)
+        await FollowFeedAsync(device, controller, previousReport, async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(3), ct);
-            var report = await ReportAsync();
-            if (report.Str("reportedUtc") is not { Length: > 0 } stamp || stamp == previous) continue;
-            previous = stamp;
-            device = ApplyUpdaterReport(device, controller, report);
-            RecordDevice(device);
-            if (device.State != "restarting") return;
+            return await ReportAsync();
+        }, RecordDevice, ct);
+    }
+
+    internal static async Task FollowFeedAsync(FleetDevice device, ExecutableSnapshot controller, JsonElement baseline,
+        Func<Task<JsonElement>> poll, Action<FleetDevice, AgentUpdateProgress?> record, CancellationToken ct, TimeProvider? clock = null)
+    {
+        clock ??= TimeProvider.System;
+        long lastActivity = clock.GetTimestamp();
+        string receipt = baseline.Str("reportedUtc"), progress = baseline.Str("progressUtc");
+        device = device with { State = "checking" };
+        record(device, null);
+        // The PC downloads independently. Silence or losing the status connection cannot prove installation failed.
+        while (!ct.IsCancellationRequested && clock.GetElapsedTime(lastActivity) < TimeSpan.FromMinutes(30))
+        {
+            JsonElement report;
+            try { report = await poll(); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or IOException or OperationCanceledException) { continue; }
+            if (report.Str("updater") != baseline.Str("updater")) break;
+
+            if (report.Str("reportedUtc") is { Length: > 0 } stamp && string.CompareOrdinal(stamp, receipt) > 0)
+            {
+                receipt = stamp;
+                lastActivity = clock.GetTimestamp();
+                device = ApplyUpdaterReport(device, controller, report);
+                record(device, null);
+                if (device.State != "restarting") return;
+            }
+            // Chunk requests carry a separate timestamp. Never treat a transfer as an installation receipt.
+            if (report.Str("progressUtc") is not { Length: > 0 } at || string.CompareOrdinal(at, progress) <= 0 ||
+                report.Str("downloadSha256") != controller.Sha256 ||
+                !report.TryGetProperty("downloadedBytes", out var value) || value.ValueKind != JsonValueKind.Number ||
+                !value.TryGetInt64(out long bytes) || bytes < 0 || bytes >= controller.Size || bytes % Manifest.ChunkSize != 0) continue;
+            progress = at;
+            lastActivity = clock.GetTimestamp();
+            var update = new AgentUpdateProgress("transferring", bytes, controller.Size);
+            device = device with { State = update.Stage, Percent = update.TransferPercent, Detail = FormatFleetBytes(bytes, controller.Size) };
+            record(device, update);
         }
-        throw new TimeoutException(UiText.SynchronizationTimedOut);
+        record(device with { State = "pending", Detail = "" }, null);
     }
 
     internal static FleetDevice ApplyUpdaterReport(FleetDevice device, ExecutableSnapshot controller, JsonElement report)
     {
         // Installing and failure reports can describe the candidate rather than the running files.
+        device = device with { Percent = 0, Detail = "" };
         switch (report.Str("state"))
         {
             case "installing": return device with { State = "restarting" };

@@ -44,6 +44,58 @@ public sealed class DirectUpdateTests
         Assert.Equal(release.Sha256, Report("installed").VerifiedUpdateSha256);
     }
 
+    private sealed class FeedClock : TimeProvider
+    {
+        public long Minutes;
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Minutes * 60;
+    }
+
+    [Fact]
+    public async Task SlowFeedTracksOnlyConfirmedPartsAndWaitsForTheReceipt()
+    {
+        var clock = new FeedClock();
+        var pc = new MainForm.FleetDevice(new Peer("PC", "192.0.2.1", 45832, Safety.Hash("PC")), "0.12.0") { IndependentUpdater = true };
+        var release = new ExecutableSnapshot("agent.exe", 200L << 20, Safety.Hash("release"), "0.12.1.0", Safety.Hash("publisher"));
+        JsonElement Part(string at, int n, string? hash = null) => Json.Element(new { reportedUtc = "01", state = "ready",
+            progressUtc = at, downloadSha256 = hash ?? release.Sha256, downloadedBytes = n * Manifest.ChunkSize });
+        JsonElement Receipt(string at, string state) => Json.Element(new { reportedUtc = at, state, version = "0.12.1", sha256 = release.Sha256 });
+        var rows = new List<MainForm.FleetDevice>();
+        var next = new Queue<JsonElement>([Part("02", 0), Part("03", 1), Part("03", 1), Part("04", 5, pc.Peer.Fingerprint),
+            Part("05", 13), Part("06", 12), Receipt("07", "installing"), Receipt("08", "installed")]);
+        await MainForm.FollowFeedAsync(pc, release, Receipt("01", "ready"), () =>
+        {
+            clock.Minutes += 5;
+            if (clock.Minutes == 10) throw new System.Net.Http.HttpRequestException();
+            return Task.FromResult(next.Dequeue());
+        }, (row, update) =>
+        {
+            rows.Add(row);
+            if (row.State == "transferring") Assert.Equal(row.Percent, update!.TransferPercent);
+        }, default, clock);
+        Assert.Equal(["checking", "transferring", "transferring", "transferring", "restarting", "current"], rows.Select(x => x.State));
+        Assert.Equal([0, 0, 8, 96, 0, 100], rows.Select(x => x.Percent));
+        Assert.Equal(pc.Version, rows[^2].Version);
+        Assert.Equal(release.Sha256, rows[^1].VerifiedUpdateSha256);
+    }
+
+    [Fact]
+    public async Task SilentUpdaterLeavesConfirmationPendingInsteadOfClaimingFailure()
+    {
+        var clock = new FeedClock();
+        var pc = new MainForm.FleetDevice(new Peer("PC", "192.0.2.1", 45832, Safety.Hash("PC")), "0.12.0", Online: true);
+        var release = new ExecutableSnapshot("agent.exe", 128, Safety.Hash("release"), "0.12.1.0", Safety.Hash("publisher"));
+        var old = Json.Element(new { reportedUtc = "01", state = "failed" });
+        await MainForm.FollowFeedAsync(pc, release, old, () =>
+        {
+            clock.Minutes += 15;
+            return Task.FromResult(old);
+        }, (row, _) => pc = row, default, clock);
+        Assert.Equal("pending", pc.State);
+        Assert.True(pc.CanUpdateManually);
+        Assert.Empty(pc.VerifiedUpdateSha256);
+    }
+
     [Fact]
     public void PendingDevicesRetryEveryTwelveHoursAndCurrentFleetSleepsUntilNewWork()
     {

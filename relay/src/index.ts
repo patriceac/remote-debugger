@@ -191,7 +191,7 @@ export default {
       if (post && (!releaseVersion(body.version) || !releaseVersion(body.updaterVersion) ||
           !validFingerprint(body.sha256) || Object.keys(body).length !== 4 ||
           !["ready", "installing", "installed", "failed", "deferred", "recovered"].includes(body.state))) return reply(400);
-      const status = await directory.authorizeUpdater(proof.fingerprint, proof.nonce, proof.expires, body);
+      const status = await directory.authorizeUpdater(proof.fingerprint, proof.nonce, proof.expires, body, key);
       if (status !== 204 || post) return reply(status);
       const file = await env.ANDROID_RELEASE.fetch(new Request(new URL("/windows/" + key, url), { redirect: "manual" }));
       if (file.status !== 200 || !file.body) return reply(404);
@@ -387,6 +387,8 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     this.sql.exec("INSERT OR IGNORE INTO mobile_cutoffs SELECT fingerprint, ? FROM roster_removed", Math.floor(Date.now() / 1000) + grantLifetime);
     this.sql.exec("CREATE TABLE IF NOT EXISTS device_grants (ticket TEXT PRIMARY KEY, controller TEXT, receiver TEXT, mobile INTEGER, expires INTEGER)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS windows_updaters (fingerprint TEXT PRIMARY KEY, updater TEXT UNIQUE NOT NULL, version TEXT, updaterVersion TEXT, state TEXT, sha256 TEXT, reportedUtc TEXT) WITHOUT ROWID");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS windows_downloads (updater TEXT PRIMARY KEY REFERENCES windows_updaters(updater) ON DELETE CASCADE, " +
+      "downloadSha256 TEXT NOT NULL, downloadedBytes INTEGER NOT NULL, progressUtc TEXT NOT NULL) WITHOUT ROWID");
     this.jobs.initialize();
     for (const row of this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM migration_pending")) this.pending.add(row.fingerprint);
     this.ready = true;
@@ -531,11 +533,21 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
     return this.initialize() ? this.jobs.package(id, signature, index) : null;
   }
 
-  authorizeUpdater(updater: string, nonce: string, expires: number, report?: WindowsReport) {
+  authorizeUpdater(updater: string, nonce: string, expires: number, report?: WindowsReport, key?: string) {
     if (!this.initialize()) return 503;
     const row = this.sql.exec<{ fingerprint: string }>("SELECT fingerprint FROM windows_updaters WHERE updater=?", updater).toArray()[0];
     if (!row || this.membership(row.fingerprint) !== 204 || !this.windowsAdmin(row.fingerprint, false) ||
         !this.consume("device:" + nonce, expires)) return 403;
+    if (report || key === "latest.json") this.sql.exec("DELETE FROM windows_downloads WHERE updater=?", updater);
+    else if (key) {
+      // StageAsync writes each part before requesting the next. Count only preceding, contiguous parts.
+      const [sha, part] = key.split("/");
+      const chunk = 16 * 1024 * 1024, offset = parseInt(part, 10) * chunk;
+      const now = new Date().toISOString();
+      if (offset === 0) this.sql.exec("INSERT OR REPLACE INTO windows_downloads VALUES (?,?,0,?)", updater, sha, now);
+      else this.sql.exec("UPDATE windows_downloads SET downloadedBytes=?,progressUtc=? WHERE updater=? AND downloadSha256=? AND downloadedBytes=?",
+        offset, now, updater, sha, offset - chunk);
+    }
     if (report) this.sql.exec("UPDATE windows_updaters SET version=?,updaterVersion=?,state=?,sha256=?,reportedUtc=? WHERE updater=?",
       report.version, report.updaterVersion, report.state, report.sha256, new Date().toISOString(), updater);
     return 204;
@@ -543,8 +555,11 @@ export class ClientDirectory extends DurableObject<RelayEnv> {
 
   updaterReports(actor: string) {
     if (this.access(actor) !== 204 || !this.windowsAdmin(actor, false)) return 403;
-    return this.sql.exec<WindowsReport & { fingerprint: string; updater: string; reportedUtc: string }>(
-      "SELECT * FROM windows_updaters WHERE reportedUtc IS NOT NULL ORDER BY fingerprint").toArray();
+    return this.sql.exec<WindowsReport & { fingerprint: string; updater: string; reportedUtc: string;
+        downloadSha256: string | null; downloadedBytes: number | null; progressUtc: string | null }>(
+      "SELECT * FROM windows_updaters LEFT JOIN windows_downloads USING(updater) WHERE reportedUtc IS NOT NULL ORDER BY fingerprint")
+      .toArray().map(({ downloadSha256, downloadedBytes, progressUtc, ...row }) =>
+        downloadSha256 ? { ...row, downloadSha256, downloadedBytes, progressUtc } : row);
   }
 
   // Serialize invitation issuance and approval with issuer or receiver removal.

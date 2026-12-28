@@ -220,7 +220,7 @@ internal sealed class UpdateTimeline : Forms.Control
     internal bool Interrupted { get; set; }
     internal static int StepIndex(string value) => value switch
     {
-        "idle" or "hashing" or "preparing" => 0, "transferring" => 1, "verifying" => 2,
+        "idle" or "hashing" or "preparing" or "checking" => 0, "transferring" => 1, "verifying" => 2,
         "restarting" => 3, "finalizing" or "complete" => 4, _ => -1
     };
     internal static string StepState(int step, string current, IReadOnlyList<string> finished)
