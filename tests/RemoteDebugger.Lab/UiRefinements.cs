@@ -136,6 +136,37 @@ internal sealed partial class LabForm
                     "ui.restart_sign_in_restores_viewer_footer");
                 await FinishAsync(); return;
             }
+            if (scope == "device-keys")
+            {
+                Call("SelectControllerPage", 0);
+                var list = Get<RememberedListView>("peers");
+                var devices = Get<Dictionary<string, MainForm.FleetDevice>>("fleet");
+                for (int i = 0; i < 40; i++)
+                {
+                    var pc = new Peer($"Test {i:00}", i == 39 ? "" : $"127.0.0.{i + 1}", 45832, Safety.Hash($"Test {i}"));
+                    devices[pc.Fingerprint] = new(pc, Online: pc.HasEndpoint, State: pc.HasEndpoint ? "current" : "offline");
+                }
+                Call("RenderPeers");
+                int clicks = 0;
+                Get<Forms.Button>("pairButton").Click += (_, _) => clicks++;
+                list.Focus();
+                list.Items[0].Focused = list.Items[0].Selected = true;
+                int Key(Forms.Keys key)
+                {
+                    SendMessage(list.Handle, 0x100, (IntPtr)key, (IntPtr)1); // WM_KEYDOWN, only in this fixture
+                    if (!list.Focused || list.SelectedItems.Count != 1 || list.FocusedItem != list.SelectedItems[0] ||
+                        Get<Peer>("selectedPeer") != list.FocusedItem.Tag as Peer) throw new IOException($"Selection lost on {key}");
+                    return list.FocusedItem.Index;
+                }
+                Require(Key(Forms.Keys.Down) == 1 && Key(Forms.Keys.Down) == 2 && Key(Forms.Keys.Up) == 1, "ui.device_arrows");
+                Call("RenderPeers");
+                Require(Key(Forms.Keys.Down) == 2, "ui.device_navigation_after_refresh");
+                Require(Key(Forms.Keys.End) == 39 && Key(Forms.Keys.Enter) == 39 && clicks == 0, "ui.device_offline_no_connect");
+                Require(Key(Forms.Keys.Home) == 0, "ui.device_home");
+                Require(Key(Forms.Keys.PageDown) > 1 && Key(Forms.Keys.PageUp) == 0, "ui.device_pages");
+                Require(Key(Forms.Keys.Enter) == 0 && clicks == 1, "ui.device_enter_connects_once");
+                await FinishAsync(); return;
+            }
             var peer = new Peer("PC-YOLANDE", "127.0.0.2", 45832, new string('c', 64));
             Set("selectedPeer", peer);
             var deviceType = typeof(MainForm).GetNestedType("FleetDevice", BindingFlags.NonPublic)!;

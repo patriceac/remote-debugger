@@ -697,7 +697,11 @@ public sealed partial class MainForm : Forms.Form
         adminMaintenanceToggle.CheckedChanged += async (_, _) => await ApplyAdminMaintenancePreferenceAsync();
         discoverButton.Click += async (_, _) => await DiscoverAsync(true);
         peers.SelectedIndexChanged += (_, _) => SelectPeerFromList();
-        peers.MouseDoubleClick += async (_, e) => { if (peers.HitTest(e.Location).Item?.Tag is Peer { HasEndpoint: true }) await PairSelectedAsync(); };
+        peers.ItemActivate += (_, _) =>
+        {
+            if (peers.SelectedItems.Count == 1 && peers.SelectedItems[0].Tag is Peer { HasEndpoint: true } peer && peer == selectedPeer)
+                pairButton.PerformClick();
+        };
         host.TextChanged += (_, _) =>
         {
             if (selectedPeer?.Host == host.Text.Trim()) return;
@@ -1587,6 +1591,13 @@ public sealed partial class MainForm : Forms.Form
             peers.EndUpdate();
             renderingPeers = false;
         }
+        // Rebuilding the rows clears the native keyboard position even when selection is restored.
+        if (peers.SelectedItems.Count == 1)
+        {
+            var selected = peers.SelectedItems[0];
+            selected.Focused = true;
+            if (peers.Focused) selected.EnsureVisible();
+        }
         RefreshConnectionPresentation();
     }
 
@@ -1609,7 +1620,6 @@ public sealed partial class MainForm : Forms.Form
         connectionState.SetText(SelectedConnectionHint);
         code.SetText("");
         RefreshControllerControls();
-        if (PrivateInternet) pairButton.Focus(); else code.Focus();
     }
 
     private (string Fingerprint, long Until)? shutdownNotice;
