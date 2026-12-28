@@ -21,7 +21,7 @@ public sealed class ReleaseInstallerTests : IDisposable
         using var wake = new SemaphoreSlim(0, 1);
         foreach (var delay in new[] { WindowsFeed.StartupDelay(TimeSpan.Zero), WindowsFeed.CheckInterval })
         {
-            var waiting = wake.WaitAsync(delay);
+            var waiting = UpdateService.WaitUntilAsync(DateTimeOffset.UtcNow + delay, wake.WaitAsync, () => DateTimeOffset.UtcNow);
             UpdateService.SignalCheck(WindowsFeed.CheckNowCommand + 1, wake);
             Assert.False(waiting.IsCompleted);
             UpdateService.SignalCheck(WindowsFeed.CheckNowCommand, wake);
@@ -31,6 +31,37 @@ public sealed class ReleaseInstallerTests : IDisposable
         UpdateService.SignalCheck(WindowsFeed.CheckNowCommand, wake);
         Assert.True(await wake.WaitAsync(0));
         Assert.False(await wake.WaitAsync(0));
+    }
+
+    [Fact]
+    public async Task HibernationPastDeadlineWakesWithinOneMinute()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = now.AddHours(9);
+        var waits = new List<TimeSpan>();
+        Assert.False(await UpdateService.WaitUntilAsync(due, timeout =>
+        {
+            waits.Add(timeout);
+            now = now.AddHours(35);
+            return Task.FromResult(false);
+        }, () => now));
+        Assert.Equal(new[] { TimeSpan.FromMinutes(1), TimeSpan.Zero }, waits);
+    }
+
+    [Fact]
+    public async Task FailedPollStaysDueUntilSuccessfulRetryAndManualPollKeepsDeadline()
+    {
+        string path = Path.Combine(root, "next-check.json");
+        var now = DateTimeOffset.UtcNow;
+        Durable.Write(path, now.AddMinutes(-1));
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            UpdateService.PollAndScheduleAsync(path, true, () => Task.FromException(new HttpRequestException())));
+        Assert.Equal(TimeSpan.Zero, UpdateService.RemainingDelay(path, now.AddSeconds(20)));
+        await UpdateService.PollAndScheduleAsync(path, true, () => Task.CompletedTask);
+        string deadline = File.ReadAllText(path);
+        Assert.InRange(UpdateService.RemainingDelay(path, DateTimeOffset.UtcNow), TimeSpan.FromHours(11.9), WindowsFeed.CheckInterval);
+        await UpdateService.PollAndScheduleAsync(path, false, () => Task.CompletedTask);
+        Assert.Equal(deadline, File.ReadAllText(path));
     }
 
     [Fact]

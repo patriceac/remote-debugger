@@ -44,13 +44,14 @@ internal sealed class UpdateService : ServiceBase
 
     private async Task RunAsync(CancellationToken ct)
     {
+        Task<bool> Wait(TimeSpan timeout) => checkNow.WaitAsync(timeout, ct);
         string schedule = Path.Combine(Paths.Install, "next-check.json");
         var uptime = Stopwatch.StartNew();
         int failures = 0;
         bool requested = false;
         while (!ct.IsCancellationRequested)
         {
-            TimeSpan delay;
+            DateTimeOffset next;
             try
             {
                 PrivilegedPathSafety.RequireUnderNonReparseRoot(Paths.Data, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
@@ -63,30 +64,52 @@ internal sealed class UpdateService : ServiceBase
                 if (File.Exists(WindowsFeed.Enrolled) &&
                     File.ReadAllText(WindowsFeed.Enrolled) == identity.GetCertHashString(HashAlgorithmName.SHA256))
                 {
-                    delay = recovered ? TimeSpan.Zero : RemainingDelay(schedule, DateTimeOffset.UtcNow);
-                    if (requested || delay == TimeSpan.Zero)
+                    var now = DateTimeOffset.UtcNow;
+                    next = recovered ? now : now + RemainingDelay(schedule, now);
+                    if (requested || next <= now)
                     {
                         // Only the network check waits. Recovery and local enrollment stay available.
-                        if (!requested) await checkNow.WaitAsync(WindowsFeed.StartupDelay(uptime.Elapsed), ct);
-                        // Persist before network I/O. An early manual check keeps the existing deadline.
-                        if (delay == TimeSpan.Zero) Durable.Write(schedule, DateTimeOffset.UtcNow + WindowsFeed.CheckInterval);
-                        await PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct);
-                        delay = RemainingDelay(schedule, DateTimeOffset.UtcNow);
+                        if (!requested)
+                            requested = await WaitUntilAsync(now + WindowsFeed.StartupDelay(uptime.Elapsed), Wait, () => DateTimeOffset.UtcNow);
+                        await PollAndScheduleAsync(schedule, next <= now,
+                            () => PollAsync(new ReleaseFeed(identity), installer, publisher, pin, recovered, ct));
+                        now = DateTimeOffset.UtcNow;
+                        next = now + RemainingDelay(schedule, now);
                     }
                 }
-                else delay = TimeSpan.FromSeconds(15);
+                else next = DateTimeOffset.UtcNow.AddSeconds(15);
                 failures = 0;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                delay = TimeSpan.FromSeconds(++failures < 3 ? 20 : 180);
+                next = DateTimeOffset.UtcNow.AddSeconds(++failures < 3 ? 20 : 180);
                 try { Durable.Write(Path.Combine(Paths.Install, "error.json"), new
                     { at = DateTimeOffset.UtcNow, error = ex.GetType().Name, code = (ex as HttpRequestException)?.StatusCode, ex.HResult }); }
                 catch (Exception writeError) { Trace.WriteLine(writeError.GetType().Name); }
             }
-            requested = await checkNow.WaitAsync(delay, ct);
+            requested = await WaitUntilAsync(next, Wait, () => DateTimeOffset.UtcNow) || (requested && failures > 0);
         }
+    }
+
+    // Relative Windows waits pause during hibernation. Recheck UTC without reloading keys or contacting the feed.
+    internal static async Task<bool> WaitUntilAsync(DateTimeOffset deadline, Func<TimeSpan, Task<bool>> wait, Func<DateTimeOffset> utcNow)
+    {
+        var slice = TimeSpan.FromMinutes(1);
+        while (true)
+        {
+            var left = deadline - utcNow();
+            if (left <= slice) return await wait(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+            if (await wait(slice)) return true;
+        }
+    }
+
+    internal static async Task PollAndScheduleAsync(string schedule, bool due, Func<Task> poll)
+    {
+        var next = DateTimeOffset.UtcNow + WindowsFeed.CheckInterval;
+        await poll();
+        // Keep failed checks due for the retry loop. Early manual checks keep the original deadline.
+        if (due) Durable.Write(schedule, next);
     }
 
     internal static TimeSpan RemainingDelay(string schedule, DateTimeOffset now)

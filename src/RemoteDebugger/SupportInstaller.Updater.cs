@@ -92,7 +92,7 @@ internal static partial class SupportInstaller
     }
 
     private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
-    private static readonly Version UpdaterMigrationVersion = new(1, 1, 0, 0);
+    private static readonly Version UpdaterMigrationVersion = new(1, 1, 1, 0);
 
     // Alternate users cannot read the updater's private files. Its protected
     // service registration is visible to them and contains no credentials.
@@ -126,7 +126,7 @@ internal static partial class SupportInstaller
         string exe = Path.Combine(WindowsFeed.Install, WindowsFeed.FileName);
         if (!File.Exists(WindowsFeed.Enrolled) || !File.Exists(exe) || ct.IsCancellationRequested) return;
         var old = UpdatePolicy.ReleaseVersion(FileVersionInfo.GetVersionInfo(exe).FileVersion);
-        if (old is not { Major: 1, Minor: 0, Build: >= 0, Revision: 0 } || old >= UpdaterMigrationVersion) return;
+        if (old is not { Major: 1, Minor: 0 or 1, Build: >= 0, Revision: 0 } || old >= UpdaterMigrationVersion) return;
         using var background = BackgroundWork.ForThread();
         using var held = AcquireUpdateLock(TimeSpan.FromSeconds(15));
         if (UpdateTrial.IsPending || File.Exists(Path.Combine(WindowsFeed.Install, "removing"))) return;
@@ -181,6 +181,8 @@ internal static partial class SupportInstaller
                     new InstalledImages(version, hash, config.PublisherThumbprint, app.Previous, service.Previous)
                         .Save(InstalledImages.RecordPath);
             }
+            // The installation receipt was sent by the previous service. Confirm the migrated version once.
+            updater.ExecuteCommand(WindowsFeed.CheckNowCommand);
         }
         finally { File.Delete(next); }
     }
