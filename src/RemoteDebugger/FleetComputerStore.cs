@@ -18,8 +18,27 @@ internal sealed class FleetComputerStore(string root)
         return true;
     }
 
+    private readonly string selectionPath = Path.Combine(root, "selected-device.dpapi");
+    internal string? SelectedFingerprint { get; private set; }
+
+    internal void RememberSelection(Peer peer)
+    {
+        if (!PairingExchange.ValidHash(peer.Fingerprint) ||
+            StringComparer.OrdinalIgnoreCase.Equals(SelectedFingerprint, peer.Fingerprint)) return;
+        SelectedFingerprint = peer.Fingerprint;
+        try { Vault.Save(selectionPath, Convert.FromHexString(peer.Fingerprint)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        { System.Diagnostics.Trace.WriteLine(ex.Message); }
+    }
+
     internal FleetDevice[] Load()
     {
+        try
+        {
+            if (File.Exists(selectionPath) && Vault.Read(selectionPath) is { Length: 32 } id)
+                SelectedFingerprint = Convert.ToHexString(id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { }
         if (!File.Exists(path)) return [];
         var saved = JsonSerializer.Deserialize<FleetDevice[]>(Vault.Read(path), Json.Options) ?? [];
         foreach (var device in saved)

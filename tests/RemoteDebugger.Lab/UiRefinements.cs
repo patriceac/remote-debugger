@@ -174,6 +174,38 @@ internal sealed partial class LabForm
                 Require(Key(Forms.Keys.Home) == 0, "ui.device_home");
                 Require(Key(Forms.Keys.PageDown) > 1 && Key(Forms.Keys.PageUp) == 0, "ui.device_pages");
                 Require(Key(Forms.Keys.Enter) == 0 && clicks == 1, "ui.device_enter_connects_once");
+                Key(Forms.Keys.Down);
+                var chosen = Get<Peer>("selectedPeer");
+                roles.SelectedIndex = 0;
+                Call("ClearComputerSelection"); Call("RenderPeers");
+                roles.SelectedIndex = 1;
+                Require(list.Focused && list.FocusedItem?.Tag as Peer == chosen && Key(Forms.Keys.Enter) == 1 && clicks == 2,
+                    "ui.device_reopen_enter");
+
+                roles.SelectedIndex = 0;
+                devices.Remove(chosen.Fingerprint);
+                var replacement = chosen with { Fingerprint = Safety.Hash("replacement") };
+                devices[replacement.Fingerprint] = new(replacement, Online: true);
+                Call("ClearComputerSelection"); Call("RenderPeers");
+                roles.SelectedIndex = 1;
+                SendMessage(list.Handle, 0x100, (IntPtr)Forms.Keys.Enter, (IntPtr)1);
+                Require(list.SelectedItems.Count == 0 && clicks == 2, "ui.device_reused_name_and_address_ignored");
+
+                var moved = chosen with { Name = "ZZZ renamed", Host = "127.0.0.99" };
+                devices[chosen.Fingerprint] = new(moved);
+                Get<FleetComputerStore>("computerStore").Save(devices.Values);
+                using var reopened = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en");
+                Field("quitting").SetValue(reopened, true);
+                reopened.Show(); await Task.Delay(150, stop.Token);
+                Field("isUpdateAdmin").SetValue(reopened, true);
+                var restored = (RememberedListView)Field("peers").GetValue(reopened)!;
+                ((Forms.Button)Field("pairButton").GetValue(reopened)!).Click += (_, _) => clicks++;
+                ((PageSwitcher)Field("rolePages").GetValue(reopened)!).SelectedIndex = 1;
+                Require(restored.Focused && restored.SelectedItems.Count == 1 && restored.FocusedItem?.Tag as Peer == moved &&
+                    restored.ClientRectangle.IntersectsWith(restored.FocusedItem.Bounds) && clicks == 2, "ui.device_restart_renamed");
+                SendMessage(restored.Handle, 0x100, (IntPtr)Forms.Keys.Enter, (IntPtr)1);
+                Require(clicks == 3 && Field("selectedPeer").GetValue(reopened) as Peer == moved, "ui.device_restart_enter");
+                reopened.Close();
                 await FinishAsync(); return;
             }
             var peer = new Peer("PC-YOLANDE", "127.0.0.2", 45832, new string('c', 64));

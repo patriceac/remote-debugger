@@ -366,10 +366,7 @@ public sealed partial class MainForm
         using var updating = new UpdateActivity();
         updating.Set(true);
         if (directTargets == null && !supportSession && (selectedPeer == null || !targets.Any(d => DeviceKey(d.Peer) == DeviceKey(selectedPeer))))
-        {
-            var first = peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && DeviceKey(peer) == DeviceKey(targets[0].Peer));
-            if (first != null) { peers.SelectedIndices.Clear(); first.Selected = true; SelectPeerFromList(); }
-        }
+            SelectPeer(targets[0].Peer);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(directTargets != null ? directUpdateLifetime!.Token : CancellationToken.None);
         fleetLifetime = lifetime;
         foreach (var device in targets) RecordDevice(device with { State = "hashing", Detail = "", Percent = 0 });

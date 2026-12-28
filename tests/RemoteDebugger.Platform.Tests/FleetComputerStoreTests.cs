@@ -8,6 +8,24 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class FleetComputerStoreTests
 {
     [Fact]
+    public void LastSelectedIdentitySurvivesAStoreReloadWithoutSavingTheAddress()
+    {
+        string root = Directory.CreateTempSubdirectory("RD-selection-").FullName;
+        try
+        {
+            var store = new FleetComputerStore(root);
+            var peer = new Peer("PC", "192.0.2.12", 45832, Safety.Hash("chosen"));
+            store.RememberSelection(peer with { Fingerprint = Safety.Hash("other") });
+            store.RememberSelection(peer);
+            var reopened = new FleetComputerStore(root);
+            reopened.Load();
+            Assert.Equal(peer.Fingerprint, reopened.SelectedFingerprint);
+            Assert.Equal(Convert.FromHexString(peer.Fingerprint), Vault.Read(Path.Combine(root, "selected-device.dpapi")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public void DiscoveryAndRouteChangesPreserveTheSuccessfulConnectionTimeAcrossReload()
     {
         var peer = new Peer("PC", "192.0.2.12", 45832, new string('A', 64));

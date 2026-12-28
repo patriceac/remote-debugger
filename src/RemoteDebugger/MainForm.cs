@@ -1532,7 +1532,11 @@ public sealed partial class MainForm : Forms.Form
             }
             else if (PrivateInternet || string.IsNullOrWhiteSpace(host.Text))
             {
-                ClearComputerSelection();
+                if (computerStore.SelectedFingerprint is { } saved && fleet.TryGetValue(saved, out var previous))
+                    SelectPeer(previous.Peer);
+                else if (computerStore.SelectedFingerprint == null && discoveredPeers.Count == 1)
+                    SelectPeer(discoveredPeers[0]);
+                else ClearComputerSelection();
             }
             RenderPeers();
             discoveryState.SetText(() => result.UsedLanFallback
@@ -1541,9 +1545,6 @@ public sealed partial class MainForm : Forms.Form
                 : discoveredPeers.Count == 0
                     ? PrivateInternet ? UiText.NoInternetPcs : UiText.NoPcsFound
                     : UiText.Format(UiText.AvailablePcCount, discoveredPeers.Count));
-            if (discoveredPeers.Count == 1 && selectedPeer == null &&
-                peers.Items.Cast<Forms.ListViewItem>().FirstOrDefault(item => item.Tag is Peer peer && peer == discoveredPeers[0]) is { } only)
-                only.Selected = true;
             await RefreshFleetVersionsAsync(discoveryLifetime.Token, inspections: inspections);
         }
         catch (OperationCanceledException) { }
@@ -1607,7 +1608,17 @@ public sealed partial class MainForm : Forms.Form
 
     private void FocusDeviceList()
     {
-        if (OnConnectionPage && !supportSession && peers.CanSelect) peers.Select();
+        if (!OnConnectionPage || supportSession || !peers.CanSelect) return;
+        peers.Select();
+        if (FleetBusy || computerStore.SelectedFingerprint is not { } saved) return;
+        foreach (Forms.ListViewItem item in peers.Items)
+        {
+            if (item.Tag is not Peer peer || !StringComparer.OrdinalIgnoreCase.Equals(peer.Fingerprint, saved)) continue;
+            item.Selected = item.Focused = true;
+            if (selectedPeer != peer) SelectPeer(peer);
+            item.EnsureVisible();
+            break;
+        }
     }
 
     private void SelectPeerFromList()
@@ -1616,6 +1627,7 @@ public sealed partial class MainForm : Forms.Form
         // adjusted; selecting a row must never replace an active target.
         if (renderingPeers || supportSession || pairingBusy || terminating) return;
         if (peers.SelectedItems.Count == 0 || peers.SelectedItems[0].Tag is not Peer peer) return;
+        computerStore.RememberSelection(peer);
         SelectPeer(peer);
     }
 
@@ -1652,6 +1664,7 @@ public sealed partial class MainForm : Forms.Form
         if (!PrivateInternet && (code.Text.Length != 6 || !code.Text.All(char.IsAsciiDigit))) { connectionState.SetText(() => UiText.CodeMustBeSixDigits); code.Focus(); return; }
         if (freshPeer != null && (!PrivateInternet || selectedPeer != freshPeer)) return;
         if (PrivateInternet && freshPeer == null && !SaveWanAddress()) return;
+        if (freshPeer == null && selectedPeer != null) computerStore.RememberSelection(selectedPeer);
         pairingBusy = true; synchronizingAgent = false; pairButton.Enabled = false; discoverButton.Enabled = false; code.Enabled = false; host.Enabled = false; operationGeneration++; int generation = operationGeneration; sessionGeneration++; liveFrameFresh = false; var pairingCts = CancellationTokenSource.CreateLinkedTokenSource(ct); pairingLifetime = pairingCts;
         RemoteClient? pairedClient = null;
         updateProgressArea.Visible = false;
