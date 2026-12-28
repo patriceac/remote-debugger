@@ -696,6 +696,8 @@ public sealed partial class MainForm : Forms.Form
         enableSupport.Click += async (_, _) => await EnablePrivateSupportAsync();
         adminMaintenanceToggle.CheckedChanged += async (_, _) => await ApplyAdminMaintenancePreferenceAsync();
         discoverButton.Click += async (_, _) => await DiscoverAsync(true);
+        rolePages.SelectedIndexChanged += (_, _) => FocusDeviceList();
+        controllerPages.SelectedIndexChanged += (_, _) => FocusDeviceList();
         peers.SelectedIndexChanged += (_, _) => SelectPeerFromList();
         peers.ItemActivate += (_, _) =>
         {
@@ -852,6 +854,7 @@ public sealed partial class MainForm : Forms.Form
         pairingBusy = true;
         synchronizingAgent = false;
         UpdateHeader(); RefreshControllerControls(); RefreshFooter();
+        var resumeFocus = ActiveControl;
         try
         {
             JsonElement heartbeat = await target.HeartbeatAsync(resumeCts.Token);
@@ -906,6 +909,7 @@ public sealed partial class MainForm : Forms.Form
             {
                 pairingBusy = false;
                 UpdateHeader(); RefreshControllerControls(); RefreshFooter();
+                if (ActiveControl == resumeFocus) FocusDeviceList();
                 RefreshDiscoveryIfDue();
             }
         }
@@ -1599,6 +1603,11 @@ public sealed partial class MainForm : Forms.Form
             if (peers.Focused) selected.EnsureVisible();
         }
         RefreshConnectionPresentation();
+    }
+
+    private void FocusDeviceList()
+    {
+        if (OnConnectionPage && !supportSession && peers.CanSelect) peers.Select();
     }
 
     private void SelectPeerFromList()
@@ -3049,6 +3058,7 @@ public sealed partial class MainForm : Forms.Form
         trayVisible = false; WindowState = Forms.FormWindowState.Normal;
         ShowInTaskbar = true; Bounds = bounds; Show(); WindowState = trayWindowState == Forms.FormWindowState.Maximized ? trayWindowState : Forms.FormWindowState.Normal; Activate();
         if (presenceView) RefreshUiState();
+        FocusDeviceList();
         if (resumeViewingOnRestore && supportSession && controllerPages.SelectedIndex == 1) _ = StartStreamAsync();
         resumeViewingOnRestore = false;
     }

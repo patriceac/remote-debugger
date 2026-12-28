@@ -149,8 +149,17 @@ internal sealed partial class LabForm
                 Call("RenderPeers");
                 int clicks = 0;
                 Get<Forms.Button>("pairButton").Click += (_, _) => clicks++;
-                list.Focus();
-                list.Items[0].Focused = list.Items[0].Selected = true;
+                var roles = Get<PageSwitcher>("rolePages");
+                roles.SelectedIndex = 0;
+                Get<Forms.Control>("roleController").Focus();
+                roles.SelectedIndex = 1;
+                Require(list.Focused, "ui.device_focus_on_take_control");
+                Get<Forms.Control>("discoverButton").Focus();
+                Call("RenderPeers");
+                Require(!list.Focused, "ui.device_refresh_preserves_other_focus");
+                Call("HideToTray"); Call("RestoreFromTray");
+                Require(list.Focused, "ui.device_focus_on_restore");
+                Require(Key(Forms.Keys.Home) == 0, "ui.device_keys_without_click");
                 int Key(Forms.Keys key)
                 {
                     SendMessage(list.Handle, 0x100, (IntPtr)key, (IntPtr)1); // WM_KEYDOWN, only in this fixture
