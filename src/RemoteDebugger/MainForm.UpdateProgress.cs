@@ -64,7 +64,7 @@ public sealed partial class MainForm
         {
             "transferring" when fleetUpdate is { IndependentUpdater: true } => $"{fleetUpdate.Percent}% · {fleetUpdate.Detail}",
             "transferring" => fleetUpdate?.Detail ?? UpdateProgressDescription(connectedUpdateReport!),
-            "checking" => UiText.Get("ConnectionConfirmationPending"),
+            "checking" => fleetUpdate?.Detail is { Length: > 0 } detail ? detail : UiText.Get("ConnectionConfirmationPending"),
             "restarting" => UiText.Get("ConnectionWaitingForComputer"),
             _ => UiText.Get("ConnectionPreparingHelp")
         });

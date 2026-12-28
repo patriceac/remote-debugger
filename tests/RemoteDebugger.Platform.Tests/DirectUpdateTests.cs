@@ -80,6 +80,25 @@ public sealed class DirectUpdateTests
     }
 
     [Fact]
+    public async Task TransientDownloadErrorCanRetryButAnInstallFailureRemainsVisible()
+    {
+        var pc = new MainForm.FleetDevice(new Peer("PC", "192.0.2.1", 45832, Safety.Hash("PC")), "0.12.0");
+        var release = new ExecutableSnapshot("agent.exe", 200L << 20, Safety.Hash("release"), "0.12.2.0", Safety.Hash("publisher"));
+        JsonElement Report(int n, string state, int? bytes = null) => Json.Element(new { reportedUtc = n.ToString(), state,
+            updaterVersion = "1.1.1", sha256 = release.Sha256, progressUtc = bytes.HasValue ? "3" : null,
+            downloadSha256 = release.Sha256, downloadedBytes = bytes });
+        var next = new Queue<JsonElement>([Report(2, "failed"), Report(2, "failed", Manifest.ChunkSize),
+            Report(4, "installing"), Report(5, "failed")]);
+        var rows = new List<MainForm.FleetDevice>();
+        await MainForm.FollowFeedAsync(pc, release, Report(1, "ready"), () => Task.FromResult(next.Dequeue()),
+            (row, _) => rows.Add(row), default);
+        Assert.Equal(["checking", "checking", "transferring", "restarting", "failed"], rows.Select(x => x.State));
+        Assert.Equal(UiText.Get("UpdateRetrying"), rows[1].Detail);
+        Assert.Equal(8, rows[2].Percent);
+        Assert.Equal(pc.Version, rows[^1].Version);
+    }
+
+    [Fact]
     public async Task SilentUpdaterLeavesConfirmationPendingInsteadOfClaimingFailure()
     {
         var clock = new FeedClock();

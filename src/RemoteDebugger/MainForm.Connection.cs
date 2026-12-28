@@ -510,6 +510,7 @@ public sealed partial class MainForm
             else if (device is { Online: false } && !IsActiveDevice(peer)) text = UiText.Get("ConnectionOffline");
             if (device != null && fleetProgress.TryGetValue(DeviceKey(peer), out var tracker) && NeedsFleetProgressAnimation(device.State))
             {
+                if (device.State == "checking" && device.Detail.Length > 0) text = device.Detail;
                 detail = UpdateStepNumbers(tracker.Snapshot());
                 if (device.State == "transferring" && device.Detail.Length > 0) detail += " · " + device.Detail;
             }

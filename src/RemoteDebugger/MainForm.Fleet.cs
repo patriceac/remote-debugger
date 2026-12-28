@@ -499,10 +499,16 @@ public sealed partial class MainForm
             if (report.Str("reportedUtc") is { Length: > 0 } stamp && string.CompareOrdinal(stamp, receipt) > 0)
             {
                 receipt = stamp;
-                lastActivity = clock.GetTimestamp();
-                device = ApplyUpdaterReport(device, controller, report);
+                // From 1.1.1 a failed download reports the candidate hash before the service retries.
+                // A failed swap or a report for the rolled-back version is a real installation failure.
+                bool retry = device.State != "restarting" && report.Str("state") == "failed" &&
+                    report.Str("sha256") == controller.Sha256 &&
+                    Version.TryParse(report.Str("updaterVersion"), out var updater) && updater >= new Version(1, 1, 1);
+                device = retry ? device with { State = "checking", Percent = 0, Detail = UiText.Get("UpdateRetrying") }
+                    : ApplyUpdaterReport(device, controller, report);
                 record(device, null);
-                if (device.State != "restarting") return;
+                if (!retry && device.State != "restarting") return;
+                if (!retry) lastActivity = clock.GetTimestamp();
             }
             // Chunk requests carry a separate timestamp. Never treat a transfer as an installation receipt.
             if (report.Str("progressUtc") is not { Length: > 0 } at || string.CompareOrdinal(at, progress) <= 0 ||
