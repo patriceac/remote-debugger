@@ -206,6 +206,19 @@ internal sealed partial class LabForm
                 SendMessage(restored.Handle, 0x100, (IntPtr)Forms.Keys.Enter, (IntPtr)1);
                 Require(clicks == 3 && Field("selectedPeer").GetValue(reopened) as Peer == moved, "ui.device_restart_enter");
                 reopened.Close();
+                form.Activate();
+                // End a simulated session with the keyboard on a different row.
+                typeof(MainForm).GetProperty("supportSession", flags)!.SetValue(form, true);
+                Set("client", new RemoteClient(new Connection(moved.Host, moved.Port, moved.Fingerprint, "fixture"),
+                    (_, _) => throw new IOException("No network in the keyboard fixture.")));
+                devices[moved.Fingerprint] = new(moved, Online: true);
+                Call("RenderPeers");
+                list.Items[0].Selected = true;
+                Get<Forms.Control>("discoverButton").Focus();
+                var end = typeof(MainForm).GetMethod("TerminateControllerSessionAsync", flags)!;
+                await (Task<bool>)end.Invoke(form, [true])!;
+                Require(list.Focused && list.FocusedItem?.Tag as Peer == moved && clicks == 3, "ui.device_focus_after_end");
+                Require(Key(Forms.Keys.Enter) == list.Items.Count - 1 && clicks == 4, "ui.device_reconnect_after_end");
                 await FinishAsync(); return;
             }
             var peer = new Peer("PC-YOLANDE", "127.0.0.2", 45832, new string('c', 64));

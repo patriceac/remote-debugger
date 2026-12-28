@@ -1606,11 +1606,11 @@ public sealed partial class MainForm : Forms.Form
         RefreshConnectionPresentation();
     }
 
-    private void FocusDeviceList()
+    private void FocusDeviceList(string? endedFingerprint = null)
     {
-        if (!OnConnectionPage || supportSession || !peers.CanSelect) return;
+        if (!OnConnectionPage || supportSession || terminating || !peers.CanSelect) return;
         peers.Select();
-        if (FleetBusy || computerStore.SelectedFingerprint is not { } saved) return;
+        if (FleetBusy || (endedFingerprint ?? computerStore.SelectedFingerprint) is not { Length: > 0 } saved) return;
         foreach (Forms.ListViewItem item in peers.Items)
         {
             if (item.Tag is not Peer peer || !StringComparer.OrdinalIgnoreCase.Equals(peer.Fingerprint, saved)) continue;
@@ -2951,6 +2951,7 @@ public sealed partial class MainForm : Forms.Form
         roleAgent.Enabled = true; roleController.Enabled = isUpdateAdmin;
         terminateSession.Enabled = true; terminating = false;
         RefreshControllerControls();
+        FocusDeviceList(oldClient?.Connection.Fingerprint);
         if (!confirmed) connectionState.SetText(() => UiText.Get("ConnectionEndUnconfirmed"));
         SetFooterMessage(() => confirmed ? UiText.SupportEnded : UiText.Get("ConnectionEndUnconfirmed"));
         SetFooterDetail(() => confirmed ? UiText.SelectPcToRestart : UiText.TargetOfflineExpiration); RefreshFooter();
