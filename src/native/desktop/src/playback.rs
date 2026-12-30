@@ -141,29 +141,46 @@ impl Confirmation {
 /// Time the black canvas that is actually painted, including intervals much
 /// shorter than a diagnostic poll. Startup and deliberate pauses are excluded.
 #[derive(Default)]
-struct Continuity {
+struct Intervals {
     started: bool,
-    black_since: Option<Instant>,
-    blackouts: u64,
+    since: Option<Instant>,
+    count: u64,
     longest: Duration,
 }
-impl Continuity {
-    fn painted(&mut self, picture: bool, now: Instant) {
-        if picture {
+impl Intervals {
+    fn observe(&mut self, present: bool, now: Instant) {
+        if present {
             self.started = true;
-            if let Some(start) = self.black_since.take() {
+            if let Some(start) = self.since.take() {
                 self.longest = self.longest.max(now.duration_since(start));
             }
-        } else if self.started && self.black_since.is_none() {
-            self.black_since = Some(now);
-            self.blackouts += 1;
+        } else if self.started && self.since.is_none() {
+            self.since = Some(now);
+            self.count += 1;
         }
     }
 
-    fn max_black(&self, now: Instant) -> Duration {
-        self.black_since.map_or(self.longest, |start| {
+    fn maximum(&self, now: Instant) -> Duration {
+        self.since.map_or(self.longest, |start| {
             self.longest.max(now.duration_since(start))
         })
+    }
+}
+#[derive(Default)]
+struct Continuity {
+    black: Intervals,
+    non_live: Intervals,
+    last_preview: Option<Instant>,
+    previews: u64,
+}
+impl Continuity {
+    fn painted(&mut self, picture: bool, preview: Option<Instant>, now: Instant) {
+        self.black.observe(picture, now);
+        self.non_live.observe(picture && preview.is_none(), now);
+        if picture && preview.is_some() && self.last_preview != preview {
+            self.last_preview = preview;
+            self.previews += 1;
+        }
     }
 }
 enum DisplayChange {
@@ -226,10 +243,13 @@ impl Playback {
         self.meter.refreshed = None;
         self.meter.text.clear();
     }
-    pub fn blackouts(&self) -> (u64, u128) {
+    pub fn continuity(&self) -> (u64, u128, u128, u64) {
+        let now = Instant::now();
         (
-            self.continuity.blackouts,
-            self.continuity.max_black(Instant::now()).as_millis(),
+            self.continuity.black.count,
+            self.continuity.black.maximum(now).as_millis(),
+            self.continuity.non_live.maximum(now).as_millis(),
+            self.continuity.previews,
         )
     }
     fn pause(&mut self) {
@@ -603,7 +623,12 @@ impl App {
             .is_some_and(|p| p.session.reconnecting());
         if self.view.status.reconnecting != waiting {
             self.view.status.reconnecting = waiting;
-            if waiting && self.playback.as_ref().is_some_and(|p| p.continuity.started) {
+            if waiting
+                && self
+                    .playback
+                    .as_ref()
+                    .is_some_and(|p| p.continuity.black.started)
+            {
                 self.view.viewer.warning.interrupt(Instant::now(), true);
             }
             self.local.viewer_frame = None;
@@ -712,7 +737,7 @@ impl App {
         self.view.status.streaming = false;
         self.view.status.preview = false;
         if recover_at.is_some() {
-            if p.continuity.started {
+            if p.continuity.black.started {
                 self.view
                     .viewer
                     .warning
@@ -819,7 +844,7 @@ impl App {
                 && p.preview_visible()
         });
         let Some(frame) = pic.map(|v| &v.frame).or_else(|| preview.map(|v| &v.frame)) else {
-            p.continuity.painted(false, Instant::now());
+            p.continuity.painted(false, None, Instant::now());
             c.fill(b, 0);
             return;
         };
@@ -838,7 +863,8 @@ impl App {
                 0xd3d8dc,
             )
         };
-        p.continuity.painted(painted.is_ok(), Instant::now());
+        p.continuity
+            .painted(painted.is_ok(), preview.map(|v| v.received), Instant::now());
         if painted.is_err() {
             c.fill(b, 0);
             return;
@@ -871,11 +897,17 @@ mod tests {
             (960, true),
             (1110, false),
         ] {
-            timing.painted(picture, at(t));
+            timing.painted(picture, None, at(t));
         }
-        assert_eq!(timing.blackouts, 2);
-        assert_eq!(timing.max_black(at(1200)).as_millis(), 160);
-        assert_eq!(timing.max_black(at(1360)).as_millis(), 250);
+        assert_eq!(timing.black.count, 2);
+        assert_eq!(timing.black.maximum(at(1200)).as_millis(), 160);
+        assert_eq!(timing.black.maximum(at(1360)).as_millis(), 250);
+        timing.painted(true, Some(at(1360)), at(1360));
+        timing.painted(true, Some(at(1360)), at(1410));
+        timing.painted(true, None, at(1510));
+        assert_eq!(timing.previews, 1);
+        assert_eq!(timing.black.maximum(at(1510)).as_millis(), 250);
+        assert_eq!(timing.non_live.maximum(at(1510)).as_millis(), 400);
     }
     #[test]
     fn displayed_metrics_are_cumulative_and_refresh_at_quarter_seconds() {

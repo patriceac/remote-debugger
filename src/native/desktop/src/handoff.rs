@@ -1,6 +1,6 @@
 //! A Windows progress image is display-only. It has no input target, desktop
 //! geometry, clipboard state, frame sequence or route into the live picture.
-use rd_controller::Frame as Packet;
+use rd_controller::{Frame as Packet, WindowsProgress};
 use rd_video::Frame;
 use std::{
     sync::{Arc, Weak},
@@ -9,13 +9,14 @@ use std::{
 
 pub(super) struct Preview {
     pub frame: Frame,
-    received: Instant,
+    pub received: Instant,
     window: Weak<()>,
+    can_hold: bool,
 }
 
 impl Preview {
     pub fn visible(&self, now: Instant, initial: bool) -> bool {
-        let limit = if initial {
+        let limit = if initial || !self.can_hold {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(6)
@@ -33,7 +34,7 @@ impl Preview {
 pub(super) struct Handoff {
     window: Option<Arc<()>>,
     switching: bool,
-    progress: Option<&'static str>,
+    progress: Option<WindowsProgress>,
     offered: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -43,8 +44,9 @@ pub(super) enum Sample {
     BlankSignIn { keep_preview: bool },
 }
 
-fn progress(packet: &Packet) -> Option<&'static str> {
+fn progress(packet: &Packet) -> Option<WindowsProgress> {
     if !packet.transition
+        || packet.desktop_generation <= 0
         || !packet.signed_out
         || packet.input_target.is_some()
         || packet.h264
@@ -52,11 +54,7 @@ fn progress(packet: &Packet) -> Option<&'static str> {
     {
         return None;
     }
-    match packet.windows_progress.as_str() {
-        "welcome" => Some("welcome"),
-        "signing_out" => Some("signing_out"),
-        _ => None,
-    }
+    packet.windows_progress
 }
 
 impl Handoff {
@@ -65,7 +63,7 @@ impl Handoff {
     pub fn control(&mut self, packet: &Packet) -> bool {
         match packet.control.as_str() {
             "desktop_switching" => {
-                if !self.switching {
+                if !self.switching || self.progress == Some(WindowsProgress::CurrentSource) {
                     *self = Self {
                         window: Some(Arc::new(())),
                         switching: true,
@@ -80,7 +78,10 @@ impl Handoff {
                     *self = Self::default();
                 }
             }
-            "stream_geometry" | "codec_changed" => {
+            // Only the decoder changes. The existing picture and its
+            // original expiry are still tied to the same live source.
+            "codec_changed" if !self.switching => return false,
+            "stream_geometry" if self.progress != Some(WindowsProgress::CurrentSource) => {
                 self.switching = false;
                 self.progress = None;
             }
@@ -102,6 +103,7 @@ impl Handoff {
             frame,
             received,
             window: Arc::downgrade(self.window.as_ref()?),
+            can_hold: self.progress != Some(WindowsProgress::CurrentSource),
         };
         if !preview.visible(Instant::now(), true) {
             return None;
@@ -112,7 +114,7 @@ impl Handoff {
     pub fn replace(&mut self, packet: &Packet, frame: &Frame) -> Sample {
         if self.switching
             || packet.transition
-            || !packet.windows_progress.is_empty()
+            || packet.windows_progress.is_some()
             || packet.signed_out
                 && (packet.desktop_generation <= 0
                     || packet.input_target.is_some()
@@ -148,13 +150,13 @@ mod tests {
             ..Default::default()
         }
     }
-    fn start(progress: &str) -> (Handoff, Packet) {
+    fn start(progress: Option<WindowsProgress>) -> (Handoff, Packet) {
         let mut h = Handoff::default();
         assert!(h.control(&control("desktop_switching")));
         let mut packet = control("transition_video");
         packet.transition = true;
         packet.signed_out = true;
-        packet.windows_progress = progress.to_owned();
+        packet.windows_progress = progress;
         h.control(&packet);
         packet.kind = 1;
         packet.received_at = Some(Instant::now());
@@ -171,8 +173,8 @@ mod tests {
     }
     #[test]
     fn only_a_fresh_verified_progress_image_survives_the_decoder_switch() {
-        for label in ["welcome", "signing_out"] {
-            let (mut h, p) = start(label);
+        for label in [WindowsProgress::Welcome, WindowsProgress::SigningOut] {
+            let (mut h, p) = start(Some(label));
             let preview = h.preview(&p, image(255)).unwrap();
             let at = |ms| p.received_at.unwrap() + Duration::from_millis(ms);
             assert!(preview.visible(at(499), true));
@@ -206,11 +208,9 @@ mod tests {
     }
     #[test]
     fn unknown_desktop_stale_blank_and_cross_handoff_frames_never_extend_a_preview() {
-        for label in ["", "desktop", "locked", "Welcome"] {
-            let (mut h, p) = start(label);
-            assert!(h.preview(&p, image(255)).is_none());
-        }
-        let (mut h, mut p) = start("welcome");
+        let (mut h, p) = start(None);
+        assert!(h.preview(&p, image(255)).is_none());
+        let (mut h, mut p) = start(Some(WindowsProgress::Welcome));
         assert!(h.preview(&p, image(0)).is_none());
         p.signed_out = false;
         assert!(h.preview(&p, image(255)).is_none());
@@ -218,15 +218,34 @@ mod tests {
         p.received_at = Some(Instant::now() - Duration::from_secs(1));
         assert!(h.preview(&p, image(255)).is_none());
         for boundary in ["desktop_switching", "desktop_unavailable", "stream_started"] {
-            let (mut h, p) = start("signing_out");
+            let (mut h, p) = start(Some(WindowsProgress::SigningOut));
             let old = h.preview(&p, image(255)).unwrap();
             h.control(&control("stream_geometry"));
             assert!(h.control(&control(boundary)));
             assert!(!old.visible(Instant::now(), false));
         }
-        let (mut h, p) = start("welcome");
+        let (mut h, p) = start(Some(WindowsProgress::Welcome));
         let old = h.preview(&p, image(255)).unwrap();
         drop(h);
         assert!(!old.visible(Instant::now(), false));
+    }
+    #[test]
+    fn a_replacement_console_is_display_only_and_never_held_across_sources() {
+        assert!(!Handoff::default().control(&control("codec_changed")));
+        for boundary in [
+            "desktop_switching",
+            "stream_geometry",
+            "desktop_unavailable",
+            "codec_changed",
+        ] {
+            let (mut h, p) = start(Some(WindowsProgress::CurrentSource));
+            let image = h.preview(&p, image(255)).unwrap();
+            let at = p.received_at.unwrap();
+            assert!(image.visible(at, true));
+            assert!(image.visible(at + Duration::from_millis(499), false));
+            assert!(!image.visible(at + Duration::from_millis(500), false));
+            assert!(h.control(&control(boundary)));
+            assert!(!image.visible(at, false));
+        }
     }
 }

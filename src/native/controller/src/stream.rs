@@ -104,6 +104,15 @@ impl Geometry {
     }
 }
 
+/// Only the authenticated service can announce a transition source. A
+/// replacement console is current video, never a holdable progress screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowsProgress {
+    Welcome,
+    SigningOut,
+    CurrentSource,
+}
+
 /// Kinds 1, 2, 4 are JPEG, H.264 and JPEG region packets. Kind 3 is a
 /// control, never a live picture. Its payload is empty and control is set.
 #[derive(Clone, Debug, Default)]
@@ -124,7 +133,7 @@ pub struct Frame {
     pub jpeg_regions: bool,
     pub reset_decoder: bool,
     pub control: String,
-    pub windows_progress: String,
+    pub windows_progress: Option<WindowsProgress>,
 }
 
 struct Packet {
@@ -254,11 +263,38 @@ impl Video {
             regions_allowed: windows && interactive,
         };
         video.configure(data, false)?;
+        video.watch_first();
         Ok(video)
     }
 
+    fn watch_first(&mut self) {
+        // A quiet stream with no first picture must not wait forever. Treat
+        // unseen pixels like a blank surface until a real frame arrives.
+        self.sample = (self.service && self.idle_notices && !self.switching)
+            .then(|| Sample::new(Instant::now(), true));
+    }
+
     fn configure(&mut self, data: &Value, codec_only: bool) -> io::Result<()> {
-        if !codec_only {
+        if codec_only {
+            // A codec notice never changes the source, layout or privileges
+            // of the pixels which are already on screen.
+            if data
+                .get("geometry")
+                .is_some_and(|g| Geometry::read(g).ok().as_ref() != Some(&self.metadata.geometry))
+                || data
+                    .get("desktopGeneration")
+                    .is_some_and(|v| v.as_i64() != Some(self.metadata.desktop_generation))
+                || data
+                    .get("signedOut")
+                    .is_some_and(|v| v.as_bool() != Some(self.metadata.signed_out))
+                || data
+                    .get("serviceVideo")
+                    .is_some_and(|v| v.as_bool() != Some(self.service))
+                || data.get("windowsProgress").is_some()
+            {
+                return Err(invalid("A video codec change cannot replace the desktop."));
+            }
+        } else {
             self.metadata.geometry = Geometry::read(&data["geometry"])?;
             self.metadata.signed_out = data["signedOut"] == true;
             self.metadata.jpeg_regions = self.regions_allowed && data["jpegRegions"] == true;
@@ -279,7 +315,7 @@ impl Video {
             && data["reason"]
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty());
-        self.metadata.windows_progress.clear();
+        self.metadata.windows_progress = None;
         self.metadata.transition = false;
         Ok(())
     }
@@ -330,7 +366,7 @@ impl Video {
             "desktop_switching" => {
                 self.switching = self.service;
                 self.metadata.transition = false;
-                self.metadata.windows_progress.clear();
+                self.metadata.windows_progress = None;
                 return Ok(Some(self.notice(kind, false)));
             }
             "transition_video" if self.service && self.switching && !self.metadata.transition => {
@@ -340,18 +376,23 @@ impl Video {
                 self.metadata.h264 = false;
                 self.metadata.jpeg_fallback = false;
                 self.metadata.jpeg_regions = false;
-                self.metadata.windows_progress = match c["windowsProgress"].as_str() {
-                    Some("welcome") => "welcome",
-                    Some("signing_out") => "signing_out",
-                    _ => "",
-                }
-                .into();
+                self.metadata.windows_progress = match c.get("windowsProgress") {
+                    Some(Value::String(s)) if s == "welcome" => Some(WindowsProgress::Welcome),
+                    Some(Value::String(s)) if s == "signing_out" => {
+                        Some(WindowsProgress::SigningOut)
+                    }
+                    Some(Value::Null) => Some(WindowsProgress::CurrentSource),
+                    _ => None,
+                };
             }
             "codec_changed" | "stream_geometry" => {
                 if self.switching && (kind != "stream_geometry" || c["serviceVideo"] != true) {
                     return Err(invalid("Missing replacement desktop source."));
                 }
                 self.configure(c, kind == "codec_changed")?;
+                if kind == "stream_geometry" {
+                    self.watch_first();
+                }
             }
             _ => return Err(invalid("Unexpected screen stream control.")),
         }
@@ -403,6 +444,8 @@ fn confirms_sign_in(frame: &Frame, desktop: &Desktop) -> bool {
 
 async fn confirmed(state: &State, frame: &Frame) -> io::Result<bool> {
     let mut status = state.desktop.subscribe();
+    let start = Instant::now();
+    let mut next = start;
     loop {
         state.check()?;
         {
@@ -414,10 +457,21 @@ async fn confirmed(state: &State, frame: &Frame) -> io::Result<bool> {
                 return Ok(desktop.sign_in == frame.signed_out);
             }
         }
-        state.poll.notify_one();
+        let now = Instant::now();
+        if now >= next {
+            state.poll.notify_one();
+            // The heartbeat may answer immediately with the previous
+            // desktop. Bound retries yet wake as soon as the new one arrives.
+            next = now
+                + Duration::from_millis(if now - start < Duration::from_secs(1) {
+                    25
+                } else {
+                    100
+                });
+        }
         tokio::select! {
             result=status.changed()=>result.map_err(|_|io::ErrorKind::ConnectionAborted)?,
-            _=sleep(Duration::from_millis(100))=>(),
+            _=sleep_until(next)=>(),
         }
     }
 }
@@ -492,11 +546,14 @@ impl Session {
             let live = Cell::<Option<(i64, Instant)>>::new(None);
             let mut display = |frame: Frame| {
                 let generation = frame.desktop_generation;
+                let codec_only = frame.kind == 3 && frame.control == "codec_changed";
                 let active = !frame.transition && (frame.kind != 3
                     || frame.control == "stream_idle" && live.get().is_some_and(|(previous, _)| previous == generation));
                 receive(frame)?;
                 let accepted = !options.repaint.as_ref().is_some_and(|r| r.load(Ordering::Acquire));
-                live.set((active && accepted).then(|| (generation, Instant::now())));
+                if !codec_only {
+                    live.set((active && accepted).then(|| (generation, Instant::now())));
+                }
                 Ok(())
             };
             let guard = async {
@@ -640,8 +697,12 @@ async fn run(
                         }
                         continue;
                     }
-                    video.sample = None;
-                    viewing.clear();
+                    if frame.control != "codec_changed" {
+                        if frame.control != "stream_geometry" {
+                            video.sample = None;
+                        }
+                        viewing.clear();
+                    }
                     if matches!(
                         frame.control.as_str(),
                         "desktop_switching" | "stream_geometry" | "desktop_unavailable"
@@ -807,6 +868,56 @@ mod tests {
     fn config() -> Value {
         json!({"type":"stream_started","geometry":{"x":0,"y":0,"width":1920,"height":1080,"layoutId":"A"},
             "codec":"h264","signedOut":false,"jpegRegions":true,"serviceVideo":true,"streamIdle":true,"desktopGeneration":4})
+    }
+    #[test]
+    fn a_codec_notice_cannot_switch_sources_or_forge_a_progress_screen() {
+        let start = config();
+        let options = StreamOptions {
+            h264: true,
+            ..Default::default()
+        };
+        let mut v = Video::start(&start, 4, true, true, &options, true).unwrap();
+        let codec = json!({"type":"codec_changed","codec":"jpeg"});
+        let first = v.sample.as_ref().unwrap().seen;
+        assert!(
+            !v.sample
+                .as_mut()
+                .unwrap()
+                .confirm(first + Duration::from_secs(2))
+        );
+        let n = v.control(&codec).unwrap().unwrap();
+        assert_eq!(v.sample.as_ref().unwrap().seen, first);
+        assert!(n.reset_decoder && !n.h264 && n.desktop_generation == 4);
+        for (field, value) in [
+            ("signedOut", json!(true)),
+            ("geometry", json!({})),
+            ("desktopGeneration", json!(5)),
+            ("windowsProgress", json!("welcome")),
+            ("serviceVideo", json!(false)),
+        ] {
+            let mut bad = codec.clone();
+            bad[field] = value;
+            assert!(v.control(&bad).is_err());
+        }
+        for value in [
+            None,
+            Some(json!(null)),
+            Some(json!("Welcome")),
+            Some(json!(false)),
+            Some(json!("")),
+        ] {
+            v.control(&json!({"type":"desktop_switching"})).unwrap();
+            let mut source = json!({"type":"transition_video","geometry":start["geometry"]});
+            let permitted = value == Some(Value::Null);
+            if let Some(label) = value {
+                source["windowsProgress"] = label;
+            }
+            assert_eq!(
+                v.control(&source).unwrap().unwrap().windows_progress,
+                permitted.then_some(WindowsProgress::CurrentSource)
+            );
+            assert!(v.control(&codec).is_err());
+        }
     }
     #[test]
     fn unchanged_sign_in_is_video_only_and_ends_on_desktop_change() {

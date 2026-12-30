@@ -29,7 +29,7 @@ pub use session::clipboard::Clipboard;
 pub use session::files::{TransferProgress, VerifiedTransfer};
 pub use session::input::{InputEvent, InputTarget, MouseButton, PhoneAction};
 use std::{collections::HashMap, io, path::Path, sync::Arc};
-pub use stream::{Frame, Geometry, StreamOptions, recoverable_stream_error};
+pub use stream::{Frame, Geometry, StreamOptions, WindowsProgress, recoverable_stream_error};
 use tokio::runtime::{Builder, Runtime};
 pub use wire::remote_error_code;
 
