@@ -15,7 +15,10 @@ use windows_sys::{
             WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{IsValidSecurityDescriptor, SECURITY_ATTRIBUTES},
-        Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
+        Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
+            WriteFile,
+        },
         System::{
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
@@ -97,14 +100,14 @@ pub(super) fn exact(
     Some(())
 }
 
-fn reply(pipe: HANDLE, stop: HANDLE, data: &[u8]) -> bool {
+pub(super) fn reply(pipe: HANDLE, stop: HANDLE, data: &[u8], wait: u32) -> bool {
     if !(1..=MAX_FRAME).contains(&data.len()) {
         return false;
     }
     let mut frame = Vec::with_capacity(data.len() + 4);
     frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
     frame.extend_from_slice(data);
-    transfer(pipe, stop, 35000, false, |op| unsafe {
+    transfer(pipe, stop, wait, false, |op| unsafe {
         WriteFile(
             pipe,
             frame.as_ptr(),
@@ -153,10 +156,67 @@ pub unsafe extern "system" fn rd_broker_serve(pipe: HANDLE, stop: HANDLE, exchan
         let Some((bytes, more)) = (unsafe { respond(body, &mut lease, exchange) }) else {
             break;
         };
-        if !reply(pipe, stop, &bytes) || !more {
+        if !reply(pipe, stop, &bytes, 35000) || !more {
             break;
         }
     }
+}
+
+// The service lends the name, original DACL and stop event for the whole loop.
+// Each handler verifies its own peer. None requests a retry delay after close.
+pub(super) fn listen_single(
+    name: *const u16,
+    sd: *mut std::ffi::c_void,
+    stop: HANDLE,
+    retry_ms: u32,
+    mut handle: impl FnMut(&OwnedHandle) -> Option<()>,
+) -> i32 {
+    if name.is_null()
+        || sd.is_null()
+        || stop.is_null()
+        || unsafe { IsValidSecurityDescriptor(sd) } == 0
+    {
+        return 87;
+    }
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    while !stopped(stop) {
+        let raw = unsafe {
+            CreateNamedPipeW(
+                name,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                0,
+                0,
+                &security,
+            )
+        };
+        if raw == INVALID_HANDLE_VALUE {
+            unsafe {
+                WaitForSingleObject(stop, retry_ms);
+            }
+            continue;
+        }
+        let pipe = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if transfer(raw, stop, INFINITE, true, |op| unsafe {
+            ConnectNamedPipe(raw, op)
+        })
+        .is_some()
+            && !stopped(stop)
+            && handle(&pipe).is_none()
+        {
+            drop(pipe);
+            unsafe {
+                WaitForSingleObject(stop, retry_ms);
+            }
+        }
+    }
+    0
 }
 
 fn listen(

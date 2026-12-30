@@ -1,28 +1,17 @@
 //! Single-instance standby handoff. The host verifies the exact SCM service
 //! and checks the live worker under the same lock used at replacement.
-use super::broker::{exact, stopped, transfer};
+use super::broker::{exact, listen_single, stopped, transfer};
 use serde_json::Value;
 use std::{
-    mem::size_of,
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::AsRawHandle,
     ptr, slice,
     sync::Mutex,
     time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
-        Security::{IsValidSecurityDescriptor, SECURITY_ATTRIBUTES},
-        Storage::FileSystem::{
-            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, WriteFile,
-        },
-        System::{
-            Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
-                PIPE_REJECT_REMOTE_CLIENTS,
-            },
-            Threading::{INFINITE, WaitForSingleObject},
-        },
+        Foundation::HANDLE, Storage::FileSystem::WriteFile,
+        System::Pipes::GetNamedPipeClientProcessId,
     },
     core::w,
 };
@@ -177,44 +166,16 @@ pub unsafe extern "system" fn rd_standby_listen(
     target: Target,
     deliver: Deliver,
 ) -> i32 {
-    if sd.is_null() || stop.is_null() || unsafe { IsValidSecurityDescriptor(sd) } == 0 {
-        return 87;
-    }
-    let security = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd,
-        bInheritHandle: 0,
-    };
-    while !stopped(stop) {
-        let raw = unsafe {
-            CreateNamedPipeW(
-                w!(r"\\.\pipe\RemoteDebugger.Standby.v1"),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                0,
-                0,
-                0,
-                &security,
-            )
-        };
-        if raw == INVALID_HANDLE_VALUE {
-            unsafe {
-                WaitForSingleObject(stop, 100);
-            }
-            continue;
-        }
-        let _owned = unsafe { OwnedHandle::from_raw_handle(raw) };
-        if transfer(raw, stop, INFINITE, true, |op| unsafe {
-            ConnectNamedPipe(raw, op)
-        })
-        .is_some()
-            && !stopped(stop)
-        {
-            handoff(raw, stop, target, deliver);
-        }
-    }
-    0
+    listen_single(
+        w!(r"\\.\pipe\RemoteDebugger.Standby.v1"),
+        sd,
+        stop,
+        100,
+        |pipe| {
+            handoff(pipe.as_raw_handle(), stop, target, deliver);
+            Some(())
+        },
+    )
 }
 
 #[cfg(test)]

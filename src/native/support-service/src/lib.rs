@@ -9,6 +9,7 @@ mod share;
 mod standby;
 mod startup;
 mod supervisor;
+mod update_check;
 mod wire;
 mod wts;
 use std::{

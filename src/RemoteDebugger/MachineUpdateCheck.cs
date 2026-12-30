@@ -1,5 +1,11 @@
 using System.IO.Pipes;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+#else
 using System.Security.Cryptography;
+#endif
 using System.Security.Principal;
 using System.Text.Json;
 using RemoteDebugger.Core;
@@ -27,6 +33,40 @@ internal static class MachineUpdateCheck
         return RemoteClient.Require(result);
     }
 
+#if RD_NATIVE_DESKTOP
+    private unsafe delegate int Trigger(byte* message, int capacity);
+    private delegate int Listen(byte[] security, SafeWaitHandle stop,
+        [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Trigger trigger);
+
+    // Both broker routes use the same installed-updater readiness and SCM checks.
+    private static unsafe int CheckNow(byte* message, int capacity)
+    {
+        try { SupportInstaller.CheckForUpdatesNow(); return 0; }
+        catch (InvalidOperationException ex)
+        {
+            if (ex.Message.Length == 0 || Encoding.UTF8.GetByteCount(ex.Message) > capacity) return -1;
+            return Encoding.UTF8.GetBytes(ex.Message, new Span<byte>(message, capacity));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine("Update check unavailable: " + ex.GetType().Name);
+            return -1;
+        }
+    }
+
+    internal static unsafe Task ListenAsync(CancellationToken ct) => Task.Factory.StartNew(() =>
+    {
+        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        var security = SupportPipeSecurity.Create(interactive.Value).GetSecurityDescriptorBinaryForm();
+        var listen = Marshal.GetDelegateForFunctionPointer<Listen>(
+            NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_listen"));
+        var application = SupportPlatformPaths.ApplicationExecutable;
+        var authority = Convert.FromBase64String(UpdateAdminProof.TrustedPublicKey);
+        int error = listen(security, ct.WaitHandle.SafeWaitHandle, application, application.Length,
+            authority, authority.Length, CheckNow);
+        if (error != 0) throw new System.ComponentModel.Win32Exception(error);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+#else
     internal static async Task ListenAsync(CancellationToken ct)
     {
         var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
@@ -68,4 +108,5 @@ internal static class MachineUpdateCheck
             }
         }
     }
+#endif
 }

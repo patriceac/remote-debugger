@@ -5,6 +5,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{FILETIME, LocalFree, WAIT_TIMEOUT},
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Security::{Authorization::ConvertSidToStringSidW, *},
     System::{
         Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId},
@@ -13,7 +14,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) struct Peer {
-    _process: OwnedHandle,
+    process: OwnedHandle,
     pub pid: u32,
     pub ticks: i64,
     pub session: u32,
@@ -124,7 +125,45 @@ pub(super) fn token_sid(token: &OwnedHandle, session: u32) -> Option<Vec<u16>> {
     }
 }
 
+fn installed_image(image: &[u16], application: &[u16]) -> bool {
+    let Some(image) = image.strip_suffix(&[0]) else {
+        return false;
+    };
+    if !(1..=32768).contains(&application.len())
+        || image.len() != application.len()
+        || application.contains(&0)
+    {
+        return false;
+    }
+    let len = application.len() as i32;
+    unsafe { CompareStringOrdinal(image.as_ptr(), len, application.as_ptr(), len, 1) == CSTR_EQUAL }
+}
+
 impl Peer {
+    pub(super) fn at_console(&self, application: &[u16]) -> bool {
+        if self.session == 0 || !installed_image(&self.image, application) {
+            return false;
+        }
+        let mut session = 0;
+        let mut sid = [0; 256];
+        // Both token SIDs include the terminating NUL.
+        unsafe {
+            crate::wts::rd_console_identity(&mut session, &mut sid) == 0
+                && session as u32 == self.session
+                && sid[0] != 0
+                && sid.split_inclusive(|&c| c == 0).next() == Some(self.sid.as_slice())
+                && WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_TIMEOUT
+        }
+    }
+
+    pub(super) fn same_process(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.ticks == other.ticks
+            && self.session == other.session
+            && self.sid == other.sid
+            && self.image == other.image
+    }
+
     pub fn verify(pipe: &OwnedHandle) -> Option<Self> {
         // The connected pipe and process stay open during all kernel queries.
         unsafe {
@@ -174,7 +213,7 @@ impl Peer {
                 | i64::from(times[0].dwLowDateTime))
             .checked_add(504911232000000000)?;
             Some(Self {
-                _process: process,
+                process,
                 pid,
                 ticks,
                 session,
@@ -188,6 +227,15 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_path_only_ignores_case() {
+        let image: Vec<_> = "C:\\RD.exe\0".encode_utf16().collect();
+        let matches = |s: &str| installed_image(&image, &s.encode_utf16().collect::<Vec<_>>());
+        assert!(matches(r"c:\rd.EXE"));
+        assert!(!matches(r"D:\RD.exe"));
+        assert!(!matches("C:\\RD.exe\0"));
+    }
 
     fn identity(sid: &[u16], path: &[u16]) -> Identity {
         Identity {
