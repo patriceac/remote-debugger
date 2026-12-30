@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using RemoteDebugger;
@@ -8,6 +9,38 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class NativeDesktopSlotTests
 {
+    [Fact]
+    public void RefreshRequiresExactlyThePinnedCodecFilesBeforeRecovery()
+    {
+        string folder = Directory.CreateTempSubdirectory("RD-codecs-").FullName;
+        string[] names = ["avcodec-63.dll", "avutil-61.dll", "swscale-10.dll", "swresample-7.dll", "LICENSE.txt"];
+        var pins = new Dictionary<string, string> { ["RemoteDebugger.Desktop.exe"] = new('1', 64) };
+        string extra = Path.Combine(folder, "unrelated");
+        try
+        {
+            foreach (string name in names)
+            {
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(name);
+                File.WriteAllBytes(Path.Combine(folder, name), bytes);
+                pins[@"codecs\" + name] = Convert.ToHexString(SHA256.HashData(bytes));
+            }
+            VerifyCodecInventory(folder, pins);
+            Directory.CreateDirectory(extra);
+            Assert.Throws<InvalidDataException>(() => VerifyCodecInventory(folder, pins));
+            Directory.Delete(extra);
+            File.WriteAllText(Path.Combine(folder, names[0]), "changed");
+            Assert.Throws<InvalidDataException>(() => VerifyCodecInventory(folder, pins));
+            File.Delete(Path.Combine(folder, names[0]));
+            Assert.Throws<InvalidDataException>(() => VerifyCodecInventory(folder, pins));
+        }
+        finally
+        {
+            foreach (string name in names) File.Delete(Path.Combine(folder, name));
+            if (Directory.Exists(extra)) Directory.Delete(extra);
+            Directory.Delete(folder);
+        }
+    }
+
     [Fact]
     public void BuildInfoMustPinTheExactSignedHostAndAllFiveNativeImages()
     {

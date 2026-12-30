@@ -98,6 +98,22 @@ internal static partial class SupportInstaller
             _ = DesktopPath("build-info.json");
         }
 
+        // All 0.12.7 desktop trials use the same signed codec inventory. Recovery
+        // preserves unknown files, so reject a dirty slot before starting recovery.
+        internal static void VerifyCodecInventory(string folder, IReadOnlyDictionary<string, string> pins)
+        {
+            var expected = DesktopFiles.Where(name => name != DesktopName).ToHashSet(StringComparer.Ordinal);
+            if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint) ||
+                !expected.SetEquals(Directory.EnumerateFileSystemEntries(folder).Select(p => @"codecs\" + Path.GetFileName(p))))
+                throw new InvalidDataException("The installed codec inventory changed.");
+            foreach (string name in expected)
+            {
+                string path = PrivilegedPathSafety.RequireUnderNonReparseRoot(Path.Combine(folder, Path.GetFileName(name)), folder);
+                if (!File.Exists(path) || !pins.TryGetValue(name, out string? pin) || Digest(path) != pin)
+                    throw new InvalidDataException("An installed codec file changed.");
+            }
+        }
+
         // The metadata contains the signed host's digest, so it travels beside the
         // host. Treat it as untrusted until every executable pin is established.
         internal static bool MatchesNativeBuild(JsonElement info, string candidate, string desktop,

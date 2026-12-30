@@ -46,13 +46,22 @@ internal static partial class SupportInstaller
             Verify(ServiceExecutable, old.Candidate, old.Publisher);
             AuthenticodeVerifier.VerifyPinnedTrusted(Environment.ProcessPath!, old.Publisher);
             RequireDesktopIdle(old);
+            if (HasDesktopPayload)
+            {
+                if (old.Desktop is not { } slot) RequireEmptyDesktopSlot();
+                else
+                {
+                    if (Digest(DesktopPath("build-info.json")) != slot.Metadata)
+                        throw new InvalidDataException("The installed trial metadata changed.");
+                    VerifyCodecInventory(DesktopPath("codecs"), DesktopPins(old.Publisher));
+                }
+            }
             return old;
         }
 
         private static void RestoreBeforeTrialRefresh()
         {
             var prior = PreviousTrial(Read<SupportConfiguration>(ConfigurationPath));
-            if (HasDesktopPayload && prior.Desktop == null) RequireEmptyDesktopSlot();
             using var restore = Process.Start(new ProcessStartInfo(ApplicationExecutable, "--restore-standby")
                 { UseShellExecute = false, WorkingDirectory = ProductDirectory }) ?? throw new IOException("Recovery did not start.");
             if (!restore.WaitForExit(60000)) throw new IOException("The installed trial did not finish recovery.");
