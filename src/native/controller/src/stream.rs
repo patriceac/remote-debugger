@@ -36,7 +36,7 @@ pub struct StreamOptions {
     /// Only the visible desktop viewer opts in. Dropping its stream also
     /// cancels any in-flight LAN discovery, including the challenge socket.
     pub discover_routes: bool,
-    /// The decoder rejected a blank sign-in sample. Only consumed on return
+    /// The decoder produced no picture or rejected a blank sign-in sample. Only consumed on return
     /// from this stream's synchronous image callback.
     pub repaint: Option<Arc<AtomicBool>>,
 }
@@ -272,6 +272,16 @@ impl Video {
         // unseen pixels like a blank surface until a real frame arrives.
         self.sample = (self.service && self.idle_notices && !self.switching)
             .then(|| Sample::new(Instant::now(), true));
+    }
+
+    fn observed(&mut self, received: Instant, missing: bool) {
+        if !self.service || !self.idle_notices || self.metadata.transition {
+            self.sample = None;
+        } else if !missing || !self.sample.as_ref().is_some_and(|s| s.blank) {
+            // Buffered packets are not evidence of fresh pixels. In particular
+            // a series of them must not push the first-picture timeout back.
+            self.sample = Some(Sample::new(received, missing));
+        }
     }
 
     fn configure(&mut self, data: &Value, codec_only: bool) -> io::Result<()> {
@@ -728,28 +738,24 @@ async fn run(
             let allowed = if frame.transition {
                 received.elapsed() < Duration::from_millis(500)
             } else if video.service {
-                confirmed(state, &frame).await?
+                timeout_at(received + Duration::from_secs(3), confirmed(state, &frame))
+                    .await
+                    .map_err(expired)??
             } else {
                 true
             };
             if allowed && !cancel.load(Ordering::Acquire) {
                 state.check()?;
                 viewing.observe(&mut frame)?;
-                let watch = video.service && video.idle_notices && !frame.transition;
-                let sign_in = frame.signed_out && frame.input_target.is_none();
                 receive(frame)?;
                 let redraw = options
                     .repaint
                     .as_ref()
                     .is_some_and(|r| r.swap(false, Ordering::AcqRel));
-                if watch && sign_in && redraw {
-                    if !video.sample.as_ref().is_some_and(|s| s.blank) {
-                        viewing.clear();
-                        video.sample = Some(Sample::new(received, true));
-                    }
-                } else {
-                    video.sample = watch.then(|| Sample::new(received, false));
+                if redraw {
+                    viewing.clear();
                 }
+                video.observed(received, redraw);
             }
             if !immediate {
                 ack(&mut client, sequence).await?;
@@ -879,6 +885,8 @@ mod tests {
         let mut v = Video::start(&start, 4, true, true, &options, true).unwrap();
         let codec = json!({"type":"codec_changed","codec":"jpeg"});
         let first = v.sample.as_ref().unwrap().seen;
+        v.observed(first + Duration::from_millis(100), true);
+        assert_eq!(v.sample.as_ref().unwrap().seen, first);
         assert!(
             !v.sample
                 .as_mut()

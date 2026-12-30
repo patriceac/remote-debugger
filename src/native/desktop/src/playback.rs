@@ -551,6 +551,9 @@ impl App {
                     .as_mut()
                     .ok_or_else(|| io::Error::other("Missing video header"))?;
                 let Some(frame) = decoder.decode(packet.kind, &packet.payload)? else {
+                    if !packet.transition {
+                        repaint.store(true, Ordering::Release);
+                    }
                     return Ok(());
                 };
                 if packet.transition {
@@ -562,6 +565,7 @@ impl App {
                 match handoff.replace(&packet, &frame) {
                     Sample::Live => {}
                     Sample::Unverified => {
+                        repaint.store(true, Ordering::Release);
                         publish(DisplayChange::Clear);
                         return Ok(());
                     }
@@ -586,7 +590,7 @@ impl App {
                     frame,
                     input_target: packet.input_target,
                     geometry: packet.geometry,
-                    received: Instant::now(),
+                    received: packet.received_at.unwrap_or_else(Instant::now),
                     captured_ms: packet.captured_ms,
                     generation: packet.desktop_generation,
                     signed_out: packet.signed_out,
