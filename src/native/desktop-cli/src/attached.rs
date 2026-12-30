@@ -39,13 +39,57 @@ impl Default for Snapshot {
         }
     }
 }
-fn valid_image(data: &Value) -> bool {
-    data["mime"] == "image/jpeg"
-        && data["data"]
-            .as_str()
-            .and_then(|encoded| STANDARD.decode(encoded).ok())
-            .and_then(|bytes| rd_video::jpeg_dimensions(&bytes))
-            .is_some_and(|(w, h)| data["encodedWidth"] == w && data["encodedHeight"] == h)
+fn jpeg_bytes(data: &Value) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid screenshot.");
+    let encoded = data["data"].as_str().ok_or_else(invalid)?;
+    if data["mime"] != "image/jpeg" || encoded.len() > (2 * 1024 * 1024 + 2) / 3 * 4 {
+        return Err(invalid());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+    let (w, h) = rd_video::jpeg_dimensions(&bytes).ok_or_else(invalid)?;
+    if data["encodedWidth"] != w || data["encodedHeight"] != h {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+pub(super) fn screenshot(
+    root: &Path,
+    id: &str,
+    file: &str,
+    monitor: i32,
+) -> io::Result<(Value, i32)> {
+    if file.is_empty()
+        || file.starts_with(['\\', '/']) && file[1..].starts_with(['\\', '/'])
+        || monitor < -1
+    {
+        return Err(invalid(
+            "Expected a local screenshot path and a valid monitor.",
+        ));
+    }
+    let owner = Controller::open(root)?;
+    let session = owner.attach_native_diagnostic(id, "", Duration::from_secs(60))?;
+    let target = session.target_id()?;
+    session.check_attachment(&target)?;
+    let start = std::time::Instant::now();
+    let image = session.screenshot(&target, monitor, 3840, 85)?;
+    let bytes = jpeg_bytes(&image)?;
+    session.check_attachment(&target)?;
+    std::fs::write(file, bytes)?;
+    let mut result =
+        json!({"ok":true,"file":file,"roundTripMs":start.elapsed().as_secs_f64()*1000.});
+    for key in [
+        "capturedUtc",
+        "geometry",
+        "encodedWidth",
+        "encodedHeight",
+        "captureEncodeMs",
+        "copyMs",
+        "jpegMs",
+    ] {
+        result[key] = image[key].clone();
+    }
+    Ok((result, 0))
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -206,12 +250,7 @@ impl Reply<'_> {
                     options.max_width,
                     options.quality,
                 )?;
-                if !valid_image(&image) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Invalid screenshot.",
-                    ));
-                }
+                jpeg_bytes(&image)?;
                 image
             }
             _ if phone => {
@@ -313,12 +352,12 @@ mod tests {
         let frame = rd_video::Frame::from_bgra(16, 8, vec![220; 16 * 8 * 4]).unwrap();
         let bytes = frame.jpeg(320, 80).unwrap();
         let mut data = json!({"encodedWidth":16,"encodedHeight":8,"mime":"image/jpeg","data":STANDARD.encode(&bytes)});
-        assert!(valid_image(&data));
+        assert_eq!(jpeg_bytes(&data).unwrap(), bytes);
         data["encodedWidth"] = 32.into();
-        assert!(!valid_image(&data));
+        assert!(jpeg_bytes(&data).is_err());
         data["encodedWidth"] = 16.into();
         data["data"] = STANDARD.encode(&bytes[..bytes.len() - 1]).into();
-        assert!(!valid_image(&data));
+        assert!(jpeg_bytes(&data).is_err());
     }
 
     #[test]

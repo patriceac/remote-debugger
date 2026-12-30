@@ -5,8 +5,8 @@ use std::{ptr, slice};
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Size {
-    width: i32,
-    height: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
 }
 
 impl Size {
@@ -52,7 +52,7 @@ pub extern "system" fn rd_capture_dimensions(
 }
 
 pub struct Pool {
-    full: Size,
+    pub(super) full: Size,
     half: Option<Size>,
     // A stream compares either full or preview frames, never both.
     current: usize,

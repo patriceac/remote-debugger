@@ -183,6 +183,10 @@ fn transient(e: &io::Error) -> bool {
                 | io::ErrorKind::ConnectionReset
                 | io::ErrorKind::UnexpectedEof
                 | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::NetworkDown
                 | io::ErrorKind::TimedOut
         )
 }
@@ -438,6 +442,47 @@ impl State {
         if let Ok(mut route) = self.label.write() {
             value.clone_into(&mut route);
         }
+    }
+
+    // Only the visible owner may ask the paired receiver for its routes.
+    // The operation is also allowed during sign-in, independent of tools.
+    pub async fn prefer_advertised(&self) -> io::Result<()> {
+        self.require_owner()?;
+        let desktop = self.desktop.borrow().clone();
+        let relay = match self.label.read().map_err(|_| denied())?.as_str() {
+            "Relay" => true,
+            "Direct WAN" => false,
+            _ => return Ok(()),
+        };
+        if !desktop.ready || self.route.peer.support_id.is_empty() || !self.route.advertised_due() {
+            return Ok(());
+        }
+        let wan = relay && !desktop.android;
+        let probe = async {
+            let data = self
+                .exchange(
+                    &desktop,
+                    "connection.candidates",
+                    json!({"automaticWan":wan}),
+                    10,
+                )
+                .await?;
+            let mut status = self.request("status", json!({}), 5)?;
+            status.desktop_generation = desktop.generation;
+            self.route.prefer_candidates(&data, &status, wan).await
+        };
+        tokio::select! {
+            biased;
+            _ = self.lost(&desktop) => (),
+            result = timeout(Duration::from_secs(15), probe) => {
+                if let Ok(Err(e)) = result
+                    && (e.kind() == io::ErrorKind::PermissionDenied
+                        || matches!(wire::remote_error_code(&e), Some("session_ended" | "device_shutting_down"))) {
+                    return Err(e);
+                }
+            }
+        }
+        self.check()
     }
 
     async fn beat(&self) -> io::Result<Value> {
@@ -860,7 +905,15 @@ mod tests {
 
     #[test]
     fn heartbeat_recovery_excludes_shutdown_end_and_revocation() {
-        assert!(transient(&io::ErrorKind::TimedOut.into()));
+        for kind in [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::NetworkDown,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::ConnectionAborted,
+        ] {
+            assert!(transient(&kind.into()));
+        }
         for e in [
             wire::shutdown(),
             wire::ended(),

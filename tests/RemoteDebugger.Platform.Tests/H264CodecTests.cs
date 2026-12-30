@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using RemoteDebugger;
+using RemoteDebugger.Core;
 using Xunit;
 
 namespace RemoteDebugger.Platform.Tests;
@@ -23,8 +24,8 @@ public sealed class H264CodecTests
         var encoded = encoder.Encode(bitmap, 0);
         Assert.NotEmpty(encoded.Data);
         using var pool = new BitmapPool();
-        using var decoder = new H264Decoder(pool);
-        using var decoded = decoder.Decode(encoded.Data);
+        using var decoder = new VideoDecoder(true, false, pool);
+        using var decoded = decoder.Decode(StreamPacketKind.H264, encoded.Data);
         Assert.NotNull(decoded);
         Assert.Equal(320, decoded!.Width);
         Assert.Equal(240, decoded.Height);

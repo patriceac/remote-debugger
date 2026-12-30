@@ -8,6 +8,8 @@ use super::{
     wire,
 };
 use serde::Deserialize;
+#[path = "viewing.rs"]
+mod viewing;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -22,6 +24,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite},
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
+use viewing::ack_before_decode;
 
 #[derive(Clone, Debug)]
 pub struct StreamOptions {
@@ -434,14 +437,6 @@ async fn ack(stream: &mut (impl AsyncWrite + Unpin), sequence: i64) -> io::Resul
     wire::send(stream, &json!({"sequence":sequence})).await
 }
 
-fn ack_before_decode(windows: bool, label: &str, kind: u8) -> bool {
-    if windows {
-        matches!(kind, 1 | 2)
-    } else {
-        label == "Direct WAN" && kind == 2
-    }
-}
-
 fn confirms_sign_in(frame: &Frame, desktop: &Desktop) -> bool {
     frame.signed_out
         && frame.input_target.is_none()
@@ -519,21 +514,24 @@ async fn monitor_lan(state: &State, cancel: &AtomicBool, live: &Cell<Option<(i64
                 })
                 && state.current(&desktop).is_ok()
         };
-        if desktop.require_tools().is_err() || !permitted() {
+        if (!desktop.android && desktop.require_tools().is_err()) || !permitted() {
             continue;
         }
         let using_lan = state
             .label
             .read()
             .is_ok_and(|label| label.as_str() == "Direct LAN");
-        if state.route.should_probe_lan(using_lan)
-            && state.route.require().await.is_ok()
-            && let Some(candidate) =
-                super::discovery::active_lan(&state.route.network, &state.route.peer, permitted)
-                    .await
-            && permitted()
-        {
-            state.route.note_lan(candidate);
+        if state.route.should_probe_lan(using_lan) && state.route.require().await.is_ok() {
+            if !desktop.android
+                && let Some(candidate) =
+                    super::discovery::active_lan(&state.route.network, &state.route.peer, permitted)
+                        .await
+                && permitted()
+            {
+                state.route.note_lan(candidate);
+            } else if permitted() {
+                let _ = state.prefer_advertised().await;
+            }
         }
     }
 }
@@ -572,16 +570,28 @@ impl Session {
                     sleep(Duration::from_millis(100)).await;
                 }
             };
+            let discover = options.discover_routes && !state.route.peer.support_id.is_empty();
+            let (probed, first_route) = tokio::sync::oneshot::channel();
             tokio::select! {
                 biased;
                 _=cancelled(cancel)=>Ok(()),
                 loss=guard=>loss,
                 recovery=state.refresh_recovered_video(cancel, || live.get().map(|(generation, _)| generation)),
                     if state.route.peer.platform == "windows" => recovery,
-                _=monitor_lan(state, cancel, &live), if options.discover_routes
-                    && state.route.peer.platform == "windows"
-                    && !state.route.peer.support_id.is_empty() => Ok(()),
-                result=run(state,options,cancel,&mut display)=>result,
+                routes=async {
+                    state.prefer_advertised().await?;
+                    let _ = probed.send(());
+                    monitor_lan(state, cancel, &live).await;
+                    Ok(())
+                }, if discover => routes,
+                result=async {
+                    // A slow mapping may finish for subsequent sockets, but
+                    // never block the live viewer for its entire lifetime.
+                    if discover {
+                        let _ = timeout(Duration::from_millis(1500), first_route).await;
+                    }
+                    run(state,options,cancel,&mut display).await
+                }=>result,
             }
         })
     }
@@ -604,23 +614,29 @@ async fn run(
         .map_err(expired)??;
     state.set_route(label);
     let mut viewing = crate::session::input::Viewing::begin(state);
-    let economy = options.relay_economy && label == "Relay";
-    let fps = options.fps.clamp(1, if economy { 3 } else { 30 });
     let mut monitor = options.monitor;
     let mut fresh = false;
     let transport_id = uuid::Uuid::new_v4().simple().to_string();
     loop {
         let desktop = ready(state, fresh).await?;
-        let windows = !desktop.android;
-        let follow = windows && desktop.follows;
-        let interactive = fps >= 30 && (windows || label == "Direct WAN");
-        let mut request=state.request("screen.stream",json!({
-            "codec":"auto","h264":options.h264,"fps":fps,"monitor":monitor,
-            "followDesktop":follow, "retryDesktopStart":follow, "serviceVideo":follow,
-            "transitionVideo":follow, "desktopPause":windows, "interactiveFps":if interactive {60}else{0},
-            "maxWidth":if economy {1280}else{1920}, "quality":if economy {55}else{65},
-            "relayEconomy":economy, "streamIdle":windows, "jpegRegions":windows && interactive,
-        }),options.seconds.clamp(1,if windows {12*3600}else{300}))?;
+        let viewing::Viewing {
+            windows,
+            follow,
+            interactive,
+            args,
+            seconds,
+        } = viewing::Options {
+            android: desktop.android,
+            follow: desktop.follows,
+            pause: true,
+            economy: options.relay_economy,
+            h264: options.h264,
+            fps: options.fps,
+            monitor,
+            seconds: options.seconds,
+        }
+        .negotiate(label);
+        let mut request = state.request("screen.stream", args, seconds)?;
         request.id.clone_from(&transport_id);
         request.desktop_generation = desktop.generation;
         let mut reply = timeout(Duration::from_secs(30), async {

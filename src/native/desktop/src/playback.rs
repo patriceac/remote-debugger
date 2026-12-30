@@ -185,6 +185,7 @@ impl Continuity {
 }
 enum DisplayChange {
     Clear,
+    Paused,
     Live(Picture),
     Preview(Preview),
 }
@@ -265,6 +266,12 @@ impl Playback {
             .as_ref()
             .is_some_and(|p| !p.transition && p.visible_at(self.last_seen, Instant::now()))
     }
+    pub fn waiting_for_picture(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && self.picture.is_none()
+            && self.preview.is_none()
+            && self.meter.started.is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+    }
     fn preview_visible(&self) -> bool {
         self.preview
             .as_ref()
@@ -276,10 +283,11 @@ impl Playback {
                 .latest_heartbeat()
                 .is_ok_and(|v| v["session"]["connected"] == true)
     }
-    fn next(&mut self, format: &str, notice: Option<Confirmation>) -> bool {
+    fn next(&mut self, view: &mut View, notice: Option<Confirmation>) -> bool {
         let change = self.pending.lock().unwrap().take();
         let mut changed = change.is_some();
         if let Some(new) = change {
+            view.viewer.desktop_paused = matches!(new, DisplayChange::Paused);
             match new {
                 DisplayChange::Live(p) => {
                     self.preview = None;
@@ -305,7 +313,7 @@ impl Playback {
                         self.clear();
                     }
                 }
-                DisplayChange::Clear => self.clear(),
+                DisplayChange::Clear | DisplayChange::Paused => self.clear(),
             }
         }
         if self.preview.is_some() && !self.preview_visible() {
@@ -348,7 +356,7 @@ impl Playback {
                 changed = true;
             } else if changed {
                 self.frame_count += 1;
-                self.meter.observe(p, format);
+                self.meter.observe(p, view.text("StreamMetrics"));
             }
         }
         changed || self.cursor.visual_changed()
@@ -479,6 +487,7 @@ impl App {
             return;
         };
         p.pause();
+        self.view.viewer.desktop_paused = false;
         self.view.status.preview = false;
         if recovering {
             p.socket_recoveries += 1;
@@ -544,7 +553,11 @@ impl App {
                         return Ok(());
                     }
                     if handoff.control(&packet) {
-                        publish(DisplayChange::Clear)
+                        publish(if packet.control == "desktop_unavailable" && !packet.signed_out {
+                            DisplayChange::Paused
+                        } else {
+                            DisplayChange::Clear
+                        })
                     }
                     if packet.reset_decoder {
                         decoder = Some(Decoder::new(packet.h264, packet.jpeg_regions)?);
@@ -613,6 +626,7 @@ impl App {
         });
     }
     pub fn pause_video(&mut self) {
+        self.view.viewer.desktop_paused = false;
         self.view.viewer.warning.recover();
         self.close_chat();
         self.pause_sharing();
@@ -645,6 +659,9 @@ impl App {
         self.dirty |= self.view.viewer.warning.tick(Instant::now());
     }
     pub fn update_picture(&mut self) {
+        self.update_display(None);
+    }
+    fn update_display(&mut self, notice: Option<Confirmation>) {
         self.sync_connection_health();
         let Some(p) = &mut self.playback else { return };
         if self.view.status.ending {
@@ -663,7 +680,10 @@ impl App {
             }
             return;
         }
-        let changed = p.next(self.view.text("StreamMetrics"), None);
+        let changed = p.next(&mut self.view, notice);
+        if self.view.viewer.desktop_paused {
+            self.local.viewer_frame = None;
+        }
         let live = p.fresh();
         if p.preview.is_some() || live && !self.view.status.reconnecting {
             self.view.viewer.warning.recover();
@@ -703,13 +723,7 @@ impl App {
         if self.view.status.ending || p.epoch != epoch || p.stop.load(Ordering::Acquire) {
             return;
         }
-        if p.next(self.view.text("StreamMetrics"), Some(notice)) {
-            self.view.status.subtitle.clone_from(&p.meter.text);
-            self.view.status.streaming = p.fresh();
-            self.view.status.preview = p.preview.is_some();
-            self.dirty = true;
-        }
-        self.dirty = true;
+        self.update_display(Some(notice));
     }
     pub fn stream_stopped(&mut self, epoch: u64, result: io::Result<()>) {
         let Some(p) = &self.playback else { return };
@@ -743,6 +757,7 @@ impl App {
         self.release_keys();
         let Some(p) = &mut self.playback else { return };
         p.pause();
+        self.view.viewer.desktop_paused = false;
         self.view.status.streaming = false;
         self.view.status.preview = false;
         if recover_at.is_some() {

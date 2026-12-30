@@ -94,12 +94,17 @@ internal sealed class ChatGptTask(ChatGptResponses client, bool phone, ChatGptMo
         var parts = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = prompt });
         parts.Add(await Task.Run(() =>
         {
+#if RD_NATIVE_DESKTOP
+            string jpeg = Convert.ToBase64String(NativeFrames.EncodeJpeg(image, image.Width, image.Height, 85, out _));
+#else
             using var bytes = new MemoryStream();
             using var quality = new EncoderParameters(1);
             quality.Param[0] = new EncoderParameter(Encoder.Quality, 85L);
             image.Save(bytes, ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid), quality);
+            string jpeg = Convert.ToBase64String(bytes.GetBuffer(), 0, (int)bytes.Length);
+#endif
             return new JsonObject { ["type"] = "input_image", ["detail"] = "high",
-                ["image_url"] = "data:image/jpeg;base64," + Convert.ToBase64String(bytes.GetBuffer(), 0, (int)bytes.Length) };
+                ["image_url"] = "data:image/jpeg;base64," + jpeg };
         }, token));
         history.Add(new JsonObject { ["role"] = "user", ["content"] = parts });
         try { return await client.RespondAsync(guide, history, control ? ChatGptAction.Tool(phone) : null, token); }

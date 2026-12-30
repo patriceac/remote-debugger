@@ -41,6 +41,8 @@ use tokio_rustls::{
     },
 };
 
+mod candidates;
+
 pub(super) trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
 pub(super) type Channel = TlsStream<Box<dyn Duplex>>;
@@ -143,6 +145,8 @@ struct RouteCooldown {
     network: Vec<(Ipv4Addr, u8)>,
     failed: std::collections::HashMap<(String, u16), Instant>,
     nearby: Option<(String, u16)>,
+    temporary: Option<(String, u16)>,
+    next_advertised: Option<Instant>,
     next_probe: Option<Instant>,
     changed: bool,
 }
@@ -154,6 +158,8 @@ impl RouteCooldown {
             self.network = network;
             self.failed.clear();
             self.nearby = None;
+            self.temporary = None;
+            self.next_advertised = None;
             self.changed = self.next_probe.is_some();
         } else {
             self.failed.retain(|_, until| *until > now);
@@ -304,6 +310,9 @@ impl Route {
             {
                 candidates.insert(0, (host.clone(), *port, "Direct LAN"));
             }
+            if let Some((host, port)) = &cooldown.temporary {
+                candidates.push((host.clone(), *port, "Direct WAN"));
+            }
             candidates.retain(|(host, port, _)| {
                 let key = (host.clone(), *port);
                 (!fallback || !cooldown.failed.contains_key(&key)) && unique.insert(key)
@@ -394,10 +403,14 @@ mod tests {
         let lan = vec![(Ipv4Addr::new(192, 0, 2, 2), 24)];
         let mut state = RouteCooldown::default();
         state.refresh(lan.clone(), now);
+        assert!(state.advertised_due(now));
+        assert!(!state.advertised_due(now + Duration::from_secs(59)));
+        assert!(state.advertised_due(now + Duration::from_secs(60)));
         assert!(!state.probe_due(now + Duration::from_secs(59), false));
         assert!(state.probe_due(now + Duration::from_secs(60), false));
         assert!(!state.probe_due(now + Duration::from_secs(120), true));
         state.nearby = Some(("192.0.2.3".into(), 45832));
+        state.temporary = Some(("8.8.8.8".into(), 50842));
         state.fail("peer.example.test".into(), 45832, now);
         state.refresh(lan.clone(), now + Duration::from_secs(119));
         assert!(
@@ -416,6 +429,8 @@ mod tests {
         state.refresh(vec![(Ipv4Addr::new(192, 0, 2, 4), 24)], now);
         assert!(state.failed.is_empty());
         assert!(state.nearby.is_none());
+        assert!(state.temporary.is_none());
+        assert!(state.advertised_due(now));
         assert!(state.probe_due(now, true));
         assert!(!state.probe_due(now, false));
     }

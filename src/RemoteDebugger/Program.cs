@@ -10,7 +10,7 @@ public static class Program
     public static int Main(string[] args)
     {
         if (TrialPanel.Requested(args)) return TrialPanel.Open(args);
-        if (args.Length == 0 && SupportInstaller.UpdateGuard.TryOpenTrialDesktop()) return 0;
+        if (SupportInstaller.UpdateGuard.TryOpenTrialDesktop(args)) return 0;
         if (args is ["--startup"] && NativeStandby.StartTray()) return 0;
         if (args is ["--restore-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.RestoreStandby();
         if (args is ["--check-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.Preflight();

@@ -1833,7 +1833,11 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         }
         finally
         {
+#if RD_NATIVE_DESKTOP
+            state.Sender.Dispose();
+#else
             state.ResetRegions();
+#endif
             state.Encoder?.Dispose();
             if (preparing != null)
             {
@@ -1864,13 +1868,18 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         public H264Encoder? Encoder;
         public string Codec = "jpeg";
         public string? FallbackReason;
-        public int SlowFrames;
         public DesktopGeometry? Geometry;
         public bool RegionsEnabled;
         public long InteractiveUntil;
         public long LastSend;
+#if RD_NATIVE_DESKTOP
+        public readonly NativeSender Sender = new();
+        public void ResetRegions() => Sender.ResetRegions();
+#else
+        public int SlowFrames;
         public JpegRegions? Regions;
         public void ResetRegions() { Regions?.Dispose(); Regions = null; }
+#endif
     }
 
     private async Task<bool> SendAdaptiveFrameAsync(Stream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
@@ -1883,32 +1892,39 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         }
         state.Geometry = capture.Geometry;
         WanLatency.Frame("encodeStart", sequence, capture.CapturedUtc);
+#if RD_NATIVE_DESKTOP
+        byte[]? frame = state.Sender.Encode(capture, state.Encoder, sequence, fps, maxWidth, quality,
+            state.RegionsEnabled, Environment.TickCount64 < state.InteractiveUntil, out var fallback);
+        if (frame == null) return false;
+        if (fallback != NativeSender.Fallback.None)
+        {
+            state.FallbackReason = fallback == NativeSender.Fallback.Slow
+                ? $"H.264 encode exceeded {StreamPolicy.H264EncodeBudgetMs(fps):F0} ms for {StreamPolicy.H264SlowFrameCount} frames"
+                : "H.264 encode failed: Failed to encode the H.264 frame.";
+            state.Encoder?.Dispose(); state.Encoder = null; state.Codec = "jpeg";
+            await SendCodecChangeAsync(tls, state, ct);
+        }
+        if (state.RegionsEnabled) WanLatency.VideoSize(sequence, frame[4] == (byte)StreamPacketKind.JpegRegion,
+            frame.Length - 4 - NativeStream.HeaderBytes);
+        WanLatency.Frame("send", sequence, capture.CapturedUtc);
+        await tls.WriteAsync(frame, ct);
+        await tls.FlushAsync(ct);
+#else
         byte[]? bytes = null; StreamPacketKind kind = StreamPacketKind.Jpeg; double encodeMs = capture.TotalCaptureMs;
         // Compare against the last transmitted desktop, including full H.264 frames.
         // A small repaint can skip a full conversion and hardware encode.
         Rectangle? region = null;
-#if RD_NATIVE_DESKTOP
-        long maxArea = NativeStream.Patch(capture.Bitmap.Width, capture.Bitmap.Height, maxWidth,
-            (state.RegionsEnabled ? 1 : 0) | (state.Codec == "h264" ? 2 : 0) |
-            (capture.CaptureMethod is "WGC" or "DXGI" ? 4 : 0) | (Environment.TickCount64 < state.InteractiveUntil ? 8 : 0));
-        if (maxArea > 0)
-#else
         if (state.RegionsEnabled && (state.Codec != "h264" || capture.CaptureMethod is "WGC" or "DXGI") &&
             capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
-#endif
         {
             region = (state.Regions ??= new JpegRegions()).Update(capture.Bitmap, capture.Geometry.LayoutId);
             if (region is { IsEmpty: true }) return false;
-#if RD_NATIVE_DESKTOP
-            if (region is { } dirty && (long)dirty.Width * dirty.Height > maxArea) region = null;
-#else
             if (state.Codec == "h264" && region is { } dirty)
             {
                 // Sustained motion compresses better as video. Only spend extra bandwidth on the first repaints.
                 int divisor = Environment.TickCount64 < state.InteractiveUntil ? 4 : 64;
                 if (dirty.Width * dirty.Height > capture.Bitmap.Width * capture.Bitmap.Height / divisor) region = null;
             }
-#endif
         }
         else state.ResetRegions();
         if (region is { } rect)
@@ -1930,12 +1946,8 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             try
             {
                 var encoded = state.Encoder.Encode(capture.Bitmap, sequence); encodeMs = capture.TotalCaptureMs + encoded.EncodeMs;
-#if RD_NATIVE_DESKTOP
-                if (NativePacing.ShouldFallbackToJpeg(encoded.EncodeMs, fps, ref state.SlowFrames))
-#else
                 if (StreamPolicy.IsH264EncodeSlow(encoded.EncodeMs, fps)) state.SlowFrames++; else state.SlowFrames = 0;
                 if (StreamPolicy.ShouldFallbackToJpeg(state.SlowFrames))
-#endif
                 {
                     state.FallbackReason = $"H.264 encode exceeded {StreamPolicy.H264EncodeBudgetMs(fps):F0} ms for {StreamPolicy.H264SlowFrameCount} frames";
                     state.Encoder.Dispose(); state.Encoder = null; state.Codec = "jpeg"; state.SlowFrames = 0;
@@ -1959,6 +1971,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         if (state.RegionsEnabled) WanLatency.VideoSize(sequence, kind == StreamPacketKind.JpegRegion, bytes.Length);
         WanLatency.Frame("send", sequence, capture.CapturedUtc);
         await ReceiverWire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
+#endif
         state.LastSend = Environment.TickCount64;
         await state.Acknowledgements.AddAsync(sequence);
         return true;
@@ -2714,11 +2727,16 @@ public sealed partial class RemoteClient
             (publish, receiveToken) => ReceiveAdaptiveFramesAsync(publish, codecChanged, fps, monitor, seconds, receiveToken, relayEconomy, desktopSwitching), present, ct);
     }
 
+#if RD_NATIVE_DESKTOP
+    internal static bool AcknowledgeOnReceipt(bool android, string route, StreamPacket packet) =>
+        NativeViewer.Acknowledge(android, route, packet);
+#else
     private static bool WindowsStreamRoute(string route) => route is "Direct LAN" or "Direct WAN" or "Relay";
 
     internal static bool AcknowledgeOnReceipt(bool android, string route, StreamPacket packet) =>
         packet is { Kind: StreamPacketKind.H264 or StreamPacketKind.Jpeg, Sequence: >= 0, Payload.Length: > 0 } &&
         (android ? route == "Direct WAN" && packet.Kind == StreamPacketKind.H264 : WindowsStreamRoute(route));
+#endif
 
     private async Task ReceiveAdaptiveFramesAsync(Action<DecodedStreamFrame> publish, Action<string, string?>? codecChanged, int fps, int monitor, int seconds,
         CancellationToken ct, bool relayEconomy, Action? desktopSwitching)
@@ -2730,24 +2748,32 @@ public sealed partial class RemoteClient
         await using var tls = await OpenViewerTransportAsync(connecting.Token, route => openedRoute = route);
         ct.ThrowIfCancellationRequested();
         ScreenRoute = openedRoute;
-        bool economy = relayEconomy && openedRoute == "Relay";
-        bool liveDesktop = !Connection.IsAndroid && WindowsStreamRoute(openedRoute);
-        var settings = StreamPolicy.ViewingSettings(economy);
-        int requestedFps = Math.Min(fps, settings.Fps);
-        bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
         string transportId = Guid.NewGuid().ToString("N");
-        bool followDesktop = liveDesktop && FollowsDesktop && desktopSwitching != null;
         while (true)
         {
             long desktop = DesktopGeneration;
-            await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", Json.Element(new
+#if RD_NATIVE_DESKTOP
+            var (args, duration, liveDesktop, followDesktop, interactive) = NativeViewer.Request(openedRoute,
+                Connection.IsAndroid, FollowsDesktop, desktopSwitching != null, relayEconomy, h264, fps, monitor, seconds);
+#else
+            bool economy = relayEconomy && openedRoute == "Relay";
+            bool liveDesktop = !Connection.IsAndroid && WindowsStreamRoute(openedRoute);
+            var settings = StreamPolicy.ViewingSettings(economy);
+            int requestedFps = Math.Min(fps, settings.Fps);
+            bool interactive = requestedFps >= StreamPolicy.MaximumFps && (liveDesktop || openedRoute == "Direct WAN");
+            bool followDesktop = liveDesktop && FollowsDesktop && desktopSwitching != null;
+            int duration = StreamPolicy.StreamSeconds(seconds, liveDesktop);
+            var args = Json.Element(new
             {
                 codec = "auto", h264, fps = requestedFps, monitor, followDesktop, retryDesktopStart = followDesktop,
                 serviceVideo = followDesktop, transitionVideo = followDesktop, desktopPause = liveDesktop && desktopSwitching != null,
                 interactiveFps = interactive ? StreamPolicy.InteractiveFps : 0,
                 maxWidth = settings.MaxWidth, quality = settings.Quality, relayEconomy = economy, streamIdle = liveDesktop,
                 jpegRegions = liveDesktop && interactive
-            }), StreamPolicy.StreamSeconds(seconds, liveDesktop), controllerBinarySha256, DesktopGeneration: desktop), ct);
+            });
+#endif
+            await Wire.WriteAsync(tls, new Request(transportId, Connection.Token, "screen.stream", args, duration,
+                controllerBinarySha256, DesktopGeneration: desktop), ct);
             await ReadAdaptiveDesktopAsync(tls, transportId, openedRoute, desktop, liveDesktop, interactive, publish, codecChanged, desktopSwitching, ct);
             ct.ThrowIfCancellationRequested();
             if (!followDesktop) return;
@@ -2790,8 +2816,7 @@ public sealed partial class RemoteClient
         codecChanged?.Invoke(codec, start.Data.Str("reason"));
         using var bitmapPool = new BitmapPool();
         bool regions = liveDesktop && interactive && start.Data.TryGetProperty("jpegRegions", out var regional) && regional.ValueKind == JsonValueKind.True;
-        Bitmap? canvas = null;
-        H264Decoder? decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
+        var decoder = new VideoDecoder(codec == "h264", regions, bitmapPool);
         // A static desktop may only send one frame. Keep the latest candidate until
         // its heartbeat arrives, without holding up ACKs or a subsequent switch.
         DecodedStreamFrame? pending = null;
@@ -2826,7 +2851,7 @@ public sealed partial class RemoteClient
             {
                 // Idle senders check in every two seconds, except during Windows sign-in and handoff.
                 videoDeadline?.CancelAfter(signedOut ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(8));
-                var read = Wire.ReadStreamPacketAsync(tls, videoDeadline?.Token ?? ct);
+                var read = ReceiverWire.ReadStreamPacketAsync(tls, videoDeadline?.Token ?? ct);
                 while (!read.IsCompleted && PublishWhenReady() is { } observed)
                     await Task.WhenAny(read, observed).ConfigureAwait(false);
                 var packet = await read;
@@ -2909,8 +2934,8 @@ public sealed partial class RemoteClient
                             }
                         }
                         codec = control.Str("codec", "jpeg");
-                        canvas?.Dispose(); canvas = null;
-                        decoder?.Dispose(); decoder = codec == "h264" ? new H264Decoder(bitmapPool) : null;
+                        decoder.Dispose();
+                        decoder = new VideoDecoder(codec == "h264", regions, bitmapPool);
                         codecChanged?.Invoke(codec, control.Str("reason"));
                         await Wire.WriteAsync(tls, new { sequence = -1 }, ct);
                         if (replacement && (desktop != DesktopGeneration || !DesktopReady)) SignalDesktopChange();
@@ -2925,7 +2950,7 @@ public sealed partial class RemoteClient
                 if (betweenSources && (previewSource == null || !ScreenSwitchingDesktop || packet.Kind != StreamPacketKind.Jpeg ||
                     packet.Sequence <= lastSequence)) throw new InvalidDataException("Invalid transition frame.");
                 lastSequence = packet.Sequence;
-                if (packet.Kind == StreamPacketKind.H264 && decoder == null)
+                if (packet.Kind == StreamPacketKind.H264 && codec != "h264")
                     throw new InvalidDataException("H.264 packet received without a decoder.");
                 WanLatency.Frame("receive", packet.Sequence, packet.CapturedUtc);
                 // Free a send slot before conversion. The next read still waits for decode.
@@ -2935,22 +2960,8 @@ public sealed partial class RemoteClient
                 try
                 {
                     WanLatency.Frame("decodeStart", packet.Sequence, packet.CapturedUtc);
-                    if (packet.Kind == StreamPacketKind.Jpeg)
-                    {
-                        using var imageStream = new MemoryStream(packet.Payload, writable: false);
-                        using var source = Image.FromStream(imageStream);
-                        image = bitmapPool.Rent(source.Width, source.Height);
-                        using var graphics = Graphics.FromImage(image);
-                        graphics.DrawImageUnscaled(source, 0, 0);
-                    }
-                    else if (packet.Kind == StreamPacketKind.H264) image = decoder!.Decode(packet.Payload);
-                    else if (packet.Kind == StreamPacketKind.JpegRegion && canvas != null) image = JpegRegions.Apply(canvas, packet.Payload);
-                    else throw new InvalidDataException("Unknown adaptive stream frame packet.");
-                    if (!betweenSources && regions && image != null && packet.Kind != StreamPacketKind.JpegRegion)
-                    {
-                        canvas?.Dispose();
-                        canvas = (Bitmap)image.Clone();
-                    }
+                    // Sign-in previews must never replace a live stream's patch baseline.
+                    image = betweenSources ? VideoDecoder.DecodeJpeg(packet.Payload, bitmapPool) : decoder.Decode(packet.Kind, packet.Payload);
                     WanLatency.Frame("decode", packet.Sequence, packet.CapturedUtc);
                     if (betweenSources && image != null)
                     {
@@ -2995,7 +3006,7 @@ public sealed partial class RemoteClient
         {
             if (window != null) Interlocked.CompareExchange(ref TransitionWindow, null, window);
             if (previewSource != null) Interlocked.CompareExchange(ref TransitionSource, null, previewSource);
-            pending?.Dispose(); canvas?.Dispose(); decoder?.Dispose();
+            pending?.Dispose(); decoder.Dispose();
         }
     }
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
@@ -30,7 +31,7 @@ internal sealed class CodecHandle : SafeHandle
     {
         close = release;
         SetHandle(value);
-        if (IsInvalid) throw new InvalidOperationException("Could not open the H.264 codec.");
+        if (IsInvalid) throw new InvalidOperationException("Could not open the video codec.");
     }
     public override bool IsInvalid => handle == 0;
     protected override bool ReleaseHandle() { close(handle); return true; }
@@ -47,6 +48,7 @@ internal sealed class H264Encoder : IDisposable
     private static readonly CodecHandle.Release Close = NativeFrames.Export<CodecHandle.Release>("rd_frame_h264_close");
     private readonly Size size;
     private readonly CodecHandle codec;
+    internal CodecHandle Handle => codec;
     internal string Name { get { lock (codec) return Marshal.PtrToStringUTF8(GetName(codec)) ?? ""; } }
 
     public H264Encoder(int sourceWidth, int sourceHeight, int width, int height, int fps, int quality, bool preferHardware = true)
@@ -78,16 +80,24 @@ internal sealed class H264Encoder : IDisposable
     public void Dispose() { lock (codec) codec.Dispose(); }
 }
 
-internal sealed class H264Decoder(BitmapPool? bitmapPool = null) : IDisposable
+// The decoder owns the reconstruction canvas across all negotiated packet kinds.
+// Only the detached frame handed to the Windows presenter uses a managed bitmap.
+internal sealed class VideoDecoder(bool h264, bool regions, BitmapPool? pool = null) : IDisposable
 {
-    private delegate nint Create();
-    private delegate int Read(CodecHandle value, nint packet, int length, out nint pixels, out int width, out int height);
-    private static readonly Create Open = NativeFrames.Export<Create>("rd_frame_decoder_open");
-    private static readonly Read DecodePacket = NativeFrames.Export<Read>("rd_frame_decode");
-    private static readonly CodecHandle.Release Close = NativeFrames.Export<CodecHandle.Release>("rd_frame_decoder_close");
-    private readonly CodecHandle codec = new(Open(), Close);
+    private delegate nint Create(int h264, int regions);
+    private delegate int Read(CodecHandle value, int kind, nint packet, int length, out nint pixels, out int width, out int height);
+    private static readonly Create Open = NativeFrames.Export<Create>("rd_video_decoder_open");
+    private static readonly Read DecodePacket = NativeFrames.Export<Read>("rd_video_decode");
+    private static readonly CodecHandle.Release Close = NativeFrames.Export<CodecHandle.Release>("rd_video_decoder_close");
+    private readonly CodecHandle codec = new(Open(h264 ? 1 : 0, regions ? 1 : 0), Close);
 
-    public unsafe Bitmap? Decode(byte[] packet)
+    internal static Bitmap DecodeJpeg(byte[] packet, BitmapPool? pool = null)
+    {
+        using var decoder = new VideoDecoder(false, false, pool);
+        return decoder.Decode(StreamPacketKind.Jpeg, packet) ?? throw new InvalidDataException("Missing JPEG frame.");
+    }
+
+    internal unsafe Bitmap? Decode(StreamPacketKind kind, byte[] packet)
     {
         lock (codec)
         {
@@ -95,10 +105,10 @@ internal sealed class H264Decoder(BitmapPool? bitmapPool = null) : IDisposable
             int result, width, height;
             nint pixels;
             fixed (byte* bytes = packet)
-                result = DecodePacket(codec, (nint)bytes, packet.Length, out pixels, out width, out height);
+                result = DecodePacket(codec, (int)kind, (nint)bytes, packet.Length, out pixels, out width, out height);
             if (result == 0) return null;
-            if (result != 1 || pixels == 0 || width <= 0 || height <= 0) throw new InvalidDataException("Failed to decode the H.264 frame.");
-            var bitmap = bitmapPool?.Rent(width, height) ?? new Bitmap(width, height, BitmapPool.FrameFormat);
+            if (result != 1 || pixels == 0 || width <= 0 || height <= 0) throw new InvalidDataException($"Failed to decode the {kind} frame.");
+            var bitmap = pool?.Rent(width, height) ?? new Bitmap(width, height, BitmapPool.FrameFormat);
             try
             {
                 var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, BitmapPool.FrameFormat);
@@ -108,7 +118,7 @@ internal sealed class H264Decoder(BitmapPool? bitmapPool = null) : IDisposable
             }
             catch
             {
-                if (bitmapPool == null) bitmap.Dispose(); else bitmapPool.Return(bitmap);
+                if (pool == null) bitmap.Dispose(); else pool.Return(bitmap);
                 throw;
             }
         }

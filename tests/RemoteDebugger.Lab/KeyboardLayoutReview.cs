@@ -43,7 +43,7 @@ internal sealed partial class LabForm
             Pass("keyboard_layout.special_keys", "Editing, navigation and F1-F12 keys retain paired key events and extended flags", special);
             editor.Text = string.Join(Environment.NewLine, results);
             await Task.Delay(100, stop.Token);
-            File.WriteAllBytes(Path.Combine(output, "keyboard-layout.png"), Convert.FromBase64String(Json.Element(Native.Screenshot()).Str("data")));
+            File.WriteAllBytes(Path.Combine(output, "keyboard-layout.png"), Convert.FromBase64String(DesktopCapture.Capture(monitor: -1).Data));
         }
         finally
         {

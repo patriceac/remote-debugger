@@ -523,6 +523,9 @@ internal static partial class SupportInstaller
         internal static bool TrialQuery(string[] args) => args is
             ["cli"] or ["cli", "help" or "check-video" or "catalog-list" or "catalog-search"] or
             ["cli", "catalog-search", "--query", _] or
+            ["cli", "screenshot", "--file", _] or
+            ["cli", "screenshot", "--file", _, "--monitor", _] or
+            ["cli", "screenshot", "--monitor", _, "--file", _] or
             ["cli", "device-id" or "admin-status" or "discover" or "updater-status"] or
             ["cli", "device-id" or "admin-status" or "discover" or "updater-status", "--data-root", _] or
             ["cli", "auto-wan", "status"] or ["cli", "auto-wan", "status", "--data-root", _];
@@ -558,14 +561,20 @@ internal static partial class SupportInstaller
         }
 #endif
 
-        // Only a plain interactive start may delegate GUI activation.
-        internal static bool TryOpenTrialDesktop()
+        internal static bool TrialWorkspace(string[] args) => args is [] or ["--controller"];
+
+        internal static bool TryOpenTrialDesktop(string[] args)
         {
-            if (!HasDesktopPayload || !NativeStandby.Trial || !NativeStandby.Installed ||
+            if (!TrialWorkspace(args) || !HasDesktopPayload || !NativeStandby.Trial || !NativeStandby.Installed ||
                 !string.Equals(Environment.ProcessPath, ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return false;
             try
             {
                 if (!CanOpenTrial() || !SupportServiceRegistration.HasStandby || DesktopBinding() is not { } binding) return false;
+                // The native desktop opens Take control by default for enrolled controllers.
+                // Keep the LAN-only controller in the host when no such profile exists.
+                if (args.Length != 0 && (!new UpdateAdminStore(Vault.DefaultRoot).CanControl ||
+                    InternetSettings.Load(Vault.DefaultRoot) is not { IsProtected: true } profile ||
+                    profile.RelayUrl.TrimEnd('/') != WindowsFeed.Origin)) return false;
                 string desktop = DesktopPath(DesktopName);
                 using var locked = File.OpenRead(desktop);
                 Verify(desktop, binding.Image, binding.Publisher);

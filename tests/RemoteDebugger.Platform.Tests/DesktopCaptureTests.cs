@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using RemoteDebugger;
+using RemoteDebugger.Core;
 using Xunit;
 
 namespace RemoteDebugger.Platform.Tests;
@@ -60,15 +61,23 @@ public sealed class DesktopCaptureTests
         stream.Write([0, 16, 0, 0]);
         tile.Save(stream, ImageFormat.Jpeg);
         var payload = stream.ToArray();
-        using var first = JpegRegions.Apply(canvas, payload);
+        using var decoder = new VideoDecoder(false, true);
+        Assert.Throws<InvalidDataException>(() => decoder.Decode(StreamPacketKind.JpegRegion, payload));
+        using var baseline = new MemoryStream();
+        canvas.Save(baseline, ImageFormat.Jpeg);
+        using var initial = decoder.Decode(StreamPacketKind.Jpeg, baseline.ToArray());
+        using var first = decoder.Decode(StreamPacketKind.JpegRegion, payload)!;
+        using var preview = VideoDecoder.DecodeJpeg(payload[4..]);
+        Assert.Equal(16, preview.Width);
         payload[1] = 32;
-        using var next = JpegRegions.Apply(canvas, payload);
+        using var next = decoder.Decode(StreamPacketKind.JpegRegion, payload)!;
+        Assert.Equal(0, initial!.GetPixel(16, 0).R);
         Assert.Equal(0, first.GetPixel(32, 0).R);
         Assert.Equal(255, next.GetPixel(32, 0).R);
         Assert.Equal(255, next.GetPixel(16, 0).R);
         Assert.Equal(0, next.GetPixel(0, 0).R);
         payload[1] = 49;
-        Assert.Throws<InvalidDataException>(() => JpegRegions.Apply(canvas, payload));
+        Assert.Throws<InvalidDataException>(() => decoder.Decode(StreamPacketKind.JpegRegion, payload));
     }
 
     [Fact]

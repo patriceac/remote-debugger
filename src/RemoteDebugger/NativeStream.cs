@@ -1,6 +1,7 @@
 #if RD_NATIVE_DESKTOP
 global using StreamAcknowledgements = RemoteDebugger.NativeAcknowledgements;
 global using ReceiverWire = RemoteDebugger.NativeStream;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using RemoteDebugger.Core;
@@ -9,7 +10,7 @@ namespace RemoteDebugger;
 
 internal static class NativeStream
 {
-    private const int HeaderBytes = 25;
+    internal const int HeaderBytes = 25;
     [StructLayout(LayoutKind.Sequential)]
     private struct Metadata { internal long Sequence, Timestamp; internal double EncodeMs; internal int Kind; }
     private delegate int DataLength(byte[] prefix);
@@ -67,12 +68,77 @@ internal static class NativeStream
     }
 
     internal delegate int PreviewFn(int width, int height, int requested);
-    internal delegate long PatchFn(int width, int height, int maxWidth, int flags);
     internal delegate Forward ForwardFn(long sequence, long generation, int control, int bytes, ref long next);
     internal static readonly PreviewFn Preview = NativeFrames.Export<PreviewFn>("rd_stream_preview");
-    internal static readonly PatchFn Patch = NativeFrames.Export<PatchFn>("rd_stream_patch");
     internal static readonly ForwardFn Packet = NativeFrames.Export<ForwardFn>("rd_stream_forward");
     [Flags] internal enum Forward { Invalid = 0, Send = 1, Sample = 2, Grant = 4, Renumber = 8 }
+}
+
+// Each stream lends one locked source to Rust and copies the resulting wire
+// packet before any asynchronous writes or codec change notifications.
+internal sealed class NativeSender : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Picture
+    {
+        internal long Sequence, Timestamp;
+        internal double CaptureMs;
+        internal nint Pixels, Layout;
+        internal int LayoutLength, Width, Height, Stride, MaxWidth, Quality, Fps, Flags;
+    }
+
+    internal enum Fallback { None, Failed, Slow }
+    private delegate nint Create();
+    private delegate void Reset(CodecHandle sender);
+    private delegate int Submit(CodecHandle sender, nint codec, in Picture picture, out nint packet, out Fallback fallback);
+    private static readonly Create Open = NativeFrames.Export<Create>("rd_sender_create");
+    private static readonly Reset Clear = NativeFrames.Export<Reset>("rd_sender_reset");
+    private static readonly Submit Write = NativeFrames.Export<Submit>("rd_sender_encode");
+    private static readonly CodecHandle.Release Close = NativeFrames.Export<CodecHandle.Release>("rd_sender_close");
+    private readonly CodecHandle sender = new(Open(), Close);
+
+    internal void ResetRegions() => Clear(sender);
+    public void Dispose() => sender.Dispose();
+
+    internal unsafe byte[]? Encode(CapturedDesktop capture, H264Encoder? encoder, long sequence, int fps,
+        int maxWidth, int quality, bool regions, bool interactive, out Fallback fallback)
+    {
+        var image = capture.Bitmap;
+        var format = DesktopCapture.ReadFormat(image);
+        var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, format);
+        try
+        {
+            string layout = capture.Geometry.LayoutId;
+            fixed (char* id = layout)
+            {
+                var picture = new Picture
+                {
+                    Sequence = sequence, Timestamp = capture.CapturedUtc.ToUnixTimeMilliseconds(), CaptureMs = capture.TotalCaptureMs,
+                    Pixels = data.Scan0, Layout = (nint)id, LayoutLength = layout.Length, Width = data.Width, Height = data.Height,
+                    Stride = data.Stride, MaxWidth = maxWidth, Quality = quality, Fps = fps,
+                    Flags = (regions ? 1 : 0) | (capture.CaptureMethod is "WGC" or "DXGI" ? 4 : 0) |
+                        (interactive ? 8 : 0) | (format == PixelFormat.Format32bppArgb ? 16 : 0)
+                };
+                int length;
+                nint packet;
+                if (encoder == null) length = Write(sender, 0, picture, out packet, out fallback);
+                else lock (encoder.Handle)
+                {
+                    ObjectDisposedException.ThrowIf(encoder.Handle.IsClosed, encoder);
+                    length = Write(sender, encoder.Handle.DangerousGetHandle(), picture, out packet, out fallback);
+                }
+                if (length == 0) return null;
+                if (length == -2) throw new IOException("Encoded image exceeds 2 MiB; lower maxWidth or quality.");
+                if (length <= 4 + NativeStream.HeaderBytes || length > Wire.MaxFrame + 4 || packet == 0)
+                    throw new InvalidDataException("Failed to encode the desktop frame.");
+                byte[] frame = GC.AllocateUninitializedArray<byte>(length);
+                Marshal.Copy(packet, frame, 0, length);
+                GC.KeepAlive(sender);
+                return frame;
+            }
+        }
+        finally { image.UnlockBits(data); }
+    }
 }
 
 // Rust tracks the ordered window and validates generation-bound acknowledgements.

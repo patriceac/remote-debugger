@@ -47,6 +47,7 @@ mod resources;
 mod source;
 mod stream;
 mod transfer;
+mod viewer;
 #[cfg(windows)]
 mod wgc;
 #[cfg(windows)]

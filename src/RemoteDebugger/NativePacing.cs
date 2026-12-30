@@ -23,9 +23,7 @@ internal sealed class NativePacing
     [StructLayout(LayoutKind.Sequential)]
     private struct Wait { internal double Milliseconds; internal Kind Kind; }
     private delegate void PlanFn(ref Schedule state, out Wait wait, Event action, int fps, int flags, long now, double work, double copy);
-    private delegate int FallbackFn(double encodeMs, int fps, ref int slowFrames);
     private static readonly PlanFn Plan = NativeFrames.Export<PlanFn>("rd_stream_wait");
-    private static readonly FallbackFn Fallback = NativeFrames.Export<FallbackFn>("rd_frame_fallback");
     private readonly int maximum;
     private Schedule schedule;
 
@@ -69,8 +67,5 @@ internal sealed class NativePacing
         }
         if (wait.Milliseconds > 0) await Task.Delay(TimeSpan.FromMilliseconds(wait.Milliseconds), ct);
     }
-
-    internal static bool ShouldFallbackToJpeg(double encodeMs, int fps, ref int slowFrames) =>
-        Fallback(encodeMs, fps, ref slowFrames) != 0;
 }
 #endif

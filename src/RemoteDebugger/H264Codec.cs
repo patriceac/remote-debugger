@@ -315,6 +315,56 @@ internal sealed unsafe class H264Decoder : IDisposable
     }
 }
 
+internal sealed class VideoDecoder(bool h264, bool regions, BitmapPool? pool = null) : IDisposable
+{
+    private readonly H264Decoder? decoder = h264 ? new H264Decoder(pool) : null;
+    private Bitmap? canvas;
+
+    internal static Bitmap DecodeJpeg(byte[] packet, BitmapPool? pool = null)
+    {
+        using var stream = new MemoryStream(packet, writable: false);
+        using var source = Image.FromStream(stream);
+        var bitmap = pool?.Rent(source.Width, source.Height) ?? new Bitmap(source.Width, source.Height, BitmapPool.FrameFormat);
+        try
+        {
+            using var graphics = Graphics.FromImage(bitmap);
+            graphics.DrawImageUnscaled(source, 0, 0);
+            return bitmap;
+        }
+        catch
+        {
+            if (pool == null) bitmap.Dispose(); else pool.Return(bitmap);
+            throw;
+        }
+    }
+
+    internal Bitmap? Decode(StreamPacketKind kind, byte[] packet)
+    {
+        if (kind == StreamPacketKind.JpegRegion && canvas != null) return JpegRegions.Apply(canvas, packet);
+        var image = kind switch
+        {
+            StreamPacketKind.Jpeg => DecodeJpeg(packet, pool),
+            StreamPacketKind.H264 when decoder != null => decoder.Decode(packet),
+            _ => throw new InvalidDataException("Unexpected adaptive stream frame packet.")
+        };
+        if (regions && image != null)
+        {
+            try
+            {
+                canvas?.Dispose();
+                canvas = (Bitmap)image.Clone();
+            }
+            catch
+            {
+                if (pool == null) image.Dispose(); else pool.Return(image);
+                throw;
+            }
+        }
+        return image;
+    }
+
+    public void Dispose() { canvas?.Dispose(); decoder?.Dispose(); }
+}
 #endif
 internal sealed record EncodedVideoFrame(byte[] Data, double EncodeMs);
 

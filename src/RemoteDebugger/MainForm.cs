@@ -2271,7 +2271,9 @@ public sealed partial class MainForm : Forms.Form
         }
         ClearReconnectWarning();
         displayedTransition = null;
-        geometry = frame.Geometry; using var ms = new MemoryStream(Convert.FromBase64String(frame.Data)); using var image = Image.FromStream(ms); ShowFrame(new BitmapLease(new Bitmap(image))); liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
+        geometry = frame.Geometry;
+        ShowFrame(new BitmapLease(VideoDecoder.DecodeJpeg(Convert.FromBase64String(frame.Data))));
+        liveFrameFresh = true; liveBadge.Visible = true; streamOverlay.Visible = false; RefreshInputStatus();
         if (liveStream != null && streamStartedUtc is { } started)
         {
             streamFrames++; streamBytes += frame.Data.Length; double seconds = Math.Max(0.001, (DateTimeOffset.UtcNow - started).TotalSeconds); double fps = streamFrames / seconds; double mbps = streamBytes * 8 / seconds / 1_000_000d; streamStatus.SetText(() => StreamStatusWithRoute(UiText.Format(UiText.StreamMetrics, fps, mbps, frame.CaptureEncodeMs))); SetFooterDetail(() => streamStatus.Text); RefreshFooter();

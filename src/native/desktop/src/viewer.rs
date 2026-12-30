@@ -22,6 +22,8 @@ pub struct Viewer {
     pub client_width: i32,
     pub chart_bounds: Rect,
     pub retry: bool,
+    pub desktop_paused: bool,
+    waiting_for_lock: bool,
     pub warning: ReconnectWarning,
     pub desktop: i64,
     pub tools: bool,
@@ -163,6 +165,12 @@ impl App {
         v.clipboard = tools && current["clipboardAvailable"] == true;
         let allowed = !self.view_only && permitted;
         let sign_in = current["signedOut"] == true;
+        // Older receivers have no live desktop handoff or progress video.
+        let waiting = sign_in && current["followDesktop"] != true && p.waiting_for_picture();
+        if v.waiting_for_lock != waiting {
+            v.waiting_for_lock = waiting;
+            self.dirty = true;
+        }
         if (v.sign_in, v.input_allowed) != (sign_in, allowed) {
             v.sign_in = sign_in;
             v.input_allowed = allowed;
@@ -1049,6 +1057,10 @@ impl View {
                 self.interruption(c, "ConnectionScreenInterrupted", true);
             } else if let Some(key) = self.viewer.warning.label() {
                 self.interruption(c, key, false);
+            } else if self.viewer.desktop_paused && !self.status.reconnecting {
+                self.interruption(c, "WaitingForUserDesktop", false);
+            } else if self.viewer.waiting_for_lock && !self.status.streaming && !self.status.reconnecting {
+                self.interruption(c, "WaitingForLockScreen", false);
             }
         }
         if self.dropdown == Some(Action::Monitor) && !self.full {
@@ -1092,6 +1104,19 @@ mod tests {
         let initial = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
         assert!(initial.iter().all(|&pixel| pixel == 0));
         assert!(v.areas.is_empty());
+        v.viewer.desktop_paused = true;
+        let paused = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
+        assert!(paused.iter().any(|&pixel| pixel != 0));
+        assert!(v.areas.is_empty());
+        v.viewer.desktop_paused = false;
+        v.viewer.waiting_for_lock = true;
+        let waiting = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
+        assert_ne!(waiting, initial);
+        assert!(v.areas.is_empty());
+        v.status.streaming = true;
+        assert_eq!(raster(464, 135, 96, false, |c| v.viewer_overlays(c)), initial);
+        v.status.streaming = false;
+        v.viewer.waiting_for_lock = false;
         v.viewer.retry = true;
         v.language = Language::French;
         let retry = raster(464, 135, 96, false, |c| v.viewer_overlays(c));

@@ -100,7 +100,7 @@ pub fn run_query(args: &[String], root: &Path) -> Option<i32> {
     let verb = args.get(1).map_or("help", String::as_str);
     if !matches!(
         verb,
-        "help" | "check-video" | "catalog-list" | "catalog-search"
+        "help" | "check-video" | "catalog-list" | "catalog-search" | "screenshot"
     ) && read_profile(verb, args.get(2..).unwrap_or_default(), root).is_none()
     {
         return None;
@@ -125,6 +125,17 @@ fn read_profile<'a>(verb: &str, args: &'a [String], default: &'a Path) -> Option
     }
 }
 
+fn snapshot_options(args: &[String]) -> Option<(&str, i32)> {
+    let (path, monitor) = match args {
+        [f, path] if f == "--file" => (path, 0),
+        [f, path, m, n] | [m, n, f, path] if f == "--file" && m == "--monitor" => {
+            (path, n.parse().ok()?)
+        }
+        _ => return None,
+    };
+    (!path.starts_with("--") && !path.is_empty() && monitor >= -1).then_some((path, monitor))
+}
+
 fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     if args.first()? != "cli" {
         return None;
@@ -139,6 +150,14 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     let option = args.get(2).map(String::as_str);
     if let Some(profile) = read_profile(verb, args.get(2..).unwrap_or_default(), root) {
         return Some(output(query(verb, profile, option)));
+    }
+    if verb == "screenshot" {
+        let (file, monitor) = snapshot_options(&args[2..])?;
+        return Some(output(match Controller::native_connection_id(root) {
+            Ok(None) => return None,
+            Ok(Some(id)) => attached::screenshot(root, &id, file, monitor),
+            Err(error) => Err(error),
+        }));
     }
     if let [_, _, flag, path] = args
         && verb == "call"
@@ -207,6 +226,19 @@ fn output(response: io::Result<(Value, i32)>) -> (i32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_keeps_scoped_connections_with_their_owner() {
+        let parse = |s: &str| {
+            let args = s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            snapshot_options(&args).map(|(_, m)| m)
+        };
+        assert_eq!(parse("--file image.jpg"), Some(0));
+        assert_eq!(parse("--file image.jpg --monitor -1"), Some(-1));
+        assert_eq!(parse("--monitor 2 --file image.jpg"), Some(2));
+        assert_eq!(parse("--file image.jpg --connection other"), None);
+        assert_eq!(parse("--file image.jpg --monitor -2"), None);
+    }
 
     #[test]
     fn local_help_and_auto_wan_errors_match_the_windows_cli() {

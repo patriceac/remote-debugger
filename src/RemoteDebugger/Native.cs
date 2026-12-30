@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows.Automation;
@@ -372,14 +371,6 @@ public static partial class Native
     }
     internal static bool IsExtendedKey(int vk) => vk is >= 0x21 and <= 0x28 or 0x2C or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
     internal static uint KeyboardFlags(bool up, int scanCode, bool extended) => (up ? 2u : 0u) | (scanCode != 0 ? 8u : 0u) | (extended ? 1u : 0u);
-    public static object Screenshot()
-    {
-        var r = System.Windows.Forms.SystemInformation.VirtualScreen;
-        using var bmp = new Bitmap(r.Width, r.Height); using var g = Graphics.FromImage(bmp); g.CopyFromScreen(r.Location, Point.Empty, r.Size);
-        using var ms = new MemoryStream(); bmp.Save(ms, ImageFormat.Jpeg);
-        if (ms.Length > 2 * 1024 * 1024) throw new IOException("Screenshot exceeds 2 MiB; reduce the remote display resolution.");
-        return new { x = r.X, y = r.Y, width = r.Width, height = r.Height, mime = "image/jpeg", data = Convert.ToBase64String(ms.ToArray()) };
-    }
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DebugActiveProcess(uint pid);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DebugActiveProcessStop(uint pid);
     [DllImport("kernel32.dll")] private static extern bool DebugSetProcessKillOnExit(bool value);

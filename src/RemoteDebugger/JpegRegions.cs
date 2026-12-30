@@ -15,7 +15,6 @@ internal sealed class JpegRegions : IDisposable
     private Size size;
     private string? layout;
     public void Dispose() { previous = []; size = default; layout = null; }
-#endif
 
     // Keep the reconstruction private. The UI can still be painting an older frame.
     internal static Bitmap Apply(Bitmap canvas, byte[] payload)
@@ -30,6 +29,7 @@ internal sealed class JpegRegions : IDisposable
         using (var graphics = Graphics.FromImage(canvas)) graphics.DrawImageUnscaled(patch, x, y);
         return (Bitmap)canvas.Clone();
     }
+#endif
 
     // Null sends a fresh full image. Empty means the desktop reported a repaint with identical pixels.
     public unsafe Rectangle? Update(Bitmap bitmap, string layoutId)

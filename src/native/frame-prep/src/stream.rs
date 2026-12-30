@@ -1,5 +1,8 @@
 //! Sender state belongs to one authorized stream. The host retains its
-//! cancellation tokens and does not pass pixels or transport handles here.
+//! cancellation tokens and transport handles. Locked pixels are lent only
+//! for the duration of a synchronous encode.
+#[path = "sender.rs"]
+mod sender;
 use super::pacing::{Cadence, rd_frame_idle_ms, rd_frame_observe};
 
 const NO_SAMPLE: i64 = -2;
@@ -60,15 +63,19 @@ pub unsafe extern "system" fn rd_stream_write(
         return 0;
     }
     let frame = unsafe { std::slice::from_raw_parts_mut(dst, capacity as usize) };
+    write_header(frame, len, meta);
+    if len != 0 {
+        frame[29..].copy_from_slice(unsafe { std::slice::from_raw_parts(payload, len as usize) });
+    }
+    1
+}
+
+fn write_header(frame: &mut [u8], len: i32, meta: &Metadata) {
     frame[..4].copy_from_slice(&(len + HEADER as i32).to_be_bytes());
     frame[4] = meta.kind as u8;
     frame[5..13].copy_from_slice(&meta.sequence.to_be_bytes());
     frame[13..21].copy_from_slice(&meta.timestamp.to_be_bytes());
     frame[21..29].copy_from_slice(&meta.encode_ms.to_be_bytes());
-    if len != 0 {
-        frame[29..].copy_from_slice(unsafe { std::slice::from_raw_parts(payload, len as usize) });
-    }
-    1
 }
 
 #[unsafe(no_mangle)]

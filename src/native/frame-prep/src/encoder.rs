@@ -6,8 +6,8 @@ use std::{ffi::c_char, ptr};
 
 pub struct Codec {
     encoder: BitmapEncoder,
-    width: i32,
-    height: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
     packet: Vec<u8>,
 }
 
@@ -118,8 +118,11 @@ pub struct Playback {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn rd_frame_decoder_open() -> *mut Playback {
-    let Ok(decoder) = rd_video::Decoder::new(true, false) else {
+pub extern "system" fn rd_video_decoder_open(h264: i32, regions: i32) -> *mut Playback {
+    if !matches!(h264, 0 | 1) || !matches!(regions, 0 | 1) {
+        return ptr::null_mut();
+    }
+    let Ok(decoder) = rd_video::Decoder::new(h264 == 1, regions == 1) else {
         return ptr::null_mut();
     };
     Box::into_raw(Box::new(Playback {
@@ -132,15 +135,16 @@ pub extern "system" fn rd_frame_decoder_open() -> *mut Playback {
 /// Caller owns a live, exclusive decoder, a readable packet and three
 /// distinct, aligned output slots. Pixels expire at next decode or close.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_decode(
+pub unsafe extern "system" fn rd_video_decode(
     decoder: *mut Playback,
+    kind: i32,
     packet: *const u8,
     size: i32,
     pixels: *mut *const u8,
     width: *mut i32,
     height: *mut i32,
 ) -> i32 {
-    if packet.is_null() || size <= 0 || pixels.is_null() || width.is_null() || height.is_null() {
+    if pixels.is_null() || width.is_null() || height.is_null() {
         return -1;
     }
     let Some(state) = (unsafe { decoder.as_mut() }) else {
@@ -152,7 +156,10 @@ pub unsafe extern "system" fn rd_frame_decode(
         *width = 0;
         *height = 0;
     }
-    match state.decoder.decode(2, unsafe {
+    if !matches!(kind, 1 | 2 | 4) || packet.is_null() || size <= 0 {
+        return -1;
+    }
+    match state.decoder.decode(kind as u8, unsafe {
         std::slice::from_raw_parts(packet, size as usize)
     }) {
         Ok(Some(frame)) => {
@@ -170,9 +177,9 @@ pub unsafe extern "system" fn rd_frame_decode(
 }
 
 /// # Safety
-/// Only close a handle from rd_frame_decoder_open, once, with all borrows ended.
+/// Only close a handle from rd_video_decoder_open, once, with all borrows ended.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_decoder_close(decoder: *mut Playback) {
+pub unsafe extern "system" fn rd_video_decoder_close(decoder: *mut Playback) {
     if !decoder.is_null() {
         unsafe { drop(Box::from_raw(decoder)) };
     }
@@ -181,6 +188,47 @@ pub unsafe extern "system" fn rd_frame_decoder_close(decoder: *mut Playback) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn jpeg_region_uses_only_the_negotiated_stream_canvas() {
+        let red = include_bytes!("../../video/testdata/red.jpg");
+        let blue = include_bytes!("../../video/testdata/blue.jpg");
+        let patch = [&[0, 19, 0, 25][..], blue].concat();
+        for regions in [0, 1] {
+            let d = rd_video_decoder_open(0, regions);
+            assert!(!d.is_null());
+            let decode = |kind, packet: &[u8]| {
+                let (mut output, mut w, mut h) = (ptr::null(), 0, 0);
+                // SAFETY: single owner, one complete packet, pixels read before the next call.
+                unsafe {
+                    let result = rd_video_decode(
+                        d,
+                        kind,
+                        packet.as_ptr(),
+                        packet.len() as i32,
+                        &mut output,
+                        &mut w,
+                        &mut h,
+                    );
+                    if result != 1 {
+                        assert_eq!((result, output, w, h), (-1, ptr::null(), 0, 0));
+                        return None;
+                    }
+                    assert_eq!((w, h), (24, 32));
+                    Some((*output.add(2), *output.add(24 * 32 * 4 - 4)))
+                }
+            };
+            assert!(decode(4, &patch).is_none());
+            assert!(decode(257, red).is_none());
+            assert!(decode(1, red).is_some_and(|(r, b)| r > 248 && b < 5));
+            let updated = decode(4, &patch);
+            assert_eq!(
+                updated.is_some_and(|(r, b)| r > 248 && b > 248),
+                regions == 1
+            );
+            unsafe { rd_video_decoder_close(d) };
+        }
+    }
+
     #[test]
     #[ignore = "requires pinned FFmpeg DLLs beside the test executable in codecs"]
     fn signed_stride_roundtrip_and_closed_layout() {
@@ -192,7 +240,7 @@ mod tests {
             }
         }
         let e = rd_frame_h264_open(w as i32, h as i32, 160, 120, 30, 65, 0);
-        let d = rd_frame_decoder_open();
+        let d = rd_video_decoder_open(1, 0);
         assert!(!e.is_null() && !d.is_null());
         // SAFETY: sole owner of both handles, read before reuse, each input row fits the allocated buffer.
         unsafe {
@@ -209,14 +257,14 @@ mod tests {
                 assert!(length > 0);
                 let (mut output, mut width, mut height) = (ptr::null(), 0, 0);
                 assert_eq!(
-                    rd_frame_decode(d, packet, length, &mut output, &mut width, &mut height),
+                    rd_video_decode(d, 2, packet, length, &mut output, &mut width, &mut height),
                     1
                 );
                 assert_eq!((width, height), (160, 120));
                 assert_eq!(*output.add(2) > 160, stride > 0);
                 assert_eq!(*output.add(119 * 160 * 4 + 2) > 160, stride < 0);
             }
-            rd_frame_decoder_close(d);
+            rd_video_decoder_close(d);
             rd_frame_h264_close(e);
         }
     }
