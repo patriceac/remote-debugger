@@ -8,6 +8,7 @@ macro_rules! discovery_log {
         }
     };
 }
+pub mod catalog;
 mod discovery;
 mod enrollment;
 mod pairing;
@@ -69,12 +70,6 @@ impl Controller {
     /// Fetch enrolled-device reports without requesting a check or installation.
     pub fn update_reports(&self) -> io::Result<serde_json::Value> {
         self.runtime.block_on(discovery::reports(&self.network))
-    }
-
-    /// Fetch only the signed catalog envelope. Callers must verify each entry
-    /// against the maintenance authority before displaying any metadata.
-    pub fn signed_catalog(&self) -> io::Result<bytes::Bytes> {
-        self.runtime.block_on(self.network.catalog())
     }
 
     /// Read only the current user's historical estimates for active, approved

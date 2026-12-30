@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
 rd-controller = { path = "../controller" }
 rd-local-api = { path = "../local-api" }
 rd-update-ui = { path = "../update-ui" }

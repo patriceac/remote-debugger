@@ -38,6 +38,21 @@ pub(super) struct Network {
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
 const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
 const CATALOG: &str = "/v1/windows/jobs/catalog";
+
+fn catalog_post(suffix: &str) -> bool {
+    if matches!(suffix, "/start" | "/commit" | "/remove") {
+        return true;
+    }
+    let Some((hash, index)) = suffix.strip_prefix('/').and_then(|s| s.split_once('/')) else {
+        return false;
+    };
+    is_hex(hash, 64)
+        && !hash.bytes().any(|b| b.is_ascii_lowercase())
+        && index
+            .parse::<u16>()
+            .is_ok_and(|n| n < 512 && n.to_string() == index)
+}
+
 pub(super) fn expired(_: tokio::time::error::Elapsed) -> io::Error {
     io::ErrorKind::TimedOut.into()
 }
@@ -71,11 +86,14 @@ impl Network {
     }
 
     pub fn check(&self) -> io::Result<()> {
+        self.checked_key().map(drop)
+    }
+
+    pub fn checked_key(&self) -> io::Result<p256::SecretKey> {
         if self.revoked.load(Ordering::Acquire) {
             return Err(denied());
         }
-        self.profile.key()?;
-        Ok(())
+        self.profile.key()
     }
 
     fn authority(&self) -> io::Result<&str> {
@@ -139,7 +157,7 @@ impl Network {
         controller: bool,
         limit: usize,
     ) -> io::Result<(StatusCode, Bytes)> {
-        let seconds = if path == CATALOG {
+        let seconds = if path.starts_with(CATALOG) {
             30
         } else if path.starts_with("/v1/pair/") {
             10
@@ -179,7 +197,11 @@ impl Network {
                 if status.is_client_error() || status.is_server_error() {
                     discovery_log!(
                         "HTTP {} status={}",
-                        path.split('?').next().unwrap_or_default(),
+                        if path.starts_with(CATALOG) {
+                            CATALOG
+                        } else {
+                            path.split('?').next().unwrap_or_default()
+                        },
                         status.as_u16()
                     );
                 }
@@ -260,12 +282,38 @@ impl Network {
         self.json("/v1/windows/status", None, 512 * 1024).await
     }
 
-    pub async fn catalog(&self) -> io::Result<Bytes> {
+    pub async fn catalog_request(
+        &self,
+        suffix: &str,
+        body: Option<Vec<u8>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Bytes> {
         if self.profile.relay_url.trim_end_matches('/') != WINDOWS_ORIGIN {
-            return Err(io::Error::other("Private Windows maintenance is unavailable."));
+            return Err(io::Error::other(
+                "Private Windows maintenance is unavailable.",
+            ));
         }
-        let (status, data) = self.http(CATALOG, None, true, 1024 * 1024).await?;
-        if status != StatusCode::OK {
+        let expected = match &body {
+            None if suffix.is_empty() => StatusCode::OK,
+            Some(_) if catalog_post(suffix) => StatusCode::NO_CONTENT,
+            _ => return Err(denied()),
+        };
+        let path = format!("{CATALOG}{suffix}");
+        let (status, data) = tokio::select! {
+            biased;
+            _ = async {
+                while !cancelled() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => return Err(io::ErrorKind::Interrupted.into()),
+            response = self.http(&path, body, true, 1024 * 1024) => response?,
+        };
+        if status == StatusCode::CONFLICT {
+            return Err(io::Error::other(
+                "The job is already running, completed or superseded. Refresh the PC status.",
+            ));
+        }
+        if status != expected {
             return Err(io::Error::other("Maintenance request refused."));
         }
         self.check()?;
@@ -359,6 +407,19 @@ impl Network {
         });
         Ok(socket)
     }
+}
+
+#[test]
+fn catalog_posts_are_limited_to_actions_and_canonical_chunk_paths() {
+    let hash = "A".repeat(64);
+    for action in ["/start", "/commit", "/remove"] {
+        assert!(catalog_post(action));
+    }
+    assert!(catalog_post(&format!("/{hash}/511")));
+    for index in ["512", "+1", "01", "0?other", "../remove"] {
+        assert!(!catalog_post(&format!("/{hash}/{index}")));
+    }
+    assert!(!catalog_post(&format!("/{}/0", hash.to_lowercase())));
 }
 
 async fn pump(ws: &mut Socket, mut stream: DuplexStream) -> io::Result<()> {

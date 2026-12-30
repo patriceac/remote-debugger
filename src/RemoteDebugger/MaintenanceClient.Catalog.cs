@@ -6,6 +6,23 @@ namespace RemoteDebugger;
 
 internal sealed partial class MaintenanceClient
 {
+#if RD_NATIVE_DESKTOP
+    internal async Task<CatalogEntry[]> CatalogAsync(CancellationToken ct) =>
+        (await CatalogSources.RequestAsync(new { action = "list", root = Path.GetFullPath(root) }, ct)).Entries
+            ?? throw new InvalidDataException();
+
+    internal Task RemoveAsync(string id, CancellationToken ct) =>
+        CatalogSources.RequestAsync(new { action = "remove", root = Path.GetFullPath(root), id }, ct);
+
+    internal async Task<CatalogEntry> AddAsync(CatalogCandidate candidate, CancellationToken ct, IProgress<int>? progress = null) =>
+        (await CatalogSources.RequestAsync(new { action = "add", root = Path.GetFullPath(root) }, ct, candidate.Review, progress)).Entry
+            ?? throw new InvalidDataException();
+
+    internal async Task<object> CatalogCommandAsync(string verb, string query, string file, string wingetId,
+        string version, string id, CancellationToken ct) =>
+        (await CatalogSources.RequestAsync(new { action = "command", root = Path.GetFullPath(root),
+            verb, query, file, wingetId, version, id }, ct)).Command ?? throw new InvalidDataException();
+#else
     internal async Task<CatalogEntry[]> CatalogAsync(CancellationToken ct)
     {
         var entries = JsonSerializer.Deserialize<CatalogEntry[]>(await SendAsync("/catalog", ct), Json.Options)
@@ -65,4 +82,5 @@ internal sealed partial class MaintenanceClient
         var entry = await AddAsync(candidate, ct);
         return new { ok = true, entry = entry with { Signature = "" } };
     }
+#endif
 }

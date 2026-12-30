@@ -4,7 +4,7 @@
 mod winget;
 
 use crate::installer;
-use rd_update_job::catalog::label;
+use rd_controller::catalog::{self, Entry, label};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     fs::{self, File},
     io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     slice,
 };
 use tempfile::TempDir;
@@ -27,6 +27,22 @@ enum Request {
     Search { query: String },
     Inspect { file: String },
     Download { id: String, version: String },
+    List { root: PathBuf },
+    Remove { root: PathBuf, id: String },
+    Add { root: PathBuf },
+    Command(Command),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Command {
+    root: PathBuf,
+    verb: String,
+    query: String,
+    file: String,
+    winget_id: String,
+    version: String,
+    id: String,
 }
 
 // Keep the directory open against replacement during download and review.
@@ -142,58 +158,145 @@ fn download(
     Ok((folder, expected))
 }
 
-struct Reply {
-    data: Vec<u8>,
+// The desktop gets a read-only view of the metadata. Only this native review
+// can be submitted for signing, and its download stays pinned until release.
+struct Candidate {
+    file: PathBuf,
+    entry: Entry,
     _download: Option<Download>,
 }
 
-fn execute(request: Request, cancelled: &dyn Fn() -> bool) -> io::Result<Reply> {
-    if cancelled() {
-        return Err(io::ErrorKind::Interrupted.into());
+impl Candidate {
+    fn view(&self) -> io::Result<Value> {
+        let file = self.file.to_str().ok_or(io::ErrorKind::InvalidData)?;
+        Ok(json!({"entry":self.entry,"fileName":file}))
     }
-    let mut download_owner = None;
-    let value = match request {
-        Request::Search { query } => json!({"results": winget::search(&query, cancelled)?}),
-        Request::Inspect { file } => {
-            if file.is_empty() || file.contains('\0') {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            let file = std::path::absolute(file)?;
-            review(&file, None)?
+
+    fn local(file: String) -> io::Result<Self> {
+        if file.is_empty() || file.contains('\0') {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        Request::Download { id, version } => {
-            let (folder, hash) = download(&id, &version, |args| winget::run(args, cancelled))?;
-            let file = folder.installer()?;
-            let result = review(&file, Some((&id, &version, &hash)))?;
-            download_owner = Some(folder);
-            result
-        }
-    };
-    if cancelled() {
-        return Err(io::ErrorKind::Interrupted.into());
+        let file = std::path::absolute(file)?;
+        let entry = installer::candidate(&file, None)?;
+        Ok(Self {
+            file,
+            entry,
+            _download: None,
+        })
     }
-    Ok(Reply {
-        data: serde_json::to_vec(&value)?,
-        _download: download_owner,
-    })
+
+    fn winget(id: &str, version: &str, cancelled: &dyn Fn() -> bool) -> io::Result<Self> {
+        let (folder, hash) = download(id, version, |args| winget::run(args, cancelled))?;
+        let file = folder.installer()?;
+        let entry = installer::candidate(&file, Some((id, version, &hash)))?;
+        Ok(Self {
+            file,
+            entry,
+            _download: Some(folder),
+        })
+    }
 }
 
-fn review(path: &Path, source: Option<(&str, &str, &str)>) -> io::Result<Value> {
-    let file = path.to_str().ok_or(io::ErrorKind::InvalidData)?;
-    let entry = installer::candidate(path, source)?;
-    Ok(json!({"entry": entry, "fileName": file}))
+impl Command {
+    fn run(self, cancelled: &dyn Fn() -> bool) -> io::Result<Value> {
+        let profile = catalog::authorize(&self.root)?;
+        match self.verb.as_str() {
+            "catalog-list" => catalog::list_command(profile, cancelled),
+            "catalog-remove" => {
+                catalog::online(profile)?.catalog_remove(&self.id, cancelled)?;
+                Ok(json!({"ok":true, "id":self.id}))
+            }
+            "catalog-search" => {
+                Ok(json!({"ok":true,"results":winget::search(&self.query, cancelled)?}))
+            }
+            "catalog-review" | "catalog-add" => {
+                let candidate = match (self.file.is_empty(), self.winget_id.is_empty()) {
+                    (false, true) => Candidate::local(self.file)?,
+                    (true, false) => Candidate::winget(&self.winget_id, &self.version, cancelled)?,
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "Specify either --file or --winget and --version.",
+                        ));
+                    }
+                };
+                let mut entry = candidate.entry;
+                if self.verb == "catalog-add" {
+                    entry = catalog::online(profile)?.catalog_add(
+                        &candidate.file,
+                        entry,
+                        cancelled,
+                        &|_| {},
+                    )?;
+                }
+                Ok(json!({"ok":true,"entry":entry.for_cli()}))
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+}
+
+struct Reply {
+    data: Vec<u8>,
+    candidate: Option<Candidate>,
+}
+
+fn execute(
+    request: Request,
+    reviewed: Option<&Candidate>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(i32),
+) -> io::Result<Reply> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let mut candidate = None;
+    let value = match request {
+        Request::Search { query } => json!({"results": winget::search(&query, cancelled)?}),
+        Request::Inspect { file } => candidate.insert(Candidate::local(file)?).view()?,
+        Request::Download { id, version } => candidate
+            .insert(Candidate::winget(&id, &version, cancelled)?)
+            .view()?,
+        Request::List { root } => {
+            let client = catalog::online(catalog::authorize(&root)?)?;
+            json!({"entries": client.catalog_list(cancelled)?})
+        }
+        Request::Remove { root, id } => {
+            catalog::online(catalog::authorize(&root)?)?.catalog_remove(&id, cancelled)?;
+            json!({"ok":true})
+        }
+        Request::Add { root } => {
+            let candidate = reviewed.ok_or(io::ErrorKind::InvalidInput)?;
+            let client = catalog::online(catalog::authorize(&root)?)?;
+            let entry = client.catalog_add(
+                &candidate.file,
+                candidate.entry.clone(),
+                cancelled,
+                progress,
+            )?;
+            json!({"entry":entry})
+        }
+        Request::Command(command) => json!({"command":command.run(cancelled)?}),
+    };
+    Ok(Reply {
+        data: serde_json::to_vec(&value)?,
+        candidate,
+    })
 }
 
 type Cancelled = extern "system" fn() -> i32;
 
 /// # Safety
-/// The host lends the UTF-8 request and cancellation probe for this call.
+/// The host lends the UTF-8 request, callbacks and, for upload, a live review
+/// reply for this call. Data and size point to writable outputs.
 /// The returned bytes remain valid until the host releases the reply once.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_catalog_source(
+pub unsafe extern "system" fn rd_catalog_request(
     input: *const u8,
     len: usize,
+    reviewed: *const c_void,
     cancelled: Option<Cancelled>,
+    progress: Option<extern "system" fn(i32)>,
     data: *mut *const u8,
     size: *mut i32,
 ) -> *mut c_void {
@@ -204,15 +307,22 @@ pub unsafe extern "system" fn rd_catalog_source(
         return std::ptr::null_mut();
     };
     let bytes = unsafe { slice::from_raw_parts(input, len) };
+    let candidate = unsafe { reviewed.cast::<Reply>().as_ref() }.and_then(|r| r.candidate.as_ref());
     let reply = serde_json::from_slice(bytes)
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-        .and_then(|request| execute(request, &|| cancelled() != 0))
+        .and_then(|request| {
+            execute(request, candidate, &|| cancelled() != 0, &|p| {
+                if let Some(report) = progress {
+                    report(p)
+                }
+            })
+        })
         .unwrap_or_else(|e| Reply {
             data:
                 json!({"error": e.to_string(), "cancelled": e.kind() == io::ErrorKind::Interrupted})
                     .to_string()
                     .into_bytes(),
-            _download: None,
+            candidate: None,
         });
     unsafe {
         *data = reply.data.as_ptr();
@@ -222,7 +332,7 @@ pub unsafe extern "system" fn rd_catalog_source(
 }
 
 /// # Safety
-/// Pass only a live reply returned by rd_catalog_source, exactly once.
+/// Pass only a live reply returned by rd_catalog_request, exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn rd_catalog_release(reply: *mut c_void) {
     if !reply.is_null() {
@@ -233,6 +343,7 @@ pub unsafe extern "system" fn rd_catalog_release(reply: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn exact_user_download_requires_a_digest_and_owns_only_its_temp_files() {

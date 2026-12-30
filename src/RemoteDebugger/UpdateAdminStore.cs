@@ -61,12 +61,14 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         catch { key.Dispose(); throw; }
     }
 
+#if !RD_NATIVE_DESKTOP
     internal CatalogEntry Sign(CatalogEntry entry)
     {
         RequireController();
         using var key = Open();
         return entry.Sign(key);
     }
+#endif
 
     internal MaintenanceOrder Sign(MaintenanceOrder order)
     {

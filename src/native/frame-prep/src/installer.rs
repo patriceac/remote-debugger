@@ -191,7 +191,10 @@ pub(super) fn install(
 
 /// Hold the same regular file against writes and replacement throughout review.
 /// A WinGet source supplies the exact package ID, version and advertised digest.
-pub(super) fn candidate(path: &Path, source: Option<(&str, &str, &str)>) -> io::Result<Entry> {
+pub(super) fn candidate(
+    path: &Path,
+    source: Option<(&str, &str, &str)>,
+) -> io::Result<rd_controller::catalog::Entry> {
     let invalid_file = || io::Error::new(INVALID, "Select a regular installer of up to 512 MiB.");
     if !path.is_absolute() {
         return Err(invalid_file());
@@ -217,7 +220,7 @@ pub(super) fn candidate(path: &Path, source: Option<(&str, &str, &str)>) -> io::
         Some((id, version, _)) => ("winget", id, version.to_owned()),
         None => ("file", "", profile.version),
     };
-    let entry = Entry {
+    let entry = rd_controller::catalog::Entry {
         id: format!("app-{}", sha256.to_ascii_lowercase()),
         name: profile.name,
         version,

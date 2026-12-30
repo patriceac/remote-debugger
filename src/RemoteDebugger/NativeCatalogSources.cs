@@ -9,16 +9,21 @@ internal sealed class CatalogCandidate(CatalogEntry entry, string file, SafeHand
 {
     internal CatalogEntry Entry => entry;
     internal string FileName => file;
+    internal SafeHandle Review => owner;
     public void Dispose() => owner.Dispose();
 }
 
 internal static class CatalogSources
 {
     private delegate int Cancelled();
-    private delegate nint Source(byte[] request, nuint length, Cancelled cancelled, out nint data, out int size);
+    private delegate void Report(int percent);
+    private delegate nint Source(byte[] request, nuint length, SafeHandle review, Cancelled cancelled,
+        Report? progress, out nint data, out int size);
     private delegate void Release(nint reply);
-    private static readonly Source Run = NativeFrames.Export<Source>("rd_catalog_source");
+    private static readonly Source Run = NativeFrames.Export<Source>("rd_catalog_request");
     private static readonly Release End = NativeFrames.Export<Release>("rd_catalog_release");
+
+    private static readonly Reply NoReview = new();
 
     // Rust owns the response bytes and, for WinGet, the temporary directory.
     // Keep that directory alive until the user finishes reviewing or uploading.
@@ -28,10 +33,19 @@ internal static class CatalogSources
         public override bool IsInvalid => handle == 0;
         protected override bool ReleaseHandle() { End(handle); return true; }
 
-        internal unsafe Response Read(object request, CancellationToken ct)
+        internal unsafe Response Read(object request, CancellationToken ct, SafeHandle? review = null, IProgress<int>? progress = null)
         {
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request, Json.Options);
-            SetHandle(Run(bytes, (nuint)bytes.Length, () => ct.IsCancellationRequested ? 1 : 0, out var data, out int length));
+            Exception? failure = null;
+            void Notify(int percent)
+            {
+                try { progress?.Report(percent); }
+                catch (Exception ex) { failure = ex; } // Never unwind through the native callback.
+            }
+            SetHandle(Run(bytes, (nuint)bytes.Length, review ?? NoReview,
+                () => ct.IsCancellationRequested || failure != null ? 1 : 0, progress == null ? null : Notify,
+                out var data, out int length));
+            if (failure != null) throw failure;
             ct.ThrowIfCancellationRequested();
             if (IsInvalid || data == 0 || length <= 0) throw new InvalidDataException("Invalid catalog request.");
             var response = JsonSerializer.Deserialize<Response>(new ReadOnlySpan<byte>((void*)data, length), Json.Options)
@@ -43,13 +57,18 @@ internal static class CatalogSources
         }
     }
 
-    private sealed record Response(WingetResult[]? Results, CatalogEntry? Entry, string? FileName, string? Error, bool Cancelled);
+    internal sealed record Response(WingetResult[]? Results, CatalogEntry? Entry, string? FileName,
+        CatalogEntry[]? Entries, JsonElement? Command, string? Error, bool Cancelled);
 
-    internal static Task<WingetResult[]> SearchAsync(string query, CancellationToken ct) => Task.Run(() =>
+    internal static Task<Response> RequestAsync(object request, CancellationToken ct,
+        SafeHandle? review = null, IProgress<int>? progress = null) => Task.Run(() =>
     {
         using var reply = new Reply();
-        return reply.Read(new { action = "search", query }, ct).Results ?? throw new InvalidDataException();
+        return reply.Read(request, ct, review, progress);
     }, ct);
+
+    internal static async Task<WingetResult[]> SearchAsync(string query, CancellationToken ct) =>
+        (await RequestAsync(new { action = "search", query }, ct)).Results ?? throw new InvalidDataException();
 
     internal static Task<CatalogCandidate> InspectAsync(string file, CancellationToken ct) =>
         ReviewAsync(new { action = "inspect", file }, ct);

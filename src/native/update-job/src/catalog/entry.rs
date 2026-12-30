@@ -15,7 +15,7 @@ pub(super) fn authority() -> io::Result<VerifyingKey> {
     VerifyingKey::from_public_key_der(&public).map_err(|_| unverified())
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
@@ -31,7 +31,7 @@ pub struct Entry {
     pub signature: String,
 }
 
-pub(super) fn label(s: &str, max: usize) -> bool {
+pub fn label(s: &str, max: usize) -> bool {
     s.len() <= max
         && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && s.bytes()
