@@ -22,7 +22,8 @@ use std::{
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use windows_sys::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
+        Globalization::{SCRIPT_ANALYSIS, SCRIPT_LOGATTR, ScriptBreak},
         Graphics::Gdi::*,
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -564,6 +565,49 @@ pub(super) fn word_span(text: &str, position: usize) -> std::ops::Range<usize> {
     left.trim_end_matches(same).len()..text.len() - right.trim_start_matches(same).len()
 }
 
+// Collect visual line starts only. Selection, undo and the JSON parser always
+// operate on the original UTF-8 bytes, including any explicit line endings.
+fn wrap_line(line: &str, start: usize, width: usize, rows: &mut Vec<usize>) {
+    let units: Vec<_> = line.encode_utf16().collect();
+    let mut attrs = vec![SCRIPT_LOGATTR::default(); units.len()];
+    // SAFETY: the editable input is bounded by MAX_EDIT. Uniscribe writes
+    // exactly one LOGATTR per UTF-16 unit. The default script handles mixed text.
+    let measured = unsafe {
+        ScriptBreak(
+            units.as_ptr(),
+            units.len() as i32,
+            &SCRIPT_ANALYSIS::default(),
+            attrs.as_mut_ptr(),
+        ) >= 0
+    };
+    let mut unit = 0;
+    let chars: Vec<_> = line
+        .char_indices()
+        .map(|(i, ch)| {
+            let soft = measured && attrs[unit]._bitfield & 1 != 0; // fSoftBreak
+            unit += ch.len_utf16();
+            (i, soft)
+        })
+        .collect();
+    let mut first = 0;
+    while first + width < chars.len() {
+        let edge = first + width;
+        // The Windows EDIT control includes a space at the right margin
+        // with the preceding line, without adding an empty final row.
+        first = if line.as_bytes()[chars[edge].0] == b' ' {
+            edge + 1
+        } else {
+            (first + 1..=edge)
+                .rev()
+                .find(|&i| chars[i].1)
+                .unwrap_or(edge)
+        };
+        if let Some(&(offset, _)) = chars.get(first) {
+            rows.push(start + offset);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Editor {
     text: String,
@@ -572,11 +616,14 @@ struct Editor {
     horizontal: Bar,
     longest: usize,
     starts: Vec<usize>,
+    wrap: usize,
+    trailing: bool,
     caret: usize,
     anchor: usize,
     top: usize,
     left: usize,
     bounds: Rect,
+    dpi: u32,
     cell: i32,
     line: i32,
     width: usize,
@@ -600,19 +647,41 @@ impl Editor {
         self.reindex();
     }
     fn reindex(&mut self) {
-        self.longest = self
-            .text
-            .split('\n')
-            .map(|s| s.chars().count())
-            .max()
-            .unwrap_or(0);
+        self.trailing = false;
+        self.longest = 0;
         self.starts.clear();
-        self.starts.push(0);
-        self.starts
-            .extend(self.text.match_indices('\n').map(|(i, _)| i + 1));
+        let mut start = 0;
+        for line in self.text.split('\n') {
+            self.starts.push(start);
+            let count = line.chars().count();
+            self.longest = self.longest.max(count);
+            if self.wrap > 0 && count > self.wrap {
+                wrap_line(line, start, self.wrap, &mut self.starts);
+            }
+            start += line.len() + 1;
+        }
+    }
+    fn reflow(&mut self, width: usize) {
+        if self.wrap == width {
+            return;
+        }
+        let first = self.starts.get(self.top).copied().unwrap_or_default();
+        let visible = (self.top..self.top + self.height).contains(&self.current().0);
+        self.wrap = width;
+        self.reindex();
+        self.top = self
+            .starts
+            .partition_point(|&i| i <= first)
+            .saturating_sub(1);
+        self.left = 0;
+        if visible {
+            self.select(self.caret, true);
+        }
     }
     fn line_end(&self, row: usize) -> usize {
-        self.starts.get(row + 1).map_or(self.text.len(), |i| i - 1)
+        self.starts.get(row + 1).map_or(self.text.len(), |&i| {
+            i - usize::from(self.text.as_bytes()[i - 1] == b'\n')
+        })
     }
     fn position(&self, row: usize, col: usize) -> usize {
         let Some(&start) = self.starts.get(row) else {
@@ -628,11 +697,16 @@ impl Editor {
         let row = self
             .starts
             .partition_point(|&i| i <= self.caret)
-            .saturating_sub(1);
+            .saturating_sub(1 + usize::from(self.trailing));
         let start = self.starts.get(row).copied().unwrap_or_default();
         (row, self.text[start..self.caret].chars().count())
     }
     fn select(&mut self, end: usize, extend: bool) {
+        self.select_at(end, extend, None);
+    }
+    fn select_at(&mut self, end: usize, extend: bool, row: Option<usize>) {
+        // The end of one soft line and the start of the next share a byte offset.
+        self.trailing = row.is_some_and(|r| self.starts.get(r + 1) == Some(&end));
         self.caret = end;
         if !extend {
             self.anchor = end;
@@ -642,17 +716,37 @@ impl Editor {
             .top
             .min(row)
             .max((row + 1).saturating_sub(self.height.max(1)));
-        self.left = self
-            .left
-            .min(col)
-            .max((col + 1).saturating_sub(self.width.max(1)));
+        self.left = if self.wrap > 0 {
+            0
+        } else {
+            self.left
+                .min(col)
+                .max((col + 1).saturating_sub(self.width.max(1)))
+        };
+    }
+    // Keep advances in physical pixels. Rounding each glyph to a logical
+    // coordinate would accumulate a noticeable hit-test error at 125% DPI.
+    fn pixels(&self, v: i32) -> i32 {
+        (v as f64 * self.dpi.max(96) as f64 / 96.).round_ties_even() as i32
+    }
+    fn logical(&self, v: i32) -> i32 {
+        (v as f64 * 96. / self.dpi.max(96) as f64).round_ties_even() as i32
+    }
+    fn origin(&self) -> (i32, i32) {
+        (
+            self.pixels(self.bounds.0) + 1 + (self.cell + 1) / 2,
+            self.pixels(self.bounds.1) + 2,
+        )
     }
     fn click(&mut self, x: i32, y: i32, extend: bool, word: bool) {
-        let row = (y - self.bounds.1 - 3).div_euclid(self.line.max(1));
-        let col = (x - self.bounds.0 - 4 + self.cell / 2).div_euclid(self.cell.max(1));
+        let (ox, oy) = self.origin();
+        let row = (self.pixels(y) - oy).div_euclid(self.line.max(1));
+        let col = (self.pixels(x) - ox + self.cell / 2).div_euclid(self.cell.max(1));
+        let row = self
+            .top
+            .saturating_add_signed(row.max(if extend { -1 } else { 0 }) as isize);
         let at = self.position(
-            self.top
-                .saturating_add_signed(row.max(if extend { -1 } else { 0 }) as isize),
+            row,
             self.left
                 .saturating_add_signed(col.max(if extend { -1 } else { 0 }) as isize),
         );
@@ -661,7 +755,7 @@ impl Editor {
             self.anchor = span.start;
             self.select(span.end, true);
         } else {
-            self.select(at, extend);
+            self.select_at(at, extend, Some(row));
         }
     }
     fn selection(&self) -> std::ops::Range<usize> {
@@ -694,15 +788,33 @@ impl Editor {
             VK_HOME if ctrl => 0,
             VK_END if ctrl => self.text.len(),
             VK_HOME => self.starts.get(row).copied().unwrap_or(0),
-            VK_END => self.line_end(row),
+            VK_END => {
+                self.select_at(self.line_end(row), shift, Some(row));
+                return true;
+            }
             VK_LEFT => prev,
             VK_RIGHT => next,
-            VK_UP | VK_PRIOR => self.position(
-                row.saturating_sub(if key == VK_UP { 1 } else { self.height }),
-                col,
-            ),
-            VK_DOWN | VK_NEXT => {
-                self.position(row + if key == VK_DOWN { 1 } else { self.height }, col)
+            VK_UP | VK_PRIOR | VK_DOWN | VK_NEXT => {
+                let dst = if matches!(key, VK_PRIOR | VK_NEXT) {
+                    // EDIT keeps the caret in the same screen row and overlaps
+                    // one line between pages. At the scroll limit it stays put.
+                    let page = self.height.saturating_sub(1).max(1);
+                    let screen_row = row
+                        .saturating_sub(self.top)
+                        .min(self.height.saturating_sub(1));
+                    self.top = if key == VK_PRIOR {
+                        self.top.saturating_sub(page)
+                    } else {
+                        (self.top + page).min(self.starts.len().saturating_sub(self.height))
+                    };
+                    self.top + screen_row
+                } else if key == VK_UP {
+                    row.saturating_sub(1)
+                } else {
+                    (row + 1).min(self.starts.len().saturating_sub(1))
+                };
+                self.select_at(self.position(dst, col), shift, Some(dst));
+                return true;
             }
             VK_BACK | VK_DELETE if !read_only => {
                 if self.caret == self.anchor {
@@ -730,17 +842,17 @@ impl Editor {
         }
         c.fill(b, if focused { TEAL } else { p.border });
         c.fill(b.inset(1, 1), p.surface);
-        let size = if read_only { 12 } else { 13 };
-        self.line = if read_only { 15 } else { 16 };
+        let points = if read_only { 9 } else { 10 };
+        self.dpi = c.dpi;
         let bottom;
         let across;
-        let inner = Rect(b.0 + 4, b.1 + 3, b.2 - 20, b.3 - 6);
-        let save = c.clip(inner);
+        let outer = b.scaled(c.dpi);
         // SAFETY: offscreen drawing uses the UI-owned DC. Restore the selected
         // font and clip before releasing the temporary Consolas font.
         unsafe {
+            let save = SaveDC(c.dc);
             let font = CreateFontW(
-                -c.scale(size),
+                -((c.dpi as i32 * points + 36) / 72),
                 0,
                 0,
                 0,
@@ -758,18 +870,41 @@ impl Editor {
             let old = SelectObject(c.dc, font);
             let mut metric = TEXTMETRICW::default();
             GetTextMetricsW(c.dc, &mut metric);
-            self.cell =
-                ((metric.tmAveCharWidth * 96 + c.dpi as i32 / 2) / c.dpi.max(1) as i32).max(1);
-            self.width = (inner.2 / self.cell).max(1) as usize;
-            across = (self.longest + 1).saturating_sub(self.width);
+            self.cell = metric.tmAveCharWidth.max(1);
+            self.line = metric.tmHeight.max(1);
+            let (x, y0) = self.origin();
+            let edge = (outer.right - c.scale(17) - (x - outer.left)).max(x + 1);
+            self.width = ((edge - x) / self.cell).max(1) as usize;
+            across = if read_only {
+                (self.longest + 1).saturating_sub(self.width)
+            } else {
+                0
+            };
             bottom = if read_only && across > 0 && b.3 >= 40 {
                 14
             } else {
                 0
             };
-            self.height = ((b.3 - 6 - bottom) / self.line).max(1) as usize;
+            let end = outer.bottom - c.scale(bottom) - 2;
+            self.height = ((end - y0) / self.line).max(1) as usize;
+            self.reflow(if read_only { 0 } else { self.width });
             self.top = self.top.min(self.starts.len().saturating_sub(self.height));
             self.left = self.left.min(across);
+            IntersectClipRect(c.dc, x, y0, edge, end);
+            let fill = |left, top, right, color| {
+                let brush = CreateSolidBrush(rgb(color));
+                FillRect(
+                    c.dc,
+                    &RECT {
+                        left,
+                        top,
+                        right,
+                        bottom: top + self.line,
+                    },
+                    brush,
+                );
+                DeleteObject(brush);
+            };
             let selected = self.selection();
             let caret = focused.then(|| self.current());
             for (i, &start) in self
@@ -780,52 +915,39 @@ impl Editor {
                 .take(self.height + 1)
             {
                 let end = self.line_end(i);
-                let y = inner.1 + (i - self.top) as i32 * self.line;
+                let y = y0 + (i - self.top) as i32 * self.line;
                 let line = &self.text[start..end];
                 let col = |pos: usize| line[..pos.clamp(start, end) - start].chars().count();
                 if focused && selected.start < end && selected.end > start && !selected.is_empty() {
-                    let left = col(selected.start).saturating_sub(self.left);
-                    let right = col(selected.end).saturating_sub(self.left);
-                    c.fill(
-                        Rect(
-                            inner.0 + left as i32 * self.cell,
-                            y,
-                            (right - left) as i32 * self.cell,
-                            self.line,
-                        ),
+                    let pixel = |pos| {
+                        x + col(pos).saturating_sub(self.left).min(self.width + 1) as i32
+                            * self.cell
+                    };
+                    fill(
+                        pixel(selected.start),
+                        y,
+                        pixel(selected.end),
                         if p.dark { 0x345367 } else { 0xb3d9fc },
                     );
                 }
                 let text: String = line.chars().skip(self.left).take(self.width + 8).collect();
                 let value = wide(&text);
                 SetTextColor(c.dc, rgb(p.text));
-                TextOutW(
-                    c.dc,
-                    c.scale(inner.0),
-                    c.scale(y),
-                    value.as_ptr(),
-                    (value.len() - 1) as i32,
-                );
+                TextOutW(c.dc, x, y, value.as_ptr(), (value.len() - 1) as i32);
                 if let Some((r, col)) = caret
                     && r == i
                     && col >= self.left
+                    && col - self.left <= self.width + 1
                     && selected.is_empty()
                 {
-                    c.fill(
-                        Rect(
-                            inner.0 + (col - self.left) as i32 * self.cell,
-                            y,
-                            1,
-                            self.line,
-                        ),
-                        p.text,
-                    );
+                    let at = (x + (col - self.left) as i32 * self.cell).min(edge - 1);
+                    fill(at, y, at + 1, p.text);
                 }
             }
             SelectObject(c.dc, old);
             DeleteObject(font);
+            c.unclip(save);
         }
-        c.unclip(save);
         let color = if p.dark { 0x6a6a6a } else { 0xc6c6c6 };
         let track = Rect(b.0 + b.2 - 15, b.1 + 1, 14, b.3 - 2 - bottom);
         let max = self.starts.len().saturating_sub(self.height);
@@ -860,18 +982,17 @@ impl Editor {
 impl TextBox for Editor {
     fn field(&self) -> Field {
         let (row, col) = self.current();
-        let x = col
-            .saturating_sub(self.left)
-            .min(self.width.saturating_sub(1));
+        let (ox, oy) = self.origin();
+        let x = col.saturating_sub(self.left).min(self.width);
         let y = row
             .saturating_sub(self.top)
             .min(self.height.saturating_sub(1));
         Field {
             caret: Rect(
-                self.bounds.0 + 4 + x as i32 * self.cell,
-                self.bounds.1 + 3 + y as i32 * self.line,
+                self.logical(ox + x as i32 * self.cell),
+                self.logical(oy + y as i32 * self.line),
                 1,
-                self.line,
+                self.logical(self.line),
             ),
             undo: self.undo.available(),
             selected: self.selection().len(),
@@ -2269,6 +2390,85 @@ mod tests {
                 "{operation}"
             );
         }
+    }
+
+    #[test]
+    fn wrapped_json_navigates_visual_rows_without_changing_the_document() {
+        let json = r#"{"abc": "abc def ghi"}"#;
+        let mut ed = Editor::new(json);
+        ed.width = 7;
+        ed.height = 2;
+        ed.reflow(7);
+        // Windows multiline TextBox with seven 10pt Consolas cells available.
+        assert_eq!(ed.starts, [0, 8, 13, 17]);
+        ed.key(VK_END, false, false, false);
+        assert_eq!(ed.current(), (0, 8));
+        ed.key(VK_DOWN, false, true, false);
+        assert_eq!(ed.current(), (1, 5));
+        assert_eq!(&ed.text[ed.selection()], "\"abc ");
+        ed.key(VK_HOME, false, false, false);
+        assert_eq!(ed.current(), (1, 0));
+        ed.key(VK_NEXT, false, true, false);
+        assert_eq!((ed.current(), ed.top), ((2, 0), 1));
+        ed.key(VK_NEXT, false, true, false);
+        assert_eq!(&ed.text[ed.selection()], "\"abc def ");
+        ed.replace("\"été 🙂 ");
+        assert_eq!(ed.text, r#"{"abc": "été 🙂 ghi"}"#);
+        assert!(ed.starts.iter().all(|&i| ed.text.is_char_boundary(i)));
+        ed.shortcut(std::ptr::null_mut(), VK_Z, true, false, false);
+        assert_eq!(ed.text, json);
+        assert_eq!(&ed.text[ed.selection()], "\"abc def ");
+        ed.key(VK_PRIOR, false, false, false);
+        assert_eq!((ed.current(), ed.top), ((2, 0), 1));
+        ed.key(VK_PRIOR, false, false, false);
+        assert_eq!(ed.current(), (1, 0));
+        ed.set("0123456789\n\n0123456".into());
+        ed.select(6, false);
+        for expected in [(1, 3), (2, 0), (3, 0)] {
+            ed.key(VK_DOWN, false, false, false);
+            assert_eq!(ed.current(), expected);
+        }
+        assert_eq!(ed.left, 0);
+    }
+
+    #[test]
+    fn diagnostic_editor_layout_and_hits_follow_the_font_at_each_dpi() {
+        // In-memory GDI only. The reference advances and line heights come
+        // from the original multiline Windows TextBox with a 10pt Consolas font.
+        let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+        assert!(!dc.is_null());
+        let sample = "a".repeat(250);
+        let mut ed = Editor::new(&sample);
+        let bounds = Rect(20, 12, 250, 98);
+        for (dpi, cell, height, columns) in [
+            (96, 7, 15, 31),
+            (120, 9, 20, 31),
+            (144, 11, 23, 30),
+            (168, 13, 27, 30),
+            (192, 15, 32, 29),
+        ] {
+            let c = Canvas::new(dc, dpi, Palette::new(false));
+            ed.draw(&c, bounds, true, false);
+            assert_eq!(
+                (ed.cell, ed.line, ed.width),
+                (cell, height, columns),
+                "DPI {dpi}"
+            );
+            assert_eq!(ed.starts[1], columns);
+            ed.select(columns + 25, false);
+            let caret = ed.field().caret;
+            ed.click(caret.0, caret.1 + 2, false, false);
+            assert_eq!(ed.current(), (1, 25));
+            ed.draw(&c, Rect(20, 12, 124, 98), true, false);
+            assert!(ed.starts[1] < columns && ed.left == 0);
+            assert_eq!(ed.text, sample);
+            let mut output = Editor::new(&sample);
+            output.draw(&c, bounds, true, true);
+            output.key(VK_END, false, false, true);
+            assert_eq!(output.starts, [0]);
+            assert!(output.left > 0);
+        }
+        unsafe { DeleteDC(dc) };
     }
 
     #[test]
