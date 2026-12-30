@@ -68,6 +68,91 @@ internal sealed class DxgiCapture : IDisposable
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
+#if RD_NATIVE_DESKTOP
+    // Rust drives the transaction. Only this synchronous adapter can access the
+    // existing session, Vortice objects, and bitmap locks. No COM pointer crosses.
+    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
+    {
+        int width = target.Width, height = target.Height;
+        if (half != null && (2L * half.Width != width || 2L * half.Height != height))
+            throw new InvalidOperationException("Desktop duplication geometry changed.");
+        var destination = half ?? target;
+        BitmapData? pixels = null;
+        IDXGIResource? resource = null;
+        bool acquired = false, mapped = false;
+        Exception? fault = null;
+
+        int Step(NativeFrames.GpuOp op, uint wait, out nint data, out int pitch)
+        {
+            data = 0; pitch = 0;
+            try
+            {
+                switch (op)
+                {
+                    case NativeFrames.GpuOp.Acquire:
+                        if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                            return graphics.TryCopy(context!, staging!, (int)wait) ? 1 : 0;
+                        var result = duplication!.AcquireNextFrame(wait, out var info, out resource);
+                        if (result.Code == unchecked((int)0x887A0027)) return 0; // WAIT_TIMEOUT
+                        result.CheckError();
+                        acquired = true;
+                        return info.LastPresentTime == 0 ? 2 : 1;
+                    case NativeFrames.GpuOp.Map:
+                        ReadyTicks = WanLatency.Timestamp();
+                        if (graphics == null)
+                        {
+                            using var texture = resource!.QueryInterface<ID3D11Texture2D>();
+                            var description = texture.Description;
+                            if (description.Width != width || description.Height != height || description.Format != Format.B8G8R8A8_UNorm)
+                                throw new InvalidOperationException("Desktop duplication geometry changed.");
+                            context!.CopyResource(staging!, texture);
+                        }
+                        context!.Map(staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var rows).CheckError();
+                        mapped = true;
+                        // A pitch that exceeds Int32 is rejected by Rust before
+                        // reading, while still unwinding Map before ReleaseFrame.
+                        data = rows.DataPointer; pitch = unchecked((int)rows.RowPitch);
+                        return 1;
+                    case NativeFrames.GpuOp.Lock:
+                        pixels = destination.LockBits(new Rectangle(Point.Empty, destination.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        data = pixels.Scan0; pitch = pixels.Stride;
+                        return 1;
+                    case NativeFrames.GpuOp.Unlock when pixels != null:
+                        var locked = pixels; pixels = null;
+                        destination.UnlockBits(locked);
+                        return 1;
+                    case NativeFrames.GpuOp.Unmap when mapped:
+                        mapped = false;
+                        context!.Unmap(staging!, 0);
+                        return 1;
+                    case NativeFrames.GpuOp.Release when acquired:
+                        acquired = false;
+                        try { resource?.Dispose(); }
+                        finally { resource = null; duplication!.ReleaseFrame().CheckError(); }
+                        return 1;
+                    default: return -1;
+                }
+            }
+            catch (Exception ex) { fault ??= ex; return -1; }
+        }
+
+        int status;
+        try { status = NativeFrames.ReadGpu(Step, width, height, graphics != null ? 1 : 0, hasFrame ? 1 : 0, half != null ? 1 : 0, waitMs); }
+        finally
+        {
+            // Backup if interop fails while a resource is still on loan.
+            if (pixels != null) Step(NativeFrames.GpuOp.Unlock, 0, out _, out _);
+            if (mapped) Step(NativeFrames.GpuOp.Unmap, 0, out _, out _);
+            if (acquired) Step(NativeFrames.GpuOp.Release, 0, out _, out _);
+            resource?.Dispose();
+        }
+        if (fault != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(fault);
+        if (status == 0) return hasFrame ? identity + ":" + version : null;
+        if (status != 1) throw new InvalidDataException("Invalid GPU frame.");
+        hasFrame = true; version++;
+        return identity + ":" + version;
+    }
+#else
     private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
     {
         if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
@@ -111,13 +196,9 @@ internal sealed class DxgiCapture : IDisposable
                 var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                 try
                 {
-#if RD_NATIVE_DESKTOP
-                    NativeFrames.Copy(mapped.DataPointer, checked((int)mapped.RowPitch), pixels, half: false);
-#else
                     for (int y = 0; y < pixels.Height; y++)
                         Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
                             (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
-#endif
                 }
                 finally { target.UnlockBits(pixels); }
             }
@@ -126,6 +207,7 @@ internal sealed class DxgiCapture : IDisposable
         hasFrame = true; version++;
         return identity + ":" + version;
     }
+#endif
 
     internal static unsafe bool IsEmptyFrame(IntPtr data, int rowPitch, int width, int height)
     {

@@ -10,6 +10,12 @@ namespace RemoteDebugger;
 internal static class NativeFrames
 {
     private delegate int Rows(nint a, int pitchA, nint b, int pitchB, int width, int height);
+    [UnmanagedFunctionPointer(CallingConvention.Winapi, SetLastError = true)]
+    private delegate int Gdi(nint dst, nint src, int x, int y, int width, int height);
+    internal enum GpuOp { Acquire = 1, Map, Lock, Unlock, Unmap, Release }
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    internal delegate int GpuStep(GpuOp op, uint waitMs, out nint data, out int pitch);
+    internal delegate int GpuRead(GpuStep step, int width, int height, int wgc, int hasFrame, int half, uint waitMs);
     private delegate int Scan(nint a, int pitch, int width, int height);
     private delegate int Delta(nint src, int pitch, int width, int height, nint baseline, int count, int compare, nint bounds);
     private delegate int Jpeg(nint src, int pitch, int width, int height, int alpha, int targetWidth, int targetHeight, int quality, out nint packet, out double jpegMs);
@@ -19,12 +25,26 @@ internal static class NativeFrames
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Rows Match = Export<Rows>("rd_frame_same");
     private static readonly Rows CopyRows = Export<Rows>("rd_frame_copy");
+    private static readonly Gdi CopyDc = Export<Gdi>("rd_frame_gdi_copy");
+    internal static readonly GpuRead ReadGpu = Export<GpuRead>("rd_frame_gpu_read");
     private static readonly Rows Scale = Export<Rows>("rd_frame_copy_half");
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
     private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");
     private static readonly Delta Region = Export<Delta>("rd_frame_jpeg_region");
     private static readonly Jpeg Encode = Export<Jpeg>("rd_frame_jpeg_encode");
     private static readonly Free FreeJpeg = Export<Free>("rd_frame_jpeg_free");
+
+    internal static void CopyGdi(Graphics destination, nint source, Rectangle bounds)
+    {
+        nint target = destination.GetHdc();
+        try
+        {
+            int result = CopyDc(target, source, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            if (result == 0) throw new System.ComponentModel.Win32Exception();
+            if (result != 1) throw new InvalidDataException("Invalid GDI frame surface.");
+        }
+        finally { destination.ReleaseHdc(target); }
+    }
 
     internal static byte[] EncodeJpeg(Bitmap image, int width, int height, int quality, out double jpegMs)
     {

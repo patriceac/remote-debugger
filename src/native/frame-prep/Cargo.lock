@@ -107,6 +107,7 @@ name = "rd-frame-prep"
 version = "0.12.7"
 dependencies = [
  "rd-video",
+ "windows-sys",
  "winresource",
 ]
 

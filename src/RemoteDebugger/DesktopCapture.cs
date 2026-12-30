@@ -271,7 +271,23 @@ public static class DesktopCapture
             double copyStart = sw.Elapsed.TotalMilliseconds;
             var bmp = surface?.Capture(r) ?? buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
             string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, ref bmp) : null;
-            if (fingerprint == null && surface == null) using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+            if (fingerprint == null && surface == null)
+            {
+                using var g = Graphics.FromImage(bmp);
+#if RD_NATIVE_DESKTOP
+                if (!SignedOutDesktop.IsPrivileged && OnInputDesktop("Default"))
+                {
+                    [DllImport("user32.dll", SetLastError = true)] static extern nint GetDC(nint window);
+                    [DllImport("user32.dll")] static extern int ReleaseDC(nint window, nint dc);
+                    nint screen = GetDC(0);
+                    if (screen == 0) throw new System.ComponentModel.Win32Exception();
+                    try { NativeFrames.CopyGdi(g, screen, r); }
+                    finally { ReleaseDC(0, screen); }
+                }
+                else
+#endif
+                    g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+            }
             double copyMs = sw.Elapsed.TotalMilliseconds - copyStart;
             if (fingerprint != null) fingerprint = layoutId + "|" + fingerprint;
             else if (buffer != null)
