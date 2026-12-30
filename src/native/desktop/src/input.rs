@@ -21,6 +21,7 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub struct InputState {
     pub focused: bool,
+    text: LayoutText,
     queue: Option<Queue>,
     id: u64,
     buttons: u8,
@@ -28,6 +29,49 @@ pub struct InputState {
     last_move: Option<(i32, i32, Instant)>,
     next_pointer: Option<Instant>,
     pending: bool,
+}
+#[derive(Default)]
+struct LayoutText {
+    pressed: std::collections::HashSet<u16>,
+    dead: HKL,
+}
+
+impl LayoutText {
+    fn shortcut(state: &[u8; 256]) -> bool {
+        let held = |vk: u16| state[vk as usize] & 0x80 != 0;
+        held(VK_LWIN) || held(VK_RWIN) || (held(VK_CONTROL) || held(VK_MENU)) && !held(VK_RMENU)
+    }
+
+    fn clear_dead(&mut self) {
+        if self.dead.is_null() {
+            return;
+        }
+        // Clear only the composition started by this viewer, so that a
+        // pending accent cannot leak into a local field after losing focus.
+        let mut units = [0; 8];
+        for _ in 0..4 {
+            if unsafe {
+                ToUnicodeEx(
+                    VK_SPACE.into(),
+                    0x39,
+                    [0; 256].as_ptr(),
+                    units.as_mut_ptr(),
+                    8,
+                    0,
+                    self.dead,
+                )
+            } >= 0
+            {
+                break;
+            }
+        }
+        self.dead = std::ptr::null_mut();
+    }
+}
+impl Drop for LayoutText {
+    fn drop(&mut self) {
+        self.clear_dead();
+    }
 }
 impl InputState {
     // Match RemoteScreenView. Repeated WM_MOUSEMOVE from repaints must
@@ -81,6 +125,71 @@ pub(crate) fn map_pixel(
     ))
 }
 impl App {
+    // Called before TranslateMessage, exclusively for this foreground
+    // viewer. Each key gets a single translation, including dead keys.
+    pub fn viewer_text(&mut self, msg: &MSG) -> bool {
+        let vk = msg.wParam as u16;
+        if msg.hwnd != self.hwnd
+            || !self.input.focused
+            || self.view.focus.is_some()
+            || self.view.viewer.phone
+            || self.active_picture().is_none()
+        {
+            return false;
+        }
+        let text = &mut self.input.text;
+        if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP) {
+            return text.pressed.remove(&vk);
+        }
+        let previous = text.pressed.contains(&vk);
+        if msg.lParam & (1 << 30) != 0 && !previous {
+            return false;
+        }
+        let mut state = [0; 256];
+        let layout = unsafe { GetKeyboardLayout(0) };
+        if text.dead != layout {
+            text.clear_dead();
+        }
+        if layout.is_null()
+            || unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0
+            || LayoutText::shortcut(&state)
+        {
+            return previous;
+        }
+        let mut units = [0; 8];
+        let n = unsafe {
+            ToUnicodeEx(
+                vk.into(),
+                ((msg.lParam >> 16) & 255) as u32,
+                state.as_ptr(),
+                units.as_mut_ptr(),
+                8,
+                0,
+                layout,
+            )
+        };
+        if n < 0 {
+            text.dead = layout;
+        } else {
+            if n == 0 || n > 8 {
+                return previous;
+            }
+            text.dead = std::ptr::null_mut();
+            units[n as usize..].fill(0);
+            if units[..n as usize]
+                .iter()
+                .any(|u| *u < 32 || (127..=159).contains(u))
+            {
+                return previous;
+            }
+        }
+        text.pressed.insert(vk);
+        if n > 0 {
+            self.send_user_input(Input::Characters(units));
+        }
+        true
+    }
+
     pub fn release_keys(&mut self) {
         self.local.viewer_frame = None;
         if let Some(p) = &self.playback
@@ -435,6 +544,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn altgr_types_text_while_ordinary_shortcuts_use_virtual_keys() {
+        let mut state = [0; 256];
+        state[VK_SHIFT as usize] = 128;
+        assert!(!LayoutText::shortcut(&state));
+        state[VK_CONTROL as usize] = 128;
+        assert!(LayoutText::shortcut(&state));
+        state[VK_MENU as usize] = 128;
+        assert!(LayoutText::shortcut(&state));
+        state[VK_RMENU as usize] = 128;
+        assert!(!LayoutText::shortcut(&state));
+        state[VK_LWIN as usize] = 128;
+        assert!(LayoutText::shortcut(&state));
+    }
     #[test]
     fn moving_pointer_ignores_repaints_and_leaves_room_for_buttons() {
         let mut input = InputState::default();

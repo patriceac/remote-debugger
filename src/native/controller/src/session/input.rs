@@ -56,6 +56,8 @@ pub enum InputEvent {
         down: bool,
         extended: bool,
     },
+    /// One printable result from the viewer's Windows keyboard layout.
+    Characters([u16; 8]),
     Pointer,
     PointerLeave,
 }
@@ -138,6 +140,15 @@ impl InputTarget {
                 return Ok(
                     json!({"kind":if down{"keyDown"}else{"keyUp"},"virtualKey":virtual_key,"extended":extended}),
                 );
+            }
+            Characters(units) => {
+                let end = units.iter().rposition(|u| *u != 0).map_or(0, |i| i + 1);
+                let text =
+                    String::from_utf16(&units[..end]).map_err(|_| io::ErrorKind::InvalidInput)?;
+                if phone || text.is_empty() || text.chars().any(char::is_control) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                return Ok(json!({"kind":"text","text":text}));
             }
             Pointer | PointerLeave => {
                 if phone {
@@ -633,6 +644,15 @@ mod tests {
             .unwrap();
         assert_eq!(value["layoutId"], "left");
         assert_eq!(value["button"], "right");
+        let typed = |key| InputEvent::Characters([key, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            target.payload(typed(0x00ea), false).unwrap(),
+            json!({"kind":"text","text":"ê"})
+        );
+        assert!(target.payload(typed(0x00ea), true).is_err());
+        for invalid in [0, 13, 0xd800] {
+            assert!(target.payload(typed(invalid), false).is_err());
+        }
         let nav = InputEvent::Phone(PhoneAction::QuickSettings);
         assert!(target.payload(nav, false).is_err());
         assert_eq!(

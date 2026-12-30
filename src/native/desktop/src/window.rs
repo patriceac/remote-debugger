@@ -93,6 +93,16 @@ pub fn run(mut app: App) -> io::Result<()> {
                 0 => break,
                 -1 => return Err(io::Error::last_os_error()),
                 _ => {
+                    if matches!(
+                        msg.message,
+                        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
+                    ) && STATE.with(|slot| {
+                        slot.borrow_mut()
+                            .as_mut()
+                            .is_some_and(|app| app.viewer_text(&msg))
+                    }) {
+                        continue;
+                    }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
