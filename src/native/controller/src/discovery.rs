@@ -197,6 +197,50 @@ fn edit_cache(network: &Network, apply: impl FnOnce(&mut Vec<Value>) -> bool) ->
     )
 }
 
+// Cache display history from a complete, current roster only. Cached rows
+// always load offline. Never copy a discovery address or invitation into the
+// connection history, and never let a late scan replace a newer session.
+fn remember_display(saved: &mut Vec<Value>, peers: &[Peer]) -> bool {
+    let mut dirty = false;
+    for peer in peers {
+        let matches = |row: &Value| matches_device(row, &peer.fingerprint);
+        if saved
+            .iter()
+            .any(|row| matches(row) && row["removed"] == true)
+        {
+            continue;
+        }
+        let row = if let Some(i) = saved.iter().position(matches) {
+            &mut saved[i]
+        } else {
+            saved.push(json!({"peer":{"fingerprint":peer.fingerprint, "host":"", "port":0}, "state":"offline"}));
+            saved.last_mut().unwrap()
+        };
+        if row["peer"]["name"] != peer.name || row["peer"]["platform"] != peer.platform {
+            row["peer"]["name"] = json!(peer.name);
+            row["peer"]["platform"] = json!(peer.platform);
+            dirty = true;
+        }
+        let timestamp = |s: &str| OffsetDateTime::parse(s, &Rfc3339).ok();
+        if peer.online
+            && timestamp(&peer.last_seen_utc) > row["lastSeenUtc"].as_str().and_then(timestamp)
+        {
+            row["lastSeenUtc"] = json!(peer.last_seen_utc);
+            if peer.platform == "windows"
+                && peer.state != "unknown"
+                && release(&peer.version).is_some()
+                && is_hex(&peer.sha256, 64)
+            {
+                row["version"] = json!(peer.version);
+                row["sha256"] = json!(peer.sha256);
+                row["independentUpdater"] = json!(peer.independent_updater);
+            }
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 fn matches_device(row: &Value, id: &str) -> bool {
     row["peer"]["fingerprint"]
         .as_str()
@@ -639,10 +683,15 @@ fn route_merge(known: &mut [Peer], routes: impl IntoIterator<Item = Peer>) {
 }
 
 pub(super) async fn presence(network: &Arc<Network>) -> io::Result<(Vec<Peer>, bool)> {
-    presence_for(network, Duration::from_millis(1500)).await
+    presence_for(network, Duration::from_millis(1500))
+        .await
+        .map(|(rows, fallback, _)| (rows, fallback))
 }
 
-async fn presence_for(network: &Arc<Network>, window: Duration) -> io::Result<(Vec<Peer>, bool)> {
+async fn presence_for(
+    network: &Arc<Network>,
+    window: Duration,
+) -> io::Result<(Vec<Peer>, bool, u64)> {
     let _snapshot = network.roster_gate.read().await;
     network.check()?;
     let revision = network
@@ -711,15 +760,17 @@ async fn presence_for(network: &Arc<Network>, window: Duration) -> io::Result<(V
         nearby.into_iter().chain(responses("relay", relay)),
     );
     network.check()?;
-    Ok((known, used_lan_fallback))
+    Ok((known, used_lan_fallback, revision))
 }
 
 pub(super) async fn discover(
     network: &Arc<Network>,
     version: &str,
+    save_history: bool,
 ) -> io::Result<(Vec<Peer>, bool)> {
     let started = Instant::now();
-    let (known, mut used_lan_fallback) = presence_for(network, Duration::from_millis(2500)).await?;
+    let (known, mut used_lan_fallback, revision) =
+        presence_for(network, Duration::from_millis(2500)).await?;
     let mut peers = stream::iter(known.into_iter().enumerate())
         .map(|(i, mut p)| async move {
             discovery_log!(
@@ -780,6 +831,23 @@ pub(super) async fn discover(
         merge_missing(&mut rows, live);
     }
     network.check()?;
+    if save_history
+        && !rows.is_empty()
+        && let Ok(_hold) = network.roster_gate.try_write()
+    {
+        // Avoid racing a newer scan or unpair. A cache write failure must
+        // never hide a successfully refreshed device list.
+        let _ = edit_cache(network, |saved| {
+            revision == network.roster_revision.load(Ordering::Acquire)
+                && network.approved.read().is_ok_and(|set| {
+                    set.len() == rows.len()
+                        && rows
+                            .iter()
+                            .all(|p| set.get(&p.fingerprint) == Some(&p.platform))
+                })
+                && remember_display(saved, &rows)
+        });
+    }
     Ok((rows, used_lan_fallback))
 }
 
@@ -963,6 +1031,44 @@ mod tests {
     }
 
     #[test]
+    fn retry_of_offline_selection_only_uses_a_fresh_matching_invitation() {
+        let cached = Peer {
+            name: "Desktop".into(),
+            fingerprint: "A".repeat(64),
+            platform: "windows".into(),
+            host: "192.0.2.1".into(),
+            support_id: "RD-1111-2222-3333-4444".into(),
+            ..Default::default()
+        };
+        let live = Peer {
+            online: true,
+            host: "192.0.2.5".into(),
+            support_id: "RD-AAAA-BBBB-CCCC-DDDD".into(),
+            ..cached.clone()
+        };
+        let other = Peer {
+            fingerprint: "B".repeat(64),
+            ..live.clone()
+        };
+        let phone = Peer {
+            platform: "android".into(),
+            ..live.clone()
+        };
+        let stale = Peer {
+            support_id: String::new(),
+            ..live.clone()
+        };
+        let mut rows = vec![other, phone, stale, cached.clone()];
+        assert!(rebind(&cached, rows.clone()).is_err());
+        rows.push(live.clone());
+        let chosen = rebind(&cached, rows).unwrap();
+        assert_eq!(
+            (chosen.host, chosen.support_id),
+            (live.host, live.support_id)
+        );
+    }
+
+    #[test]
     fn late_appearances_and_rotated_invitations_cannot_change_target_or_clobber_lan() {
         let mut local = Peer {
             fingerprint: "A".repeat(64),
@@ -1069,6 +1175,41 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn refresh_keeps_seen_time_without_storing_an_invitation_or_overwriting_a_later_session() {
+        let mut row = Peer {
+            name: "Online PC".into(),
+            platform: "windows".into(),
+            fingerprint: "A".repeat(64),
+            host: "192.0.2.3".into(),
+            port: 45832,
+            support_id: "RD-1234-1234-1234-1234".into(),
+            online: true,
+            last_seen_utc: "2026-01-02T03:04:05Z".into(),
+            version: "0.12.7.0".into(),
+            sha256: "B".repeat(64),
+            state: "current".into(),
+            ..Default::default()
+        };
+        let mut saved = Vec::new();
+        assert!(remember_display(&mut saved, std::slice::from_ref(&row)));
+        let cached = &from_cache(&saved, "self")[0];
+        assert!(!cached.online && cached.host.is_empty() && cached.support_id.is_empty());
+        assert_eq!(cached.version, row.version);
+        assert_eq!(cached.last_seen_utc, row.last_seen_utc);
+        let later = "2026-01-02T04:04:05+00:00";
+        assert!(note_contact(&mut saved, &row, "Direct LAN", later, true));
+        assert!(!remember_display(&mut saved, std::slice::from_ref(&row)));
+        row.name = "Renamed".into();
+        assert!(remember_display(&mut saved, std::slice::from_ref(&row)));
+        assert_eq!(saved[0]["peer"]["host"], row.host);
+        assert_eq!(saved[0]["lastConnectionUtc"], later);
+        assert_eq!(saved[0]["lastSeenUtc"], later);
+        saved[0]["removed"] = json!(true);
+        row.name = "Old".into();
+        assert!(!remember_display(&mut saved, &[row]));
     }
 
     #[test]

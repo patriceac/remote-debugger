@@ -2,7 +2,11 @@
 //! existing signed client before reading input or contacting a device.
 use rd_controller::{Controller, Peer};
 use serde_json::{Value, json};
-use std::{io, path::Path, sync::atomic::AtomicBool};
+use std::{
+    io::{self, Write},
+    path::Path,
+    sync::atomic::AtomicBool,
+};
 
 mod attached;
 mod reports;
@@ -83,31 +87,49 @@ fn query(verb: &str, root: &Path) -> io::Result<(Value, i32)> {
 /// Pass the complete command line without argv[0]. A recognized verb never
 /// falls through to another implementation, including on transport failure.
 pub fn run(args: &[String], root: &Path) -> Option<i32> {
-    if !args.first()?.eq_ignore_ascii_case("cli") {
+    let (exit, text) = execute(args, root)?;
+    let mut out = io::stdout().lock();
+    let written = out.write_all(text.as_bytes()).and_then(|_| out.flush());
+    Some(written.map_or(2, |()| exit))
+}
+
+fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
+    if args.first()? != "cli" {
         return None;
     }
     let verb = args.get(1).map(String::as_str).unwrap_or("help");
+    // Let the installed host handle named options such as --data-root.
+    let plain = args.iter().skip(2).all(|s| !s.starts_with("--"));
     match (verb, args.len()) {
-        ("help", 1 | 2) => {
-            print!("{}", include_str!("help.txt"));
-            return Some(0);
+        ("help", _) if plain => {
+            // Windows Console.WriteLine ends each command with CRLF. Embedded
+            // linefeeds in the two longer help messages are literal LF.
+            let help = include_str!("help.txt")
+                .trim_end()
+                .replace("\r\n", "\n")
+                .replace("\nRemoteDebugger cli ", "\r\nRemoteDebugger cli ");
+            return Some((0, format!("{help}\r\n")));
         }
-        ("check-video", 2) => {
+        ("check-video", _) if plain => {
             return Some(match rd_video::check_runtime() {
-                Ok(()) => 0,
-                Err(e) => {
-                    println!("{e}");
-                    1
-                }
+                Ok(()) => (0, String::new()),
+                Err(e) => (1, format!("{e}\r\n")),
             });
         }
         ("platform-status", 2) => {
             let (install, state) = rd_local_api::support_paths().ok()?;
             let result = unprovisioned(&install, &state)?;
-            println!("{result}");
-            return Some(0);
+            return Some((0, format!("{result}\r\n")));
         }
-        ("auto-wan", 3) if args[2] == "status" => {}
+        ("auto-wan", _) if plain => match args.get(2).map(String::as_str) {
+            Some("on" | "off") => return None,
+            Some("status") => {}
+            _ => {
+                let result = json!({"ok":false,"error":"transport_or_input",
+                    "message":"Use auto-wan on, off or status on the receiving PC."});
+                return Some((2, format!("{result}\r\n")));
+            }
+        },
         ("device-id" | "admin-status" | "discover" | "updater-status", 2) => {}
         _ => return None,
     }
@@ -119,13 +141,46 @@ pub fn run(args: &[String], root: &Path) -> Option<i32> {
         };
         (json!({"ok":false,"error":error,"message":e.to_string()}), 2)
     });
-    println!("{result}");
-    Some(exit)
+    Some((exit, format!("{result}\r\n")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_help_and_auto_wan_errors_match_the_windows_cli() {
+        let run = |line: &str| {
+            execute(
+                &line
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                Path::new(""),
+            )
+            .unwrap()
+        };
+        let (exit, help) = run("cli");
+        assert_eq!(exit, 0);
+        assert_eq!(run("cli help discover").1, help);
+        assert_eq!(help.matches("\r\n").count(), 3);
+        assert_eq!(help.lines().count(), 5);
+        for line in [
+            "cli auto-wan",
+            "cli auto-wan STATUS",
+            "cli auto-wan invalid",
+        ] {
+            let (exit, message) = run(line);
+            assert_eq!(exit, 2);
+            assert_eq!(
+                serde_json::from_str::<Value>(&message).unwrap(),
+                json!({
+                    "ok":false,"error":"transport_or_input",
+                    "message":"Use auto-wan on, off or status on the receiving PC."
+                })
+            );
+        }
+    }
 
     #[test]
     fn discovery_exposes_only_online_approved_endpoints_and_public_peer_fields() {
@@ -165,6 +220,11 @@ mod tests {
             "cli updater-status --data-root X",
             "cli updater-status --check",
             "cli auto-wan off",
+            "cli auto-wan on",
+            "cli auto-wan status --data-root X",
+            "cli help --unattended-agent",
+            "CLI help",
+            "cli version",
             "cli connected --request -",
             "cli platform-provision",
             "cli call --request -",

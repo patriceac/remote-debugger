@@ -4,7 +4,8 @@ use crate::{
     App, Event,
     draw::*,
     model::{Action, Page, View},
-    preferences::{Language, read_json},
+    preferences::{Language, read_json, write_file},
+    window::text_fields::{Bar, Field, TextBox, Undo},
 };
 use rd_controller::Session;
 use serde::Deserialize;
@@ -20,7 +21,11 @@ use std::{
 };
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use windows_sys::{
-    Win32::{Graphics::Gdi::*, UI::Input::KeyboardAndMouse::*},
+    Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::*,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
     core::w,
 };
 
@@ -174,10 +179,57 @@ fn columns(saved: Vec<Option<SavedColumn>>) -> Vec<(usize, i32)> {
     defs.into_iter().map(|(i, w, _)| (i, w)).collect()
 }
 
+fn process_headers(lang: Language) -> [&'static str; 6] {
+    [
+        "PID",
+        lang.text("Application"),
+        "CPU %",
+        lang.text("RamMib"),
+        lang.text("Responding"),
+        lang.text("Window"),
+    ]
+}
+
+impl Process {
+    fn cells(&self, lang: Language) -> [String; 6] {
+        let missing = || "—".to_owned();
+        [
+            self.pid.to_string(),
+            if self.name.is_empty() {
+                lang.text("Unavailable").into()
+            } else {
+                self.name.clone()
+            },
+            self.cpu_percent_total_machine
+                .map(|n| number(lang, n))
+                .unwrap_or_else(missing),
+            self.working_set_bytes
+                .map(|n| number(lang, n as f64 / 1048576.))
+                .unwrap_or_else(missing),
+            self.responding
+                .map(|v| lang.text(if v { "Yes" } else { "NotResponding" }).into())
+                .unwrap_or_else(missing),
+            if self.window.trim().is_empty() {
+                missing()
+            } else {
+                self.window.clone()
+            },
+        ]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HeaderDrag {
+    Resize(usize, i32, i32),
+    Reorder(usize, i32, usize),
+}
+
 struct Table {
     rows: Vec<Process>,
     indices: Vec<usize>,
     columns: Vec<(usize, i32)>,
+    header: Rect,
+    drag: Option<HeaderDrag>,
     sort: usize,
     descending: bool,
     selected: Option<u32>,
@@ -198,6 +250,8 @@ impl Default for Table {
             rows: vec![],
             indices: vec![],
             columns: vec![],
+            header: Rect::default(),
+            drag: None,
             sort: 2,
             descending: true,
             selected: None,
@@ -229,6 +283,90 @@ fn compare<T: PartialOrd>(a: Option<T>, b: Option<T>, desc: bool) -> Ordering {
     }
 }
 impl Table {
+    fn layout(&self) -> Value {
+        Value::Array(self.columns.iter().enumerate().map(|(order, &(id,width))| {
+            json!({"Id": COLUMNS[id], "Width": width, "Order": order})
+        }).collect())
+    }
+
+    fn header_at(&self, x: i32, y: i32) -> Option<HeaderDrag> {
+        if !self.header.contains(x, y) {
+            return None;
+        }
+        let mut edge = self.header.0 - self.horizontal;
+        for (i, &(_, width)) in self.columns.iter().enumerate() {
+            edge += width;
+            if (edge - x).abs() <= 4 {
+                return Some(HeaderDrag::Resize(i, x, width));
+            }
+            if x < edge {
+                return Some(HeaderDrag::Reorder(i, x, i));
+            }
+        }
+        None
+    }
+
+    fn move_header(&mut self, x: i32) {
+        match self.drag {
+            Some(HeaderDrag::Resize(slot, at, width)) => {
+                self.columns[slot].1 = (width + x - at).clamp(32, 4000);
+            }
+            Some(HeaderDrag::Reorder(from, at, _)) => {
+                let mut edge = self.header.0 - self.horizontal;
+                let to = if (x - at).abs() < 5 {
+                    from
+                } else {
+                    self.columns
+                        .iter()
+                        .position(|&(_, width)| {
+                            edge += width;
+                            x < edge
+                        })
+                        .unwrap_or(self.columns.len() - 1)
+                };
+                self.drag = Some(HeaderDrag::Reorder(from, at, to));
+            }
+            None => (),
+        }
+    }
+
+    fn finish_header(&mut self, cancel: bool) -> Option<usize> {
+        match self.drag.take()? {
+            HeaderDrag::Resize(slot, _, width) if cancel => self.columns[slot].1 = width,
+            HeaderDrag::Reorder(from, _, to) if !cancel => {
+                if from == to {
+                    return Some(self.columns[from].0);
+                }
+                let item = self.columns.remove(from);
+                self.columns.insert(to, item);
+            }
+            _ => (),
+        }
+        None
+    }
+
+    fn fit_header(&mut self, slot: usize, lang: Language, dpi: u32) {
+        let column = self.columns[slot].0;
+        // Measure with the same font and logical units as the painted table.
+        let dc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+        if dc.is_null() {
+            return;
+        }
+        let c = Canvas::new(dc, dpi, Palette::new(false));
+        let measure = |text: &str| c.measure(text, 14, false, 0).0;
+        let mut width = measure(process_headers(lang)[column]) + 36;
+        for &idx in &self.indices {
+            width = width.max(measure(&self.rows[idx].cells(lang)[column]) + 16);
+            if width >= 4000 {
+                break;
+            }
+        }
+        self.columns[slot].1 = width.clamp(32, 4000);
+        unsafe {
+            DeleteDC(dc);
+        }
+    }
+
     fn reorder(&mut self, top: Option<u32>) {
         let rows = &self.rows;
         let filter = self.filter.to_lowercase();
@@ -386,9 +524,53 @@ impl Query {
     }
 }
 
+// AltGr is reported as Ctrl+Alt on Windows. Do not treat printable JSON
+// characters such as {, }, @ and backslash as editing shortcuts.
+pub(super) fn text_ctrl() -> bool {
+    unsafe { GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(VK_MENU as i32) >= 0 }
+}
+
+pub(super) fn text_steps(
+    text: &str,
+    caret: usize,
+    anchor: usize,
+    ctrl: bool,
+    shift: bool,
+) -> (usize, usize) {
+    if !shift && caret != anchor {
+        return (caret.min(anchor), caret.max(anchor));
+    }
+    let (left, right) = text.split_at(caret);
+    if ctrl {
+        let word = |c: char| !c.is_whitespace();
+        return (
+            left.trim_end().trim_end_matches(word).len(),
+            text.len() - right.trim_start_matches(word).trim_start().len(),
+        );
+    }
+    (
+        left.char_indices().next_back().map_or(0, |(i, _)| i),
+        caret + right.chars().next().map_or(0, char::len_utf8),
+    )
+}
+
+pub(super) fn word_span(text: &str, position: usize) -> std::ops::Range<usize> {
+    let (left, right) = text.split_at(position);
+    let class = |ch: char| (ch.is_whitespace(), ch.is_alphanumeric() || ch == '_');
+    let Some(ch) = right.chars().next().or_else(|| left.chars().next_back()) else {
+        return 0..0;
+    };
+    let same = |other: char| class(other) == class(ch) && !matches!(other, '\n' | '\r');
+    left.trim_end_matches(same).len()..text.len() - right.trim_start_matches(same).len()
+}
+
 #[derive(Default)]
 struct Editor {
     text: String,
+    undo: Undo,
+    vertical: Bar,
+    horizontal: Bar,
+    longest: usize,
     starts: Vec<usize>,
     caret: usize,
     anchor: usize,
@@ -408,6 +590,9 @@ impl Editor {
     }
     fn set(&mut self, text: String) {
         self.text = text;
+        self.undo = Undo::default();
+        self.vertical = Bar::default();
+        self.horizontal = Bar::default();
         self.top = 0;
         self.left = 0;
         self.caret = 0;
@@ -415,6 +600,12 @@ impl Editor {
         self.reindex();
     }
     fn reindex(&mut self) {
+        self.longest = self
+            .text
+            .split('\n')
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0);
         self.starts.clear();
         self.starts.push(0);
         self.starts
@@ -456,11 +647,22 @@ impl Editor {
             .min(col)
             .max((col + 1).saturating_sub(self.width.max(1)));
     }
-    fn click(&mut self, x: i32, y: i32) {
-        let row = self.top + ((y - self.bounds.1 - 3).max(0) / self.line.max(1)) as usize;
-        let col = self.left
-            + ((x - self.bounds.0 - 4 + self.cell / 2).max(0) / self.cell.max(1)) as usize;
-        self.select(self.position(row, col), false);
+    fn click(&mut self, x: i32, y: i32, extend: bool, word: bool) {
+        let row = (y - self.bounds.1 - 3).div_euclid(self.line.max(1));
+        let col = (x - self.bounds.0 - 4 + self.cell / 2).div_euclid(self.cell.max(1));
+        let at = self.position(
+            self.top
+                .saturating_add_signed(row.max(if extend { -1 } else { 0 }) as isize),
+            self.left
+                .saturating_add_signed(col.max(if extend { -1 } else { 0 }) as isize),
+        );
+        if word {
+            let span = word_span(&self.text, at);
+            self.anchor = span.start;
+            self.select(span.end, true);
+        } else {
+            self.select(at, extend);
+        }
     }
     fn selection(&self) -> std::ops::Range<usize> {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)
@@ -471,25 +673,18 @@ impl Editor {
             return;
         }
         let next = selected.start + input.len();
+        if selected.is_empty() && input.is_empty() {
+            return;
+        }
+        self.undo
+            .remember(&self.text, self.caret, self.anchor, input);
         self.text.replace_range(selected, input);
         self.reindex();
         self.select(next, false);
     }
     fn key(&mut self, key: u16, ctrl: bool, shift: bool, read_only: bool) -> bool {
         let (row, col) = self.current();
-        let prev = || {
-            self.text[..self.caret]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(i, _)| i)
-        };
-        let next = || {
-            self.caret
-                + self.text[self.caret..]
-                    .chars()
-                    .next()
-                    .map_or(0, char::len_utf8)
-        };
+        let (prev, next) = text_steps(&self.text, self.caret, self.anchor, ctrl, shift);
         let new = match key {
             VK_A if ctrl => {
                 self.anchor = 0;
@@ -500,8 +695,8 @@ impl Editor {
             VK_END if ctrl => self.text.len(),
             VK_HOME => self.starts.get(row).copied().unwrap_or(0),
             VK_END => self.line_end(row),
-            VK_LEFT => prev(),
-            VK_RIGHT => next(),
+            VK_LEFT => prev,
+            VK_RIGHT => next,
             VK_UP | VK_PRIOR => self.position(
                 row.saturating_sub(if key == VK_UP { 1 } else { self.height }),
                 col,
@@ -511,7 +706,7 @@ impl Editor {
             }
             VK_BACK | VK_DELETE if !read_only => {
                 if self.caret == self.anchor {
-                    self.anchor = if key == VK_BACK { prev() } else { next() };
+                    self.anchor = if key == VK_BACK { prev } else { next };
                 }
                 self.replace("");
                 return true;
@@ -537,8 +732,8 @@ impl Editor {
         c.fill(b.inset(1, 1), p.surface);
         let size = if read_only { 12 } else { 13 };
         self.line = if read_only { 15 } else { 16 };
-        self.height = ((b.3 - 6) / self.line).max(1) as usize;
-        self.top = self.top.min(self.starts.len().saturating_sub(self.height));
+        let bottom;
+        let across;
         let inner = Rect(b.0 + 4, b.1 + 3, b.2 - 20, b.3 - 6);
         let save = c.clip(inner);
         // SAFETY: offscreen drawing uses the UI-owned DC. Restore the selected
@@ -566,6 +761,15 @@ impl Editor {
             self.cell =
                 ((metric.tmAveCharWidth * 96 + c.dpi as i32 / 2) / c.dpi.max(1) as i32).max(1);
             self.width = (inner.2 / self.cell).max(1) as usize;
+            across = (self.longest + 1).saturating_sub(self.width);
+            bottom = if read_only && across > 0 && b.3 >= 40 {
+                14
+            } else {
+                0
+            };
+            self.height = ((b.3 - 6 - bottom) / self.line).max(1) as usize;
+            self.top = self.top.min(self.starts.len().saturating_sub(self.height));
+            self.left = self.left.min(across);
             let selected = self.selection();
             let caret = focused.then(|| self.current());
             for (i, &start) in self
@@ -622,13 +826,87 @@ impl Editor {
             DeleteObject(font);
         }
         c.unclip(save);
-        scroll_track(
-            c,
-            Rect(b.0 + b.2 - 15, b.1 + 1, 14, b.3 - 2),
-            self.starts.len(),
-            self.height,
-            self.top,
+        let color = if p.dark { 0x6a6a6a } else { 0xc6c6c6 };
+        let track = Rect(b.0 + b.2 - 15, b.1 + 1, 14, b.3 - 2 - bottom);
+        let max = self.starts.len().saturating_sub(self.height);
+        let thumb = self.vertical.layout(
+            track,
+            false,
+            max as i32,
+            self.height as i32,
+            self.top as i32,
+            10,
         );
+        c.fill(track, p.input);
+        if max > 0 {
+            c.fill(thumb.inset(3, 0), color);
+        }
+        let track = Rect(b.0 + 1, b.1 + b.3 - bottom - 1, b.2 - 16, bottom);
+        let thumb = self.horizontal.layout(
+            track,
+            true,
+            across as i32,
+            self.width as i32,
+            self.left as i32,
+            10,
+        );
+        if bottom > 0 {
+            c.fill(Rect(track.0, track.1, b.2 - 2, bottom), p.input);
+            c.fill(thumb.inset(0, 3), color);
+        }
+    }
+}
+
+impl TextBox for Editor {
+    fn field(&self) -> Field {
+        let (row, col) = self.current();
+        let x = col
+            .saturating_sub(self.left)
+            .min(self.width.saturating_sub(1));
+        let y = row
+            .saturating_sub(self.top)
+            .min(self.height.saturating_sub(1));
+        Field {
+            caret: Rect(
+                self.bounds.0 + 4 + x as i32 * self.cell,
+                self.bounds.1 + 3 + y as i32 * self.line,
+                1,
+                self.line,
+            ),
+            undo: self.undo.available(),
+            selected: self.selection().len(),
+            length: self.text.len(),
+        }
+    }
+
+    fn shortcut(&mut self, hwnd: HWND, key: u16, ctrl: bool, shift: bool, read_only: bool) -> bool {
+        if ctrl && key == VK_Z && !read_only {
+            self.undo
+                .swap(&mut self.text, &mut self.caret, &mut self.anchor);
+            self.reindex();
+            self.select(self.caret, true);
+            return true;
+        }
+        if ctrl && matches!(key, VK_C | VK_X) {
+            let selected = &self.text[self.selection()];
+            if !selected.is_empty()
+                && crate::clipboard::write_text(hwnd, &selected.replace('\n', "\r\n")).is_ok()
+                && !read_only
+                && key == VK_X
+            {
+                self.replace("");
+            }
+            return true;
+        }
+        if ctrl && key == VK_V && !read_only {
+            if let Ok(text) = crate::clipboard::read_text(hwnd)
+                && !text.contains('\0')
+            {
+                self.replace(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            }
+            return true;
+        }
+        self.key(key, ctrl, shift, read_only)
     }
 }
 
@@ -650,28 +928,26 @@ fn scroll_track(c: &Canvas, b: Rect, count: usize, visible: usize, first: usize)
 
 struct Diagnostic {
     operation: usize,
-    opened: bool,
+    preview: Option<usize>,
     pid: String,
     arguments: Editor,
     output: Editor,
     state: &'static str,
     completed: Option<String>,
     cancel: Option<Arc<AtomicBool>>,
-    click: Option<(i32, i32)>,
     high_surrogate: Option<u16>,
 }
 impl Default for Diagnostic {
     fn default() -> Self {
         Self {
             operation: 0,
-            opened: false,
+            preview: None,
             pid: "0".into(),
             arguments: Editor::new("{}"),
             output: Editor::new(""),
             state: "ReadyToRun",
             completed: None,
             cancel: None,
-            click: None,
             high_surrogate: None,
         }
     }
@@ -684,6 +960,43 @@ impl Drop for Diagnostic {
     }
 }
 impl Diagnostic {
+    fn highlighted(&self) -> usize {
+        self.preview.unwrap_or(self.operation)
+    }
+
+    fn choice_key(&mut self, key: u16, alt: bool) -> bool {
+        let current = self.highlighted();
+        match key {
+            VK_ESCAPE if self.preview.is_some() => self.preview = None,
+            VK_TAB | VK_RETURN | VK_SPACE if self.preview.is_some() => {
+                self.choose(current);
+                return key != VK_TAB;
+            }
+            VK_UP | VK_DOWN | VK_F4 if alt || key == VK_F4 => {
+                if self.preview.is_some() {
+                    self.choose(current)
+                } else {
+                    self.preview = Some(current);
+                }
+            }
+            VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT => {
+                let i = match key {
+                    VK_HOME | VK_PRIOR => 0,
+                    VK_END | VK_NEXT => OPERATIONS.len() - 1,
+                    VK_UP => current.saturating_sub(1),
+                    _ => (current + 1).min(OPERATIONS.len() - 1),
+                };
+                if self.preview.is_some() {
+                    self.preview = Some(i)
+                } else {
+                    self.choose(i)
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn pid_enabled(&self) -> bool {
         matches!(OPERATIONS[self.operation], "process.info" | "windows")
     }
@@ -691,8 +1004,11 @@ impl Diagnostic {
         let Some(&name) = OPERATIONS.get(i) else {
             return;
         };
+        self.preview = None;
+        if self.operation == i {
+            return;
+        }
         self.operation = i;
-        self.opened = false;
         self.arguments.set(
             match name {
                 "events" => "{\n  \"log\": \"Application\",\n  \"count\": 20\n}",
@@ -714,21 +1030,55 @@ pub struct Diagnostics {
     identity: String,
 }
 impl Diagnostics {
+    pub(crate) fn scrollbar(&mut self, msg: u32, x: i32, y: i32, enabled: bool) -> bool {
+        for field in [&mut self.editor.arguments, &mut self.editor.output] {
+            if let Some(pos) = field.vertical.handle(msg, x, y, field.top as i32, enabled) {
+                field.top = pos as usize;
+                return true;
+            }
+            if let Some(pos) = field
+                .horizontal
+                .handle(msg, x, y, field.left as i32, enabled)
+            {
+                field.left = pos as usize;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn text_box(&mut self, a: ToolAction) -> Option<&mut dyn TextBox> {
+        if self.editor.preview.is_some() {
+            return None;
+        }
+        match a {
+            A::Arguments if self.editor.cancel.is_none() => Some(&mut self.editor.arguments),
+            A::Result => Some(&mut self.editor.output),
+            _ => None,
+        }
+    }
+
     pub(super) fn operation(&self) -> (usize, bool) {
-        (self.editor.operation, self.editor.opened)
+        (self.editor.highlighted(), self.editor.preview.is_some())
     }
     pub(super) fn selected_process(&self) -> Option<u32> {
         self.table.selected
     }
-    pub(super) fn visible_process_name(&self, pid: u32) -> Option<&str> {
+    pub(super) fn visible_process(&self, pid: u32, lang: Language) -> Option<(String, String)> {
         let t = &self.table;
-        t.indices
+        let row = t
+            .indices
             .iter()
             .skip(t.first)
             .take(t.visible + 1)
             .filter_map(|&i| t.rows.get(i))
-            .find(|row| row.pid == pid && !row.name.is_empty())
-            .map(|row| row.name.as_str())
+            .find(|row| row.pid == pid)?;
+        let labels = process_headers(lang);
+        let values = row.cells(lang);
+        let summary = [2, 3, 4]
+            .map(|i| format!("{} {}", labels[i], values[i]))
+            .join(", ");
+        Some((format!("{}, PID {pid}", values[1]), summary))
     }
     pub(super) fn displayed_pid(&self) -> &str {
         &self.editor.pid
@@ -747,6 +1097,7 @@ pub struct ToolResult {
 
 impl View {
     pub fn draw_tools(&mut self, c: &Canvas, b: Rect) {
+        self.diagnostics.table.header = Rect::default();
         let body = b.inset(28, 28);
         if body.2 < 40 || body.3 < 40 {
             return;
@@ -874,14 +1225,7 @@ impl View {
         if t.columns.is_empty() {
             t.columns = columns(vec![]);
         }
-        let headers = [
-            "PID",
-            lang.text("Application"),
-            "CPU %",
-            lang.text("RamMib"),
-            lang.text("Responding"),
-            lang.text("Window"),
-        ];
+        let headers = process_headers(lang);
         let full = t.columns.iter().map(|(_, width)| width).sum::<i32>();
         let mut visible = (height - 26) / ROW;
         let right = if t.indices.len() > visible as usize {
@@ -897,10 +1241,11 @@ impl View {
         t.max_horizontal = (full - width).max(0);
         t.horizontal = t.horizontal.clamp(0, t.max_horizontal);
         let list = Rect(x, top, width, height - bar);
+        t.header = Rect(x, top, width, 25);
         let clip = c.clip(list);
         let mut left = x - t.horizontal;
         c.fill(Rect(x, top + 25, width, 1), p.border);
-        for &(i, cw) in &t.columns {
+        for (slot, &(i, cw)) in t.columns.iter().enumerate() {
             let start = left.max(x);
             let end = (left + cw).min(x + width);
             if end > start {
@@ -909,6 +1254,10 @@ impl View {
                 self.areas.push((area, action));
                 if self.pointer == Some(action) {
                     c.fill(area, p.input);
+                }
+                if matches!(t.drag, Some(HeaderDrag::Reorder(from, _, to)) if from != to && slot == to)
+                {
+                    c.fill(Rect(start, top, end - start, 3), TEAL);
                 }
                 let arrow = if i != t.sort {
                     ""
@@ -923,7 +1272,7 @@ impl View {
                     14,
                     false,
                     p.text,
-                    if matches!(i, 2 | 3) { RIGHT } else { LEFT },
+                    if matches!(i, 0 | 2 | 3) { RIGHT } else { LEFT },
                 );
                 c.fill(Rect(left + cw - 1, top + 3, 1, 20), p.border);
             }
@@ -950,29 +1299,7 @@ impl View {
             } else if self.pointer == Some(action) {
                 c.fill(area, p.input);
             }
-            let missing = || "—".to_owned();
-            let values = [
-                row.pid.to_string(),
-                if row.name.is_empty() {
-                    lang.text("Unavailable").into()
-                } else {
-                    row.name.clone()
-                },
-                row.cpu_percent_total_machine
-                    .map(|n| number(lang, n))
-                    .unwrap_or_else(missing),
-                row.working_set_bytes
-                    .map(|n| number(lang, n as f64 / 1048576.))
-                    .unwrap_or_else(missing),
-                row.responding
-                    .map(|v| lang.text(if v { "Yes" } else { "NotResponding" }).into())
-                    .unwrap_or_else(missing),
-                if row.window.trim().is_empty() {
-                    missing()
-                } else {
-                    row.window.clone()
-                },
-            ];
+            let values = row.cells(lang);
             left = x - t.horizontal;
             for &(i, cw) in &t.columns {
                 c.text(
@@ -981,7 +1308,7 @@ impl View {
                     14,
                     false,
                     p.text,
-                    if matches!(i, 2 | 3) { RIGHT } else { LEFT },
+                    if matches!(i, 0 | 2 | 3) { RIGHT } else { LEFT },
                 );
                 left += cw;
             }
@@ -1090,7 +1417,7 @@ impl View {
         );
         c.text(
             Rect(combo.0 + 6, combo.1, combo.2 - 31, 28),
-            OPERATIONS[ed.operation],
+            OPERATIONS[ed.highlighted()],
             14,
             false,
             if enabled { p.text } else { p.muted },
@@ -1184,7 +1511,7 @@ impl View {
                 ));
             }
         }
-        if ed.opened && enabled {
+        if ed.preview.is_some() && enabled {
             let top = combo.1 + combo.3;
             let menu = Rect(combo.0, top, combo.2, OPERATIONS.len() as i32 * 22 + 2);
             c.fill(menu, p.border);
@@ -1192,7 +1519,7 @@ impl View {
             for (index, title) in OPERATIONS.iter().enumerate() {
                 let r = Rect(menu.0 + 1, top + 1 + index as i32 * 22, menu.2 - 2, 22);
                 let action = Action::Diagnostic(A::Choose(index));
-                let selected = self.pointer == Some(action) || ed.operation == index;
+                let selected = self.pointer == Some(action) || ed.highlighted() == index;
                 if selected {
                     c.fill(r, if p.dark { 0x304554 } else { 0xcce8ff });
                 }
@@ -1231,8 +1558,7 @@ impl App {
             return;
         }
         let state = &mut self.view.diagnostics;
-        state.editor.opened = false;
-        state.editor.click = None;
+        state.editor.preview = None;
         state.editor.high_surrogate = None;
         if let Some(peer) = &self.active_peer {
             state.identity = format!(
@@ -1426,8 +1752,118 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn tools_click(&mut self, x: i32, y: i32) {
-        self.view.diagnostics.editor.click = Some((x, y));
+    pub fn process_header_message(
+        &mut self,
+        msg: u32,
+        wp: usize,
+        lp: isize,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let t = &mut self.view.diagnostics.table;
+        let enabled = self.view.page == Page::Processes
+            && !self.view.modal
+            && self.view.viewer.tools
+            && !self.view.status.ending;
+        if t.drag.is_some()
+            && (!enabled
+                || matches!(
+                    msg,
+                    WM_CAPTURECHANGED | WM_CANCELMODE | WM_CLOSE | WM_KILLFOCUS
+                )
+                || msg == WM_KEYDOWN && wp == VK_ESCAPE as usize)
+        {
+            t.finish_header(true);
+            unsafe {
+                if GetCapture() == self.hwnd {
+                    ReleaseCapture();
+                }
+            }
+            self.dirty = true;
+            return msg == WM_KEYDOWN && wp == VK_ESCAPE as usize;
+        }
+        if !enabled {
+            return false;
+        }
+        match msg {
+            WM_SETCURSOR if lp as u16 == HTCLIENT as u16 => {
+                let mut pos = windows_sys::Win32::Foundation::POINT::default();
+                unsafe {
+                    if GetCursorPos(&mut pos) == 0 || ScreenToClient(self.hwnd, &mut pos) == 0 {
+                        return false;
+                    }
+                    let unit = |v: i32| v * 96 / self.dpi as i32;
+                    if !matches!(
+                        t.drag.or_else(|| t.header_at(unit(pos.x), unit(pos.y))),
+                        Some(HeaderDrag::Resize(..))
+                    ) {
+                        return false;
+                    }
+                    SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_SIZEWE));
+                }
+                return true;
+            }
+            WM_LBUTTONDOWN => {
+                let Some(drag) = t.header_at(x, y) else {
+                    return false;
+                };
+                t.drag = Some(drag);
+                self.view.pressed = None;
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+            }
+            WM_MOUSEMOVE if t.drag.is_some() => t.move_header(x),
+            WM_LBUTTONUP if t.drag.is_some() => {
+                t.move_header(x);
+                let sort = t.finish_header(false);
+                unsafe {
+                    ReleaseCapture();
+                }
+                if let Some(column) = sort {
+                    self.tool_action(A::Sort(column));
+                    return true;
+                }
+                self.store_process_columns();
+            }
+            WM_LBUTTONDBLCLK => {
+                let Some(HeaderDrag::Resize(slot, _, _)) = t.header_at(x, y) else {
+                    return false;
+                };
+                t.fit_header(slot, self.view.language, self.dpi);
+                self.store_process_columns();
+            }
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn store_process_columns(&self) {
+        if !self.isolated {
+            let value = self.view.diagnostics.table.layout();
+            let _ = write_file(
+                self.view.root.join("tables/processList.json"),
+                value.to_string().as_bytes(),
+            );
+        }
+    }
+
+    pub fn tools_select(&mut self, action: A, x: i32, y: i32, extend: bool, word: bool) -> bool {
+        if self.view.page != Page::Diagnostics || !self.view.viewer.tools || self.view.status.ending
+        {
+            return false;
+        }
+        let editor = &mut self.view.diagnostics.editor;
+        let field = match action {
+            A::Arguments if editor.cancel.is_none() => &mut editor.arguments,
+            A::Result => &mut editor.output,
+            _ => return false,
+        };
+        editor.preview = None;
+        editor.high_surrogate = None;
+        field.click(x, y, extend, word);
+        true
     }
 
     pub fn tool_action(&mut self, a: ToolAction) {
@@ -1437,9 +1873,7 @@ impl App {
         let state = &mut self.view.diagnostics;
         let table = &mut state.table;
         let editor = &mut state.editor;
-        let click = editor.click.take();
-        let open = editor.opened;
-        editor.opened = false;
+        let open = editor.preview.take().is_some();
         editor.high_surrogate = None;
         let mut focus = Some(a);
         match a {
@@ -1477,16 +1911,7 @@ impl App {
                     (table.horizontal + i32::from(delta) * 80).clamp(0, table.max_horizontal);
                 focus = None;
             }
-            A::Result | A::Arguments => {
-                let field = if a == A::Result {
-                    &mut editor.output
-                } else {
-                    &mut editor.arguments
-                };
-                if let Some((x, y)) = click {
-                    field.click(x, y);
-                }
-            }
+            A::Result | A::Arguments => {}
             A::Cancel => {
                 if let Some(cancel) = editor.cancel.take() {
                     cancel.store(true, Memory::Release);
@@ -1498,7 +1923,7 @@ impl App {
                 focus = None;
             }
             _ if editor.cancel.is_some() => return,
-            A::Operations => editor.opened = !open,
+            A::Operations => editor.preview = (!open).then_some(editor.operation),
             A::Choose(i) => {
                 editor.choose(i);
                 focus = Some(A::Operations);
@@ -1594,28 +2019,11 @@ impl App {
             return true;
         }
         let editor = &mut state.editor;
-        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+        let ctrl = text_ctrl();
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-        if editor.opened || focus == Some(A::Operations) {
-            match key {
-                VK_ESCAPE | VK_TAB if editor.opened => {
-                    editor.opened = false;
-                    return key != VK_TAB;
-                }
-                VK_UP | VK_DOWN | VK_HOME | VK_END => {
-                    let index = match key {
-                        VK_HOME => 0,
-                        VK_END => OPERATIONS.len() - 1,
-                        VK_UP => editor.operation.saturating_sub(1),
-                        _ => (editor.operation + 1).min(OPERATIONS.len() - 1),
-                    };
-                    let open = editor.opened;
-                    editor.choose(index);
-                    editor.opened = open;
-                    return true;
-                }
-                _ => return false,
-            }
+        if editor.preview.is_some() || focus == Some(A::Operations) {
+            let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
+            return editor.choice_key(key, alt);
         }
         if key == VK_ESCAPE && editor.cancel.is_some() {
             self.tool_action(A::Cancel);
@@ -1645,26 +2053,7 @@ impl App {
         } else {
             &mut editor.arguments
         };
-        if ctrl && matches!(key, VK_C | VK_X) {
-            let selected = &field.text[field.selection()];
-            if !selected.is_empty()
-                && crate::clipboard::write_text(self.hwnd, selected).is_ok()
-                && !read_only
-                && key == VK_X
-            {
-                field.replace("");
-            }
-            return true;
-        }
-        if ctrl && key == VK_V && !read_only {
-            if let Ok(text) = crate::clipboard::read_text(self.hwnd)
-                && !text.contains('\0')
-            {
-                field.replace(&text.replace("\r\n", "\n"));
-            }
-            return true;
-        }
-        field.key(key, ctrl, shift, read_only)
+        field.shortcut(self.hwnd, key, ctrl, shift, read_only)
     }
 
     pub fn tools_char(&mut self, unit: u16) -> bool {
@@ -1693,7 +2082,7 @@ impl App {
         let Some(ch) = ch.filter(|v| !v.is_control() || *v == '\n') else {
             return false;
         };
-        if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+        if text_ctrl() {
             return false;
         }
         if self.view.page == Page::Processes
@@ -1781,6 +2170,14 @@ mod tests {
         table.reorder(None);
         assert_eq!(table.indices, [3]);
         assert!(table.selected.is_none());
+        let d = Diagnostics {
+            table,
+            ..Default::default()
+        };
+        let (name, summary) = d.visible_process(7, Language::French).unwrap();
+        assert_eq!(name, "Ångström, PID 7");
+        assert!(summary.contains("CPU %") && summary.contains(Language::French.text("RamMib")));
+        assert!(d.visible_process(20, Language::French).is_none());
     }
 
     #[test]
@@ -1792,6 +2189,55 @@ mod tests {
             columns(saved),
             [(1, 240), (2, 198), (0, 80), (3, 110), (4, 100), (5, 300)]
         );
+    }
+
+    #[test]
+    fn process_header_gestures_keep_sort_identity_and_round_trip_the_saved_layout() {
+        let mut table = Table {
+            columns: columns(vec![]),
+            header: Rect(200, 80, 640, 25),
+            horizontal: 30,
+            ..Default::default()
+        };
+        assert_eq!(table.header_at(250, 105), None);
+        table.drag = table.header_at(250, 92);
+        table.move_header(300);
+        assert_eq!(table.columns[0], (0, 130));
+        table.finish_header(true);
+        assert_eq!(table.columns[0], (0, 80));
+        table.drag = table.header_at(250, 92);
+        table.move_header(290);
+        table.finish_header(false);
+        table.drag = table.header_at(210, 92);
+        table.move_header(558);
+        table.finish_header(false);
+        assert_eq!(&table.columns[..3], &[(1, 240), (2, 100), (0, 120)]);
+        table.drag = table.header_at(210, 92);
+        assert_eq!(table.finish_header(false), Some(1));
+        assert_eq!(
+            columns(serde_json::from_value(table.layout()).unwrap()),
+            table.columns
+        );
+    }
+
+    #[test]
+    fn dismissing_the_operation_list_preserves_the_edited_json_and_result() {
+        let mut ed = Diagnostic::default();
+        ed.choose(5);
+        ed.arguments.set(r#"{"log":"System","count":1}"#.into());
+        ed.output.set("result".into());
+        assert!(ed.choice_key(VK_F4, false));
+        assert!(ed.choice_key(VK_DOWN, false));
+        assert_eq!(ed.highlighted(), 6);
+        assert!(ed.choice_key(VK_ESCAPE, false));
+        assert_eq!(ed.operation, 5);
+        assert_eq!(ed.arguments.text, r#"{"log":"System","count":1}"#);
+        assert_eq!(ed.output.text, "result");
+        ed.choice_key(VK_DOWN, true);
+        ed.choice_key(VK_END, false);
+        ed.choice_key(VK_RETURN, false);
+        assert_eq!(ed.operation, OPERATIONS.len() - 1);
+        assert!(ed.output.text.is_empty() && ed.preview.is_none());
     }
 
     #[test]
@@ -1837,5 +2283,31 @@ mod tests {
         assert_eq!(&ed.text[ed.selection()], "été\nx");
         ed.replace("{}");
         assert_eq!(ed.text, "{}");
+        ed.set("première ligne\nété 🙂".into());
+        ed.key(VK_END, true, false, false);
+        ed.key(VK_LEFT, true, true, false);
+        assert_eq!(&ed.text[ed.selection()], "🙂");
+        ed.key(VK_LEFT, false, false, false);
+        assert_eq!(&ed.text[ed.caret..], "🙂");
+        ed.key(VK_BACK, true, false, false);
+        assert_eq!(ed.text, "première ligne\n🙂");
+        ed.set("été 🙂\nbleu".into());
+        ed.bounds = Rect(40, 20, 600, 200);
+        ed.cell = 8;
+        ed.line = 16;
+        ed.height = 10;
+        ed.width = 70;
+        ed.click(52, 23, false, true);
+        assert_eq!(&ed.text[ed.selection()], "été");
+        ed.click(44, 23, false, false);
+        ed.click(84, 23, true, false);
+        assert_eq!(&ed.text[ed.selection()], "été 🙂");
+        ed.replace("日本語");
+        assert_eq!(ed.text, "日本語\nbleu");
+        ed.shortcut(std::ptr::null_mut(), VK_Z, true, false, true);
+        assert_eq!(ed.text, "日本語\nbleu");
+        ed.shortcut(std::ptr::null_mut(), VK_Z, true, false, false);
+        assert_eq!(&ed.text[ed.selection()], "été 🙂");
+        assert_eq!(ed.starts.len(), 2);
     }
 }

@@ -230,7 +230,7 @@ impl View {
     }
 
     fn update_row(&self, d: &Device) -> Option<&Row> {
-        if d.android || (self.status.connected && self.status.remote == d.name) {
+        if d.android || self.is_connected_device(d) {
             return None;
         }
         self.updates.rows.get(&d.fingerprint)
@@ -253,9 +253,7 @@ impl View {
                 numbers(self.language, &p)
             ));
         }
-        (d.online
-            && self.updates.pending.contains(&d.fingerprint)
-            && !(self.status.connected && self.status.remote == d.name))
+        (d.online && self.updates.pending.contains(&d.fingerprint) && !self.is_connected_device(d))
             .then(|| self.text("ConnectionConfirmationPending").to_owned())
     }
 
@@ -305,8 +303,12 @@ impl View {
             Rect(x, y + 17, 13, 13),
             if d.online { TEAL } else { p.muted },
         );
-        let status = if self.status.connected && self.status.remote == d.name {
-            "Connected"
+        let status = if self.is_connected_device(d) {
+            if self.status.reconnecting {
+                "Reconnecting"
+            } else {
+                "Connected"
+            }
         } else if d.online && self.updates.pending.contains(&d.fingerprint) {
             "ConnectionConfirmationPending"
         } else {

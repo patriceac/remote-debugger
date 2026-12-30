@@ -593,7 +593,7 @@ impl View {
             self.text("ConnectToControl")
         } else if !self.viewer.prefs.control || self.viewer.view_only {
             self.text("ViewOnly")
-        } else if self.status.connecting {
+        } else if self.status.connecting || self.status.reconnecting {
             self.text("ControlAwaitingConnection")
         } else if !self.viewer.notice.is_empty() {
             &self.viewer.notice
@@ -695,7 +695,7 @@ impl View {
         let end = self.text("EndSupport");
         let end_width = s.button_width(end, 104, true);
         let end_left = px(w) - px(18) - end_width;
-        let reconnecting = self.status.connecting;
+        let reconnecting = self.status.connecting || self.status.reconnecting;
         let status = self.text(if reconnecting { "Reconnecting" } else { "Connected" });
         let status_size = s.padded_size(status, s.font(9.5), false);
         let pill_width = px(106).max(status_size.0 + px(32));

@@ -16,6 +16,7 @@ impl From<&Peer> for Device {
             android,
             version: p.version.clone(),
             online: p.online,
+            sign_in_ready: p.sign_in_ready,
             state: rd_update_ui::list_key(p, false),
             route: p.route.clone(),
             last_seen: p.last_seen_utc.clone(),
@@ -320,7 +321,15 @@ impl View {
             c.dot(Rect(x + offset, top + 68, 13, 13), color);
             c.text(
                 Rect(x + offset + 24, top + 64, width - offset - 24, 24),
-                self.text(if d.online {
+                self.text(if self.is_connected_device(&d) {
+                    if self.status.reconnecting {
+                        "Reconnecting"
+                    } else {
+                        "Connected"
+                    }
+                } else if d.online && d.state == "DeviceInUse" {
+                    "DeviceInUse"
+                } else if d.online {
                     "ConnectionOnline"
                 } else {
                     "ConnectionOffline"
@@ -343,10 +352,16 @@ impl View {
         c.fill(Rect(x, top + 105, width, 1), p.border);
         let heading = self.text(if self.status.connecting {
             "ConnectionOpensWhenReady"
-        } else if !selected || d.online {
-            "ConnectionInstructions"
+        } else if selected && !d.online {
+            if d.android {
+                "ConnectionSharePhone"
+            } else {
+                "ConnectionCheckSupport"
+            }
+        } else if d.sign_in_ready && !d.android {
+            "ConnectionSignInReady"
         } else {
-            "ConnectionCheckSupport"
+            "ConnectionInstructions"
         });
         let mut y = top + 118;
         let height = c.measure(heading, 17, false, width).1.max(26);
@@ -359,12 +374,15 @@ impl View {
             WRAP,
         );
         y += height + 15;
-        let retry = selected && !d.online;
+        let caption = self.connect_caption();
+        let retry = caption == "ConnectionRetry";
+        let button_width =
+            206.max(c.measure(self.text(caption), 16, false, 0).0 + if retry { 62 } else { 30 });
         self.button(
             c,
-            Rect(x, y, 206.min(width), 41),
+            Rect(x, y, button_width.min(width), 41),
             Action::Connect,
-            if retry { "ConnectionRetry" } else { "Connect" },
+            caption,
             if retry { "Refresh" } else { "" },
             true,
             selected && !self.status.connecting && !self.status.connected,
@@ -421,6 +439,13 @@ impl View {
         ] {
             c.fill(Rect(x, y, width, 1), p.border);
             let area = Rect(x, y + 1, width, 49);
+            let fill = match (self.pointer == Some(a), self.pressed == Some(a), p.dark) {
+                (true, true, true) => 0x121212,
+                (true, true, false) => 0x62b1d0,
+                (true, false, true) => 0x262626,
+                _ => p.canvas,
+            };
+            c.round(area, 6., fill, None);
             self.areas.push((area, a));
             c.glyph(
                 Rect(x + 5, y + 1, 20, 49),

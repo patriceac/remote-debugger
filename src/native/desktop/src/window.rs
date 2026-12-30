@@ -1,4 +1,6 @@
 //! Single GUI thread. Window messages never wait for discovery or video I/O.
+#[path = "text_fields.rs"]
+pub(super) mod text_fields;
 use crate::{App, draw::*, model::*, preferences::*};
 use std::{
     cell::RefCell,
@@ -240,6 +242,45 @@ impl App {
             }
         }
     }
+    fn select_local_text(&mut self, msg: u32, x: i32, y: i32) -> bool {
+        let word = msg == WM_LBUTTONDBLCLK;
+        let down = word || msg == WM_LBUTTONDOWN;
+        let action = if down {
+            self.view.hit(x, y)
+        } else {
+            self.view.pressed
+        };
+        let extend = || !down || unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        let selected = match action {
+            Some(Action::Diagnostic(field)) => self.tools_select(field, x, y, extend(), word),
+            Some(Action::ChatPanel(crate::chat::PanelAction::Prompt))
+                if self.view.page == Page::Screen =>
+            {
+                self.view.chat.select_prompt(x, extend(), word)
+            }
+            _ => false,
+        };
+        if !selected {
+            return false;
+        }
+        self.view.focus = action;
+        self.dirty = true;
+        if msg == WM_LBUTTONDOWN {
+            self.view.pressed = action;
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+        } else if msg == WM_LBUTTONUP || word {
+            self.view.pressed = None;
+            unsafe {
+                if GetCapture() == self.hwnd {
+                    ReleaseCapture();
+                }
+            }
+        }
+        true
+    }
+
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         let mut pos = POINT {
             x: lp as i16 as i32,
@@ -252,6 +293,12 @@ impl App {
         }
         let x = pos.x * 96 / self.dpi as i32;
         let y = pos.y * 96 / self.dpi as i32;
+        if self.text_scrollbar(msg, x, y) {
+            return Some(0);
+        }
+        if self.process_header_message(msg, wp, lp, x, y) {
+            return Some(if msg == WM_SETCURSOR { 1 } else { 0 });
+        }
         if msg == WM_DROPFILES {
             self.file_drop(wp);
             return Some(0);
@@ -260,6 +307,22 @@ impl App {
             return Some(0);
         }
         if !self.view.modal {
+            if matches!(msg, WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION) && self.position_ime() {
+                return None;
+            }
+            if msg == WM_CONTEXTMENU && self.edit_menu(lp)
+                || msg == WM_KEYUP && wp == VK_APPS as usize && self.edit_menu(-1)
+                || matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && wp == VK_F10 as usize
+                    && unsafe { GetKeyState(VK_SHIFT as i32) } < 0 && self.edit_menu(-1)
+            {
+                return Some(0);
+            }
+            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE)
+                && matches!(self.view.page, Page::Screen | Page::Diagnostics)
+                && self.select_local_text(msg, x, y)
+            {
+                return Some(0);
+            }
             if msg == WM_CHAR && self.view.phone_modal() {
                 self.phone_char(wp as u16);
                 return Some(0);
@@ -385,9 +448,6 @@ impl App {
                 if let Some(a) = self.view.hit(x, y)
                     && pressed == Some(a)
                 {
-                    if matches!(a, Action::Diagnostic(_)) {
-                        self.tools_click(x, y)
-                    }
                     self.action(a)
                 }
                 self.dirty = true

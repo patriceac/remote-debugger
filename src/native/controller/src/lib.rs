@@ -65,12 +65,18 @@ impl Controller {
         self.runtime.block_on(discovery::reports(&self.network))
     }
 
-    pub fn discover(&self) -> io::Result<Vec<Peer>> {
-        self.discover_read_only()
+    /// A visible controller refresh records last-seen history for approved
+    /// members. Read-only and view-only callers never edit the device cache.
+    pub fn refresh_desktop(&self) -> io::Result<Vec<Peer>> {
+        self.runtime
+            .block_on(discovery::discover(
+                &self.network,
+                env!("CARGO_PKG_VERSION"),
+                true,
+            ))
+            .map(|(peers, _)| peers)
     }
 
-    /// The local trial only merges roster/route observations in memory. An
-    /// inconsistent or incomplete response cannot overwrite the previous cache.
     pub fn discover_read_only(&self) -> io::Result<Vec<Peer>> {
         self.discover_with_fallback().map(|(peers, _)| peers)
     }
@@ -79,6 +85,7 @@ impl Controller {
         self.runtime.block_on(discovery::discover(
             &self.network,
             env!("CARGO_PKG_VERSION"),
+            false,
         ))
     }
 

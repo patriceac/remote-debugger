@@ -91,9 +91,39 @@ pub fn list_key(peer: &Peer, synchronizing: bool) -> &'static str {
         stage_key(&peer.state)
     } else if !peer.online {
         "ConnectionOffline"
-    } else if matches!(peer.state.as_str(), "phone" | "current" | "available") {
+    } else if matches!(peer.state.as_str(), "phone" | "current" | "available")
+        // The Rust controller and Windows receiver are separate executables.
+        // On this trial a different same-version digest says nothing about
+        // which is newer. Preserve the hash conflict for every update decision.
+        || (LOCAL_TRIAL && peer.platform == "windows" && peer.state == "conflict"
+            && version(&peer.version).is_ok_and(|remote| version(env!("CARGO_PKG_VERSION")).is_ok_and(|current| current == remote)))
+    {
         "ConnectionOnline"
     } else {
         state_key(&peer.state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deployed_builds_can_share_a_version_without_sharing_an_image() {
+        let mut p = Peer {
+            state: "conflict".into(),
+            platform: "windows".into(),
+            online: true,
+            version: format!("{}.0", env!("CARGO_PKG_VERSION")),
+            ..Peer::default()
+        };
+        assert_eq!(list_key(&p, false), "ConnectionOnline");
+        assert_eq!(p.state, "conflict");
+        p.online = false;
+        assert_eq!(list_key(&p, false), "ConnectionOffline");
+        p.online = true;
+        p.version = "99.0.0".into();
+        assert_eq!(list_key(&p, false), "UpdateControllerFirst");
+        p.state = "newer".into();
+        assert_eq!(list_key(&p, false), "UpdateControllerFirst");
     }
 }

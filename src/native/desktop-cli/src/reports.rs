@@ -189,6 +189,9 @@ fn scan(
     }
     let directory = root.join("support-reports");
     let cutoff = OffsetDateTime::now_utc() - time::Duration::days(30);
+    // IncidentLog prunes by UTC filename date before reading the contents.
+    // Match that boundary without deleting files in the read-only CLI.
+    let expired_through = cutoff.date().to_string().replace('-', "");
     // Hold the original directory without delete sharing for the full listing.
     let _folder = match File::options()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -221,6 +224,7 @@ fn scan(
         };
         if date.len() != 8
             || !date.bytes().all(|b| b.is_ascii_digit())
+            || date <= expired_through.as_str()
             || !valid_id(id)
             || (!filter.is_empty() && id != filter)
         {
@@ -255,11 +259,14 @@ mod tests {
         assert_eq!(read(&root, "", &cancel)?["reports"], json!([]));
         assert!(!directory.exists());
         fs::create_dir(&directory)?;
-        for (n, age) in [(1, 0), (2, 1), (3, 31)] {
+        for (n, age, file_age) in [(1, 0, 0), (2, 1, 1), (3, 31, 31), (4, 0, 30)] {
             let id = format!("{n:032x}");
             let when = now - time::Duration::days(age);
             let date = when.format(&Rfc3339).unwrap();
-            let tag = date[..10].replace('-', "");
+            let tag = (now - time::Duration::days(file_age))
+                .date()
+                .to_string()
+                .replace('-', "");
             let report = json!({"id":id,"firstSeen":date,"lastSeen":date,"occurrences":1,
                 "failure":{"at":date,"name":"stream_interrupted","hResult":-1,"context":{
                     "machine":"Fixture","role":"controller","version":"0.12.7","token":"hidden",
@@ -293,7 +300,7 @@ mod tests {
             42
         );
         assert!(!details.to_string().contains("hidden"));
-        assert_eq!(fs::read_dir(&directory)?.count(), 3);
+        assert_eq!(fs::read_dir(&directory)?.count(), 4);
         for entry in fs::read_dir(&directory)? {
             fs::remove_file(entry?.path())?;
         }

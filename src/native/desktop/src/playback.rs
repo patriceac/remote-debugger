@@ -269,9 +269,13 @@ impl App {
         ) else {
             return;
         };
-        if !peer.online {
-            self.refresh();
-            self.view.status.message = self.view.text("ConnectionCheckSupport").to_owned();
+        let retry = !peer.online && self.local.connect.is_none();
+        if retry
+            && (self.minimized
+                || self.local.hidden_since.is_some()
+                || self.view.page != Page::Connection
+                || unsafe { GetForegroundWindow() } != self.hwnd)
+        {
             return;
         }
         self.local.list_generation = self.local.list_generation.wrapping_add(1);
@@ -283,7 +287,11 @@ impl App {
         let cancel = self.cancel_connect.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = client.connect_cancelable(&peer, &cancel);
+            let result = if retry {
+                client.connect_selected(&peer, &cancel)
+            } else {
+                client.connect_cancelable(&peer, &cancel)
+            };
             if let Err(mpsc_err) = tx.send(Event::Connected(result))
                 && let Event::Connected(Ok(session)) = mpsc_err.0
             {
@@ -308,6 +316,11 @@ impl App {
             }
             Ok(session) => {
                 self.view.status.connected = true;
+                self.view.status.remote_id = self
+                    .active_peer
+                    .as_ref()
+                    .map(|p| p.fingerprint.clone())
+                    .unwrap_or_default();
                 self.view.status.route = session.route();
                 self.view.status.subtitle = self.view.text("ConnectingStream").into();
                 self.playback = Some(Playback::new(session));
@@ -459,7 +472,19 @@ impl App {
         self.view.status.streaming = false;
         self.view.status.subtitle.clear();
     }
+    pub fn sync_connection_health(&mut self) {
+        let waiting = self
+            .playback
+            .as_ref()
+            .is_some_and(|p| p.session.reconnecting());
+        if self.view.status.reconnecting != waiting {
+            self.view.status.reconnecting = waiting;
+            self.local.viewer_frame = None;
+            self.dirty = true;
+        }
+    }
     pub fn update_picture(&mut self) {
+        self.sync_connection_health();
         let Some(p) = &mut self.playback else { return };
         if self.view.status.ending {
             return;
@@ -618,9 +643,11 @@ impl App {
             self.view.roster.restore_ended_device(&peer.fingerprint);
         }
         self.view.status.connected = false;
+        self.view.status.reconnecting = false;
         self.view.status.ending = false;
         self.view.status.streaming = false;
         self.view.status.remote.clear();
+        self.view.status.remote_id.clear();
         self.view.status.message = notice
             .map(|key| self.view.text(key).to_owned())
             .or_else(|| result.err().map(|e| e.to_string()))

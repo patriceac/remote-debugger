@@ -57,20 +57,18 @@ impl App {
             .unwrap_or("")
     }
     pub fn session_id(&self) -> Option<String> {
-        self.playback
-            .as_ref()
-            .map(|_| controller_id(self.target(), self.local.generation, true))
+        self.playback.as_ref().map(|_| {
+            controller_id(
+                self.target(),
+                self.local.generation,
+                !self.view.status.reconnecting,
+            )
+        })
     }
     pub fn local_state(&self) -> Value {
         let s = &self.view.status;
         let presence = &self.view.presence;
-        let state = if s.connecting {
-            "connecting"
-        } else if s.connected {
-            "connected"
-        } else {
-            "idle"
-        };
+        let state = s.controller_state();
         let view = if self.local.hidden_since.is_some() {
             "tray"
         } else if self.view.page == Page::Give {
@@ -175,6 +173,7 @@ impl App {
         }
     }
     pub fn dispatch(&mut self, event: LocalEvent) {
+        self.sync_connection_health();
         if let Some(time) = self.local.hidden_since.as_mut() {
             *time = Instant::now();
         }

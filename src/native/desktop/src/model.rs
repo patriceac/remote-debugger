@@ -57,6 +57,7 @@ pub struct Device {
     pub android: bool,
     pub version: String,
     pub online: bool,
+    pub sign_in_ready: bool,
     pub state: &'static str,
     pub route: String,
     pub last_seen: String,
@@ -158,14 +159,25 @@ pub struct Status {
     pub message: String,
     pub connecting: bool,
     pub connected: bool,
+    pub reconnecting: bool,
     pub ending: bool,
     pub refreshing: bool,
     pub streaming: bool,
     pub route: String,
     pub subtitle: String,
     pub remote: String,
+    pub remote_id: String,
 }
 impl Status {
+    pub fn controller_state(&self) -> &'static str {
+        match (self.connecting, self.connected, self.reconnecting) {
+            (true, _, _) => "connecting",
+            (_, false, _) => "idle",
+            (_, _, true) => "reconnecting",
+            _ => "connected",
+        }
+    }
+
     pub fn can_choose_device(&self) -> bool {
         !self.connecting && !self.connected && !self.ending
     }
@@ -216,6 +228,18 @@ pub struct View {
     pub full: bool,
 }
 impl View {
+    pub fn is_connected_device(&self, d: &Device) -> bool {
+        self.status.connected && !d.fingerprint.is_empty() && self.status.remote_id == d.fingerprint
+    }
+    pub fn connect_caption(&self) -> &'static str {
+        match self.roster.current() {
+            _ if self.status.connecting => "Connecting",
+            Some(d) if self.is_connected_device(d) => "Connected",
+            Some(d) if !d.online => "ConnectionRetry",
+            Some(d) if d.sign_in_ready && !d.android => "ConnectionConnectSignIn",
+            _ => "Connect",
+        }
+    }
     pub fn new(root: PathBuf) -> Self {
         let prefs = Preferences::load(&root);
         let presence = Presence::for_user(&root);
@@ -426,6 +450,35 @@ mod tests {
     }
 
     #[test]
+    fn connection_caption_follows_identity_not_computer_name() {
+        let mut v = crate::accessibility::tests::test_view();
+        let first = Device {
+            name: "Laptop".into(),
+            fingerprint: "A".into(),
+            online: true,
+            sign_in_ready: true,
+            ..Default::default()
+        };
+        let second = Device {
+            fingerprint: "B".into(),
+            ..first.clone()
+        };
+        v.roster.devices = vec![first.clone(), second.clone()];
+        v.roster.select(0);
+        assert_eq!(v.connect_caption(), "ConnectionConnectSignIn");
+        v.status.connecting = true;
+        assert_eq!(v.connect_caption(), "Connecting");
+        v.status.connecting = false;
+        v.status.connected = true;
+        v.status.remote_id = first.fingerprint.clone();
+        assert_eq!(v.connect_caption(), "Connected");
+        assert!(!v.is_connected_device(&second));
+        v.status.connected = false;
+        v.roster.devices[0].online = false;
+        assert_eq!(v.connect_caption(), "ConnectionRetry");
+    }
+
+    #[test]
     fn shorter_layout_discards_the_old_offset_and_hit_areas() {
         let mut v = crate::accessibility::tests::test_view();
         v.set_page(Page::Give);
@@ -452,7 +505,12 @@ mod tests {
         assert!(!status.can_choose_device());
         status.connecting = false;
         status.connected = true;
+        assert_eq!(status.controller_state(), "connected");
+        status.reconnecting = true;
+        assert_eq!(status.controller_state(), "reconnecting");
         assert!(!status.can_choose_device());
+        status.reconnecting = false;
+        assert_eq!(status.controller_state(), "connected");
         status.connected = false;
         status.ending = true;
         assert!(!status.can_choose_device());

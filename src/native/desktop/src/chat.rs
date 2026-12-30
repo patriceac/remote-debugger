@@ -2,9 +2,11 @@
 //! Closing the panel or crossing a desktop boundary drops the conversation.
 use crate::{
     App, Event,
+    diagnostics::{text_ctrl, text_steps, word_span},
     draw::*,
     model::{Action, Page, View},
     preferences::Language,
+    window::text_fields::{Bar, Field, TextBox, Undo},
 };
 use rd_chat_provider::{Accounts, Error, Provider};
 use std::{
@@ -15,7 +17,14 @@ use std::{
     },
     thread,
 };
-use windows_sys::Win32::{Graphics::GdiPlus as gp, UI::Input::KeyboardAndMouse::*};
+use windows_sys::Win32::{
+    Foundation::{HWND, SIZE},
+    Graphics::{
+        Gdi::{GetTextExtentExPointW, SelectObject},
+        GdiPlus as gp,
+    },
+    UI::Input::KeyboardAndMouse::*,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelAction {
@@ -34,9 +43,15 @@ use PanelAction as A;
 #[derive(Default)]
 struct Prompt {
     text: String,
+    undo: Undo,
+    caret_box: Rect,
     caret: usize,
     anchor: usize,
     high: Option<u16>,
+    origin: i32,
+    left: i32,
+    stops: Vec<(i32, usize)>,
+    dpi: u32,
 }
 impl Prompt {
     fn select(&mut self, position: usize, extend: bool) {
@@ -65,19 +80,17 @@ impl Prompt {
             })
             .collect();
         let next = range.start + value.len();
+        if range.is_empty() && value.is_empty() {
+            return;
+        }
+        self.undo
+            .remember(&self.text, self.caret, self.anchor, &value);
         self.text.replace_range(range, &value);
+        self.stops.clear();
         self.select(next, false);
     }
     fn edit(&mut self, key: u16, ctrl: bool, shift: bool) {
-        let prev = self.text[..self.caret]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let next = self.caret
-            + self.text[self.caret..]
-                .chars()
-                .next()
-                .map_or(0, char::len_utf8);
+        let (prev, next) = text_steps(&self.text, self.caret, self.anchor, ctrl, shift);
         match key {
             VK_HOME => self.select(0, shift),
             VK_END => self.select(self.text.len(), shift),
@@ -165,12 +178,47 @@ pub struct Chat {
     task: Option<Pending>,
     menu: bool,
     scroll: i32,
+    bar: Bar,
     maximum: i32,
     transient: bool,
     desktop: i64,
     stream: u64,
 }
 impl Chat {
+    pub(crate) fn scrollbar(&mut self, msg: u32, x: i32, y: i32, enabled: bool) -> bool {
+        if let Some(pos) = self.bar.handle(msg, x, y, self.scroll, enabled) {
+            self.scroll = pos;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn text_box(&mut self) -> Option<&mut dyn TextBox> {
+        if self.open
+            && !self.menu
+            && self.accounts.signed_in
+            && !self.pending(Work::SignIn)
+            && !self.pending(Work::SignOut)
+        {
+            Some(&mut self.prompt)
+        } else {
+            None
+        }
+    }
+
+    pub fn select_prompt(&mut self, x: i32, extend: bool, word: bool) -> bool {
+        if !self.open
+            || self.menu
+            || !self.accounts.signed_in
+            || self.pending(Work::SignIn)
+            || self.pending(Work::SignOut)
+        {
+            return false;
+        }
+        self.prompt.click(x, extend, word);
+        true
+    }
+
     fn pending(&self, work: Work) -> bool {
         self.task.as_ref().is_some_and(|p| p.work == work)
     }
@@ -206,6 +254,7 @@ impl Chat {
         self.prompt = Prompt::default();
         self.menu = false;
         self.scroll = 0;
+        self.bar = Bar::default();
         self.transient = false;
     }
     fn message(&mut self, text: String, user: bool, temporary: bool) {
@@ -563,7 +612,7 @@ impl App {
             && !chat.pending(Work::SignIn)
             && !chat.pending(Work::SignOut)
             && self.view.focus == Some(Action::ChatPanel(A::Prompt))
-            && unsafe { GetKeyState(VK_CONTROL as i32) } >= 0
+            && !text_ctrl()
         {
             chat.prompt.character(unit);
             self.dirty = true;
@@ -575,7 +624,7 @@ impl App {
             return false;
         }
         self.dirty = true;
-        let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+        let ctrl = text_ctrl();
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         let chat = &mut self.view.chat;
         if key == VK_ESCAPE {
@@ -632,35 +681,117 @@ impl App {
             return true;
         }
         if matches!(key, VK_PRIOR | VK_NEXT) {
-            self.chat_scroll(if key == VK_PRIOR { 5 } else { -5 });
+            let page = chat.bar.page;
+            chat.scroll = chat
+                .scroll
+                .saturating_add(if key == VK_PRIOR { -page } else { page })
+                .clamp(0, chat.maximum);
             return true;
         }
-        if !chat.menu && chat.accounts.signed_in && focus == Some(A::Prompt) {
-            let prompt = &mut chat.prompt;
-            match key {
-                VK_C | VK_X if ctrl => {
-                    let text = &prompt.text[prompt.range()];
-                    if !text.is_empty()
-                        && crate::clipboard::write_text(self.hwnd, text).is_ok()
-                        && key == VK_X
-                    {
-                        prompt.replace("");
-                    }
-                }
-                VK_V if ctrl => {
-                    if let Ok(value) = crate::clipboard::read_text(self.hwnd) {
-                        prompt.replace(&value.replace("\r\n", " ").replace(['\r', '\n'], " "));
-                    }
-                }
-                _ => prompt.edit(key, ctrl, shift),
+        if focus == Some(A::Prompt)
+            && let Some(prompt) = chat.text_box()
+        {
+            prompt.shortcut(self.hwnd, key, ctrl, shift, false);
+        }
+        true
+    }
+}
+
+impl TextBox for Prompt {
+    fn field(&self) -> Field {
+        Field {
+            caret: self.caret_box,
+            undo: self.undo.available(),
+            selected: self.range().len(),
+            length: self.text.len(),
+        }
+    }
+    fn shortcut(&mut self, hwnd: HWND, key: u16, ctrl: bool, shift: bool, _: bool) -> bool {
+        match key {
+            VK_Z if ctrl => {
+                self.undo
+                    .swap(&mut self.text, &mut self.caret, &mut self.anchor);
+                self.stops.clear();
+                self.high = None;
             }
+            VK_C | VK_X if ctrl => {
+                let text = &self.text[self.range()];
+                if !text.is_empty()
+                    && crate::clipboard::write_text(hwnd, text).is_ok()
+                    && key == VK_X
+                {
+                    self.replace("");
+                }
+            }
+            VK_V if ctrl => {
+                if let Ok(value) = crate::clipboard::read_text(hwnd) {
+                    self.replace(&value.replace("\r\n", " ").replace(['\r', '\n'], " "));
+                }
+            }
+            _ => self.edit(key, ctrl, shift),
         }
         true
     }
 }
 
 impl Prompt {
-    fn draw(&self, c: &Canvas, b: Rect, focused: bool, lang: Language) {
+    fn click(&mut self, x: i32, extend: bool, word: bool) {
+        let x = x - self.origin;
+        let i = self.stops.partition_point(|&(edge, _)| edge < x);
+        let at = match self.stops.get(i) {
+            Some(&(edge, _)) if i > 0 && x - self.stops[i - 1].0 < edge - x => self.stops[i - 1].1,
+            Some(&(_, at)) => at,
+            None => self.text.len(),
+        };
+        if word {
+            let span = word_span(&self.text, at);
+            self.anchor = span.start;
+            self.select(span.end, true);
+        } else {
+            self.select(at, extend);
+        }
+    }
+
+    fn measure_stops(&mut self, c: &Canvas) {
+        if self.dpi == c.dpi && !self.stops.is_empty() {
+            return;
+        }
+        self.stops.clear();
+        self.stops.push((0, 0));
+        self.dpi = c.dpi;
+        if self.text.is_empty() {
+            return;
+        }
+        let units: Vec<_> = self.text.encode_utf16().collect();
+        let mut widths = vec![0; units.len()];
+        // GDI returns one cumulative advance per UTF-16 code unit. Only
+        // complete Unicode scalars become selectable UTF-8 byte positions.
+        let measured = unsafe {
+            let old = SelectObject(c.dc, c.font(17, false));
+            let ok = GetTextExtentExPointW(
+                c.dc,
+                units.as_ptr(),
+                units.len() as i32,
+                i32::MAX,
+                ptr::null_mut(),
+                widths.as_mut_ptr(),
+                &mut SIZE::default(),
+            );
+            SelectObject(c.dc, old);
+            ok != 0
+        };
+        if measured {
+            let mut end = 0;
+            for (at, ch) in self.text.char_indices() {
+                end += ch.len_utf16();
+                let edge = (widths[end - 1] * 96 + c.dpi as i32 - 1) / c.dpi as i32;
+                self.stops.push((edge, at + ch.len_utf8()));
+            }
+        }
+    }
+
+    fn draw(&mut self, c: &Canvas, b: Rect, focused: bool, lang: Language) {
+        self.measure_stops(c);
         let p = c.colors;
         if self.text.is_empty() {
             let label = lang.text("ChatPrompt");
@@ -687,11 +818,21 @@ impl Prompt {
             }
         };
         let caret = offset(self.caret);
-        let x = b.0 - (caret + 2 - b.2).max(0);
+        // Keep the text stationary when clicking inside a scrolled composer.
+        // Only move the viewport when the caret reaches one of its edges.
+        let last = self.stops.last().map_or(0, |&(edge, _)| edge).max(caret);
+        self.left = self
+            .left
+            .min((last + 2 - b.2).max(0))
+            .min(caret)
+            .max((caret + 2 - b.2).max(0));
+        let x = b.0 - self.left;
+        self.origin = x;
+        self.caret_box = Rect(x + caret, b.1 + 2, 1, b.3 - 4);
         if focused {
             let range = self.range();
             if range.is_empty() {
-                c.fill(Rect(x + caret, b.1 + 2, 1, b.3 - 4), p.text);
+                c.fill(self.caret_box, p.text);
             } else {
                 let from = offset(range.start);
                 c.fill(
@@ -768,7 +909,14 @@ impl View {
             total = total.saturating_add(msg.height + if msg.user { 17 } else { 13 });
         }
         chat.maximum = (total - messages.3).max(0);
-        chat.scroll = chat.scroll.min(chat.maximum);
+        // ScrollControlIntoView keeps the beginning of an oversized new
+        // answer visible instead of skipping straight to its last line.
+        if chat.scroll == i32::MAX
+            && let Some(last) = chat.transcript.last()
+        {
+            chat.scroll = total - last.height - if last.user { 17 } else { 13 };
+        }
+        chat.scroll = chat.scroll.clamp(0, chat.maximum);
         let mut row = messages.1 - chat.scroll;
         for msg in &chat.transcript {
             let left = if msg.user {
@@ -786,11 +934,16 @@ impl View {
             }
             row += msg.height + if msg.user { 17 } else { 13 };
         }
+        let thumb = chat.bar.layout(
+            Rect(x + w - 12, messages.1, 12, messages.3),
+            false,
+            chat.maximum,
+            messages.3,
+            chat.scroll,
+            12,
+        );
         if chat.maximum > 0 {
-            let bar =
-                ((messages.3 as i64 * messages.3 as i64 / total.max(1) as i64) as i32).max(12);
-            let top = ((messages.3 - bar) as i64 * chat.scroll as i64 / chat.maximum as i64) as i32;
-            c.fill(Rect(x + w - 8, messages.1 + top, 5, bar), p.border);
+            c.fill(Rect(x + w - 8, thumb.1, 5, thumb.3), p.border);
         }
         c.unclip(clip);
         logo(c, settings, if waiting { p.muted } else { fg });
@@ -1051,6 +1204,67 @@ mod tests {
         prompt.edit(VK_A, true, false);
         prompt.replace("fixture");
         assert_eq!(prompt.text, "fixture");
+        prompt.replace(" été 🙂");
+        prompt.edit(VK_LEFT, true, true);
+        assert_eq!(&prompt.text[prompt.range()], "🙂");
+        prompt.edit(VK_RIGHT, false, false);
+        assert_eq!(prompt.caret, prompt.text.len());
+        prompt.edit(VK_BACK, true, false);
+        assert_eq!(prompt.text, "fixture été ");
+    }
+
+    #[test]
+    fn a_single_undo_reverses_adjacent_unicode_typing() {
+        let mut prompt = Prompt::default();
+        for unit in "日本語 🙂".encode_utf16() {
+            prompt.character(unit);
+        }
+        assert_eq!(prompt.text, "日本語 🙂");
+        prompt.shortcut(ptr::null_mut(), VK_Z, true, false, false);
+        assert!(prompt.text.is_empty());
+        prompt.shortcut(ptr::null_mut(), VK_Z, true, false, false);
+        assert_eq!(prompt.text, "日本語 🙂");
+        assert_eq!(prompt.caret, prompt.text.len());
+    }
+
+    #[test]
+    fn proportional_prompt_click_drag_and_double_click_stay_on_character_boundaries() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
+        let dc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+        assert!(!dc.is_null());
+        let mut prompt = Prompt {
+            origin: 27,
+            ..Default::default()
+        };
+        prompt.replace("été 🙂 bleu");
+        for dpi in [96, 144] {
+            let canvas = Canvas::new(dc, dpi, Palette::new(false));
+            prompt.measure_stops(&canvas);
+            assert_eq!(prompt.stops.len(), prompt.text.chars().count() + 1);
+            assert!(
+                prompt
+                    .stops
+                    .iter()
+                    .all(|&(_, i)| prompt.text.is_char_boundary(i))
+            );
+            let x = |n: usize| prompt.origin + prompt.stops[n].0;
+            let (start, end, inside) = (x(4), x(5), x(7));
+            prompt.click(start, false, false);
+            prompt.click(end, true, false);
+            assert_eq!(&prompt.text[prompt.range()], "🙂");
+            prompt.click(inside, false, true);
+            assert_eq!(&prompt.text[prompt.range()], "bleu");
+            let bounds = Rect(27, 0, 40, 24);
+            prompt.draw(&canvas, bounds, true, Language::English);
+            let origin = prompt.origin;
+            assert!(origin < bounds.0);
+            prompt.click(49, false, false);
+            prompt.draw(&canvas, bounds, true, Language::English);
+            assert_eq!(prompt.origin, origin);
+        }
+        unsafe {
+            DeleteDC(dc);
+        }
     }
 
     #[test]

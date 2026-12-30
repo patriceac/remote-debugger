@@ -135,6 +135,7 @@ pub(super) struct State {
     pub label: RwLock<String>,
     pub poll: Notify,
     recovered: broadcast::Sender<Desktop>,
+    reconnecting: AtomicBool,
     pub ending: AtomicBool,
     reason: std::sync::OnceLock<io::Error>,
     // Only the visible owner can publish this grant or close the session.
@@ -185,9 +186,21 @@ impl Controller {
     }
 
     pub fn connect_cancelable(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
+        if !peer.online {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Select an online approved device.",
+            ));
+        }
+        self.connect_selected(peer, cancel)
+    }
+
+    /// The visible Retry button can be pressed while the list still shows
+    /// cached rows. Only the identity is a selection. The address, invitation
+    /// and approval all have to come from the new discovery below.
+    pub fn connect_selected(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
         self.network.check()?;
-        if !peer.online
-            || !is_hex(&peer.fingerprint, 64)
+        if !is_hex(&peer.fingerprint, 64)
             || !matches!(peer.platform.as_str(), "android" | "windows")
         {
             return Err(io::Error::new(
@@ -206,6 +219,9 @@ impl Controller {
                     super::discovery::rebind(peer,reply?.0),
             }
         })?;
+        if !self.may_manage(&fresh) {
+            return Err(denied());
+        }
         let route = Route::new(self.network.clone(), fresh);
         let android = peer.platform == "android";
         let machine =
@@ -263,6 +279,7 @@ impl Controller {
             label: RwLock::new(label.into()),
             poll: Notify::new(),
             recovered: broadcast::channel(1).0,
+            reconnecting: AtomicBool::new(false),
             ending: AtomicBool::new(false),
             reason: std::sync::OnceLock::new(),
             deadline,
@@ -467,6 +484,7 @@ impl State {
                 Ok(_) => {
                     last_good = Instant::now();
                     if let Some(before) = interrupted.take() {
+                        self.reconnecting.store(false, Ordering::Release);
                         // Only an already-open viewer sees this event. Nothing
                         // is retained for a future stream or another session.
                         let _ = self.recovered.send(before);
@@ -477,6 +495,7 @@ impl State {
                     }
                 }
                 Err(e) if transient(&e) && last_good.elapsed() < Duration::from_secs(15) => {
+                    self.reconnecting.store(true, Ordering::Release);
                     interrupted.get_or_insert_with(|| self.desktop.borrow().clone());
                     self.viewer.reset(None, false);
                     self.desktop.send_modify(|current| {
@@ -617,6 +636,12 @@ impl Session {
 
     pub fn heartbeat(&self) -> io::Result<Value> {
         self.runtime.block_on(self.state().beat())
+    }
+
+    /// A valid heartbeat can report a locked or transitioning Windows desktop.
+    /// Only a loss of contact puts the connection itself into recovery.
+    pub fn reconnecting(&self) -> bool {
+        self.state().reconnecting.load(Ordering::Acquire)
     }
 
     pub fn latest_heartbeat(&self) -> io::Result<Value> {

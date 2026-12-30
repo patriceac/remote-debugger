@@ -179,7 +179,11 @@ impl View {
     }
     fn settings_key(&mut self, key: u16, shift: bool, alt: bool, save: bool) {
         self.settings_ui.keys = true;
-        self.settings_ui.prefix.clear();
+        // Printable WM_KEYDOWN precedes WM_CHAR. Preserve the search prefix
+        // until navigation, a focus change or the type-ahead timeout.
+        if matches!(key, VK_TAB | VK_ESCAPE | VK_RETURN | VK_SPACE | VK_F4 | VK_PRIOR..=VK_DOWN) {
+            self.settings_ui.prefix.clear();
+        }
         let field = self.settings_field();
         let selected = field.map(|a| self.highlighted(a));
         match key {
@@ -633,6 +637,21 @@ mod tests {
         accessibility::tests::test_view,
         draw::{Drawing, Palette},
     };
+
+    #[test]
+    fn language_type_ahead_distinguishes_english_and_spanish() {
+        let mut v = test_view();
+        v.settings_command(Action::Settings, false);
+        v.settings_command(Locale, false);
+        v.settings_key(VK_E, false, false, false);
+        v.settings_char('e' as u16, false);
+        assert_eq!(v.focus, Some(SetChoice(1)));
+        v.settings_key(VK_S, false, false, false);
+        v.settings_char('s' as u16, false);
+        assert_eq!(v.focus, Some(SetChoice(3)));
+        v.settings_key(VK_ESCAPE, false, false, false);
+        assert!(v.settings_ui.prefix.is_empty());
+    }
 
     #[test]
     fn tab_order_popup_cancel_accept_and_original_preference_files() {

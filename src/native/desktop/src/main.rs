@@ -219,8 +219,14 @@ impl App {
             self.next_refresh = Instant::now() + Duration::from_secs(300);
             let generation = self.local.list_generation;
             let tx = self.tx.clone();
+            let read_only = self.view_only;
             std::thread::spawn(move || {
-                let result = client.discover().map(|mut peers| {
+                let devices = if read_only {
+                    client.discover_read_only()
+                } else {
+                    client.refresh_desktop()
+                };
+                let result = devices.map(|mut peers| {
                     let reports = if peers.iter().any(|p| {
                         p.platform == "windows" && (p.independent_updater || p.hidden_service)
                     }) {

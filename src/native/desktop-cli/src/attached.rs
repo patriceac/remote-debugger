@@ -34,7 +34,7 @@ fn parse<'a>(operation: &str, request: &'a Value) -> io::Result<Query<'a>> {
     let args = &request["args"];
     match (operation, count) {
         ("reports", 0) => Ok(Query::Reports("")),
-        ("reports", 1) => args["reportId"]
+        ("reports", 1) if args.get("reportId").is_some() => args["reportId"]
             .as_str()
             .filter(|s| s.is_empty() || reports::valid_id(s))
             .map(Query::Reports)
@@ -250,6 +250,12 @@ mod tests {
 
     #[test]
     fn read_queries_get_one_strictly_typed_argument_and_a_bound_target() {
+        assert_eq!(
+            parse("reports", &json!({"args":{"id":"wrong key"}}))
+                .unwrap_err()
+                .to_string(),
+            "Unexpected operation argument."
+        );
         assert_eq!(
             parse("process.info", &json!({"args":{"pid":42}})).unwrap(),
             Query::Process(42)

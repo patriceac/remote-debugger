@@ -313,8 +313,8 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             node.role = ROLE_SYSTEM_LISTITEM;
             node.selectable(view.roster.selected == i);
             node.name = item.name.clone();
-            let status = if view.status.connected && view.status.remote == item.name {
-                "Connected"
+            let status = if view.is_connected_device(item) {
+                if view.status.reconnecting { "Reconnecting" } else { "Connected" }
             } else if item.state.is_empty() {
                 if item.online { "ConnectionOnline" } else { "ConnectionOffline" }
             } else {
@@ -348,7 +348,7 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             if view.status.connecting {
                 node.state |= STATE_SYSTEM_BUSY
             }
-            if view.roster.current().is_some_and(|item| !item.online) { "ConnectionRetry" } else { "Connect" }
+            view.connect_caption()
         }
         Action::End => {
             if view.status.ending {
@@ -524,7 +524,10 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             F::Cancel => "Cancel",
         },
         Action::Diagnostic(d) => match d {
-            T::Refresh => "Refresh",
+            T::Refresh => {
+                node.shortcut = "F5";
+                "Refresh"
+            }
             T::Execute => "Execute",
             T::Cancel => "Cancel",
             T::Pid => {
@@ -535,10 +538,8 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             T::Select(pid) => {
                 node.role = ROLE_SYSTEM_ROW;
                 node.selectable(view.diagnostics.selected_process() == Some(pid));
-                node.name = match view.diagnostics.visible_process_name(pid) {
-                    Some(name) => format!("{name}, PID {pid}"),
-                    None => format!("PID {pid}"),
-                };
+                (node.name, node.description) = view.diagnostics.visible_process(pid, view.language)
+                    .unwrap_or_else(|| (format!("PID {pid}"), String::new()));
                 ""
             }
             T::Sort(i) => {
@@ -714,6 +715,8 @@ impl Tree {
         // move. Enter and navigation keys then target the selected device.
         let target = if !overlay && view.dropdown == Some(Action::Monitor) {
             Some(Action::MonitorAt(view.viewer.monitor_focus))
+        } else if !overlay && view.page == Page::Diagnostics && view.diagnostics.operation().1 {
+            Some(Action::Diagnostic(crate::diagnostics::ToolAction::Choose(view.diagnostics.operation().0)))
         } else {
             view.focus
         }
@@ -1206,6 +1209,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn devices_with_the_same_name_announce_only_the_connected_identity() {
+        let mut v = test_view();
+        v.roster.devices[0].name = v.roster.devices[1].name.clone();
+        v.roster.devices[0].fingerprint = "one".into();
+        v.roster.devices[1].fingerprint = "two".into();
+        v.status.connected = true;
+        v.status.remote = v.roster.devices[1].name.clone();
+        v.status.remote_id = "two".into();
+        let node = |a| describe(&v, a, Rect(0, 0, 160, 40), true).unwrap();
+        assert_ne!(node(Action::Row(0)).value, v.text("Connected"));
+        assert_eq!(node(Action::Row(1)).value, v.text("Connected"));
+        assert_eq!(node(Action::Connect).name, v.text("Connected"));
+    }
+
+    #[test]
     fn read_only_client_marshals_focus_selection_position_and_state() {
         let _apartment = start();
         let view = test_view();
@@ -1321,6 +1339,8 @@ pub(super) mod tests {
             describe(&view, Action::Diagnostic(crate::diagnostics::ToolAction::Operations), b, true).unwrap();
         assert_eq!(operation.value, "status");
         assert_ne!(operation.state & STATE_SYSTEM_COLLAPSED, 0);
+        let refresh = describe(&view, Action::Diagnostic(crate::diagnostics::ToolAction::Refresh), b, true).unwrap();
+        assert_eq!(refresh.shortcut, "F5");
         let transcript = describe(&view, Action::ChatPanel(crate::chat::PanelAction::Transcript), b, true).unwrap();
         assert_eq!(transcript.state, STATE_SYSTEM_READONLY);
         assert!(transcript.value.is_empty());

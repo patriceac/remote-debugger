@@ -399,9 +399,9 @@ impl View {
         } else if primary {
             (
                 if pressed {
-                    0x006a70
+                    0x005f66
                 } else if hover {
-                    0x009fac
+                    0x00a5b3
                 } else {
                     TEAL
                 },
@@ -410,12 +410,11 @@ impl View {
             )
         } else {
             (
-                if pressed {
-                    p.selected
-                } else if hover {
-                    p.input
-                } else {
-                    p.surface
+                match (pressed, hover, p.dark) {
+                    (true, _, true) => 0x171717,
+                    (true, _, false) => 0x9d9d9d,
+                    (_, true, true) => 0x2d2d2d,
+                    _ => p.surface,
                 },
                 p.text,
                 Some(p.border),
