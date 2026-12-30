@@ -71,7 +71,14 @@ impl Desktop {
     }
 
     fn can_refresh_after(&self, prior: &Self, displayed: Option<i64>) -> bool {
-        displayed == Some(self.generation) && self.same(prior) && self.require_tools().is_ok()
+        displayed == Some(self.generation)
+            && self.same(prior)
+            && (self.require_tools().is_ok()
+                || (self.sign_in
+                    && !self.android
+                    && self.follows
+                    && prior.follows
+                    && self.generation > 0))
     }
 
     fn parse(data: Value, android: bool, binary: &str) -> io::Result<Self> {
@@ -536,10 +543,24 @@ impl State {
                 tokio::select! {
                     biased;
                     _ = self.lost(&before) => (),
-                    _ = timeout(Duration::from_secs(5), self.on_desktop(&before, "screen.refresh", json!({}), 5)) => (),
+                    _ = timeout(Duration::from_secs(5), self.request_sample(&before)) => (),
                 }
             }
         }
+    }
+
+    // Video refresh is a fixed, generation-bound receiver operation. It
+    // returns no image, carries no input, and is never exposed as a tool.
+    async fn request_sample(&self, desktop: &Desktop) -> io::Result<Value> {
+        self.require_owner()?;
+        if !self
+            .desktop
+            .borrow()
+            .can_refresh_after(desktop, Some(desktop.generation))
+        {
+            return Err(denied());
+        }
+        self.exchange(desktop, "screen.refresh", json!({}), 2).await
     }
 
     async fn read(&self, operation: &'static str, args: Value, seconds: u32) -> io::Result<Value> {
@@ -568,6 +589,16 @@ impl State {
         if !matches!(operation, "status" | "monitors") {
             desktop.require_tools()?;
         }
+        self.exchange(desktop, operation, args, seconds).await
+    }
+
+    async fn exchange(
+        &self,
+        desktop: &Desktop,
+        operation: &'static str,
+        args: Value,
+        seconds: u32,
+    ) -> io::Result<Value> {
         timeout(
             self.budget(Duration::from_secs(u64::from(seconds) + 15)),
             async {
@@ -753,6 +784,14 @@ mod tests {
         next.report["session"]["startedUtc"] = json!("replacement");
         assert!(!next.can_refresh_after(&old, Some(4)));
         next.sign_in = true;
+        next.follows = false;
+        assert!(!next.can_refresh_after(&next, Some(4)));
+        next.follows = true;
+        assert!(next.can_refresh_after(&next, Some(4)));
+        assert!(next.require_tools().is_err());
+        assert!(!next.can_refresh_after(&old, Some(4)));
+        assert!(!next.can_refresh_after(&next, None));
+        next.ready = false;
         assert!(!next.can_refresh_after(&next, Some(4)));
     }
     #[test]

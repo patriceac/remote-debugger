@@ -289,6 +289,31 @@ impl<'a> Viewing<'a> {
         self.previous = None;
         self.state.viewer.reset(Some(self.id), false);
     }
+    // The Windows receiver classifies screen.refresh as a video operation.
+    // Only the owner of the current service stream may request a new sample.
+    // A reply supplies no pixels and never creates an input or tools grant.
+    pub(crate) async fn refresh_sample(&self, generation: i64, sign_in: bool) {
+        let state = self.state;
+        let desktop = state.desktop.borrow().clone();
+        if state.require_owner().is_err()
+            || state.viewer.active.borrow().stream != self.id
+            || generation <= 0
+            || desktop.generation != generation
+            || !desktop.ready
+            || !desktop.follows
+            || desktop.android
+            || desktop.sign_in != sign_in
+            || (!sign_in && desktop.require_tools().is_err())
+        {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = state.viewer.changed_stream(self.id) => (),
+            _ = state.lost(&desktop) => (),
+            _ = state.request_sample(&desktop) => (),
+        }
+    }
     pub(crate) fn idle(&mut self, frame: &mut Frame) -> bool {
         let current = *self.state.viewer.active.borrow();
         let d = self.state.desktop.borrow();

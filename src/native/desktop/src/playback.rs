@@ -14,6 +14,10 @@ use std::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_APP};
 
+#[path = "handoff.rs"]
+mod handoff;
+use handoff::{Handoff, Preview, Sample};
+
 pub const WAKE: u32 = WM_APP + 10;
 
 fn recovery_deadline(result: &io::Result<()>, now: Instant) -> Option<Instant> {
@@ -134,16 +138,52 @@ impl Confirmation {
             && p.geometry == self.geometry
     }
 }
+/// Time the black canvas that is actually painted, including intervals much
+/// shorter than a diagnostic poll. Startup and deliberate pauses are excluded.
+#[derive(Default)]
+struct Continuity {
+    started: bool,
+    black_since: Option<Instant>,
+    blackouts: u64,
+    longest: Duration,
+}
+impl Continuity {
+    fn painted(&mut self, picture: bool, now: Instant) {
+        if picture {
+            self.started = true;
+            if let Some(start) = self.black_since.take() {
+                self.longest = self.longest.max(now.duration_since(start));
+            }
+        } else if self.started && self.black_since.is_none() {
+            self.black_since = Some(now);
+            self.blackouts += 1;
+        }
+    }
+
+    fn max_black(&self, now: Instant) -> Duration {
+        self.black_since.map_or(self.longest, |start| {
+            self.longest.max(now.duration_since(start))
+        })
+    }
+}
+enum DisplayChange {
+    Clear,
+    Live(Picture),
+    Preview(Preview),
+}
 pub struct Playback {
     activity: crate::activity::Activity,
     pub session: Session,
-    pub pending: Arc<Mutex<Option<Option<Picture>>>>,
+    pending: Arc<Mutex<Option<DisplayChange>>>,
+    preview: Option<Preview>,
     pub picture: Option<Picture>,
     pub stop: Arc<AtomicBool>,
     pub epoch: u64,
     pub cursor: Cursor,
     pub frame_count: u64,
     pub confirmations: u64,
+    pub socket_recoveries: u64,
+    continuity: Continuity,
     pub drawn: u64,
     pub last_drawn: Option<(u64, i64)>,
     pub last_seen: Option<Instant>,
@@ -159,12 +199,15 @@ impl Playback {
             activity: crate::activity::Activity::hold(),
             session,
             pending: Default::default(),
+            preview: None,
             picture: None,
             stop: Arc::new(AtomicBool::new(true)),
             epoch: 0,
             cursor: Cursor::default(),
             frame_count: 0,
             confirmations: 0,
+            socket_recoveries: 0,
+            continuity: Continuity::default(),
             drawn: 0,
             last_drawn: None,
             last_seen: None,
@@ -176,11 +219,18 @@ impl Playback {
         }
     }
     fn clear(&mut self) {
+        self.preview = None;
         self.picture = None;
         self.cursor = Cursor::default();
         self.last_seen = None;
         self.meter.refreshed = None;
         self.meter.text.clear();
+    }
+    pub fn blackouts(&self) -> (u64, u128) {
+        (
+            self.continuity.blackouts,
+            self.continuity.max_black(Instant::now()).as_millis(),
+        )
     }
     fn pause(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -194,33 +244,76 @@ impl Playback {
             .as_ref()
             .is_some_and(|p| !p.transition && p.visible_at(self.last_seen, Instant::now()))
     }
-    fn next(&mut self, format: &str) -> bool {
+    fn preview_visible(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| p.visible(Instant::now(), false))
+            && !self.stop.load(Ordering::Acquire)
+            && !self.session.reconnecting()
+            && self
+                .session
+                .latest_heartbeat()
+                .is_ok_and(|v| v["session"]["connected"] == true)
+    }
+    fn next(&mut self, format: &str, notice: Option<Confirmation>) -> bool {
         let change = self.pending.lock().unwrap().take();
         let mut changed = change.is_some();
         if let Some(new) = change {
-            if let Some(p) = new {
-                if self.picture.as_ref().is_some_and(|old| {
-                    old.generation != p.generation
-                        || old.geometry != p.geometry
-                        || p.signed_out != old.signed_out
-                        || p.transition != old.transition
-                }) {
-                    self.clear()
+            match new {
+                DisplayChange::Live(p) => {
+                    self.preview = None;
+                    if self.picture.as_ref().is_some_and(|old| {
+                        old.generation != p.generation
+                            || old.geometry != p.geometry
+                            || p.signed_out != old.signed_out
+                            || p.transition != old.transition
+                    }) {
+                        self.clear()
+                    }
+                    let g = &p.geometry;
+                    self.cursor.set_geometry([g.x, g.y, g.width, g.height]);
+                    self.last_seen = Some(p.received);
+                    self.picture = Some(p);
                 }
-                let g = &p.geometry;
-                self.cursor.set_geometry([g.x, g.y, g.width, g.height]);
-                self.last_seen = Some(p.received);
-                self.frame_count += 1;
-                self.picture = Some(p);
-            } else {
-                self.clear()
+                DisplayChange::Preview(preview) => {
+                    if preview.visible(Instant::now(), true) {
+                        self.clear();
+                        self.preview = Some(preview);
+                        self.meter.text = "JPEG".into();
+                    } else if self.preview.is_none() {
+                        self.clear();
+                    }
+                }
+                DisplayChange::Clear => self.clear(),
             }
+        }
+        if self.preview.is_some() && !self.preview_visible() {
+            self.clear();
+            changed = true;
+        }
+        // Consume an on-time confirmation before expiring the image. Windows
+        // can deliver its paint timer and a queued confirmation in either order.
+        if let (Some(n), Some(p), Some(last)) = (notice, self.picture.as_mut(), self.last_seen)
+            && n.matches(p)
+            && last <= n.received
+            && p.visible_at(Some(last), n.received)
+        {
+            p.input_target = n.input;
+            self.last_seen = Some(n.received);
+            self.confirmations += 1;
         }
         if let Some(p) = &self.picture {
             let valid = p.visible_at(self.last_seen, Instant::now())
                 && match self.session.latest_heartbeat() {
                     Err(_) => false,
-                    Ok(v) if p.transition => v["session"]["connected"] == true,
+                    Ok(_) if p.transition => false,
+                    Ok(v)
+                        if p.signed_out
+                            && (self.session.reconnecting()
+                                || v["session"]["connected"] != true) =>
+                    {
+                        false
+                    }
                     Ok(v) if v["desktopReady"] == false => false,
                     Ok(v) if p.generation > 0 => {
                         v["desktopGeneration"] == p.generation
@@ -233,6 +326,7 @@ impl Playback {
                 self.clear();
                 changed = true;
             } else if changed {
+                self.frame_count += 1;
                 self.meter.observe(p, format);
             }
         }
@@ -361,7 +455,12 @@ impl App {
             return;
         };
         p.pause();
-        if !recovering {
+        self.view.status.preview = false;
+        if recovering {
+            p.socket_recoveries += 1;
+        } else {
+            self.view.viewer.warning.recover();
+            p.continuity = Continuity::default();
             p.meter = StreamMeter {
                 started: Some(Instant::now()),
                 ..Default::default()
@@ -381,7 +480,8 @@ impl App {
         let relay_economy = p.economy;
         thread::spawn(move || {
             let mut decoder = None;
-            let publish = |value: Option<Picture>| {
+            let mut handoff = Handoff::default();
+            let publish = |value: DisplayChange| {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
@@ -392,8 +492,10 @@ impl App {
                     }
                 }
             };
+            let repaint = Arc::new(AtomicBool::new(false));
             let options = StreamOptions {
                 monitor,
+                repaint: Some(repaint.clone()),
                 h264: rd_video::h264_available(),
                 relay_economy,
                 recovering,
@@ -417,13 +519,8 @@ impl App {
                         }
                         return Ok(());
                     }
-                    if packet.reset_decoder
-                        || matches!(
-                            packet.control.as_str(),
-                            "desktop_switching" | "desktop_unavailable"
-                        )
-                    {
-                        publish(None)
+                    if handoff.control(&packet) {
+                        publish(DisplayChange::Clear)
                     }
                     if packet.reset_decoder {
                         decoder = Some(Decoder::new(packet.h264, packet.jpeg_regions)?);
@@ -436,6 +533,28 @@ impl App {
                 let Some(frame) = decoder.decode(packet.kind, &packet.payload)? else {
                     return Ok(());
                 };
+                if packet.transition {
+                    if let Some(preview) = handoff.preview(&packet, frame) {
+                        publish(DisplayChange::Preview(preview));
+                    }
+                    return Ok(());
+                }
+                match handoff.replace(&packet, &frame) {
+                    Sample::Live => {}
+                    Sample::Unverified => {
+                        publish(DisplayChange::Clear);
+                        return Ok(());
+                    }
+                    Sample::BlankSignIn { keep_preview } => {
+                        // The authenticated stream owner decides whether and
+                        // when it is safe to ask for a replacement sample.
+                        repaint.store(true, Ordering::Release);
+                        if !keep_preview {
+                            publish(DisplayChange::Clear);
+                        }
+                        return Ok(());
+                    }
+                }
                 let codec = if packet.h264 {
                     "H.264"
                 } else if packet.jpeg_fallback {
@@ -443,7 +562,7 @@ impl App {
                 } else {
                     "JPEG"
                 };
-                publish(Some(Picture {
+                publish(DisplayChange::Live(Picture {
                     frame,
                     input_target: packet.input_target,
                     geometry: packet.geometry,
@@ -451,7 +570,7 @@ impl App {
                     captured_ms: packet.captured_ms,
                     generation: packet.desktop_generation,
                     signed_out: packet.signed_out,
-                    transition: packet.transition,
+                    transition: false,
                     sequence: packet.sequence,
                     bytes: packet.payload.len() as u64,
                     encode_ms: packet.encode_ms,
@@ -459,12 +578,14 @@ impl App {
                 }));
                 Ok(())
             });
+            drop(handoff);
             if !stop.load(Ordering::Acquire) {
                 let _ = tx.send(Event::StreamStopped(epoch, result));
             }
         });
     }
     pub fn pause_video(&mut self) {
+        self.view.viewer.warning.recover();
         self.close_chat();
         self.pause_sharing();
         self.release_keys();
@@ -472,6 +593,7 @@ impl App {
             p.pause();
         }
         self.view.status.streaming = false;
+        self.view.status.preview = false;
         self.view.status.subtitle.clear();
     }
     pub fn sync_connection_health(&mut self) {
@@ -481,9 +603,13 @@ impl App {
             .is_some_and(|p| p.session.reconnecting());
         if self.view.status.reconnecting != waiting {
             self.view.status.reconnecting = waiting;
+            if waiting && self.playback.as_ref().is_some_and(|p| p.continuity.started) {
+                self.view.viewer.warning.interrupt(Instant::now(), true);
+            }
             self.local.viewer_frame = None;
             self.dirty = true;
         }
+        self.dirty |= self.view.viewer.warning.tick(Instant::now());
     }
     pub fn update_picture(&mut self) {
         self.sync_connection_health();
@@ -503,8 +629,11 @@ impl App {
             }
             return;
         }
-        let changed = p.next(self.view.text("StreamMetrics"));
+        let changed = p.next(self.view.text("StreamMetrics"), None);
         let live = p.fresh();
+        if p.preview.is_some() || live && !self.view.status.reconnecting {
+            self.view.viewer.warning.recover();
+        }
         if live
             && !self.view_only
             && !self.closing
@@ -525,8 +654,9 @@ impl App {
         }
         if changed || live != self.view.status.streaming {
             self.view.status.streaming = live;
+            self.view.status.preview = p.preview.is_some();
             self.view.status.route = p.session.route();
-            if p.picture.is_some() {
+            if p.picture.is_some() || p.preview.is_some() {
                 self.view.status.subtitle.clone_from(&p.meter.text);
             } else {
                 self.view.status.subtitle.clear();
@@ -539,20 +669,12 @@ impl App {
         if self.view.status.ending || p.epoch != epoch || p.stop.load(Ordering::Acquire) {
             return;
         }
-        if p.next(self.view.text("StreamMetrics")) {
+        if p.next(self.view.text("StreamMetrics"), Some(notice)) {
             self.view.status.subtitle.clone_from(&p.meter.text);
             self.view.status.streaming = p.fresh();
+            self.view.status.preview = p.preview.is_some();
             self.dirty = true;
         }
-        let Some(pic) = p.picture.as_mut().filter(|f| notice.matches(f)) else {
-            return;
-        };
-        if p.last_seen.is_some_and(|last| last > notice.received) {
-            return;
-        }
-        pic.input_target = notice.input;
-        p.last_seen = Some(notice.received);
-        p.confirmations += 1;
         self.dirty = true;
     }
     pub fn stream_stopped(&mut self, epoch: u64, result: io::Result<()>) {
@@ -588,10 +710,18 @@ impl App {
         let Some(p) = &mut self.playback else { return };
         p.pause();
         self.view.status.streaming = false;
+        self.view.status.preview = false;
         if recover_at.is_some() {
+            if p.continuity.started {
+                self.view
+                    .viewer
+                    .warning
+                    .interrupt(Instant::now(), self.view.status.reconnecting);
+            }
             p.recover_at = recover_at;
             self.view.status.subtitle = self.view.text("ReconnectingStream").into();
         } else {
+            self.view.viewer.warning.recover();
             p.retry = true;
             self.view.status.subtitle = self.view.text("ConnectionScreenInterrupted").into();
         }
@@ -610,6 +740,7 @@ impl App {
         let Some(p) = &mut self.playback else { return };
         self.view.status.ending = true;
         self.view.status.streaming = false;
+        self.view.status.preview = false;
         p.pause();
         let session = p.session.clone();
         let tx = self.tx.clone();
@@ -649,6 +780,7 @@ impl App {
         self.view.status.reconnecting = false;
         self.view.status.ending = false;
         self.view.status.streaming = false;
+        self.view.status.preview = false;
         self.view.status.remote.clear();
         self.view.status.remote_id.clear();
         self.view.status.message = notice
@@ -673,11 +805,21 @@ impl App {
             return;
         }
         let rect = b.scaled(c.dpi);
-        let Some(pic) = p
+        let pic = p
             .picture
             .as_ref()
-            .filter(|v| v.visible_at(p.last_seen, Instant::now()))
-        else {
+            .filter(|v| !v.transition && v.visible_at(p.last_seen, Instant::now()));
+        let preview = p.preview.as_ref().filter(|_| {
+            self.view.status.connected
+                && !self.view.status.ending
+                && !self.view.status.reconnecting
+                && !self.closing
+                && !self.minimized
+                && self.local.hidden_since.is_none()
+                && p.preview_visible()
+        });
+        let Some(frame) = pic.map(|v| &v.frame).or_else(|| preview.map(|v| &v.frame)) else {
+            p.continuity.painted(false, Instant::now());
             c.fill(b, 0);
             return;
         };
@@ -690,21 +832,24 @@ impl App {
                     rect.right - rect.left,
                     rect.bottom - rect.top,
                 ],
-                Some(&pic.frame),
+                Some(frame),
                 c.dpi,
-                Some(&p.cursor),
+                pic.map(|_| &p.cursor),
                 0xd3d8dc,
             )
         };
+        p.continuity.painted(painted.is_ok(), Instant::now());
         if painted.is_err() {
             c.fill(b, 0);
             return;
         }
-        if !pic.transition && p.last_drawn != Some((p.epoch, pic.sequence)) {
+        // A Windows handoff preview fills the canvas but is never live.
+        let Some(pic) = pic else { return };
+        if p.last_drawn != Some((p.epoch, pic.sequence)) {
             p.last_drawn = Some((p.epoch, pic.sequence));
             p.drawn += 1;
         }
-        if p.fresh() {
+        if p.fresh() && !self.view.status.reconnecting {
             self.view.live_badge(c, b);
         }
     }
@@ -713,6 +858,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measures_each_painted_gap_once_and_excludes_startup() {
+        let mut timing = Continuity::default();
+        let origin = Instant::now();
+        let at = |ms| origin + Duration::from_millis(ms);
+        for (t, picture) in [
+            (0, false),
+            (500, true),
+            (800, false),
+            (850, false),
+            (960, true),
+            (1110, false),
+        ] {
+            timing.painted(picture, at(t));
+        }
+        assert_eq!(timing.blackouts, 2);
+        assert_eq!(timing.max_black(at(1200)).as_millis(), 160);
+        assert_eq!(timing.max_black(at(1360)).as_millis(), 250);
+    }
     #[test]
     fn displayed_metrics_are_cumulative_and_refresh_at_quarter_seconds() {
         let now = Instant::now();

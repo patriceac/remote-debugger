@@ -22,6 +22,7 @@ pub struct Viewer {
     pub client_width: i32,
     pub chart_bounds: Rect,
     pub retry: bool,
+    pub warning: ReconnectWarning,
     pub desktop: i64,
     pub tools: bool,
     pub phone: bool,
@@ -40,6 +41,33 @@ pub struct Viewer {
     pub bar: i32,
     bar_pixels: i32,
     pub notice: String,
+}
+/// Match ReconnectNotice. A new attempt can change the text, but does not
+/// restart the two-second delay. This clock only drives presentation.
+#[derive(Default)]
+pub struct ReconnectWarning {
+    since: Option<Instant>,
+    session: bool,
+    visible: bool,
+}
+impl ReconnectWarning {
+    pub fn interrupt(&mut self, now: Instant, session: bool) {
+        self.since.get_or_insert(now);
+        self.session = session;
+    }
+    pub fn recover(&mut self) {
+        *self = Self::default();
+    }
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.visible || !self.since.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(2)) {
+            return false;
+        }
+        self.visible = true;
+        true
+    }
+    fn label(&self) -> Option<&'static str> {
+        self.visible.then_some(if self.session { "SessionRetrying" } else { "ReconnectingStream" })
+    }
 }
 #[derive(Default)]
 pub struct Full {
@@ -139,6 +167,9 @@ impl App {
         }
         let visible = !self.minimized && self.local.hidden_since.is_none() && self.view.page != Page::Give;
         if v.desktop != generation || v.tools != tools {
+            if v.desktop != generation {
+                v.warning.recover();
+            }
             self.view.files.reset();
             self.view.diagnostics = Default::default();
             v.tools = tools;
@@ -467,7 +498,16 @@ impl Surface {
     fn button(&self, v: &mut View, b: Rect, a: Action, label: &str, enabled: bool, header: bool) {
         let c = &self.d;
         let p = c.colors;
-        let hit = self.logical(b);
+        let mut hit = self.logical(b);
+        if a == Action::Retry {
+            // A narrow viewer may have a chat panel immediately to the right.
+            let pane = v.viewer_area;
+            hit.2 = hit.2.min(pane.0 + pane.2 - hit.0);
+            hit.3 = hit.3.min(pane.1 + pane.3 - hit.1);
+            if hit.2 <= 0 || hit.3 <= 0 {
+                return;
+            }
+        }
         if enabled {
             v.areas.push((hit, a))
         } else {
@@ -476,8 +516,11 @@ impl Surface {
         let hover = enabled && v.pointer == Some(a);
         let pressed = hover && v.pressed == Some(a);
         let danger = a == Action::End;
+        let primary = a == Action::Retry;
         let bg = if !enabled {
             if p.dark { p.input } else { 0xeef2f5 }
+        } else if primary {
+            if pressed { 0x005f66 } else if hover { 0x00a5b3 } else { TEAL }
         } else if pressed {
             match (p.dark, danger) {
                 (false, false) => 0x9d9d9d,
@@ -494,6 +537,8 @@ impl Surface {
         };
         let fg = if !enabled {
             if p.dark { p.muted } else { 0x70869a }
+        } else if primary {
+            WHITE
         } else if danger {
             if p.dark || header { p.danger } else { 0xb83d49 }
         } else {
@@ -509,11 +554,14 @@ impl Surface {
             0xf2dbde
         };
         let saved = c.clip(b);
+        if primary {
+            c.fill(b, if p.dark { p.input } else { 0xd3d8dc });
+        }
         Shape::new(c, b.0, b.1, 1., outline, self.scale).round(
             [0.75, 0.75, b.2 as f32 - 1.5, b.3 as f32 - 1.5],
             6. * self.scale,
             Some(bg),
-            true,
+            !primary || v.focus == Some(a),
         );
         let mut text = b.inset(if header { 4 } else { self.px(12) + 4 }, 0);
         let label_h = c.measure(label, self.font(10.), false, 0).1;
@@ -591,7 +639,7 @@ impl View {
     fn input_label(&self) -> &str {
         if !self.status.connected {
             self.text("ConnectToControl")
-        } else if !self.viewer.prefs.control || self.viewer.view_only {
+        } else if self.status.preview || !self.viewer.prefs.control || self.viewer.view_only {
             self.text("ViewOnly")
         } else if self.status.connecting || self.status.reconnecting {
             self.text("ControlAwaitingConnection")
@@ -943,23 +991,40 @@ impl View {
             s.button(self, r, action, self.text(key), enabled, false);
         }
     }
+    fn interruption(&mut self, c: &Canvas, key: &'static str, retry: bool) {
+        let s = Surface::new(c);
+        let d = &s.d;
+        let b = self.viewer_area.scaled(c.dpi);
+        let px = |n| s.px(n);
+        let label = self.text(key);
+        let font = s.font(10.5);
+        let (width, height) = s.padded_size(label, font, false);
+        let label_h = height + 2 * px(7);
+        let label_w = width + 2 * px(10);
+        let total = label_h + if retry { px(8) + px(38) } else { 0 };
+        let center = |w: i32| b.left + ((b.right - b.left - w) / 2).max(0);
+        let top = b.top + ((b.bottom - b.top - total) / 2).max(0);
+        let clip = d.clip(Rect(b.left, b.top, b.right - b.left, b.bottom - b.top));
+        // The translucent WinForms Label blends onto screenSurface's color.
+        d.fill(Rect(center(label_w), top, label_w, label_h), if c.colors.dark { 0x1a272f } else { 0x45535c });
+        d.text(Rect(center(label_w) + px(10) + (height + 5) / 6, top + px(7), width, height), label, font, false, WHITE, LEFT);
+        if retry {
+            let caption = self.text("ConnectionRetryStream");
+            let width = px(160).max(s.padded_size(caption, s.font(10.), false).0 + 2 * px(12) + 10);
+            s.button(self, Rect(center(width), top + label_h + px(8), width, px(38)), Action::Retry, caption, true, false);
+        }
+        d.unclip(clip);
+    }
     pub fn viewer_overlays(&mut self, c: &Canvas) {
         if self.page != Page::Screen || self.modal {
             return;
         }
-        let b = self.viewer_area;
-        if self.viewer.retry {
-            let mid = b.1 + b.3 / 2;
-            c.text(Rect(b.0, mid - 50, b.2, 45), self.text("ConnectionScreenInterrupted"), 18, true, WHITE, CENTER);
-            self.button(
-                c,
-                Rect(b.0 + b.2 / 2 - 80, mid + 4, 160, 40),
-                Action::Retry,
-                "ConnectionRetryStream",
-                "",
-                true,
-                true,
-            );
+        if self.status.connected && !self.status.ending && !self.status.preview {
+            if self.viewer.retry && !self.status.reconnecting {
+                self.interruption(c, "ConnectionScreenInterrupted", true);
+            } else if let Some(key) = self.viewer.warning.label() {
+                self.interruption(c, key, false);
+            }
         }
         if self.dropdown == Some(Action::Monitor) && !self.full {
             self.monitor_menu(c)
@@ -974,6 +1039,45 @@ impl View {
 mod tests {
     use super::*;
     use crate::{accessibility::tests::test_view, charts::tests::raster, preferences::Language};
+    #[test]
+    fn reconnect_warning_waits_two_seconds_across_attempts_and_clears_on_recovery() {
+        let mut warning = ReconnectWarning::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert!(!warning.tick(now));
+        warning.interrupt(now, false);
+        warning.interrupt(at(1500), true);
+        assert!(!warning.tick(at(1999)));
+        assert_eq!(warning.label(), None);
+        assert!(warning.tick(at(2000)));
+        assert_eq!(warning.label(), Some("SessionRetrying"));
+        warning.recover();
+        assert!(!warning.tick(at(5000)));
+        assert_eq!(warning.label(), None);
+    }
+
+    #[test]
+    fn only_a_failed_stream_shows_the_sized_resume_action() {
+        let _drawing = Drawing::start().unwrap();
+        let mut v = test_view();
+        v.page = Page::Screen;
+        v.status.connected = true;
+        v.viewer_area = Rect(0, 0, 464, 135);
+        v.areas.clear();
+        let initial = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
+        assert!(initial.iter().all(|&pixel| pixel == 0));
+        assert!(v.areas.is_empty());
+        v.viewer.retry = true;
+        v.language = Language::French;
+        let retry = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
+        assert!(retry.contains(&TEAL));
+        assert_eq!(v.areas, [(Rect(147, 69, 170, 38), Action::Retry)]);
+        v.areas.clear();
+        v.viewer_area.2 = 120;
+        raster(464, 135, 96, false, |c| v.viewer_overlays(c));
+        assert_eq!(v.hit(120, 84), None);
+    }
+
     #[test]
     fn monitor_keyboard_reaches_last_and_keeps_cancellation_local() {
         let mut v = Viewer {
@@ -1017,6 +1121,9 @@ mod tests {
                     v.viewer.clipboard = true;
                     v.viewer.input_allowed = true;
                     v.status.connected = true;
+                    v.status.preview = true;
+                    assert_eq!(v.input_label(), v.text("ViewOnly"));
+                    v.status.preview = false;
                     v.status.streaming = true;
                     v.status.remote = "TEST PC".into();
                     v.status.route = "Direct LAN".into();

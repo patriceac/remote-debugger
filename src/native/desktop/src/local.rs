@@ -92,15 +92,19 @@ impl App {
         } else {
             "take_control"
         };
-        let video=self.playback.as_ref().map(|p|json!({
+        let video=self.playback.as_ref().map(|p| {
+            let (gaps, longest) = p.blackouts();
+            json!({
             "framesPresented":p.drawn,"framesReceived":p.frame_count,"unchangedConfirmations":p.confirmations,
-            "live":p.fresh()&&p.picture.as_ref().is_some_and(|f|p.last_drawn==Some((p.epoch,f.sequence))),
+            "blackouts":gaps,"maxBlackMs":longest,"videoRestarts":p.socket_recoveries,
+            "live":!s.reconnecting&&p.fresh()&&p.picture.as_ref().is_some_and(|f|p.last_drawn==Some((p.epoch,f.sequence))),
             "width":p.picture.as_ref().map(|v|v.frame.width),"height":p.picture.as_ref().map(|v|v.frame.height),
             "sequence":p.picture.as_ref().map(|v|v.sequence),"route":p.session.route(),
             "source":p.session.latest_heartbeat().ok().as_ref().map(video_source),
             "frameAgeMs":p.picture.as_ref().map(|v|v.received.elapsed().as_millis()),
             "sampleAgeMs":p.last_seen.map(|t|t.elapsed().as_millis())
-        }));
+            })
+        });
         json!({
             "version":VERSION,"view":view,"viewOnly":self.view_only,
             "receiver":{"state":if crate::tray::incoming_share(){"connected"}else if presence.ready{"ready"}else{"disabled"},"sessionId":Value::Null,

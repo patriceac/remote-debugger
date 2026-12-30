@@ -12,12 +12,15 @@ use serde_json::{Value, json};
 use std::{
     cell::Cell,
     io,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite},
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 #[derive(Clone, Debug)]
@@ -33,6 +36,9 @@ pub struct StreamOptions {
     /// Only the visible desktop viewer opts in. Dropping its stream also
     /// cancels any in-flight LAN discovery, including the challenge socket.
     pub discover_routes: bool,
+    /// The decoder rejected a blank sign-in sample. Only consumed on return
+    /// from this stream's synchronous image callback.
+    pub repaint: Option<Arc<AtomicBool>>,
 }
 
 impl Default for StreamOptions {
@@ -45,6 +51,7 @@ impl Default for StreamOptions {
             seconds: 12 * 3600,
             recovering: false,
             discover_routes: false,
+            repaint: None,
         }
     }
 }
@@ -102,6 +109,7 @@ impl Geometry {
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
     pub input_target: Option<super::InputTarget>,
+    pub received_at: Option<std::time::Instant>,
     pub kind: u8,
     pub payload: Vec<u8>,
     pub sequence: i64,
@@ -166,6 +174,57 @@ struct Video {
     last_sequence: i64,
     h264_allowed: bool,
     regions_allowed: bool,
+    sample: Option<Sample>,
+}
+
+#[derive(Debug)]
+struct Sample {
+    seen: Instant,
+    refresh_at: Instant,
+    blank: bool,
+}
+
+impl Sample {
+    fn new(seen: Instant, blank: bool) -> Self {
+        Self {
+            seen,
+            refresh_at: seen + Duration::from_millis(if blank { 120 } else { 2400 }),
+            blank,
+        }
+    }
+
+    fn confirm(&mut self, now: Instant) -> bool {
+        if self.blank || now.duration_since(self.seen) >= Duration::from_secs(3) {
+            return false;
+        }
+        *self = Self::new(now, false);
+        true
+    }
+}
+
+// Keep the same read future alive across a refresh. Starting another
+// Packet::read after consuming even part of a header desynchronizes H.264.
+async fn read_sample(
+    input: &mut (impl AsyncRead + Unpin),
+    sample: &mut Sample,
+    refresh: impl Future<Output = ()>,
+) -> io::Result<Packet> {
+    let read = Packet::read(input);
+    tokio::pin!(read);
+    let request = async {
+        sleep_until(sample.refresh_at).await;
+        sample.refresh_at = Instant::now() + Duration::from_secs(2);
+        refresh.await;
+    };
+    timeout_at(sample.seen + Duration::from_millis(3250), async {
+        tokio::select! {
+            biased;
+            result = &mut read => result,
+            _ = request => read.await,
+        }
+    })
+    .await
+    .map_err(expired)?
 }
 
 impl Video {
@@ -190,6 +249,7 @@ impl Video {
             idle_notices: windows && data["streamIdle"] == true,
             switching: false,
             last_sequence: -1,
+            sample: None,
             h264_allowed: options.h264,
             regions_allowed: windows && interactive,
         };
@@ -429,14 +489,14 @@ impl Session {
         let state = self.state();
         state.require_owner()?;
         self.runtime.block_on(async {
-            let live = Cell::new(None);
+            let live = Cell::<Option<(i64, Instant)>>::new(None);
             let mut display = |frame: Frame| {
-                let active = !frame.signed_out
-                    && !frame.transition
-                    && (frame.kind != 3 || frame.control == "stream_idle");
                 let generation = frame.desktop_generation;
+                let active = !frame.transition && (frame.kind != 3
+                    || frame.control == "stream_idle" && live.get().is_some_and(|(previous, _)| previous == generation));
                 receive(frame)?;
-                live.set(active.then(|| (generation, Instant::now())));
+                let accepted = !options.repaint.as_ref().is_some_and(|r| r.load(Ordering::Acquire));
+                live.set((active && accepted).then(|| (generation, Instant::now())));
                 Ok(())
             };
             let guard = async {
@@ -533,7 +593,17 @@ async fn run(
         )?;
         receive(video.notice("stream_started", true))?;
         loop {
-            let packet = if video.idle_notices && !video.metadata.signed_out {
+            let packet = if let Some(last) = video.sample.as_mut() {
+                read_sample(
+                    &mut client,
+                    last,
+                    viewing.refresh_sample(
+                        video.metadata.desktop_generation,
+                        video.metadata.signed_out,
+                    ),
+                )
+                .await?
+            } else if video.idle_notices && !video.metadata.signed_out {
                 timeout(Duration::from_secs(8), Packet::read(&mut client))
                     .await
                     .map_err(expired)??
@@ -560,11 +630,17 @@ async fn run(
                         } else {
                             viewing.idle(&mut frame)
                         };
-                        if current {
+                        if current
+                            && video
+                                .sample
+                                .as_mut()
+                                .is_none_or(|sample| sample.confirm(received))
+                        {
                             receive(frame)?;
                         }
                         continue;
                     }
+                    video.sample = None;
                     viewing.clear();
                     if matches!(
                         frame.control.as_str(),
@@ -582,6 +658,7 @@ async fn run(
                 continue;
             }
             let mut frame = video.image(packet)?;
+            frame.received_at = Some(received.into_std());
             let sequence = frame.sequence;
             let immediate = ack_before_decode(windows, label, frame.kind);
             if immediate {
@@ -597,7 +674,21 @@ async fn run(
             if allowed && !cancel.load(Ordering::Acquire) {
                 state.check()?;
                 viewing.observe(&mut frame)?;
+                let watch = video.service && video.idle_notices && !frame.transition;
+                let sign_in = frame.signed_out && frame.input_target.is_none();
                 receive(frame)?;
+                let redraw = options
+                    .repaint
+                    .as_ref()
+                    .is_some_and(|r| r.swap(false, Ordering::AcqRel));
+                if watch && sign_in && redraw {
+                    if !video.sample.as_ref().is_some_and(|s| s.blank) {
+                        viewing.clear();
+                        video.sample = Some(Sample::new(received, true));
+                    }
+                } else {
+                    video.sample = watch.then(|| Sample::new(received, false));
+                }
             }
             if !immediate {
                 ack(&mut client, sequence).await?;
@@ -817,6 +908,44 @@ mod tests {
         assert!(notice.h264 && !notice.transition && !notice.signed_out && notice.reset_decoder);
         assert_eq!(notice.desktop_generation, 5);
     }
+    #[test]
+    fn a_blank_or_expired_frame_cannot_be_renewed_by_an_idle_notice() {
+        let now = Instant::now();
+        let mut blank = Sample::new(now, true);
+        assert!(blank.refresh_at < now + Duration::from_millis(250));
+        assert!(!blank.confirm(now + Duration::from_secs(2)));
+        let mut live = Sample::new(now, false);
+        assert!(live.confirm(now + Duration::from_secs(2)));
+        assert!(!live.confirm(now + Duration::from_secs(5)));
+    }
+
+    #[tokio::test]
+    async fn a_late_capture_requests_new_pixels_without_losing_a_partial_header() {
+        use tokio::io::AsyncWriteExt;
+        let (mut viewer, mut peer) = tokio::io::duplex(128);
+        peer.write_all(&[0, 0]).await.unwrap();
+        let last = Instant::now() - Duration::from_millis(2410);
+        let packet = read_sample(&mut viewer, &mut Sample::new(last, false), async {
+            peer.write_all(&[0, 26, 1]).await.unwrap();
+            peer.write_i64(42).await.unwrap();
+            peer.write_i64(1000).await.unwrap();
+            peer.write_f64(3.5).await.unwrap();
+            peer.write_u8(17).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!((packet.sequence, packet.data), (42, vec![17]));
+
+        // A refresh response alone must never keep a stalled picture alive.
+        let stale = Instant::now() - Duration::from_secs(20);
+        let error = read_sample(&mut viewer, &mut Sample::new(stale, false), async {})
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(recoverable_stream_error(&error));
+    }
+
     #[tokio::test]
     async fn parses_big_endian_packed_header_and_acks_sequence() {
         use tokio::io::AsyncWriteExt;
