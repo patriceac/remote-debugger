@@ -30,7 +30,7 @@ const MAX_CLIENTS: usize = 16;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(35);
 type Client = extern "system" fn(HANDLE, u32, i64, u32, *const u16, *const u16);
-type Exchange = extern "system" fn(*const u8, i32, *mut *const u8) -> i32;
+type Exchange = extern "system" fn(*const u8, i32, *mut *const u8, *mut i32) -> i32;
 
 pub(super) fn stopped(stop: HANDLE) -> bool {
     unsafe { WaitForSingleObject(stop, 0) != WAIT_TIMEOUT }
@@ -119,14 +119,25 @@ fn reply(pipe: HANDLE, stop: HANDLE, data: &[u8]) -> bool {
 /// # Safety
 /// Both handles are borrowed until return. Exchange handles a single bounded
 /// request, returning a pinned response until the next invocation or return.
-/// A negative length closes after writing. Zero hands off to an existing lease.
+/// A negative length closes after writing. The host can promote an approved
+/// connection to refresh-only mode once. A lease cannot return to dispatch.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn rd_broker_pump(pipe: HANDLE, stop: HANDLE, exchange: Exchange) {
     let mut data = Vec::new();
+    let mut lease = false;
     while !stopped(stop) {
         let mut header = [0; 4];
+        // An idle lease lives as long as its client. Once a frame starts,
+        // use the ordinary deadline so a partial frame cannot pin a worker.
+        if lease
+            && transfer(pipe, stop, INFINITE, false, |op| unsafe {
+                ReadFile(pipe, header.as_mut_ptr(), 1, ptr::null_mut(), op)
+            }) != Some(1)
+        {
+            break;
+        }
         let until = Instant::now() + DEADLINE;
-        if exact(pipe, stop, until, &mut header).is_none() {
+        if exact(pipe, stop, until, &mut header[usize::from(lease)..]).is_none() {
             break;
         }
         let n = u32::from_be_bytes(header) as usize;
@@ -141,7 +152,17 @@ pub unsafe extern "system" fn rd_broker_pump(pipe: HANDLE, stop: HANDLE, exchang
             break;
         }
         let mut result = ptr::null();
-        let size = exchange(data.as_ptr(), if valid { n as i32 } else { 0 }, &mut result);
+        let mut mode = i32::from(lease);
+        let size = exchange(
+            data.as_ptr(),
+            if valid { n as i32 } else { 0 },
+            &mut result,
+            &mut mode,
+        );
+        if mode != 1 && (lease || mode != 0) {
+            break;
+        }
+        lease = mode == 1;
         let len = size.unsigned_abs() as usize;
         if result.is_null() || !(1..=MAX_FRAME).contains(&len) {
             break;
@@ -258,85 +279,9 @@ pub unsafe extern "system" fn rd_broker_listen(
     .map_or_else(|e| e.raw_os_error().unwrap_or(1), |_| 0)
 }
 
-// Claims come from the verified process, never from request JSON. Keep the
-// per-job ownership, console-generation and administrator checks at execution.
-fn plan(op: &[u8], machine: bool, locked: bool, current: bool, keep: bool) -> i32 {
-    if machine
-        && !matches!(
-            op,
-            b"maintenance.verifyRD"
-                | b"maintenance.repairRD"
-                | b"unattended.attach"
-                | b"update.status"
-                | b"updater.checkNow"
-                | b"console.share"
-                | b"console.forget"
-        )
-    {
-        return -1;
-    }
-    if locked
-        && op != b"unattended.attach"
-        && !(current
-            && matches!(
-                op,
-                b"update.status" | b"updater.checkNow" | b"unattended.secureAttention"
-            ))
-    {
-        return -2;
-    }
-    let seconds = match op {
-        b"update.stage" => 300,
-        b"update.arm" | b"platform.status" => 60,
-        b"firewall.ensure" => 120,
-        _ => 35,
-    };
-    seconds
-        | if keep && op != b"update.arm" {
-            0x10000
-        } else {
-            0
-        }
-}
-
-/// # Safety
-/// The operation is the exact UTF-8 name from the deserialized request.
-/// No NUL termination or prefix matching is used.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_broker_plan(name: *const u8, len: i32, flags: u32) -> i32 {
-    if name.is_null() || !(1..=128).contains(&len) || flags & !15 != 0 {
-        return -3;
-    }
-    plan(
-        unsafe { slice::from_raw_parts(name, len as usize) },
-        flags & 1 != 0,
-        flags & 2 != 0,
-        flags & 4 != 0,
-        flags & 8 != 0,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn caller_scope_is_checked_on_each_request() {
-        assert_eq!(plan(b"update.arm", false, false, false, true), 60);
-        assert_eq!(
-            plan(b"update.stage", false, false, false, true),
-            300 | 0x10000
-        );
-        for op in [
-            b"update.arm".as_slice(),
-            b"maintenance.open",
-            b"console.share\0",
-        ] {
-            assert_eq!(plan(op, true, false, false, false), -1);
-        }
-        assert_eq!(plan(b"update.status", true, true, false, true), -2);
-        assert_eq!(plan(b"unattended.attach", true, true, false, false), 35);
-        assert_eq!(plan(b"maintenance.repairRD", true, true, true, false), -2);
-    }
     #[test]
     fn local_transport_frames_and_cancels_pending_read() {
         use std::{
@@ -346,10 +291,21 @@ mod tests {
         };
         use windows_sys::Win32::Security::{InitializeSecurityDescriptor, SECURITY_DESCRIPTOR};
         static STOP: AtomicUsize = AtomicUsize::new(0);
-        extern "system" fn answer(body: *const u8, len: i32, reply: *mut *const u8) -> i32 {
-            if len != 3 || unsafe { slice::from_raw_parts(body, 3) } != b"abc" {
+        extern "system" fn answer(
+            body: *const u8,
+            len: i32,
+            reply: *mut *const u8,
+            mode: *mut i32,
+        ) -> i32 {
+            let expected = if unsafe { *mode } == 0 {
+                b"abc"
+            } else {
+                b"def"
+            };
+            if len != 3 || unsafe { slice::from_raw_parts(body, 3) } != expected {
                 return 0;
             }
+            unsafe { *mode = 1 };
             unsafe { *reply = b"ok".as_ptr() };
             2
         }
@@ -409,8 +365,8 @@ mod tests {
                     .write(true)
                     .open(name)
                     .unwrap();
-                for _ in 0..2 {
-                    file.write_all(b"\0\0\0\x03abc").unwrap();
+                for frame in [b"\0\0\0\x03abc", b"\0\0\0\x03def", b"\0\0\0\x03def"] {
+                    file.write_all(frame).unwrap();
                     let mut out = [0; 6];
                     file.read_exact(&mut out).unwrap();
                     assert_eq!(&out, b"\0\0\0\x02ok");

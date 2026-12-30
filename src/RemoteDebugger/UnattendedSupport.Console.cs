@@ -12,15 +12,29 @@ internal sealed partial class UnattendedSupportHost
     private Process? signInHelper;
     private DesktopTransport? signInTransport;
     private string videoSource = "not_started";
+    private string? videoScope;
+#if RD_NATIVE_DESKTOP
+    private NativeConsole.Lease video;
+    private int videoSession => video.Session;
+    private long videoDeadline => video.Deadline;
+#else
     private int videoSession;
     private long videoDeadline;
-    private string? videoScope;
     private VideoWarmup? warmup;
+#endif
     private (long Generation, int Session, string Sid)? prepared;
     private VerifiedProcessIdentity? signInIdentity, previousDesktop, directDesktop;
     private long previousEndDeadline;
     private bool ownerRelayConnected;
 
+#if RD_NATIVE_DESKTOP
+    private NativeConsole.Launch NextHelper(ReceiverMode mode, int session)
+    {
+        var change = Volatile.Read(ref consoleChange);
+        return NativeConsole.Helper(video, mode, session, signInHelper != null ? 1 : 0, Environment.TickCount64,
+            change is { SignedOut: true } && change.SessionId == session ? change.At : 0);
+    }
+#else
     internal static bool VideoLeaseCurrent(int session, int active, long deadline, long now) =>
         session > 0 && session == active && now < deadline;
 
@@ -45,11 +59,16 @@ internal sealed partial class UnattendedSupportHost
             replaced = pending = true;
         }
     }
+#endif
 
     private void ClearVideoLease()
     {
+#if RD_NATIVE_DESKTOP
+        video = default;
+#else
         videoSession = 0;
         warmup = null;
+#endif
         CancelPreparation();
     }
 
@@ -60,6 +79,7 @@ internal sealed partial class UnattendedSupportHost
         shares.PrepareForUnlock(0, null, configuration.PublisherThumbprint, lifetime);
     }
 
+#if !RD_NATIVE_DESKTOP
     // Only the authenticated session-zero owner renews this lease. Keeping the process
     // warm never makes it the active user desktop or carries a grant to another login.
     private bool RefreshVideoLease((int Id, string? UserSid) console, ReceiverMode mode, bool? watching)
@@ -87,6 +107,7 @@ internal sealed partial class UnattendedSupportHost
             mode is not (ReceiverMode.LockScreen or ReceiverMode.Presence))) CancelPreparation();
         return true;
     }
+#endif
 
     private static (int Id, string? UserSid) ReadServiceConsole()
     {
@@ -98,9 +119,18 @@ internal sealed partial class UnattendedSupportHost
     private bool UseServiceConnection(int session, ReceiverMode mode)
     {
         if (!Enabled || profile?.Internet?.IsProtected != true) return false;
+#if RD_NATIVE_DESKTOP
+        return NativeConsole.Connection(mode, session, workerIdentity?.SessionId ?? -1, worker is { HasExited: false } ? 1 : 0) switch
+        {
+            1 => true,
+            2 => ReturningRestart() == null,
+            _ => false
+        };
+#else
         if (workerIdentity?.SessionId == 0 || mode is ReceiverMode.LockScreen or ReceiverMode.Presence) return true;
         // A boot-bound restart or an update replacement already has a narrowly scoped receiver.
         return (workerIdentity?.SessionId != session || worker is not { HasExited: false }) && ReturningRestart() == null;
+#endif
     }
 
     private DesktopTransport CreateServiceTransport(VerifiedProcessIdentity desktop) =>
@@ -115,6 +145,14 @@ internal sealed partial class UnattendedSupportHost
         if (worker == null) LaunchWorker(0, ["--unattended-agent", "--console-presence"]);
         bool leased = ObserveConsole(console, mode);
         if (!NativeStandby.Installed) SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
+#if RD_NATIVE_DESKTOP
+        var launch = NextHelper(mode, console.Id);
+        bool signIn = launch == NativeConsole.Launch.SignIn;
+        if (!signIn && (launch != NativeConsole.Launch.Warmup || !leased ||
+            InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || InteractiveProcessLauncher.SessionLocked(console.Id) != false ||
+            !WindowsSharing.Enabled(videoScope))) return;
+        video.Pending = 0;
+#else
         bool signIn = NeedsSignInHelper(mode, signInHelper != null);
         // WTS can still report the outgoing session as signed out until the new console attaches.
         if (mode == ReceiverMode.SignedOut && warmup?.Retiring(console.Id, Volatile.Read(ref consoleChange), Environment.TickCount64) == true) return;
@@ -123,6 +161,7 @@ internal sealed partial class UnattendedSupportHost
             InteractiveProcessLauncher.ActiveConsoleSessionId != console.Id || InteractiveProcessLauncher.SessionLocked(console.Id) != false ||
             !WindowsSharing.Enabled(videoScope))) return;
         warmup?.Consume();
+#endif
         Process helper;
         try
         {
@@ -163,12 +202,45 @@ internal sealed partial class UnattendedSupportHost
     private bool ObserveConsole((int Id, string? UserSid) console, ReceiverMode mode, bool? watching = null)
     {
         int signedOut = Interlocked.Exchange(ref loggedOffSession, 0);
+#if RD_NATIVE_DESKTOP
+        // Only the authenticated session-zero owner can renew. The helper is
+        // never a source of permission, even when reused for the next desktop.
+        bool sharing = watching != false && (watching == true || videoSession != 0) &&
+            workerIdentity?.SessionId == 0 && worker is { HasExited: false } && WindowsSharing.Enabled(videoScope ??= SharingScope);
+        bool matches = sharing && signInTransport is { } saved && saved.NetworkProcessId == workerIdentity?.ProcessId &&
+            saved.DesktopProcess.SessionId == console.Id && signInHelper is { HasExited: false };
+        var next = video;
+        var actions = NativeConsole.Observe(ref next, new NativeConsole.Observation
+        {
+            Now = Environment.TickCount64, PreviousMode = serviceConsole.Mode, PreviousSession = serviceConsole.SessionId,
+            Mode = mode, Session = console.Id, LoggedOff = signedOut, SameUser = consoleSid == console.UserSid ? 1 : 0,
+            Watch = watching switch { true => 1, false => 0, _ => -1 }, Sharing = sharing ? 1 : 0,
+            Helper = signInHelper != null ? 1 : 0, HelperMatches = matches ? 1 : 0,
+            PreparedMatches = prepared is { } p && p.Session == console.Id && p.Sid == console.UserSid ? 1 : 0,
+            PreparedGeneration = prepared?.Generation == serviceConsole.Generation ? 1 : 0,
+            UserPresent = !string.IsNullOrEmpty(console.UserSid) ? 1 : 0
+        });
+        if (actions.HasFlag(NativeConsole.Change.CancelPreparation)) CancelPreparation();
+        if (actions.HasFlag(NativeConsole.Change.Retire))
+        {
+            video = default;
+            StopSignInHelper();
+        }
+        video = next;
+        bool leased = videoSession != 0;
+        bool signIn = actions.HasFlag(NativeConsole.Change.SignIn);
+        bool reuse = actions.HasFlag(NativeConsole.Change.Reuse);
+        var current = actions.HasFlag(NativeConsole.Change.Changed)
+            ? new ServiceConsole(serviceConsole.Generation + 1, mode, console.Id, null) : serviceConsole;
+        if (actions.HasFlag(NativeConsole.Change.KeepRegistered)) current = current.WithRegisteredPipe(serviceConsole.RegisteredPipe);
+#else
         if (signedOut > 0) CancelPreparation();
         bool leased = RefreshVideoLease(console, mode, watching);
         bool signIn = mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
         bool reuse = leased && signInTransport is { } saved && saved.NetworkProcessId == workerIdentity?.ProcessId &&
             saved.DesktopProcess.SessionId == console.Id && signInHelper is { HasExited: false };
         var current = serviceConsole.Observe(mode, console.Id, signedOut > 0 && signedOut == console.Id || consoleSid != console.UserSid);
+#endif
         if (current != serviceConsole)
         {
             DetachDesktop(keepSignIn: reuse);
@@ -182,8 +254,12 @@ internal sealed partial class UnattendedSupportHost
         }
         else if (current.Transport != null && !DesktopIsAlive(current.Transport.DesktopProcess)) DetachDesktop();
         if (!signIn && !reuse && signInHelper != null) StopSignInHelper();
+#if RD_NATIVE_DESKTOP
+        if (actions.HasFlag(NativeConsole.Change.Prepare) && console.UserSid is { Length: > 0 } sid)
+#else
         if (leased && mode == ReceiverMode.LockScreen && console.UserSid is { Length: > 0 } sid &&
             prepared?.Generation != current.Generation && signedOut == 0)
+#endif
         {
             prepared = (current.Generation, console.Id, sid);
             shares.PrepareForUnlock(console.Id, sid, configuration.PublisherThumbprint, lifetime);
@@ -220,7 +296,11 @@ internal sealed partial class UnattendedSupportHost
                 {
                     int code = signInHelper.ExitCode;
                     videoSource += "_" + code;
+#if RD_NATIVE_DESKTOP
+                    if (leasedConsole) NativeConsole.Exited(ref video, Environment.TickCount64, code);
+#else
                     if (leasedConsole) warmup?.Exited(Environment.TickCount64, code);
+#endif
                 }
                 catch (System.ComponentModel.Win32Exception) { }
             }
@@ -239,17 +319,25 @@ internal sealed partial class UnattendedSupportHost
         lock (sync)
         {
             var console = ReadServiceConsole();
-            bool current = workerIdentity is { SessionId: 0 } owner && worker is { HasExited: false } &&
+            bool verified = workerIdentity is { SessionId: 0 } owner && worker is { HasExited: false } &&
                 serviceConsole.RegisteredPipe is { } transport &&
                 transport.DesktopProcess == caller && transport.Name == pipe && transport.NetworkProcessId == owner.ProcessId &&
-                caller.UserSid == configuration.RegisteredUserSid && caller.SessionId == console.Id && console.UserSid == caller.UserSid &&
-                Volatile.Read(ref loggedOffSession) != caller.SessionId && Enabled;
+                caller.UserSid == configuration.RegisteredUserSid && console.UserSid == caller.UserSid && Enabled;
+#if RD_NATIVE_DESKTOP
+            int state = NativeConsole.Current(caller.SessionId, console.Id, Volatile.Read(ref loggedOffSession),
+                verified ? 1 : 0, ownerRelayConnected ? 1 : 0);
+            return new { current = state is 1 or 2, relayConnected = state == 2 };
+#else
+            bool current = verified && caller.SessionId == console.Id && Volatile.Read(ref loggedOffSession) != caller.SessionId;
             return new { current, relayConnected = current && ownerRelayConnected };
+#endif
         }
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool NeedsSignInHelper(ReceiverMode mode, bool running) =>
         !running && mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
+#endif
 
     private object AttachConnection(VerifiedProcessIdentity caller, JsonElement args)
     {
@@ -264,12 +352,32 @@ internal sealed partial class UnattendedSupportHost
                 var mode = ReceiverFor(console);
                 var previous = serviceConsole;
                 bool? watching = caller.SessionId == 0
-                    ? args.TryGetProperty("watchVideo", out var video) && video.ValueKind == JsonValueKind.True : null;
+                    ? args.TryGetProperty("watchVideo", out var watch) && watch.ValueKind == JsonValueKind.True : null;
+#if RD_NATIVE_DESKTOP
+                ObserveConsole(console, mode, watching);
+                if (previous != serviceConsole || NextHelper(mode, console.Id) != NativeConsole.Launch.None)
+#else
                 bool leased = ObserveConsole(console, mode, watching);
                 if (previous != serviceConsole || NeedsSignInHelper(mode, signInHelper != null) ||
                     warmup?.Needed(mode, signInHelper != null, Environment.TickCount64) == true)
+#endif
                     RequestConsoleScan();
                 var change = Volatile.Read(ref consoleChange);
+#if RD_NATIVE_DESKTOP
+                if (caller.SessionId != 0 && caller != signInTransport?.DesktopProcess) break;
+                long now = Environment.TickCount64;
+                var plan = NativeConsole.Attach(video, now, mode, console.Id, caller.SessionId, signInTransport != null ? 1 : 0,
+                    change?.IsFresh(now) == true ? change.SessionId : 0, change?.SignedOut == true ? 1 : 0);
+                var transitionTransport = plan.HasFlag(NativeConsole.Attachment.Video) ? signInTransport : null;
+                var transitionChange = plan.HasFlag(NativeConsole.Attachment.Transition) ? change : null;
+                if (caller.SessionId != 0)
+                {
+                    if (!plan.HasFlag(NativeConsole.Attachment.Helper)) break;
+                    return new { active = true, lockScreenOnly = plan.HasFlag(NativeConsole.Attachment.LockOnly),
+                        desktopTransport = signInTransport, transitionChange, transitionDeadline = transitionTransport != null ? videoDeadline : 0 };
+                }
+                if (!plan.HasFlag(NativeConsole.Attachment.Owner)) break;
+#else
                 var transitionTransport = leased ? signInTransport : null;
                 var transitionChange = transitionTransport != null && change != null && change.IsFresh(Environment.TickCount64) &&
                     (change.SessionId == console.Id || change.SignedOut && mode == ReceiverMode.SignedOut) ? change : null;
@@ -280,6 +388,7 @@ internal sealed partial class UnattendedSupportHost
                     return new { active = true, lockScreenOnly = mode != ReceiverMode.SignedOut,
                         desktopTransport = signInTransport, transitionChange, transitionDeadline = leased ? videoDeadline : 0 };
                 }
+#endif
                 if (args.TryGetProperty("ready", out var ready))
                 {
                     Volatile.Write(ref presenceStartupDeadline, 0);
@@ -288,7 +397,12 @@ internal sealed partial class UnattendedSupportHost
                 ownerRelayConnected = args.TryGetProperty("relayConnected", out var relay) && relay.ValueKind == JsonValueKind.True;
                 return new { active = true, serviceConsole, transitionTransport, transitionChange, videoSource,
                     standby = args.TryGetProperty("ready", out _) ? DrainStandby() : null,
-                    consoleChange = change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
+                    consoleChange =
+#if RD_NATIVE_DESKTOP
+                    plan.HasFlag(NativeConsole.Attachment.ChangeNotice) &&
+#else
+                    change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
+#endif
                     (mode == ReceiverMode.SignedOut || InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!)) ? change : null };
             }
             finally { Monitor.Exit(sync); }

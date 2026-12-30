@@ -13,9 +13,15 @@ internal sealed class ConsoleShareBroker
 {
     internal const string Prefix = "RemoteDebugger.ConsoleShare.";
     private readonly object sync = new();
+#if RD_NATIVE_DESKTOP
+    private NativeShareState approval;
+    private long Generation { get { lock (sync) return approval.Generation; } }
+#else
     private (int Session, string Sid, string Controller)? approved;
-    private VerifiedProcessIdentity? sharedDesktop;
     private int generation;
+    private long Generation => Volatile.Read(ref generation);
+#endif
+    private VerifiedProcessIdentity? sharedDesktop;
     private sealed record Bootstrap(NamedPipeServerStream Pipe, Process Helper, long Started) : IDisposable
     {
         public void Dispose() { Pipe.Dispose(); Helper.Dispose(); }
@@ -92,25 +98,43 @@ internal sealed class ConsoleShareBroker
 
     internal bool Reset()
     {
-        lock (sync) { generation++; approved = null; sharedDesktop = null; }
+        lock (sync)
+        {
+#if RD_NATIVE_DESKTOP
+            approval.Reset();
+#else
+            generation++;
+            approved = null;
+#endif
+            sharedDesktop = null;
+        }
         return true;
     }
 
     internal bool IsApproved(int session, string sid, string controller)
     {
+#if RD_NATIVE_DESKTOP
+        lock (sync) return approval.IsApproved(session, sid, controller);
+#else
         lock (sync) return approved == (session, sid, controller);
+#endif
     }
 
     internal VerifiedProcessIdentity? SharedDesktop { get { lock (sync) return sharedDesktop; } }
 
-    internal void Remember(int session, string sid, string controller, int expectedGeneration, string? machineScope = null,
+    internal void Remember(int session, string sid, string controller, long expectedGeneration, string? machineScope = null,
         VerifiedProcessIdentity? desktop = null)
     {
         lock (sync)
         {
+#if RD_NATIVE_DESKTOP
+            if (!approval.Remember(expectedGeneration, session, sid, controller, machineScope != null))
+                throw new UnauthorizedAccessException("The Windows session changed.");
+#else
             if (generation != expectedGeneration) throw new UnauthorizedAccessException("The Windows session changed.");
             // Turning a PC-wide choice off must not leave a cached personal approval behind.
             approved = machineScope == null ? (session, sid, controller) : null;
+#endif
             sharedDesktop = desktop;
         }
     }
@@ -144,7 +168,7 @@ internal sealed class ConsoleShareBroker
         if (!ProcessIdentity.IsLocalSystem(caller) || !AgentServer.ValidPrivateIdentity(controller) || string.IsNullOrEmpty(config.RegisteredUserSid) ||
             !string.Equals(config.RegisteredApplicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Only the machine presence worker can request a desktop share.");
-        int started = Volatile.Read(ref generation);
+        long started = Generation;
         var (session, userSid) = InteractiveProcessLauncher.ConsoleSession();
         if (userSid == null || string.Equals(userSid, config.RegisteredUserSid, StringComparison.OrdinalIgnoreCase) ||
             !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
@@ -162,7 +186,7 @@ internal sealed class ConsoleShareBroker
         if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != helper.Id || helper.HasExited)
             throw new UnauthorizedAccessException("Unexpected desktop share helper.");
         var desktop = ProcessIdentity.Capture(helper.Id);
-        if (Volatile.Read(ref generation) != started || desktop.StartTicks != startTicks || desktop.SessionId != session || desktop.UserSid != userSid ||
+        if (Generation != started || desktop.StartTicks != startTicks || desktop.SessionId != session || desktop.UserSid != userSid ||
             !string.Equals(desktop.ExecutablePath, application, StringComparison.OrdinalIgnoreCase) ||
             ProcessIdentity.Capture(caller.ProcessId) != caller || !InteractiveProcessLauncher.IsConsoleUnlocked(session, userSid))
             throw new UnauthorizedAccessException("The desktop share process or console changed.");

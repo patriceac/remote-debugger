@@ -70,12 +70,18 @@ internal static class WindowsAdmin
             user.UserClaims.Any(c => c.Type == ClaimTypes.DenyOnlySid && c.Value == Administrators));
     }
 
-    internal static bool HasAdminRole(int type, bool member, bool denyOnly) => type switch
+    internal static bool HasAdminRole(int type, bool member, bool denyOnly)
     {
-        Default or Full => member && !denyOnly,
-        Limited => !member && denyOnly,
-        _ => false
-    };
+#if RD_NATIVE_DESKTOP
+        if (SupportService.UsingNativeBroker) return NativeSupportBroker.IsAdmin(type, member, denyOnly);
+#endif
+        return type switch
+        {
+            Default or Full => member && !denyOnly,
+            Limited => !member && denyOnly,
+            _ => false
+        };
+    }
 
     private static int Read(SafeAccessTokenHandle token, int field) =>
         GetTokenInformation(token, field, out int value, sizeof(int), out int length) && length == sizeof(int) ? value : -1;

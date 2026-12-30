@@ -23,6 +23,9 @@ internal static class InteractiveProcessLauncher
 
     internal static (int Id, string? UserSid) ConsoleSession()
     {
+#if RD_NATIVE_DESKTOP
+        if (SupportService.UsingNativeBroker) return NativeConsole.Read();
+#endif
         uint session = WTSGetActiveConsoleSessionId();
         if (session == uint.MaxValue || session == 0) return (0, null);
         if (!WTSQueryUserToken(session, out var token))
@@ -63,6 +66,9 @@ internal static class InteractiveProcessLauncher
 
     internal static bool? SessionLocked(int sessionId)
     {
+#if RD_NATIVE_DESKTOP
+        if (SupportService.UsingNativeBroker) return NativeConsole.Locked(sessionId) switch { 0 => false, 1 => true, _ => null };
+#endif
         if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return null;
         try
         {

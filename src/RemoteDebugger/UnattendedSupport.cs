@@ -374,9 +374,13 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         }
     }
 
+#if RD_NATIVE_DESKTOP
+    internal Task Start() => NativeSupervisor.Watch(lifetime, consoleChanged, ScanConsole);
+    private readonly AutoResetEvent consoleChanged = new(false);
+#else
     internal void Start() => _ = Task.Run(WatchAsync);
-
     private readonly SemaphoreSlim consoleChanged = new(0, 1);
+#endif
     private readonly SemaphoreSlim desktopChanged = new(0, 1);
     private volatile bool shuttingDown;
     private VerifiedProcessIdentity? shutdownOwner;
@@ -409,6 +413,15 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     }
     internal void NoteSessionChange(SupportSessionChange change)
     {
+#if RD_NATIVE_DESKTOP
+        var action = NativeSupervisor.SessionEvent(change, Volatile.Read(ref serviceConsole));
+        if (action == NativeSupervisor.Change.Ignore) return;
+        if (action == NativeSupervisor.Change.ActiveLogoff) Interlocked.Exchange(ref loggedOffSession, change.SessionId);
+        if (action is NativeSupervisor.Change.Logon or NativeSupervisor.Change.Logoff or NativeSupervisor.Change.ActiveLogoff)
+            Volatile.Write(ref consoleChange, new WindowsConsoleChange(change.SessionId, Environment.TickCount64,
+                action != NativeSupervisor.Change.Logon, Guid.NewGuid().ToString("N")));
+        else if (action == NativeSupervisor.Change.Clear) Volatile.Write(ref consoleChange, null);
+#else
         if (change.SessionId <= 0) return;
         var active = Volatile.Read(ref serviceConsole);
         if (change.Reason == SessionChangeReason.SessionLogoff && active.SessionId == change.SessionId &&
@@ -419,24 +432,34 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                 change.Reason == SessionChangeReason.SessionLogoff, Guid.NewGuid().ToString("N")));
         else if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionUnlock)
             Volatile.Write(ref consoleChange, null);
+#endif
         RequestConsoleScan();
         NotifyDesktopChange();
     }
 
     private void RequestConsoleScan()
     {
+#if RD_NATIVE_DESKTOP
+        try { consoleChanged.Set(); }
+        catch (ObjectDisposedException) { } // A helper exited after the watcher stopped.
+#else
         try { consoleChanged.Release(); }
         catch (SemaphoreFullException) { } // A rescan is already pending.
+#endif
     }
 
     internal static ReceiverMode ReceiverFor(bool enabled, int session, string? user, string owner, bool isPrivate, bool? locked)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeSupervisor.ReceiverFor(enabled, session, user, owner, isPrivate, locked);
+#else
         if (!enabled || session <= 0) return ReceiverMode.Disabled;
         if (user == null) return ReceiverMode.SignedOut;
         // A locked account still has a user token, including the registered account.
         if (isPrivate && user.Length > 0 && locked == true) return ReceiverMode.LockScreen;
         if (user == owner) return ReceiverMode.Registered;
         return isPrivate && user.Length > 0 ? ReceiverMode.Presence : ReceiverMode.Disabled;
+#endif
     }
 
     private ReceiverMode ReceiverFor((int Id, string? UserSid) console) =>
@@ -453,7 +476,11 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         active.DesktopProcess == caller && caller.SessionId == InteractiveProcessLauncher.ActiveConsoleSessionId;
 
     internal static bool IsWorkerIdentity(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
+#if RD_NATIVE_DESKTOP
+        NativeBrokerIdentity.IsWorker(actual, expected);
+#else
         expected != null && actual == expected && actual.UserSid == UnattendedSupport.SystemSid && actual.SessionId >= 0;
+#endif
 
     internal static bool PresenceStartupTimedOut(long deadline, long now) => deadline != 0 && now >= deadline;
 
@@ -540,8 +567,13 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                 NotifyDesktopChange();
                 return new { released = false, desktopTransport = target, cancelledRestartId = cancelled?.OperationId };
             }
+#if RD_NATIVE_DESKTOP
+            if (NativeSupervisor.CheckJournal(NativeStandby.Installed, Enabled, NativeStandby.Busy,
+                    workerIdentity?.SessionId == 0, worker is { HasExited: false }) &&
+#else
             if (NativeStandby.Installed && Enabled && !NativeStandby.Busy &&
                 (workerIdentity?.SessionId == 0 || worker is not { HasExited: false }) &&
+#endif
                 ReturnedRestart(console.Id) is { } early &&
                 early.Pending(DateTimeOffset.UtcNow, cancelled))
                 return ClaimService(early);
@@ -552,9 +584,14 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             // worker and attach only the registered desktop's own pending restart.
             var pending = saved == null && Enabled && workerRestart?.Pending(DateTimeOffset.UtcNow, cancelled) == true
                 ? workerRestart : null;
+#if RD_NATIVE_DESKTOP
+            if (workerIdentity is { } owner && NativeSupervisor.ReuseWorker(worker is { HasExited: false },
+                console.Id == owner.SessionId, saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow, pending != null))
+#else
             if ((saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow || pending != null) &&
                 workerIdentity is { } owner && worker is { HasExited: false } &&
                 console.Id == owner.SessionId)
+#endif
             {
                 if (desktopTransport is { } claimed && claimed.DesktopProcess != caller)
                     throw new UnauthorizedAccessException("A different desktop process owns this handoff.");
@@ -576,6 +613,25 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     {
         lock (sync)
         {
+#if RD_NATIVE_DESKTOP
+            var action = NativeSupervisor.ReleaseDesktop(serviceConsole.Mode, workerIdentity?.SessionId == 0,
+                caller.UserSid == configuration.RegisteredUserSid, caller == serviceConsole.RegisteredPipe?.DesktopProcess,
+                caller == previousDesktop && Environment.TickCount64 < previousEndDeadline, end,
+                desktopTransport != null, desktopTransport?.DesktopProcess == caller);
+            if (NativeStandby.Installed && action is NativeSupervisor.Release.ClearPipe or NativeSupervisor.Release.Detach or NativeSupervisor.Release.Stop)
+                desktopStarted = false;
+            switch (action)
+            {
+                case NativeSupervisor.Release.None: break;
+                case NativeSupervisor.Release.ClearPipe: serviceConsole = serviceConsole.WithRegisteredPipe(null); break;
+                case NativeSupervisor.Release.Detach: DetachDesktop(); break;
+                case NativeSupervisor.Release.Stop:
+                case NativeSupervisor.Release.StopPrevious: StopWorker(); break;
+                case NativeSupervisor.Release.StopHandoff: StopWorker(); handoff = null; break;
+                case NativeSupervisor.Release.RejectHandoff: throw new UnauthorizedAccessException("This desktop does not own the handoff.");
+                default: throw new UnauthorizedAccessException("This desktop does not own the connection.");
+            }
+#else
             if (workerIdentity?.SessionId == 0)
             {
                 if (caller.UserSid != configuration.RegisteredUserSid)
@@ -594,6 +650,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             if (desktopTransport?.DesktopProcess != caller) throw new UnauthorizedAccessException("This desktop does not own the handoff.");
             StopWorker();
             handoff = null;
+#endif
             return new { released = true };
         }
     }
@@ -629,17 +686,29 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         bool publishing = args.TryGetProperty("handoff", out var value);
         if (publishing)
             Volatile.Write(ref handoff, value.ValueKind == JsonValueKind.Object ? value.Deserialize<DesktopHandoff>(Json.Options) : null);
+#if RD_NATIVE_DESKTOP
+        var plan = NativeSupervisor.Attachment(mode, console.Id, caller.SessionId, Volatile.Read(ref stopping) != 0,
+            publishing, NativeStandby.Installed && args.TryGetProperty("ready", out _));
+        bool signedOut = (plan & NativeSupervisor.Attach.SignIn) != 0;
+        bool returning = (plan & NativeSupervisor.Attach.Desktop) != 0;
+        bool active = signedOut || returning;
+        bool drain = (plan & NativeSupervisor.Attach.Drain) != 0;
+        bool restore = (plan & NativeSupervisor.Attach.Restore) != 0;
+#else
         bool signedOut = mode == ReceiverMode.SignedOut;
         bool returning = mode == ReceiverMode.Registered;
         bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
+        bool drain = NativeStandby.Installed && active && args.TryGetProperty("ready", out _);
+        bool restore = active && !publishing;
+#endif
         NativeDelivery[]? standby = null;
-        if (NativeStandby.Installed && active && args.TryGetProperty("ready", out _) && Monitor.TryEnter(sync, 50))
+        if (drain && Monitor.TryEnter(sync, 50))
         {
             try { if (caller == workerIdentity && stopping == 0) standby = DrainStandby(); }
             finally { Monitor.Exit(sync); }
         }
         RestartAuthorization? restart = null;
-        if (active && !publishing)
+        if (restore)
         {
             if (Volatile.Read(ref workerRestart) is { } issued)
             {
@@ -686,61 +755,94 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         return worker.Id;
     }
 
+#if !RD_NATIVE_DESKTOP
     private async Task WatchAsync()
     {
         try
         {
-            while (!lifetime.IsCancellationRequested)
-            {
-                try
-                {
-                    lock (sync)
-                    {
-                        if (disposed != 0 || shuttingDown) return;
-                        // A transient read failure at boot must not require the installer account to log in again.
-                        if (profile == null && Environment.TickCount64 >= nextProfileRead && !UpdateActive()) LoadProfile();
-                        if (!UpdateActive())
-                        {
-                            var console = InteractiveProcessLauncher.ConsoleSession();
-                            var mode = ReceiverFor(console);
-                            bool returning = mode == ReceiverMode.Registered;
-                            if (!returning || directDesktop?.SessionId != console.Id || !DesktopIsAlive(directDesktop)) directDesktop = null;
-                            if (UseServiceConnection(console.Id, mode))
-                            {
-                                if (directDesktop == null) EnsureConnection(console, mode);
-                            }
-                            else
-                            {
-                                bool run = mode == ReceiverMode.SignedOut;
-                                if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||
-                                    !run && !returning || run && desktopStarted || desktopTransport != null && !DesktopIsAlive(desktopTransport.DesktopProcess)))
-                                    StopWorker();
-                                if (worker == null && run) LaunchWorker(console.Id, ["--unattended-agent"]);
-                            }
-                            if (console.Id > 0 && lastConsole != console)
-                            {
-                                lastConsole = console;
-                                // Enrolled PCs start at login even without the installer's per-user shortcut.
-                                if (UpdaterEnrollment.Ready || returning) desktopStarted = false;
-                            }
-                            if ((!NativeStandby.Installed || NativeStandby.Busy) && !desktopStarted && console.UserSid is { Length: > 0 } sid &&
-                                NeedsDesktop(mode, UpdaterEnrollment.Ready, profile != null && sid == configuration.RegisteredUserSid) &&
-                                InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, sid))
-                                StartDesktop(console.Id, sid, returning);
-                        }
-                    }
-                }
-                catch (Exception ex) { Trace.WriteLine("Unattended supervision: " + ex.GetType().Name); }
+            while (!lifetime.IsCancellationRequested && ScanConsole() != 0)
                 await consoleChanged.WaitAsync(1000, lifetime);
-            }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+#endif
+
+    // The Rust watcher calls this synchronously. Keep exceptions inside the host.
+    private int ScanConsole()
+    {
+        try
+        {
+            lock (sync)
+            {
+                if (disposed != 0 || shuttingDown || lifetime.IsCancellationRequested) return 0;
+                // A transient read failure at boot must not require the installer account to log in again.
+                if (profile == null && Environment.TickCount64 >= nextProfileRead && !UpdateActive()) LoadProfile();
+                if (!UpdateActive())
+                {
+                    var console = InteractiveProcessLauncher.ConsoleSession();
+                    var mode = ReceiverFor(console);
+                    bool returning = mode == ReceiverMode.Registered;
+#if RD_NATIVE_DESKTOP
+                    bool service = UseServiceConnection(console.Id, mode);
+                    var plan = NativeSupervisor.Supervise(mode,
+                        returning && directDesktop?.SessionId == console.Id && DesktopIsAlive(directDesktop),
+                        service, worker != null, !service && worker is { HasExited: false } && workerIdentity?.SessionId == console.Id,
+                        desktopStarted, !service && worker != null && desktopTransport != null && !DesktopIsAlive(desktopTransport.DesktopProcess));
+                    if ((plan & NativeSupervisor.Worker.ClearDirect) != 0) directDesktop = null;
+                    if ((plan & NativeSupervisor.Worker.EnsureService) != 0) EnsureConnection(console, mode);
+                    if ((plan & NativeSupervisor.Worker.Stop) != 0) StopWorker();
+                    if ((plan & NativeSupervisor.Worker.Launch) != 0) LaunchWorker(console.Id, ["--unattended-agent"]);
+
+                    // Worker replacement may change desktopStarted. Sample after applying it.
+                    bool changed = console.Id > 0 && lastConsole != console;
+                    var login = NativeSupervisor.Login(mode, changed, UpdaterEnrollment.Ready,
+                        profile != null && console.UserSid == configuration.RegisteredUserSid, desktopStarted,
+                        !NativeStandby.Installed || NativeStandby.Busy, console.UserSid is { Length: > 0 });
+                    if (changed) lastConsole = console;
+                    if ((login & NativeSupervisor.Desktop.Reset) != 0) desktopStarted = false;
+                    if ((login & NativeSupervisor.Desktop.Start) != 0 && console.UserSid is { Length: > 0 } sid &&
+                        InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, sid))
+                        StartDesktop(console.Id, sid, returning);
+#else
+                    if (!returning || directDesktop?.SessionId != console.Id || !DesktopIsAlive(directDesktop)) directDesktop = null;
+                    if (UseServiceConnection(console.Id, mode))
+                    {
+                        if (directDesktop == null) EnsureConnection(console, mode);
+                    }
+                    else
+                    {
+                        bool run = mode == ReceiverMode.SignedOut;
+                        if (worker != null && (worker.HasExited || workerIdentity?.SessionId != console.Id ||
+                            !run && !returning || run && desktopStarted || desktopTransport != null && !DesktopIsAlive(desktopTransport.DesktopProcess)))
+                            StopWorker();
+                        if (worker == null && run) LaunchWorker(console.Id, ["--unattended-agent"]);
+                    }
+                    if (console.Id > 0 && lastConsole != console)
+                    {
+                        lastConsole = console;
+                        // Enrolled PCs start at login even without the installer's per-user shortcut.
+                        if (UpdaterEnrollment.Ready || returning) desktopStarted = false;
+                    }
+                    if ((!NativeStandby.Installed || NativeStandby.Busy) && !desktopStarted && console.UserSid is { Length: > 0 } sid &&
+                        NeedsDesktop(mode, UpdaterEnrollment.Ready, profile != null && sid == configuration.RegisteredUserSid) &&
+                        InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, sid))
+                        StartDesktop(console.Id, sid, returning);
+#endif
+                }
+            }
+        }
+        catch (Exception ex) { Trace.WriteLine("Unattended supervision: " + ex.GetType().Name); }
+        return 1;
     }
 
     // A healthy alternate login already has a service-owned receiver and status tray.
     // A disabled or revoked owner's profile must stay disabled.
     internal static bool NeedsDesktop(ReceiverMode mode, bool enrolled, bool hasOwnerProfile) =>
+#if RD_NATIVE_DESKTOP
+        (NativeSupervisor.Login(mode, false, enrolled, hasOwnerProfile, false, true, true) & NativeSupervisor.Desktop.Start) != 0;
+#else
         mode == ReceiverMode.Registered || mode == ReceiverMode.Disabled && enrolled && !hasOwnerProfile;
+#endif
 
     private bool StartDesktop(int session, string sid, bool registered)
     {

@@ -17,6 +17,7 @@ internal static class SupportService
         if (!NativeStandby.Installed || !string.Equals(Environment.ProcessPath,
             SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
         var image = NativeSupportBroker.Module;
+        UsingNativeBroker = true;
         var run = Marshal.GetDelegateForFunctionPointer<Dispatcher>(NativeLibrary.GetExport(image, "rd_support_run"));
         var lifetime = new BrokerLifetime();
         // The delegate and its state stay rooted for the blocking SCM dispatch.
@@ -28,7 +29,12 @@ internal static class SupportService
     }
 
 #if RD_NATIVE_DESKTOP
-    private enum Control { Start = 1, Session, Poll, Stop, Shutdown }
+    internal static bool UsingNativeBroker { get; private set; }
+    internal enum Control
+    {
+        Start = 1, Listen, Supervise, Standby, Background, ResetShares, Session,
+        PowerSession, Busy, KeepActive, Park, Stop, Shutdown
+    }
     private delegate int ControlHandler(Control action, SessionChangeReason reason, int id);
     private delegate int Dispatcher(ControlHandler handler);
 #endif
@@ -46,11 +52,9 @@ internal static class SupportService
                 switch (action)
                 {
                     case Control.Start: Start(); break;
-                    case Control.Session: host!.SessionChanged(new(reason, id)); break;
-                    case Control.Poll: return host!.TryReturnToStandby() ? 1 : 0;
                     case Control.Stop: Stop(false); break;
                     case Control.Shutdown: Stop(true); break;
-                    default: return -1;
+                    default: return host!.Apply(action, new(reason, id));
                 }
                 return 0;
             }
@@ -71,7 +75,9 @@ internal static class SupportService
             return host;
         }
 
+#if !RD_NATIVE_DESKTOP
         public void SessionChanged(SupportSessionChange change) => host?.SessionChanged(change);
+#endif
 
         public void Stop(bool windowsShutdown)
         {
@@ -117,8 +123,11 @@ internal sealed class SupportBrokerHost : IDisposable
     private readonly ConsoleShareBroker shares = new();
 #if !RD_NATIVE_DESKTOP
     private readonly SemaphoreSlim clients = new(16, 16);
-#endif
     private int sessionGeneration;
+    private int Generation => Volatile.Read(ref sessionGeneration);
+#else
+    private static ulong Generation => NativeSupportBroker.Generation();
+#endif
     private Task? server;
     private int disposed;
 
@@ -145,27 +154,47 @@ internal sealed class SupportBrokerHost : IDisposable
     {
         WanFirewall.Remove(); // Prune a lease left by a previous service crash.
         power.Start();
-#if RD_NATIVE_DESKTOP
-        server = NativeSupportBroker.Start(configuration, unattended, DispatchAsync, lifetime);
-#else
+#if !RD_NATIVE_DESKTOP
         server = Task.Run(AcceptAsync);
-#endif
         unattended.Start();
-#if RD_NATIVE_DESKTOP
-        server = Task.WhenAll(server, NativeSupportBroker.ListenStandby(unattended, lifetime));
-#else
         if (NativeStandby.Installed) _ = Task.Run(() => NativeStandby.ListenAsync(unattended, lifetime), lifetime);
-#endif
         _ = Task.Run(AfterServiceStartAsync, lifetime);
+#endif
     }
 
+    private bool Busy => updates.HasActiveWork || power.RestartPending ||
+        File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
+        UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy;
+
+#if RD_NATIVE_DESKTOP
+    internal int Apply(SupportService.Control action, SupportSessionChange change)
+    {
+        switch (action)
+        {
+            case SupportService.Control.Listen:
+                server = NativeSupportBroker.Start(configuration, unattended, DispatchAsync, lifetime);
+                break;
+            case SupportService.Control.Supervise: server = Task.WhenAll(server!, unattended.Start()); break;
+            case SupportService.Control.Standby:
+                server = Task.WhenAll(server!, NativeSupportBroker.ListenStandby(unattended, lifetime));
+                break;
+            case SupportService.Control.Background: _ = Task.Run(AfterServiceStartAsync, lifetime); break;
+            case SupportService.Control.ResetShares: shares.Reset(); break;
+            case SupportService.Control.Session: unattended.NoteSessionChange(change); break;
+            case SupportService.Control.PowerSession: power.SessionChanged(change); break;
+            case SupportService.Control.Busy: return Busy ? 1 : 0;
+            case SupportService.Control.KeepActive: unattended.KeepActive(); break;
+            case SupportService.Control.Park: return unattended.TryPark() ? 1 : 0;
+            default: return -1;
+        }
+        return 0;
+    }
+#else
     // Let SCM unload this session-only process once the Rust receiver is
     // healthy. Recheck work immediately before stopping, including reconnects.
     internal bool TryReturnToStandby()
     {
-        if (updates.HasActiveWork || power.RestartPending ||
-            File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
-            UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy)
+        if (Busy)
         {
             unattended.KeepActive();
             return false;
@@ -173,7 +202,6 @@ internal sealed class SupportBrokerHost : IDisposable
         return unattended.TryPark();
     }
 
-#if !RD_NATIVE_DESKTOP
     internal async Task ReturnToStandbyAsync(Action stop)
     {
         while (!lifetime.IsCancellationRequested)
@@ -205,6 +233,7 @@ internal sealed class SupportBrokerHost : IDisposable
 
     private string? MachineEnrollmentIdentity() => UpdaterEnrollment.EligibleIdentity(UnattendedSupport.Root, unattended.Enabled);
 
+#if !RD_NATIVE_DESKTOP
     internal void SessionChanged(SupportSessionChange change)
     {
         Interlocked.Increment(ref sessionGeneration);
@@ -212,6 +241,7 @@ internal sealed class SupportBrokerHost : IDisposable
         shares.Reset();
         power.SessionChanged(change);
     }
+#endif
 
     internal bool NotifySystemShutdown(VerifiedProcessIdentity? desktop = null) =>
         !power.RestartPending && unattended.NotifyShutdown(desktop);
@@ -289,13 +319,15 @@ internal sealed class SupportBrokerHost : IDisposable
 
 #endif
     private async Task<Reply?> DispatchAsync(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
-        Request request, CancellationTokenSource requestTimeout)
+        Request request, CancellationTokenSource requestTimeout
+#if RD_NATIVE_DESKTOP
+        , Action<NativeSupportBroker.Refresh> restrict
+#endif
+        )
     {
         if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
 #if RD_NATIVE_DESKTOP
-        bool locked = unattended.IsLockScreenWorker(caller);
-        int plan = NativeSupportBroker.Plan(request, caller.SessionId == 0, locked,
-            locked && request.Operation != "unattended.attach" && unattended.IsCurrentSignInHelper(caller));
+        BrokerJob job = NativeSupportBroker.Route(request, caller, unattended, out bool keepAlive, requestTimeout);
 #else
         if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
             request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
@@ -304,26 +336,19 @@ internal sealed class SupportBrokerHost : IDisposable
             (!unattended.IsCurrentSignInHelper(caller) || request.Operation is not
             ("update.status" or "updater.checkNow" or "unattended.secureAttention")))
             throw new UnauthorizedAccessException("This connection is limited to Windows sign-in.");
-#endif
-        if (request.Operation == "firewall.wan.open")
+        BrokerJob job = BrokerJobs.Resolve(request.Operation);
+        bool worker = unattended.Owns(caller);
+        if (job == BrokerJob.FirewallWanOpen && worker)
+            throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
+        if (job switch
         {
-            if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
-            await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
-            return null;
-        }
-        if (request.Operation == "maintenance.open")
-        {
-            var lease = caller.CreateLease();
-            lease.Validate();
-            await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId, processId = lease.ProcessId, sessionId = lease.SessionId, protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = false }), requestTimeout.Token);
-            await ServeMaintenanceAsync(pipe, lease, lifetime);
-            return null;
-        }
-
-#if RD_NATIVE_DESKTOP
-        requestTimeout.CancelAfter(TimeSpan.FromSeconds(plan & 0xffff));
-        bool keepAlive = (plan & 0x10000) != 0;
-#else
+            BrokerJob.UnattendedShutdown or BrokerJob.UpdaterPrepare or BrokerJob.UpdaterEnrolled => worker,
+            BrokerJob.ConsoleShare => caller.SessionId != 0 || !unattended.Enabled || !worker,
+            BrokerJob.ConsoleForget => caller.SessionId != 0 || !worker,
+            BrokerJob.UnattendedSecureAttention or BrokerJob.PowerAbandonRestart => !worker,
+            BrokerJob.UpdaterCheckNow => caller.SessionId == 0 && (!unattended.Enabled || !worker),
+            _ => false
+        }) throw new ArgumentException("Unsupported privileged broker operation.");
         bool keepAlive = request.KeepAlive && request.Operation != "update.arm";
         requestTimeout.CancelAfter(request.Operation switch
         {
@@ -333,40 +358,61 @@ internal sealed class SupportBrokerHost : IDisposable
             "firewall.ensure" => TimeSpan.FromSeconds(SupportOperationTimeouts.FirewallEnsureExecutionSeconds),
             _ => TimeSpan.FromSeconds(35)
         });
-
 #endif
-        object result = request.Operation switch
+        if (job == BrokerJob.FirewallWanOpen)
         {
-            "unattended.configure" => unattended.Configure(caller, request.Args),
-            "unattended.claim" => unattended.Claim(caller),
-            "unattended.desktopStatus" => unattended.DesktopStatus(caller, request.Args.Str("pipe")),
-            "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller,
+            await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
+            return null;
+        }
+        if (job == BrokerJob.MaintenanceOpen)
+        {
+            var lease = caller.CreateLease();
+            lease.Validate();
+            var opened = Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId,
+                processId = lease.ProcessId, sessionId = lease.SessionId,
+                protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = false });
+#if RD_NATIVE_DESKTOP
+            restrict(command => RefreshAsync(pipe, lease, command));
+            return opened;
+#else
+            await Wire.WriteAsync(pipe, opened, requestTimeout.Token);
+            await ServeMaintenanceAsync(pipe, lease, lifetime);
+            return null;
+#endif
+        }
+
+        object result = job switch
+        {
+            BrokerJob.UnattendedConfigure => unattended.Configure(caller, request.Args),
+            BrokerJob.UnattendedClaim => unattended.Claim(caller),
+            BrokerJob.UnattendedDesktopStatus => unattended.DesktopStatus(caller, request.Args.Str("pipe")),
+            BrokerJob.UnattendedReleaseDesktop => unattended.ReleaseDesktop(caller,
                 request.Args.TryGetProperty("end", out var end) && end.ValueKind == JsonValueKind.True),
-            "unattended.attach" => await unattended.AttachAsync(caller, request.Args, requestTimeout.Token),
-            "unattended.shutdown" when caller.SessionId > 0 && !unattended.Owns(caller) =>
+            BrokerJob.UnattendedAttach => await unattended.AttachAsync(caller, request.Args, requestTimeout.Token),
+            BrokerJob.UnattendedShutdown =>
                 NotifySystemShutdown(caller),
-            "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
+            BrokerJob.ConsoleShare =>
                 await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
                     request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
                         ? unattended.SharingScope : null, requestTimeout.Token),
-            "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
-            var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
-            "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
-            "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
-            "updater.prepare" when !unattended.Owns(caller) => MachineEnrollmentIdentity() != null
+            BrokerJob.ConsoleForget => shares.Reset(),
+            BrokerJob.MaintenanceVerifyRD or BrokerJob.MaintenanceRepairRD => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
+            BrokerJob.UnattendedSecureAttention => SendSecureAttention(pipe),
+            BrokerJob.PlatformStatus => await GetStatusAsync(caller, requestTimeout.Token),
+            BrokerJob.UpdaterPrepare => MachineEnrollmentIdentity() != null
                 ? new { machineManaged = true } : SupportInstaller.PrepareUpdater(configuration, null),
-            "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
-            "updater.checkNow" when caller.SessionId != 0 || unattended.Enabled && unattended.Owns(caller) => SupportInstaller.CheckForUpdatesNow(),
-            "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
-            "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
-            "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),
-            "update.startupHealthy" => await updates.ReportStartupHealthyAsync(caller, request.Args, requestTimeout.Token),
-            "update.probe" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token, commit: false),
-            "update.remoteHealthy" => await CommitAsync(caller, request.Args, requestTimeout.Token),
-            "update.status" => updates.Status(request.Args),
-            "update.cancel" => await updates.CancelAsync(request.Args, requestTimeout.Token),
-            "power.abandonRestart" when unattended.Owns(caller) => power.Dispatch(caller, request.Operation, request.Args),
-            "power.preflight" or "power.validateLogin" or "power.issue" or "power.cancel" or "power.returned" => power.Dispatch(caller, request.Operation, request.Args),
+            BrokerJob.UpdaterEnrolled => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
+            BrokerJob.UpdaterCheckNow => SupportInstaller.CheckForUpdatesNow(),
+            BrokerJob.FirewallEnsure => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
+            BrokerJob.UpdateStage => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
+            BrokerJob.UpdateArm => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),
+            BrokerJob.UpdateStartupHealthy => await updates.ReportStartupHealthyAsync(caller, request.Args, requestTimeout.Token),
+            BrokerJob.UpdateProbe => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token, commit: false),
+            BrokerJob.UpdateRemoteHealthy => await CommitAsync(caller, request.Args, requestTimeout.Token),
+            BrokerJob.UpdateStatus => updates.Status(request.Args),
+            BrokerJob.UpdateCancel => await updates.CancelAsync(request.Args, requestTimeout.Token),
+            BrokerJob.PowerAbandonRestart or BrokerJob.PowerPreflight or BrokerJob.PowerValidateLogin or
+                BrokerJob.PowerIssue or BrokerJob.PowerCancel or BrokerJob.PowerReturned => power.Dispatch(caller, request.Operation, request.Args),
             _ => throw new ArgumentException("Unsupported privileged broker operation.")
         };
         return Reply.Success(request.Id, result) with { KeepAlive = keepAlive };
@@ -446,6 +492,7 @@ internal sealed class SupportBrokerHost : IDisposable
         return new { sent = true };
     }
 
+#if !RD_NATIVE_DESKTOP
     private async Task ServeMaintenanceAsync(NamedPipeServerStream pipe, MaintenanceLease lease, CancellationToken lifetime)
     {
         while (!lifetime.IsCancellationRequested && pipe.IsConnected)
@@ -453,56 +500,62 @@ internal sealed class SupportBrokerHost : IDisposable
             Request request;
             try { request = await Wire.ReadAsync<Request>(pipe, lifetime); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { return; }
-            try
-            {
-                MaintenanceLease.ValidateCommand(request);
-                // Only the installed application can refresh its signed service. No operator commands.
-                if (request.Args.Str("file") != SupportPlatformPaths.ApplicationExecutable ||
-                    request.Args.Strings("arguments") is not (["--support-refresh-launch", _] or ["--support-refresh-launch", _, _]))
-                    throw new ArgumentException("Only a Remote Debugger service refresh is allowed.");
-            }
-            catch (ArgumentException ex)
-            {
-                await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "maintenance_invalid_request", ex.Message), lifetime);
-                continue;
-            }
-
-            // A lease can outlive a lock or fast user switch. Check the actual console
-            // token for every command, including requests from older desktop clients.
-            int generation = Volatile.Read(ref sessionGeneration);
-            bool Allowed() => WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
-                generation == Volatile.Read(ref sessionGeneration);
-            if (!Allowed())
-            {
-                await Wire.WriteAsync(pipe, Reply.Failure(request.Id, "administrator_required", WindowsAdmin.Required), lifetime);
-                continue;
-            }
-            using var job = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-            job.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
-            using var disconnectWatch = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-            byte[] marker = new byte[1];
-            Task<int> disconnected = pipe.ReadAsync(marker.AsMemory(), disconnectWatch.Token).AsTask();
-            Task<object> running = Operations.RunAsync(SupportPlatformPaths.ApplicationExecutable, request.Args.Strings("arguments"), job.Token);
-            while (!running.IsCompleted && !disconnected.IsCompleted)
-            {
-                await Task.WhenAny(running, disconnected, Task.Delay(500, disconnectWatch.Token));
-                if (!running.IsCompleted && !Allowed()) { job.Cancel(); break; }
-            }
-            if (disconnected.IsCompleted)
-            {
-                job.Cancel();
-                try { await running; } catch { }
-                return;
-            }
-            disconnectWatch.Cancel();
-            try { await disconnected; } catch (OperationCanceledException) { }
-            Reply reply;
-            try { reply = Reply.Success(request.Id, await running); }
-            catch (OperationCanceledException) { reply = Reply.Failure(request.Id, "maintenance_cancelled", "Privileged command was cancelled or reached its deadline."); }
-            catch (Exception ex) { reply = Reply.Failure(request.Id, "maintenance_failed", ex.Message); }
+            var reply = await RefreshAsync(pipe, lease, request);
+            if (reply == null) return;
             try { await Wire.WriteAsync(pipe, reply, lifetime); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException) { return; }
         }
+    }
+#endif
+
+    private async Task<Reply?> RefreshAsync(NamedPipeServerStream pipe, MaintenanceLease lease, Request request)
+    {
+        try
+        {
+            MaintenanceLease.ValidateCommand(request);
+            // Only the installed application can refresh its signed service. No operator commands.
+            if (request.Args.Str("file") != SupportPlatformPaths.ApplicationExecutable ||
+                request.Args.Strings("arguments") is not (["--support-refresh-launch", _] or ["--support-refresh-launch", _, _]))
+                throw new ArgumentException("Only a Remote Debugger service refresh is allowed.");
+        }
+        catch (ArgumentException ex)
+        {
+            return Reply.Failure(request.Id, "maintenance_invalid_request", ex.Message);
+        }
+
+        // A lease can outlive a lock or fast user switch. Check the actual console
+        // token for every command, including requests from older desktop clients.
+        var generation = Generation;
+        bool Allowed() => WindowsAdmin.IsActiveAdministrator(lease.SessionId, lease.UserSid) &&
+            generation == Generation;
+        if (!Allowed())
+        {
+            return Reply.Failure(request.Id, "administrator_required", WindowsAdmin.Required);
+        }
+        using var job = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        job.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
+        using var disconnectWatch = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        byte[] marker = new byte[1];
+        Task<int> disconnected = pipe.ReadAsync(marker.AsMemory(), disconnectWatch.Token).AsTask();
+        Task<object> running = Operations.RunAsync(SupportPlatformPaths.ApplicationExecutable, request.Args.Strings("arguments"), job.Token);
+        while (!running.IsCompleted && !disconnected.IsCompleted)
+        {
+            await Task.WhenAny(running, disconnected, Task.Delay(500, disconnectWatch.Token));
+            if (!running.IsCompleted && !Allowed()) { job.Cancel(); break; }
+        }
+        if (disconnected.IsCompleted)
+        {
+            job.Cancel();
+            try { await running; } catch { }
+            return null;
+        }
+        disconnectWatch.Cancel();
+        try { await disconnected; } catch (OperationCanceledException) { }
+        Reply reply;
+        try { reply = Reply.Success(request.Id, await running); }
+        catch (OperationCanceledException) { reply = Reply.Failure(request.Id, "maintenance_cancelled", "Privileged command was cancelled or reached its deadline."); }
+        catch (Exception ex) { reply = Reply.Failure(request.Id, "maintenance_failed", ex.Message); }
+        return reply;
     }
 
     public void Dispose() => Dispose(windowsShutdown: false);
@@ -511,8 +564,16 @@ internal sealed class SupportBrokerHost : IDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
 #if RD_NATIVE_DESKTOP
         // Cancellation signals the listener and drains outstanding overlapped I/O.
-        if (server != null && !server.Wait(TimeSpan.FromSeconds(5)))
-            System.Diagnostics.Trace.WriteLine("Support operations still draining on shutdown.");
+        try
+        {
+            if (server != null && !server.Wait(TimeSpan.FromSeconds(5)))
+                System.Diagnostics.Trace.WriteLine("Support operations still draining on shutdown.");
+        }
+        catch (AggregateException ex)
+        {
+            // A failed watcher must not prevent worker and lease cleanup.
+            System.Diagnostics.Trace.WriteLine("Support shutdown: " + ex.GetBaseException().GetType().Name);
+        }
 #endif
         WanFirewall.Remove();
         power.Stop(windowsShutdown);

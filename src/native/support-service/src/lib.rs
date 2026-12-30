@@ -1,11 +1,20 @@
 //! Windows service lifetime for the installed, signed support host.
 //! No network endpoints, credentials or per-user tokens cross this boundary.
 mod broker;
+mod console;
+mod dispatch;
 mod peer;
+mod share;
 mod standby;
+mod supervisor;
+mod wts;
 use std::{
     ffi::OsString,
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 use windows_service::{
@@ -23,17 +32,40 @@ const FAILED: u32 = 1064;
 const INTERVAL: Duration = Duration::from_secs(2);
 type Host = extern "system" fn(u32, u32, i32) -> i32;
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
+static SESSION: AtomicU64 = AtomicU64::new(1);
 define_windows_service!(start, service_main);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn rd_session_generation() -> u64 {
+    SESSION.load(Ordering::Acquire)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 enum Action {
     Start = 1,
-    Session = 2,
-    Poll = 3,
-    Stop = 4,
-    Shutdown = 5,
+    Listen,
+    Supervise,
+    Standby,
+    Background,
+    ResetShares,
+    Session,
+    PowerSession,
+    Busy,
+    KeepActive,
+    Park,
+    Stop,
+    Shutdown,
 }
+
+const STARTUP: [Action; 5] = [
+    Action::Start,
+    Action::Listen,
+    Action::Supervise,
+    Action::Standby,
+    Action::Background,
+];
+const CHANGE: [Action; 3] = [Action::ResetShares, Action::Session, Action::PowerSession];
 
 fn status(state: ServiceState, code: u32) -> ServiceStatus {
     use ServiceState::*;
@@ -73,7 +105,7 @@ fn serve(
     }
     let mut stop = Action::Stop;
     let mut code = FAILED;
-    if host(Action::Start, 0, 0) == 0 && report(Running, 0) {
+    if STARTUP.into_iter().all(|step| host(step, 0, 0) == 0) && report(Running, 0) {
         loop {
             match next() {
                 Ok(ServiceControl::Shutdown) => {
@@ -86,24 +118,28 @@ fn serve(
                     break;
                 }
                 Ok(ServiceControl::SessionChange(c)) => {
-                    if host(
-                        Action::Session,
-                        c.reason.to_raw(),
-                        c.notification.session_id as i32,
-                    ) != 0
-                    {
+                    if !CHANGE.into_iter().all(|step| {
+                        host(step, c.reason.to_raw(), c.notification.session_id as i32) == 0
+                    }) {
                         break;
                     }
                 }
                 Ok(_) => {}
-                Err(Timeout) => match host(Action::Poll, 0, 0) {
-                    0 => continue,
-                    1 => {
-                        code = 0;
-                        break;
+                Err(Timeout) => {
+                    let step = match host(Action::Busy, 0, 0) {
+                        0 => Action::Park,
+                        1 => Action::KeepActive,
+                        _ => break,
+                    };
+                    match host(step, 0, 0) {
+                        0 => continue,
+                        1 if step == Action::Park => {
+                            code = 0;
+                            break;
+                        }
+                        _ => break,
                     }
-                    _ => break,
-                },
+                }
                 Err(Disconnected) => break,
             }
         }
@@ -123,6 +159,9 @@ fn service_main(_: Vec<OsString>) {
     let Ok(handle) = service_control_handler::register(NAME, move |event| {
         match event {
             ServiceControl::Stop | ServiceControl::Shutdown | ServiceControl::SessionChange(_) => {
+                // Invalidate in-flight work immediately, even when the main
+                // service loop is still draining the preceding WTS event.
+                SESSION.fetch_add(1, Ordering::AcqRel);
                 let _ = send.send(event);
             }
             ServiceControl::Interrogate => {}
@@ -195,8 +234,15 @@ mod tests {
             calls,
             [
                 (Action::Start, 0, 0),
+                (Action::Listen, 0, 0),
+                (Action::Supervise, 0, 0),
+                (Action::Standby, 0, 0),
+                (Action::Background, 0, 0),
+                (Action::ResetShares, 7, 7),
                 (Action::Session, 7, 7),
-                (Action::Poll, 0, 0),
+                (Action::PowerSession, 7, 7),
+                (Action::Busy, 0, 0),
+                (Action::Park, 0, 0),
                 (Action::Shutdown, 0, 0)
             ]
         );
@@ -225,15 +271,15 @@ mod tests {
                 |action, _, _| {
                     calls.push(action);
                     match action {
-                        Action::Start if failed => -1,
-                        Action::Poll => 1,
+                        Action::Listen if failed => -1,
+                        Action::Park => 1,
                         _ => 0,
                     }
                 },
                 || Err(mpsc::RecvTimeoutError::Timeout),
             );
             assert_eq!(calls.last(), Some(&Action::Stop));
-            assert_eq!(calls.len(), if failed { 2 } else { 3 });
+            assert_eq!(calls.len(), if failed { 3 } else { STARTUP.len() + 3 });
             assert_eq!(
                 last,
                 Some((ServiceState::Stopped, if failed { FAILED } else { 0 }))

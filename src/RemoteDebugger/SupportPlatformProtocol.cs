@@ -140,9 +140,13 @@ internal static class SupportPipeIdentity
         Func<VerifiedProcessIdentity, bool>? supervisedWorker)
     {
         if (supervisedWorker?.Invoke(identity) == true) return identity;
+#if RD_NATIVE_DESKTOP
+        if (!NativeBrokerIdentity.IsRegistered(identity, configuration))
+#else
         if (identity.SessionId <= 0 ||
             !string.Equals(identity.UserSid, configuration.RegisteredUserSid, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Path.GetFullPath(identity.ExecutablePath), Path.GetFullPath(configuration.RegisteredApplicationPath), StringComparison.OrdinalIgnoreCase))
+#endif
             throw new UnauthorizedAccessException("Broker client process path, user, or interactive session does not match provisioning.");
         // Local IPC trusts the provisioned installation and Windows process
         // identity. Publisher verification belongs to installation and updates.
