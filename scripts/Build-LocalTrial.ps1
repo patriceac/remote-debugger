@@ -75,7 +75,8 @@ try {
         $probe = Start-Process -FilePath $helper -ArgumentList '--verify-payload' -WindowStyle Hidden -PassThru -Wait
         if ($probe.ExitCode -ne 0) { throw 'The signed helper rejected the trial image.' }
         if ($StageOnly) { return }
-        & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 (Get-ControllerCredentialArgument) "/DTrialBootstrap=$helper" "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
+        $repair = & "$PSScriptRoot\Build-StandbyFirewall.ps1" -Trial $trial
+        & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 "/DFirewallRepair=$repair" (Get-ControllerCredentialArgument) "/DTrialBootstrap=$helper" "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
         if ($LASTEXITCODE) { throw 'Receiver trial installer compilation failed.' }
         $setupHash = Set-LocalTrialSignature $setup $version
         [pscustomobject]@{ Installer = $setup; SHA256 = $setupHash; Version = $version; ExecutableSha256 = $appHash; HelperSha256 = $helperHash }
@@ -114,7 +115,8 @@ try {
     } | ConvertTo-Json | Set-Content -LiteralPath "$release\build-info.json" -Encoding utf8
 
     if ($StageOnly) { return }
-    & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 (Get-ControllerCredentialArgument) "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
+    $repair = & "$PSScriptRoot\Build-StandbyFirewall.ps1" -Trial $trial
+    & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 "/DFirewallRepair=$repair" (Get-ControllerCredentialArgument) "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
     if ($LASTEXITCODE) { throw 'Local trial installer compilation failed.' }
     $setupHash = Set-LocalTrialSignature $setup $version
     [pscustomobject]@{ Installer = $setup; SHA256 = $setupHash; Version = $version; ExecutableSha256 = $appHash; PayloadSha256 = $hashes }

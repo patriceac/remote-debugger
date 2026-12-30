@@ -99,6 +99,31 @@ public sealed class InstallerDefinitionTests
         Assert.DoesNotContain("Exec(", role);
     }
 
+    internal sealed record FirewallRule(string ApplicationName, string Name = "remotedebugger.exe",
+        int Direction = 1, int Action = 1, bool Enabled = true, int Profiles = 4, int Protocol = 6,
+        string LocalPorts = "*", string RemotePorts = "*", string LocalAddresses = "*", string RemoteAddresses = "*",
+        string InterfaceTypes = "All", object? Interfaces = null, string? ServiceName = null, int SecureFlags = 0,
+        string? LocalUserAuthorizedList = null, string? RemoteUserAuthorizedList = null, string? RemoteMachineAuthorizedList = null);
+
+    [Fact]
+    public void StandbyMigrationOnlyInheritsMatchingWindowsFirewallGrants()
+    {
+        const string app = @"C:\Program Files\RemoteDebugger\RemoteDebugger.exe";
+        var rule = new FirewallRule(app.ToLowerInvariant());
+        Assert.Equal(45832, StandbyFirewall.MigrationPort(6));
+        Assert.Equal(45833, StandbyFirewall.MigrationPort(17));
+        Assert.False(StandbyFirewall.IsSource(rule with { Protocol = 256 }, app, 256));
+        Assert.True(StandbyFirewall.IsSource(rule, app, 6));
+        Assert.True(StandbyFirewall.IsSource(rule with { Protocol = 17 }, app, 17));
+        foreach (var other in new[] {
+            rule with { ApplicationName = @"C:\Other\RemoteDebugger.exe" }, rule with { Protocol = 17 },
+            rule with { Enabled = false }, rule with { Direction = 2 }, rule with { Action = 0 }, rule with { Profiles = 2 },
+            rule with { LocalPorts = "80" }, rule with { RemotePorts = "443" }, rule with { RemoteAddresses = "192.0.2.1" },
+            rule with { LocalAddresses = "192.0.2.2" }, rule with { InterfaceTypes = "Lan" }, rule with { ServiceName = "Other" },
+            rule with { SecureFlags = 1 }, rule with { RemoteUserAuthorizedList = "restricted" } })
+            Assert.False(StandbyFirewall.IsSource(other, app, 6), other.ToString());
+    }
+
     [Fact]
     public void ManagedUpgradeArmsRecoveryBeforeShutdownAndCommitsOnlyAfterOriginalUserCheck()
     {

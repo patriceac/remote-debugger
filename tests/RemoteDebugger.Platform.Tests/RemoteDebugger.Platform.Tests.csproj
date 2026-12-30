@@ -14,5 +14,6 @@
     <Compile Include="../RemoteDebugger.Lab/ProvisioningEvidence.cs" Link="ProvisioningEvidence.cs" />
     <Compile Include="../RemoteDebugger.Lab/PowerCredentialFixture.cs" Link="PowerCredentialFixture.cs" />
     <Compile Include="../UpdateAcceptanceAuthority.cs" Link="UpdateAcceptanceAuthority.cs" />
+    <Compile Include="../../installer/StandbyFirewall.cs" Link="StandbyFirewall.cs" />
   </ItemGroup>
 </Project>

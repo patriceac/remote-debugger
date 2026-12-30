@@ -84,6 +84,10 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
 #ifdef NativeStandby
+#ifndef FirewallRepair
+  #error The Rust trial requires the signed LAN repair helper
+#endif
+Source: "{#FirewallRepair}"; DestName: "RemoteDebugger-LAN-Repair.exe"; Flags: dontcopy noencryption
 #ifdef TrialBootstrap
 Source: "{#TrialBootstrap}"; DestName: "RemoteDebugger-TrialBootstrap.exe"; Flags: dontcopy noencryption
 Source: "{#TrialBootstrap}"; DestDir: "{app}"; DestName: "RemoteDebugger-TrialDesktopCheck.exe"; Flags: ignoreversion deleteafterinstall; Permissions: users-readexec
@@ -307,6 +311,12 @@ begin
       if not RunInstallerHelper('--installer-commit-upgrade ' + IntToStr(GetCurrentProcessId())) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       UpgradePending := False;
+#ifdef NativeStandby
+      ExtractTemporaryFile('RemoteDebugger-LAN-Repair.exe');
+      if not Exec(ExpandConstant('{tmp}\RemoteDebugger-LAN-Repair.exe'), '', ExpandConstant('{sys}'),
+        SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+        RaiseException('Remote Debugger was installed but LAN permission migration failed. Run RemoteDebugger-LAN-Repair.exe.');
+#endif
 #ifdef AdminCredentialPath
       ApplyControllerMode();
 #endif
@@ -366,8 +376,20 @@ end;
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
+#ifdef NativeStandby
+  Policy, Rules: Variant;
+#endif
 begin
   Result := Exec(ExpandConstant('{app}\{#AppExeName}'), '--support-uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := Result and (ResultCode = 0);
+#ifdef NativeStandby
+  if Result then
+  begin
+    Policy := CreateOleObject('HNetCfg.FwPolicy2');
+    Rules := Policy.Rules;
+    Rules.Remove('Remote Debugger - Migrated LAN TCP');
+    Rules.Remove('Remote Debugger - Migrated LAN UDP');
+  end;
+#endif
   if not Result then SuppressibleMsgBox('Protected support could not be removed. Finish any active update and retry uninstall.', mbError, MB_OK, IDOK);
 end;
