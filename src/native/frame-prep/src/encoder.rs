@@ -187,7 +187,7 @@ mod tests {
         let (w, h, pitch) = (320, 240, 1296);
         let mut pixels = vec![0u8; h * pitch];
         for row in pixels.chunks_exact_mut(pitch).take(h / 2) {
-            for px in row[..w * 4].chunks_exact_mut(4) {
+            for px in row[..w * 4].as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&[0, 0, 255, 255]);
             }
         }

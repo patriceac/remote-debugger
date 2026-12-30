@@ -204,6 +204,69 @@ fn jpeg_accepts_exactly_half_and_refuses_a_short_baseline_before_writing() {
 }
 
 #[test]
+fn jpeg_preserves_rgbx_crop_negative_pitch_and_bilinear_scaling() {
+    let (w, h) = (643usize, 365usize);
+    let packed = data(w * h * 4);
+    let pitch = w * 4 + 24;
+    let mut bottom_up = vec![63u8; pitch * h];
+    for (row, rgbx) in bottom_up
+        .chunks_exact_mut(pitch)
+        .rev()
+        .zip(packed.chunks_exact(w * 4))
+    {
+        row[12..12 + rgbx.len()].copy_from_slice(rgbx);
+    }
+    let frame = rd_video::Frame::from_bgra(w as u32, h as u32, packed).unwrap();
+    for (tw, th, quality) in [(643, 365, 101), (320, 182, -1)] {
+        let expected = frame.jpeg(tw as u32, quality.clamp(30, 95) as u32).unwrap();
+        let (mut packet, mut elapsed) = (ptr::null_mut(), 0.0);
+        unsafe {
+            let len = jpeg::rd_frame_jpeg_encode(
+                bottom_up.as_ptr().add((h - 1) * pitch + 12),
+                -(pitch as i32),
+                w as i32,
+                h as i32,
+                0,
+                tw,
+                th,
+                quality,
+                &mut packet,
+                &mut elapsed,
+            );
+            assert_eq!(len as usize, expected.len());
+            assert_eq!(slice::from_raw_parts(packet, len as usize), expected);
+            assert!(elapsed.is_finite() && elapsed >= 0.0);
+            jpeg::rd_frame_jpeg_free(packet, len);
+        }
+    }
+}
+
+#[test]
+fn jpeg_refuses_truncated_rows_and_oversize_packets_without_returning_a_pointer() {
+    let noisy = data(2048 * 2048 * 4);
+    for (stride, expected) in [(8191, -1), (8192, -2)] {
+        let (mut packet, mut elapsed) = (ptr::dangling_mut(), -1.0);
+        let result = unsafe {
+            jpeg::rd_frame_jpeg_encode(
+                noisy.as_ptr(),
+                stride,
+                2048,
+                2048,
+                0,
+                2048,
+                2048,
+                95,
+                &mut packet,
+                &mut elapsed,
+            )
+        };
+        assert_eq!(result, expected);
+        assert!(packet.is_null());
+        assert_eq!(elapsed, 0.0);
+    }
+}
+
+#[test]
 fn invalid_layouts_are_rejected_before_writing() {
     let mut bytes = [42; 64];
     let p = bytes.as_mut_ptr();

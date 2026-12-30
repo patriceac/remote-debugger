@@ -13,6 +13,7 @@ use std::{
 };
 
 pub use encode::{BitmapEncoder, EncodeSettings, Encoded, Encoder};
+pub use gdi::encode_bitmap_jpeg;
 pub use present::{Cursor, CursorPosition, paint};
 
 const MAX_PACKET: usize = 4 * 1024 * 1024 - 25;

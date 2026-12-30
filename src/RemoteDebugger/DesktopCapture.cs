@@ -295,6 +295,9 @@ public static class DesktopCapture
         var sw = Stopwatch.StartNew();
         int width = maxWidth <= 0 ? capture.Bitmap.Width : Math.Min(capture.Bitmap.Width, Math.Clamp(maxWidth, 320, 3840));
         int height = (int)Math.Round(capture.Bitmap.Height * (double)width / capture.Bitmap.Width);
+#if RD_NATIVE_DESKTOP
+        byte[] bytes = NativeFrames.EncodeJpeg(capture.Bitmap, width, height, quality, out double jpegMs);
+#else
         using var resized = width != capture.Bitmap.Width ? new Bitmap(width, height, PixelFormat.Format24bppRgb) : null;
         if (resized != null) using (var g = Graphics.FromImage(resized)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(capture.Bitmap, new Rectangle(0, 0, width, height)); }
         using var ms = new MemoryStream(); using var parameters = new EncoderParameters(1); parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Clamp(quality, 30, 95));
@@ -303,6 +306,7 @@ public static class DesktopCapture
         double jpegMs = sw.Elapsed.TotalMilliseconds - jpegStart;
         if (ms.Length > 2 * 1024 * 1024) throw new IOException("Encoded image exceeds 2 MiB; lower maxWidth or quality.");
         byte[] bytes = ms.ToArray();
+#endif
         return new EncodedJpeg(new ScreenFrame(sequence, capture.CapturedUtc, capture.Geometry, width, height, capture.TotalCaptureMs + sw.Elapsed.TotalMilliseconds, "image/jpeg", includeBase64 ? Convert.ToBase64String(bytes) : "", capture.CopyMs, jpegMs), bytes);
     }
 

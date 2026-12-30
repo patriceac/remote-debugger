@@ -184,35 +184,98 @@ pub fn encode(
     height: u32,
     quality: u32,
 ) -> io::Result<Vec<u8>> {
-    const JPEG: GUID = GUID::from_u128(0x557cf401_1a04_11d3_9a73_0000f81ef32e);
-    const RGB24: i32 = 0x0002_1808;
     if size(frame.width, frame.height)? != frame.pixels().len() {
         return Err(invalid("Inconsistent source dimensions"));
     }
     size(width, height)?;
+    // SAFETY: this opaque viewer frame owns the validated packed buffer.
+    unsafe {
+        encode_scan(
+            frame.pixels().as_ptr(),
+            frame.width as i32 * 4,
+            [frame.width, frame.height],
+            PARGB,
+            crop,
+            [width, height],
+            quality,
+        )
+    }
+    .map(|(bytes, _)| bytes)
+    .map_err(|e| {
+        if e.kind() == io::ErrorKind::FileTooLarge {
+            invalid("Invalid encoded image size or image exceeds 2 MiB")
+        } else {
+            e
+        }
+    })
+}
+
+/// Encode a locked Windows bitmap, preserving its original alpha semantics.
+/// The dimensions describe an existing crop if the caller selected a region.
+/// Timing covers only the JPEG save, not downscaling or packet copying.
+///
+/// # Safety
+/// Scan0 must point to the first logical row of a live GDI+ read lock, with
+/// height rows of width * 4 accessible bytes separated by the signed stride.
+pub unsafe fn encode_bitmap_jpeg(
+    scan0: *const u8,
+    stride: i32,
+    [sw, sh]: [i32; 2],
+    alpha: bool,
+    [w, h]: [i32; 2],
+    quality: i32,
+) -> io::Result<(Vec<u8>, f64)> {
+    const RGB: i32 = 0x0002_2009;
+    const ARGB: i32 = 0x0026_200a;
+    if scan0.is_null()
+        || stride % 4 != 0
+        || !(1..=sw).contains(&w)
+        || !(1..=sh).contains(&h)
+        || stride.unsigned_abs() / 4 < sw as u32
+        || (stride.unsigned_abs() as u64) * sh as u64 > isize::MAX as u64
+    {
+        return Err(invalid("Invalid locked JPEG surface"));
+    }
+    let _runtime = Runtime::acquire()?;
+    // SAFETY: the owner holds the bitmap lock until encoding has finished.
+    unsafe {
+        encode_scan(
+            scan0,
+            stride,
+            [sw as u32, sh as u32],
+            if alpha { ARGB } else { RGB },
+            None,
+            [w as u32, h as u32],
+            quality.clamp(30, 95) as u32,
+        )
+    }
+}
+
+unsafe fn encode_scan(
+    scan0: *const u8,
+    stride: i32,
+    [source_width, source_height]: [u32; 2],
+    format: i32,
+    crop: Option<[u32; 4]>,
+    [width, height]: [u32; 2],
+    quality: u32,
+) -> io::Result<(Vec<u8>, f64)> {
+    const JPEG: GUID = GUID::from_u128(0x557cf401_1a04_11d3_9a73_0000f81ef32e);
+    const RGB24: i32 = 0x0002_1808;
     let (w, h) = (width as i32, height as i32);
-    let (sw, sh) = (frame.width as i32, frame.height as i32);
+    let (sw, sh) = (source_width as i32, source_height as i32);
     // SAFETY: the source remains immutable and live throughout the call.
     // Crops are checked against the outer dimensions before cloning. A resized
     // destination is owned by GDI+ and closed after its Graphics object.
     unsafe {
         let source = Owned::new(
-            |out| {
-                gp::GdipCreateBitmapFromScan0(
-                    sw,
-                    sh,
-                    sw * 4,
-                    PARGB,
-                    frame.pixels().as_ptr(),
-                    out.cast(),
-                )
-            },
+            |out| gp::GdipCreateBitmapFromScan0(sw, sh, stride, format, scan0, out.cast()),
             gp::GdipDisposeImage,
         )?;
         let image = if let Some([x, y, cw, ch]) = crop {
             if (cw, ch) != (width, height)
-                || x.saturating_add(cw) > frame.width
-                || y.saturating_add(ch) > frame.height
+                || x.saturating_add(cw) > source_width
+                || y.saturating_add(ch) > source_height
             {
                 return Err(invalid("Invalid JPEG crop"));
             }
@@ -223,7 +286,7 @@ pub fn encode(
                         y as i32,
                         w,
                         h,
-                        PARGB,
+                        format,
                         source.0.cast(),
                         out.cast(),
                     )
@@ -263,10 +326,15 @@ pub fn encode(
                 Value: (&raw mut quality).cast(),
             }],
         };
+        let start = std::time::Instant::now();
         check(gp::GdipSaveImageToStream(image.0, stream.0, &JPEG, &params))?;
+        let jpeg_ms = start.elapsed().as_secs_f64() * 1000.0;
         let mut len = 0;
-        if IStream_Size(stream.0, &mut len) != 0 || !(1..=2 * 1024 * 1024).contains(&len) {
+        if IStream_Size(stream.0, &mut len) != 0 || len == 0 {
             return Err(invalid("Invalid encoded image size or image exceeds 2 MiB"));
+        }
+        if len > 2 * 1024 * 1024 {
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }
         let mut data = vec![0; len as usize];
         if IStream_Reset(stream.0) != 0
@@ -274,6 +342,6 @@ pub fn encode(
         {
             return Err(io::Error::other("Failed to read encoded JPEG"));
         }
-        Ok(data)
+        Ok((data, jpeg_ms))
     }
 }

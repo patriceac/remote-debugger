@@ -6,6 +6,7 @@
 #[cfg(target_arch = "x86_64")]
 mod avx2;
 mod encoder;
+mod jpeg;
 mod pacing;
 mod region;
 pub use region::rd_frame_jpeg_region;

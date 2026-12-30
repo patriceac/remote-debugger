@@ -12,6 +12,8 @@ internal static class NativeFrames
     private delegate int Rows(nint a, int pitchA, nint b, int pitchB, int width, int height);
     private delegate int Scan(nint a, int pitch, int width, int height);
     private delegate int Delta(nint src, int pitch, int width, int height, nint baseline, int count, int compare, nint bounds);
+    private delegate int Jpeg(nint src, int pitch, int width, int height, int alpha, int targetWidth, int targetHeight, int quality, out nint packet, out double jpegMs);
+    private delegate void Free(nint packet, int length);
     private static readonly nint Module = SupportInstaller.UpdateGuard.LoadFramePrep();
     internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
@@ -21,6 +23,29 @@ internal static class NativeFrames
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
     private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");
     private static readonly Delta Region = Export<Delta>("rd_frame_jpeg_region");
+    private static readonly Jpeg Encode = Export<Jpeg>("rd_frame_jpeg_encode");
+    private static readonly Free FreeJpeg = Export<Free>("rd_frame_jpeg_free");
+
+    internal static byte[] EncodeJpeg(Bitmap image, int width, int height, int quality, out double jpegMs)
+    {
+        var format = DesktopCapture.ReadFormat(image);
+        var data = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly, format);
+        try
+        {
+            int length = Encode(data.Scan0, data.Stride, data.Width, data.Height, format == PixelFormat.Format32bppRgb ? 0 : 1,
+                width, height, quality, out var packet, out jpegMs);
+            if (length == -2) throw new IOException("Encoded image exceeds 2 MiB; lower maxWidth or quality.");
+            if (length is <= 0 or > 2097152 || packet == 0) throw new InvalidDataException("Failed to encode the JPEG frame.");
+            try
+            {
+                byte[] bytes = GC.AllocateUninitializedArray<byte>(length);
+                Marshal.Copy(packet, bytes, 0, length);
+                return bytes;
+            }
+            finally { FreeJpeg(packet, length); }
+        }
+        finally { image.UnlockBits(data); }
+    }
 
     private static bool Checked(int result) => result switch
     {
