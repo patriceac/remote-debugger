@@ -38,6 +38,8 @@ mod jpeg;
 #[cfg(windows)]
 mod maintenance;
 #[cfg(windows)]
+mod maintenance_client;
+#[cfg(windows)]
 mod monitors;
 #[cfg(windows)]
 mod network;

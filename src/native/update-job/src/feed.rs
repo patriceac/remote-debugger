@@ -5,9 +5,8 @@ use crate::{
     storage::{self, Release},
     wide,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_device_proof::Identity;
-use rd_update_job::{Publisher, verify_package, version};
+use rd_update_job::{Publisher, WindowsManifest, verify_package};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -20,45 +19,13 @@ use std::{
 };
 use windows_sys::{Win32::Networking::WinHttp::*, core::w};
 
-const CHUNK: usize = 16 * 1024 * 1024;
-const MAX_MANIFEST: usize = 4096;
+const CHUNK: usize = WindowsManifest::CHUNK_SIZE;
 const MAX_REQUEST: usize = 8192;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Manifest {
-    product: String,
-    #[serde(flatten)]
     pub release: Release,
     size: usize,
-    signature: String,
-}
-
-pub fn release_number(s: &str) -> bool {
-    version(s).is_ok_and(|v| s == format!("{}.{}.{}", v[0], v[1], v[2]))
-}
-
-impl Manifest {
-    fn parse(raw: &[u8], publisher: &Publisher) -> io::Result<Self> {
-        require(raw.len() <= MAX_MANIFEST)?;
-        let manifest: Self = storage::decode(raw)?;
-        manifest.release.validate()?;
-        let item = &manifest.release;
-        require(
-            manifest.product == "RemoteDebugger.Windows.v1"
-                && release_number(&item.version)
-                && (1..=32 * CHUNK).contains(&manifest.size)
-                && (1..=1024).contains(&manifest.signature.len()),
-        )?;
-        let message = format!(
-            "{}|{}|{}|{}",
-            manifest.product, item.version, item.sha256, manifest.size
-        );
-        let sig = STANDARD
-            .decode(&manifest.signature)
-            .map_err(|_| io::ErrorKind::InvalidData)?;
-        publisher.verify_manifest(message.as_bytes(), &sig)?;
-        Ok(manifest)
-    }
 }
 
 struct Handle(*mut c_void);
@@ -253,8 +220,17 @@ impl<'a> Feed<'a> {
             .map_err(wrap)
     }
     pub fn check(&self) -> io::Result<Manifest> {
-        let raw = self.send("latest.json", None, MAX_MANIFEST).map_err(wrap)?;
-        Manifest::parse(&raw, self.publisher)
+        let raw = self
+            .send("latest.json", None, WindowsManifest::MAX_BYTES)
+            .map_err(wrap)?;
+        let item = WindowsManifest::parse(&raw, self.publisher)?;
+        Ok(Manifest {
+            release: Release {
+                version: item.version,
+                sha256: item.sha256,
+            },
+            size: item.size,
+        })
     }
     pub fn report(&self, state: &str, release: &Release) -> io::Result<()> {
         self.post(
@@ -316,30 +292,5 @@ impl<'a> Feed<'a> {
             let _ = storage::remove(dest);
         }
         result
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    #[ignore = "requires local signed RD build and the Windows release manifest"]
-    fn saved_release_manifest_has_a_valid_signature_and_fails_after_a_change() {
-        let path = std::env::var_os("RD_TEST_SIGNED_IMAGE").unwrap();
-        let publisher = Publisher::inspect(Path::new(&path)).unwrap();
-        let path = std::env::var_os("RD_TEST_MANIFEST").unwrap();
-        let bytes = std::fs::read(path).unwrap();
-        Manifest::parse(&bytes, &publisher).unwrap();
-        for (k, v) in [
-            ("product", json!("other")),
-            ("version", json!("0.00.1")),
-            ("sha256", json!("F".repeat(64))),
-            ("size", json!(32 * CHUNK + 1)),
-            ("size", json!(1)),
-        ] {
-            let mut data: Value = serde_json::from_slice(&bytes).unwrap();
-            data[k] = v;
-            assert!(Manifest::parse(&serde_json::to_vec(&data).unwrap(), &publisher).is_err());
-        }
     }
 }

@@ -13,21 +13,21 @@ internal sealed class CatalogCandidate(CatalogEntry entry, string file, SafeHand
     public void Dispose() => owner.Dispose();
 }
 
-internal static class CatalogSources
+internal static class NativeMaintenanceClient
 {
     private delegate int Cancelled();
     private delegate void Report(int percent);
-    private delegate nint Source(byte[] request, nuint length, SafeHandle review, Cancelled cancelled,
+    private delegate nint Request(byte[] request, nuint length, SafeHandle review, Cancelled cancelled,
         Report? progress, out nint data, out int size);
     private delegate void Release(nint reply);
-    private static readonly Source Run = NativeFrames.Export<Source>("rd_catalog_request");
-    private static readonly Release End = NativeFrames.Export<Release>("rd_catalog_release");
+    private static readonly Request Run = NativeFrames.Export<Request>("rd_maintenance_request");
+    private static readonly Release End = NativeFrames.Export<Release>("rd_maintenance_release");
 
     private static readonly Reply NoReview = new();
 
     // Rust owns the response bytes and, for WinGet, the temporary directory.
     // Keep that directory alive until the user finishes reviewing or uploading.
-    private sealed class Reply : SafeHandle
+    internal sealed class Reply : SafeHandle
     {
         internal Reply() : base(0, true) { }
         public override bool IsInvalid => handle == 0;
@@ -47,9 +47,9 @@ internal static class CatalogSources
                 out var data, out int length));
             if (failure != null) throw failure;
             ct.ThrowIfCancellationRequested();
-            if (IsInvalid || data == 0 || length <= 0) throw new InvalidDataException("Invalid catalog request.");
+            if (IsInvalid || data == 0 || length <= 0) throw new InvalidDataException("Invalid maintenance request.");
             var response = JsonSerializer.Deserialize<Response>(new ReadOnlySpan<byte>((void*)data, length), Json.Options)
-                ?? throw new InvalidDataException("Empty catalog response.");
+                ?? throw new InvalidDataException("Empty maintenance response.");
             GC.KeepAlive(this);
             if (response.Cancelled) throw new OperationCanceledException(response.Error, ct);
             if (response.Error != null) throw new InvalidDataException(response.Error);
@@ -58,7 +58,7 @@ internal static class CatalogSources
     }
 
     internal sealed record Response(WingetResult[]? Results, CatalogEntry? Entry, string? FileName,
-        CatalogEntry[]? Entries, JsonElement? Command, string? Error, bool Cancelled);
+        CatalogEntry[]? Entries, JsonElement? Result, string? Error, bool Cancelled);
 
     internal static Task<Response> RequestAsync(object request, CancellationToken ct,
         SafeHandle? review = null, IProgress<int>? progress = null) => Task.Run(() =>
@@ -66,9 +66,12 @@ internal static class CatalogSources
         using var reply = new Reply();
         return reply.Read(request, ct, review, progress);
     }, ct);
+}
 
+internal static class CatalogSources
+{
     internal static async Task<WingetResult[]> SearchAsync(string query, CancellationToken ct) =>
-        (await RequestAsync(new { action = "search", query }, ct)).Results ?? throw new InvalidDataException();
+        (await NativeMaintenanceClient.RequestAsync(new { action = "search", query }, ct)).Results ?? throw new InvalidDataException();
 
     internal static Task<CatalogCandidate> InspectAsync(string file, CancellationToken ct) =>
         ReviewAsync(new { action = "inspect", file }, ct);
@@ -78,7 +81,7 @@ internal static class CatalogSources
 
     private static Task<CatalogCandidate> ReviewAsync(object request, CancellationToken ct) => Task.Run(() =>
     {
-        var reply = new Reply();
+        var reply = new NativeMaintenanceClient.Reply();
         try
         {
             var response = reply.Read(request, ct);

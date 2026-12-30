@@ -1,6 +1,6 @@
 //! Interactive worker side of the signed Solitaire package contract.
 use rd_update_job::{durable, mailbox::SoftwareExit, user_package::UserPackage};
-use std::{io, path::Path, process::Command, ptr, slice};
+use std::{io, path::Path, process::Command, ptr};
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
@@ -115,34 +115,6 @@ pub(super) fn resume(package: &UserPackage, root: &Path) -> io::Result<()> {
             .spawn()?,
     );
     Ok(())
-}
-
-/// Only the maintenance UI still needs a managed view of the signed release.
-/// # Safety
-/// The manifest and output buffers must be valid, disjoint and live for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_user_package(
-    manifest: *const u8,
-    len: usize,
-    output: *mut u8,
-    capacity: usize,
-) -> i32 {
-    if manifest.is_null() || !(1..=16384).contains(&len) || output.is_null() || capacity > 512 {
-        return -1;
-    }
-    let bytes = unsafe { slice::from_raw_parts(manifest, len) };
-    let Ok(package) = UserPackage::parse(bytes, None) else {
-        return -1;
-    };
-    let details = serde_json::json!({
-        "product": package.product, "version": package.version, "sha256": package.sha256
-    })
-    .to_string();
-    if details.len() > capacity {
-        return -1;
-    }
-    unsafe { ptr::copy_nonoverlapping(details.as_ptr(), output, details.len()) };
-    details.len() as i32
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ pub(super) struct Network {
 
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
 const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
+const JOBS: &str = "/v1/windows/jobs";
 const CATALOG: &str = "/v1/windows/jobs/catalog";
 
 fn catalog_post(suffix: &str) -> bool {
@@ -157,7 +158,7 @@ impl Network {
         controller: bool,
         limit: usize,
     ) -> io::Result<(StatusCode, Bytes)> {
-        let seconds = if path.starts_with(CATALOG) {
+        let seconds = if path.starts_with(JOBS) {
             30
         } else if path.starts_with("/v1/pair/") {
             10
@@ -282,7 +283,7 @@ impl Network {
         self.json("/v1/windows/status", None, 512 * 1024).await
     }
 
-    pub async fn catalog_request(
+    pub async fn maintenance_request(
         &self,
         suffix: &str,
         body: Option<Vec<u8>>,
@@ -293,12 +294,15 @@ impl Network {
                 "Private Windows maintenance is unavailable.",
             ));
         }
-        let expected = match &body {
-            None if suffix.is_empty() => StatusCode::OK,
-            Some(_) if catalog_post(suffix) => StatusCode::NO_CONTENT,
+        let expected = match (suffix, body.is_some()) {
+            ("/status" | "/software.json" | "/latest.json" | "/catalog", false) => StatusCode::OK,
+            ("" | "/cancel", true) => StatusCode::NO_CONTENT,
+            (route, true) if route.strip_prefix("/catalog").is_some_and(catalog_post) => {
+                StatusCode::NO_CONTENT
+            }
             _ => return Err(denied()),
         };
-        let path = format!("{CATALOG}{suffix}");
+        let path = format!("{JOBS}{suffix}");
         let (status, data) = tokio::select! {
             biased;
             _ = async {

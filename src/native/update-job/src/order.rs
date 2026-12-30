@@ -3,7 +3,10 @@
 use crate::{digest_id, require, version};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::{
-    ecdsa::{Signature, VerifyingKey, signature::Verifier},
+    ecdsa::{
+        Signature, SigningKey, VerifyingKey,
+        signature::{Signer, Verifier},
+    },
     pkcs8::DecodePublicKey,
 };
 use serde::{Deserialize, Serialize};
@@ -44,6 +47,8 @@ fn label(value: &str) -> bool {
 }
 
 impl MaintenanceOrder {
+    pub const MAX_AGE: i64 = 7 * 86400;
+
     pub fn is_software(&self) -> bool {
         self.operation == "install"
     }
@@ -60,7 +65,7 @@ impl MaintenanceOrder {
                 && digest_id(&self.sha256)
                 && self.issued > 0
                 && self.expires > self.issued
-                && self.expires - self.issued <= 7 * 86400,
+                && self.expires - self.issued <= Self::MAX_AGE,
         )?;
         if self.is_software() {
             require(
@@ -91,6 +96,14 @@ impl MaintenanceOrder {
             self.issued,
             self.expires
         ))
+    }
+
+    /// Validate and sign exactly the record checked by the enrolled updater.
+    pub fn sign(mut self, key: &SigningKey) -> io::Result<Self> {
+        require(self.signature.is_empty())?;
+        let signature: Signature = key.sign(self.canonical()?.as_bytes());
+        self.signature = STANDARD.encode(signature.to_bytes());
+        Ok(self)
     }
 
     /// Check the production administrator signature, exact enrolled target and expiry.
@@ -125,7 +138,6 @@ impl MaintenanceOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::ecdsa::{SigningKey, signature::Signer};
     #[test]
     fn signed_order_is_bound_to_exact_target_expiry_action_and_authority() {
         let key = SigningKey::from_bytes(&[11; 32].into()).unwrap();
@@ -144,8 +156,7 @@ mod tests {
             expires: now.unix_timestamp() + 100,
             signature: String::new(),
         };
-        let sig: Signature = key.sign(order.canonical().unwrap().as_bytes());
-        order.signature = STANDARD.encode(sig.to_bytes());
+        order = order.sign(&key).unwrap();
         assert!(order.verify_with(key.verifying_key(), &target, now).is_ok());
         assert!(order.verify(&target, now).is_err());
         assert!(

@@ -951,6 +951,7 @@ dependencies = [
  "rand 0.10.5",
  "rcgen",
  "rd-device-proof",
+ "rd-update-job",
  "ring",
  "serde",
  "serde_json",

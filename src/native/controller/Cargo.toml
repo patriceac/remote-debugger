@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 rd-device-proof = { path = "../device-proof" }
+rd-update-job = { path = "../update-job" }
 base64 = "0.22"
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

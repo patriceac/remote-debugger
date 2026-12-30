@@ -28,7 +28,7 @@ internal sealed class MaintenanceForm : MaintenanceDialog
     private readonly List<Choice> packages = [];
     private MaintenanceDevice? device;
     private MaintenanceJob[] jobs = [];
-    private Manifest? release;
+    private Choice? release;
     private int softwareIndex;
     private bool debugger, busy, refreshing, loaded, offline, targetChanged, accountChanged, rollback;
 
@@ -84,7 +84,7 @@ internal sealed class MaintenanceForm : MaintenanceDialog
         var signed = Read(client.DebuggerAsync(ct));
         await Task.WhenAll(status, software, catalog, signed);
         if (ct.IsCancellationRequested) return;
-        release = await signed;
+        release = await signed is { } rd ? new("", MaintenanceOrder.Debugger, rd.Version, rd.Sha256) : null;
         if (await software is { } game)
             packages.Add(new("Solitaire Collection", game.Product, game.Version, game.Sha256));
         foreach (var app in await catalog ?? []) packages.Add(FromCatalog(app));
@@ -203,7 +203,7 @@ internal sealed class MaintenanceForm : MaintenanceDialog
 
     private Choice? Selected => !debugger ? packages.ElementAtOrDefault(softwareIndex) :
         rollback ? device is { Version: { } v, Sha256: { } hash } ? new("", MaintenanceOrder.Debugger, v, hash) : null :
-        release is { } rd ? new("", MaintenanceOrder.Debugger, rd.Version, rd.Sha256) : null;
+        release;
 
     private void Render()
     {

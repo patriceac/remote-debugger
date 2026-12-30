@@ -3,7 +3,7 @@
 #[path = "../../desktop-cli/src/winget.rs"]
 mod winget;
 
-use crate::installer;
+use crate::{installer, maintenance_client};
 use rd_controller::catalog::{self, Entry, label};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,13 +24,31 @@ use windows_sys::Win32::Storage::FileSystem::{
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Search { query: String },
-    Inspect { file: String },
-    Download { id: String, version: String },
-    List { root: PathBuf },
-    Remove { root: PathBuf, id: String },
-    Add { root: PathBuf },
+    Search {
+        query: String,
+    },
+    Inspect {
+        file: String,
+    },
+    Download {
+        id: String,
+        version: String,
+    },
+    List {
+        root: PathBuf,
+    },
+    Remove {
+        root: PathBuf,
+        id: String,
+    },
+    Add {
+        root: PathBuf,
+    },
     Command(Command),
+    Jobs {
+        root: PathBuf,
+        job: maintenance_client::Request,
+    },
 }
 
 #[derive(Deserialize)]
@@ -276,7 +294,11 @@ fn execute(
             )?;
             json!({"entry":entry})
         }
-        Request::Command(command) => json!({"command":command.run(cancelled)?}),
+        Request::Command(command) => json!({"result":command.run(cancelled)?}),
+        Request::Jobs { root, job } => {
+            let client = catalog::online(catalog::authorize(&root)?)?;
+            json!({"result":job.run(&client, cancelled)?})
+        }
     };
     Ok(Reply {
         data: serde_json::to_vec(&value)?,
@@ -291,7 +313,7 @@ type Cancelled = extern "system" fn() -> i32;
 /// reply for this call. Data and size point to writable outputs.
 /// The returned bytes remain valid until the host releases the reply once.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_catalog_request(
+pub unsafe extern "system" fn rd_maintenance_request(
     input: *const u8,
     len: usize,
     reviewed: *const c_void,
@@ -332,9 +354,9 @@ pub unsafe extern "system" fn rd_catalog_request(
 }
 
 /// # Safety
-/// Pass only a live reply returned by rd_catalog_request, exactly once.
+/// Pass only a live reply returned by rd_maintenance_request, exactly once.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_catalog_release(reply: *mut c_void) {
+pub unsafe extern "system" fn rd_maintenance_release(reply: *mut c_void) {
     if !reply.is_null() {
         drop(unsafe { Box::from_raw(reply.cast::<Reply>()) });
     }

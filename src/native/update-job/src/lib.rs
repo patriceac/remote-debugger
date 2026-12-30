@@ -4,6 +4,7 @@ mod authenticode;
 pub mod catalog;
 pub mod durable;
 pub mod mailbox;
+mod manifest;
 mod order;
 pub mod selection;
 pub mod user_package;
@@ -20,6 +21,7 @@ use subtle::ConstantTimeEq;
 use windows_sys::Win32::Storage::FileSystem::*;
 
 pub use authenticode::Publisher;
+pub use manifest::WindowsManifest;
 pub use order::MaintenanceOrder;
 pub use version_info::version;
 pub(crate) use version_info::{VersionInfo, checked, require, wide};

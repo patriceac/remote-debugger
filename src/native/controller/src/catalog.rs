@@ -99,8 +99,7 @@ impl Controller {
         body: Option<Vec<u8>>,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<bytes::Bytes> {
-        self.runtime
-            .block_on(self.network.catalog_request(suffix, body, cancelled))
+        self.maintenance_request(&format!("/catalog{suffix}"), body, cancelled)
     }
 
     pub fn catalog_list(&self, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<Entry>> {

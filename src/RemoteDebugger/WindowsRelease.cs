@@ -6,10 +6,15 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
+#if RD_NATIVE_DESKTOP
+internal static class Manifest
+#else
 internal sealed record Manifest(string Product, string Version, string Sha256, int Size, string Signature)
+#endif
 {
     internal const int ChunkSize = 16 * 1024 * 1024;
 
+#if !RD_NATIVE_DESKTOP
     internal static Manifest Parse(byte[] data, X509Certificate2 publisher)
     {
         var release = JsonSerializer.Deserialize<Manifest>(data, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? throw new InvalidDataException();
@@ -29,4 +34,5 @@ internal sealed record Manifest(string Product, string Version, string Sha256, i
 
     internal bool IsNewer(string installed, string? failed) =>
         Sha256 != failed && UpdatePolicy.ReleaseVersion(Version) > UpdatePolicy.ReleaseVersion(installed);
+#endif
 }

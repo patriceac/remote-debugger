@@ -68,7 +68,6 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         using var key = Open();
         return entry.Sign(key);
     }
-#endif
 
     internal MaintenanceOrder Sign(MaintenanceOrder order)
     {
@@ -76,6 +75,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         using var key = Open();
         return order.Sign(key);
     }
+#endif
 
     public string Sign(string nonce, string target, string operation, string binary)
     {

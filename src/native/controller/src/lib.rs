@@ -11,6 +11,7 @@ macro_rules! discovery_log {
 pub mod catalog;
 mod discovery;
 mod enrollment;
+pub mod jobs;
 mod pairing;
 mod phone;
 mod preferences;
