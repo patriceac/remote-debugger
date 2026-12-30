@@ -113,7 +113,7 @@ internal static class SupportService
 #endif
 }
 
-internal sealed class SupportBrokerHost : IDisposable
+internal sealed partial class SupportBrokerHost : IDisposable
 {
     private readonly CancellationToken lifetime;
     private readonly SupportConfiguration configuration;
@@ -162,10 +162,6 @@ internal sealed class SupportBrokerHost : IDisposable
 #endif
     }
 
-    private bool Busy => updates.HasActiveWork || power.RestartPending ||
-        File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
-        UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy;
-
 #if RD_NATIVE_DESKTOP
     internal int Apply(SupportService.Control action, SupportSessionChange change)
     {
@@ -182,7 +178,7 @@ internal sealed class SupportBrokerHost : IDisposable
             case SupportService.Control.ResetShares: shares.Reset(); break;
             case SupportService.Control.Session: unattended.NoteSessionChange(change); break;
             case SupportService.Control.PowerSession: power.SessionChanged(change); break;
-            case SupportService.Control.Busy: return Busy ? 1 : 0;
+            case SupportService.Control.Busy: return CheckBusy(ReadStartupFact);
             case SupportService.Control.KeepActive: unattended.KeepActive(); break;
             case SupportService.Control.Park: return unattended.TryPark() ? 1 : 0;
             default: return -1;
@@ -190,6 +186,10 @@ internal sealed class SupportBrokerHost : IDisposable
         return 0;
     }
 #else
+    private bool Busy => updates.HasActiveWork || power.RestartPending ||
+        File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
+        UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy;
+
     // Let SCM unload this session-only process once the Rust receiver is
     // healthy. Recheck work immediately before stopping, including reconnects.
     internal bool TryReturnToStandby()
@@ -211,24 +211,39 @@ internal sealed class SupportBrokerHost : IDisposable
             if (TryReturnToStandby()) { stop(); return; }
         }
     }
-#endif
 
     private async Task AfterServiceStartAsync()
     {
         // Both the installer and the feed start this service before committing the new files.
         while (UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending)) await Task.Delay(1000, lifetime);
         if (lifetime.IsCancellationRequested) return;
-        try { SupportInstaller.EnsureInteractiveQueryAccess(); }
-        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Service query access deferred: " + ex.GetType().Name); }
-        // A feed swap can replace the app's explicit ACL. Fix it before any user's shortcut needs it.
-        try { using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint); }
-        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Application launch access deferred: " + ex.GetType().Name); }
+        EnsureQueryAccess();
+        EnsureApplicationAccess();
         RuntimeCache.AfterCommit();
-        try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
-        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
+        MigrateUpdater();
         _ = Task.Run(() => SoftwareDelivery.ListenAsync(configuration, lifetime), lifetime);
         await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime);
         if (UpdaterEnrollment.Ready && File.Exists(WindowsFeed.Enrolled)) await MachineUpdateCheck.ListenAsync(lifetime);
+    }
+#endif
+
+    private static void EnsureQueryAccess()
+    {
+        try { SupportInstaller.EnsureInteractiveQueryAccess(); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Service query access deferred: " + ex.GetType().Name); }
+    }
+
+    private void EnsureApplicationAccess()
+    {
+        // A feed swap can replace the app's explicit ACL. Fix it before any user's shortcut needs it.
+        try { using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Application launch access deferred: " + ex.GetType().Name); }
+    }
+
+    private void MigrateUpdater()
+    {
+        try { SupportInstaller.MigrateUpdater(configuration, lifetime); }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Updater migration deferred: " + ex.GetType().Name); }
     }
 
     private string? MachineEnrollmentIdentity() => UpdaterEnrollment.EligibleIdentity(UnattendedSupport.Root, unattended.Enabled);

@@ -19,6 +19,46 @@ const CHECK: i32 = 1;
 const REMEMBER: i32 = 2;
 const MACHINE: i32 = 3;
 
+// Unlike an approval, preparation only reserves a process and its pipe.
+// The host compares raw Windows SIDs and retains ownership of both handles.
+const PREPARE: i32 = 0;
+const BEFORE_LAUNCH: i32 = 1;
+const TAKE: i32 = 2;
+
+#[repr(i32)]
+#[derive(Debug, PartialEq)]
+pub(super) enum PendingAction {
+    Discard,
+    Keep,
+    Start,
+    Reuse,
+}
+
+#[unsafe(no_mangle)]
+pub(super) extern "system" fn rd_share_pending(
+    event: i32,
+    session: i32,
+    sid_len: i32,
+    observed_session: i32,
+    same_user: i32,
+    cancelled: i32,
+    locked: i32,
+    enabled: i32,
+) -> PendingAction {
+    use PendingAction::*;
+    if session <= 0 || sid_len <= 0 || cancelled != 0 {
+        return Discard;
+    }
+    let matches = session == observed_session && same_user == 1;
+    match event {
+        PREPARE if matches => Keep,
+        PREPARE => Start,
+        BEFORE_LAUNCH if matches && locked == 1 => Start,
+        TAKE if matches && enabled == 1 => Reuse,
+        _ => Discard,
+    }
+}
+
 /// # Safety
 /// The service pins the state exclusively and supplies readable UTF-16 fields
 /// for the call. No borrowed pointers or machine-wide grants are retained.
@@ -86,6 +126,24 @@ pub(super) unsafe extern "system" fn rd_share_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_process_follows_the_locked_user_and_requires_sharing_to_reuse() {
+        use PendingAction::*;
+        assert_eq!(rd_share_pending(PREPARE, 0, 0, 2, 0, 0, 0, 0), Discard);
+        assert_eq!(rd_share_pending(PREPARE, 2, 4, 2, 1, 0, 0, 0), Keep);
+        assert_eq!(rd_share_pending(PREPARE, 2, 4, 2, 0, 0, 0, 0), Start);
+        assert_eq!(rd_share_pending(BEFORE_LAUNCH, 2, 4, 2, 1, 0, 1, 0), Start);
+        assert_eq!(
+            rd_share_pending(BEFORE_LAUNCH, 2, 4, 2, 1, 0, 0, 0),
+            Discard
+        );
+        assert_eq!(rd_share_pending(TAKE, 2, 4, 2, 1, 0, 0, 1), Reuse);
+        assert_eq!(rd_share_pending(TAKE, 2, 4, 3, 1, 0, 0, 1), Discard);
+        assert_eq!(rd_share_pending(TAKE, 2, 4, 2, 0, 0, 0, 1), Discard);
+        assert_eq!(rd_share_pending(TAKE, 2, 4, 2, 1, 1, 0, 1), Discard);
+        assert_eq!(rd_share_pending(TAKE, 2, 4, 2, 1, 0, 0, 0), Discard);
+    }
 
     #[test]
     fn approval_expires_on_switch_and_machine_grants_are_never_cached() {

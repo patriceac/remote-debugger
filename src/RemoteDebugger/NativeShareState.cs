@@ -19,6 +19,18 @@ internal unsafe struct NativeShareState
     private static readonly Transition Move = Marshal.GetDelegateForFunctionPointer<Transition>(
         NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_share_state"));
 
+    internal enum PendingEvent { Prepare, BeforeLaunch, Take }
+    internal enum PendingAction { Discard, Keep, Start, Reuse }
+    private delegate PendingAction PendingPlan(PendingEvent phase, int session, int sidLength,
+        int observedSession, int sameUser, int cancelled, int locked, int enabled);
+    private static readonly PendingPlan Plan = Marshal.GetDelegateForFunctionPointer<PendingPlan>(
+        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_share_pending"));
+
+    internal static PendingAction Pending(PendingEvent phase, int session, string? sid, int observedSession,
+        string? observedSid, bool cancelled = false, bool locked = false, bool enabled = false) =>
+        Plan(phase, session, sid?.Length ?? 0, observedSession, sid == observedSid ? 1 : 0,
+            cancelled ? 1 : 0, locked ? 1 : 0, enabled ? 1 : 0);
+
     internal readonly long Generation => generation;
     internal void Reset() => Move(ref this, Action.Reset, 0, 0, null, 0, null, 0);
     internal bool IsApproved(int id, string user, string peer) => Apply(Action.Check, generation, id, user, peer);

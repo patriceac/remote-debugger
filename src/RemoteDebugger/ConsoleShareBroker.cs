@@ -4,6 +4,10 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using PendingAction = RemoteDebugger.NativeShareState.PendingAction;
+using PendingEvent = RemoteDebugger.NativeShareState.PendingEvent;
+#endif
 
 namespace RemoteDebugger;
 
@@ -34,16 +38,29 @@ internal sealed class ConsoleShareBroker
     private Pending? pending;
 
     internal static bool MatchesLockedConsole(int session, string? sid, (int Id, string? UserSid) console, bool? locked) =>
+#if RD_NATIVE_DESKTOP
+        NativeShareState.Pending(PendingEvent.BeforeLaunch, session, sid, console.Id, console.UserSid,
+            locked: locked == true) == PendingAction.Start;
+#else
         session > 0 && !string.IsNullOrEmpty(sid) && session == console.Id && sid == console.UserSid && locked == true;
+#endif
 
     // Warm only the ordinary user process. No request, grant or sharing scope crosses the pipe here.
     internal void PrepareForUnlock(int session, string? userSid, string publisher, CancellationToken lifetime)
     {
         lock (sync)
         {
+#if RD_NATIVE_DESKTOP
+            var plan = NativeShareState.Pending(PendingEvent.Prepare, session, userSid, pending?.Session ?? 0,
+                pending?.Sid, cancelled: lifetime.IsCancellationRequested);
+            if (plan == PendingAction.Keep) return;
+            DiscardPending();
+            if (plan != PendingAction.Start || userSid == null || lifetime.IsCancellationRequested) return;
+#else
             if (pending != null && pending.Session == session && pending.Sid == userSid && !lifetime.IsCancellationRequested) return;
             DiscardPending();
             if (session <= 0 || string.IsNullOrEmpty(userSid) || lifetime.IsCancellationRequested) return;
+#endif
             var next = pending = new Pending(session, userSid, CancellationTokenSource.CreateLinkedTokenSource(lifetime));
             next.Stop.CancelAfter(TimeSpan.FromSeconds(20)); // Limit startup time while the service waits for the pipe.
             var ct = next.Stop.Token;
@@ -85,8 +102,14 @@ internal sealed class ConsoleShareBroker
         lock (sync)
         {
             Bootstrap? result = null;
-            if (enabled && pending is { Ready: { } ready } p && p.Session == session && p.Sid == sid &&
-                !p.Stop.IsCancellationRequested && !ready.Helper.HasExited && ready.Pipe.IsConnected)
+            if (pending is { Ready: { } ready } p &&
+#if RD_NATIVE_DESKTOP
+                NativeShareState.Pending(PendingEvent.Take, session, sid, p.Session, p.Sid,
+                    cancelled: p.Stop.IsCancellationRequested, enabled: enabled) == PendingAction.Reuse &&
+#else
+                enabled && p.Session == session && p.Sid == sid && !p.Stop.IsCancellationRequested &&
+#endif
+                !ready.Helper.HasExited && ready.Pipe.IsConnected)
             {
                 result = ready;
                 p.Ready = null;

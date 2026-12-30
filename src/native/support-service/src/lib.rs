@@ -6,7 +6,9 @@ mod dispatch;
 mod peer;
 mod share;
 mod standby;
+mod startup;
 mod supervisor;
+mod wire;
 mod wts;
 use std::{
     ffi::OsString,

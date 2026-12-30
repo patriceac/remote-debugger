@@ -14,14 +14,38 @@ internal static class NativeSupportBroker
 {
     internal static readonly nint Module = SupportInstaller.UpdateGuard.LoadService();
     private delegate void Client(nint pipe, int pid, long ticks, int session, nint sid, nint image);
-    private delegate int Exchange(nint body, int length, out nint result, ref int mode);
+    [Flags] private enum WireFlags { Keep = 1, Lease = 2, Error = 4, Close = 8 }
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly unsafe struct Text
+    {
+        private readonly nint pointer;
+        internal readonly int Length;
+        internal ReadOnlySpan<byte> Bytes => new((void*)pointer, Length);
+        public override string ToString() => Encoding.UTF8.GetString(Bytes);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct Call
+    {
+        internal readonly Text Id, Operation, Arguments;
+        internal readonly int Seconds;
+        internal readonly WireFlags Flags;
+
+        // The signed pipe peer supplies identity. No credentials or desktop
+        // capabilities from the remote protocol are used by broker handlers.
+        internal Request Request() => new(Id.ToString(), "", Operation.ToString(),
+            Arguments.Length == 0 ? default : JsonSerializer.Deserialize<JsonElement>(Arguments.Bytes, Json.Options),
+            Seconds, KeepAlive: Flags.HasFlag(WireFlags.Keep));
+    }
+
+    private delegate int Exchange(in Call call, out nint result, out WireFlags flags);
     private delegate int Listener(byte[] security, SafeWaitHandle stop, SafeWaitHandle ready, Client accept);
     private delegate void Pump(nint pipe, SafeWaitHandle stop, Exchange exchange);
     private delegate int Schedule(byte[] operation, int length, int flags, out int slot);
     private static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Listener Listen = Export<Listener>("rd_broker_listen");
-    private static readonly Pump Serve = Export<Pump>("rd_broker_pump");
+    private static readonly Pump Serve = Export<Pump>("rd_broker_serve");
     private static readonly Schedule Check = Export<Schedule>("rd_broker_route");
     internal delegate ulong Epoch();
     internal static readonly Epoch Generation = Export<Epoch>("rd_session_generation");
@@ -137,39 +161,35 @@ internal static class NativeSupportBroker
         return server;
     }
 
-    private static unsafe void Handle(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
+    private static void Handle(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
         Dispatch dispatch, SafeWaitHandle stop, CancellationToken lifetime)
     {
         GCHandle pinned = default;
         Refresh? refresh = null;
-        int Respond(nint body, int length, out nint result, ref int mode)
+        int Respond(in Call call, out nint result, out WireFlags flags)
         {
             result = 0;
+            flags = 0;
             try
             {
                 if (pinned.IsAllocated) pinned.Free();
-                string? id = null;
                 Reply? reply;
-                bool keep = false;
                 try
                 {
-                    if (length is <= 0 or > Wire.MaxFrame) throw new InvalidDataException("Invalid frame length.");
-                    var request = JsonSerializer.Deserialize<Request>(new ReadOnlySpan<byte>((void*)body, length), Json.Options)
-                        ?? throw new InvalidDataException("Empty message.");
-                    id = request.Id;
-                    if (mode == 1 && refresh != null)
+                    var request = call.Request();
+                    if (call.Flags.HasFlag(WireFlags.Lease) && refresh != null)
                         reply = refresh(request).GetAwaiter().GetResult();
-                    else if (mode == 0 && refresh == null)
+                    else if (!call.Flags.HasFlag(WireFlags.Lease) && refresh == null)
                     {
                         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                         deadline.CancelAfter(TimeSpan.FromSeconds(35));
                         reply = dispatch(pipe, caller, request, deadline, handler => refresh = handler)
                             .GetAwaiter().GetResult();
-                        if (refresh != null) mode = 1;
+                        if (refresh != null) flags = WireFlags.Lease;
                     }
                     else return 0;
-                    if (reply == null) return 0;
-                    keep = reply.KeepAlive || mode == 1;
+                    if (reply == null || reply.Id != request.Id) return 0;
+                    if (reply.KeepAlive) flags |= WireFlags.Keep;
                 }
                 catch (Exception ex)
                 {
@@ -180,13 +200,18 @@ internal static class NativeSupportBroker
                         ArgumentException or InvalidDataException or JsonException => "broker_invalid_request",
                         _ => "broker_operation_failed"
                     };
-                    reply = Reply.Failure(id ?? Guid.NewGuid().ToString(), code, ex.Message);
+                    flags = WireFlags.Close;
+                    reply = Reply.Failure(call.Id.ToString(), code, ex.Message);
                 }
-                var bytes = JsonSerializer.SerializeToUtf8Bytes(reply, Json.Options);
+                // Rust owns the envelope and the connection state. Only the
+                // handler's result is pinned until the next callback or exit.
+                if (!reply.Ok) flags |= WireFlags.Error;
+                var bytes = reply.Ok ? JsonSerializer.SerializeToUtf8Bytes(reply.Data, Json.Options)
+                    : JsonSerializer.SerializeToUtf8Bytes(new[] { reply.Error, reply.Message }, Json.Options);
                 if (bytes.Length > Wire.MaxFrame) return 0;
                 pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                 result = pinned.AddrOfPinnedObject();
-                return keep ? bytes.Length : -bytes.Length;
+                return bytes.Length;
             }
             catch { return 0; }
         }
