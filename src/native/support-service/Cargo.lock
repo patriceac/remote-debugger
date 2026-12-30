@@ -53,6 +53,7 @@ name = "rd-support-service"
 version = "0.12.7"
 dependencies = [
  "windows-service",
+ "windows-sys",
  "winresource",
 ]
 

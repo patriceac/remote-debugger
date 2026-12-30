@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace RemoteDebugger;
 
-// Bitmaps and mapped GPU rows stay owned and locked by the capture provider.
+// Rust owns the GPU session. The host lends the locked destination bitmap.
 // These synchronous calls never retain pointers or open the input desktop.
 internal static class NativeFrames
 {
@@ -15,7 +15,6 @@ internal static class NativeFrames
     internal enum GpuOp { Acquire = 1, Map, Lock, Unlock, Unmap, Release }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     internal delegate int GpuStep(GpuOp op, uint waitMs, out nint data, out int pitch);
-    internal delegate int GpuRead(GpuStep step, int width, int height, int wgc, int hasFrame, int half, uint waitMs);
     private delegate int Scan(nint a, int pitch, int width, int height);
     private delegate int Delta(nint src, int pitch, int width, int height, nint baseline, int count, int compare, nint bounds);
     private delegate int Jpeg(nint src, int pitch, int width, int height, int alpha, int targetWidth, int targetHeight, int quality, out nint packet, out double jpegMs);
@@ -26,7 +25,6 @@ internal static class NativeFrames
     private static readonly Rows Match = Export<Rows>("rd_frame_same");
     private static readonly Rows CopyRows = Export<Rows>("rd_frame_copy");
     private static readonly Gdi CopyDc = Export<Gdi>("rd_frame_gdi_copy");
-    internal static readonly GpuRead ReadGpu = Export<GpuRead>("rd_frame_gpu_read");
     private static readonly Rows Scale = Export<Rows>("rd_frame_copy_half");
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
     private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");

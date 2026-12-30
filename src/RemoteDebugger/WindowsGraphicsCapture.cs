@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Vortice.Direct3D11;
@@ -91,3 +92,4 @@ internal sealed class WindowsGraphicsCapture : IDisposable
         session?.Dispose(); frames?.Dispose(); device?.Dispose(); ready.Dispose();
     }
 }
+#endif

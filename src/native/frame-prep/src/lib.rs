@@ -1,11 +1,13 @@
-//! Synchronous transforms over caller-owned BGRA rows and Windows DCs.
-//! The caller opens the DCs. No pointers or handles are retained. Scan0 addresses
+//! Native Windows capture sessions and synchronous BGRA transforms.
+//! No caller-owned pointers or DCs are retained. Scan0 addresses
 //! the first logical row even when the byte stride is negative.
 //! The predicates return 1 for true, 0 for false.
 //! Invalid layouts return -1 without touching the destination.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+#[cfg(windows)]
+mod dxgi;
 mod encoder;
 #[cfg(windows)]
 mod gdi;
@@ -13,9 +15,11 @@ mod gpu;
 mod jpeg;
 mod pacing;
 mod region;
+mod source;
+#[cfg(windows)]
+mod wgc;
 #[cfg(windows)]
 pub use gdi::rd_frame_gdi_copy;
-pub use gpu::rd_frame_gpu_read;
 pub use region::rd_frame_jpeg_region;
 #[cfg(test)]
 mod tests;

@@ -28,8 +28,21 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     private Bitmap? previousGdi;
     private string? gdiLayout;
     private string gdiFrame = "";
+#if RD_NATIVE_DESKTOP
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SourceState
+    {
+        public long NextMs;
+        public int Retries, Defer;
+    }
+    private enum SourceEvent { Open, Active, Failed }
+    private delegate int SourcePlan(ref SourceState state, long nowMs, SourceEvent action, int repaint);
+    private static readonly SourcePlan SelectSource = NativeFrames.Export<SourcePlan>("rd_frame_source");
+    private SourceState source = new() { Defer = deferGpu ? 1 : 0 };
+#else
     private long nextGpuAttempt;
     private int gpuRetries;
+#endif
     internal int? RequiredConsoleSession { get; } = allowPrivileged ? null : CurrentSession();
     private static int CurrentSession() => ProcessIdentity.ProcessIdToSessionId(Environment.ProcessId, out var session) && session > 0
         ? session : throw new InputBlockedException("No interactive Windows session.");
@@ -146,17 +159,22 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     }
     public string? CaptureGpu(string device, ref Bitmap target)
     {
+#if RD_NATIVE_DESKTOP
+        int wait = SelectSource(ref source, Environment.TickCount64,
+            gpu == null ? SourceEvent.Open : SourceEvent.Active, WaitForRepaint ? 1 : 0);
+        if (wait < 0) return null;
+#else
         if (deferGpu) { deferGpu = false; return null; }
+        if (gpu == null && Environment.TickCount64 < nextGpuAttempt) return null;
+        if (gpu == null) nextGpuAttempt = long.MaxValue;
+        int wait = WaitForRepaint ? 16 : 0;
+#endif
         try
         {
-            if (gpu == null && Environment.TickCount64 >= nextGpuAttempt)
-            {
-                nextGpuAttempt = long.MaxValue;
-                gpu = DxgiCapture.Create(device, target.Size, allowGraphicsCapture && DesktopCapture.UserDesktopIsActive);
-            }
+            gpu ??= DxgiCapture.Create(device, target.Size, allowGraphicsCapture && DesktopCapture.UserDesktopIsActive);
             if (gpu == null) return null;
             var half = HalfSize(target.Size);
-            var fingerprint = gpu.Capture(target, half, WaitForRepaint ? 16u : 0u);
+            var fingerprint = gpu.Capture(target, half, (uint)wait);
             if (half != null) target = half;
             return fingerprint;
         }
@@ -165,16 +183,24 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             // The outgoing relay stream may still own this output during the first
             // direct capture. Keep delivering GDI frames while it releases duplication.
             gpu?.Dispose(); gpu = null;
+#if RD_NATIVE_DESKTOP
+            SelectSource(ref source, Environment.TickCount64, SourceEvent.Failed, 0);
+#else
             if (gpuRetries < 2)
                 nextGpuAttempt = Environment.TickCount64 + 2000 * ++gpuRetries;
+#endif
             return null;
         }
     }
     internal void ResetAfterDesktopSwitch()
     {
         gpu?.Dispose(); gpu = null;
+#if RD_NATIVE_DESKTOP
+        source = new() { Defer = 1 };
+#else
         nextGpuAttempt = gpuRetries = 0;
         deferGpu = true; // Get a fresh first frame before restarting desktop duplication.
+#endif
     }
     public void Dispose() { gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
 }

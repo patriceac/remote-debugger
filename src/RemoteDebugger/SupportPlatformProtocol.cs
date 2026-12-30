@@ -133,7 +133,12 @@ internal static class SupportPipeIdentity
         Func<VerifiedProcessIdentity, bool>? supervisedWorker = null)
     {
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        var identity = ProcessIdentity.Capture(checked((int)pid));
+        return VerifyIdentity(ProcessIdentity.Capture(checked((int)pid)), configuration, supervisedWorker);
+    }
+
+    internal static VerifiedProcessIdentity VerifyIdentity(VerifiedProcessIdentity identity, SupportConfiguration configuration,
+        Func<VerifiedProcessIdentity, bool>? supervisedWorker)
+    {
         if (supervisedWorker?.Invoke(identity) == true) return identity;
         if (identity.SessionId <= 0 ||
             !string.Equals(identity.UserSid, configuration.RegisteredUserSid, StringComparison.OrdinalIgnoreCase) ||

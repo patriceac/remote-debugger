@@ -1,12 +1,12 @@
 //! One synchronous transaction on the caller's existing DXGI/WGC session.
-//! The caller owns the typed COM interfaces. We borrow only mapped byte rows.
+//! The native capture session owns the COM interfaces. Only the output is borrowed.
 use crate::{Rows, rd_frame_copy, rd_frame_copy_half, rd_frame_empty};
 
 // Keep in sync with NativeFrames.GpuOp. Only Acquire returns 0 (timeout)
 // or 2 (DXGI mouse-only update). All other successful operations return 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(i32)]
-enum Op {
+pub(crate) enum Op {
     Acquire = 1,
     Map = 2,
     Lock = 3,
@@ -16,12 +16,10 @@ enum Op {
 }
 
 #[derive(Default)]
-struct Plane {
-    data: *mut u8,
-    pitch: i32,
+pub(crate) struct Plane {
+    pub(crate) data: *mut u8,
+    pub(crate) pitch: i32,
 }
-
-type Step = unsafe extern "system" fn(i32, u32, *mut *mut u8, *mut i32) -> i32;
 
 /// Returns 1 for a copied image, 0 to keep the current version and -1 on
 /// failure. Only successful image copies advance the caller's frame version.
@@ -30,40 +28,7 @@ type Step = unsafe extern "system" fn(i32, u32, *mut *mut u8, *mut i32) -> i32;
 /// The synchronous callback must not unwind. Map and Lock lend disjoint, valid
 /// BGRA rows until Unmap and Unlock respectively. Lock exposes the destination
 /// at half width and height when requested. Neither pointer escapes this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_gpu_read(
-    step: Option<Step>,
-    width: i32,
-    height: i32,
-    wgc: i32,
-    has_frame: i32,
-    half: i32,
-    wait_ms: u32,
-) -> i32 {
-    let Some(step) = step else { return -1 };
-    if ![wgc, has_frame, half].iter().all(|v| matches!(v, 0 | 1))
-        || width <= 0
-        || height <= 0
-        || width.checked_mul(4).is_none()
-        || (half == 1 && (width | height) & 1 != 0)
-        || wait_ms > i32::MAX as u32
-    {
-        return -1;
-    }
-    unsafe {
-        read(
-            |op, wait, plane| step(op as i32, wait, &mut plane.data, &mut plane.pitch),
-            width,
-            height,
-            wgc == 1,
-            has_frame == 1,
-            half == 1,
-            wait_ms,
-        )
-    }
-}
-
-unsafe fn read(
+pub(crate) unsafe fn read(
     mut step: impl FnMut(Op, u32, &mut Plane) -> i32,
     width: i32,
     height: i32,

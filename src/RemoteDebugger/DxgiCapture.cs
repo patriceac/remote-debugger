@@ -1,7 +1,11 @@
 using System.Drawing.Imaging;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+#else
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
+#endif
 
 namespace RemoteDebugger;
 
@@ -9,6 +13,98 @@ namespace RemoteDebugger;
 // When duplication is unavailable, supported LAN sessions can use the same readback with Windows Graphics Capture.
 internal sealed class DxgiCapture : IDisposable
 {
+    internal long ReadyTicks { get; private set; }
+    private readonly string identity = Guid.NewGuid().ToString("N");
+
+#if RD_NATIVE_DESKTOP
+    // The pinned Rust module owns the device, duplication or WGC session, and
+    // staging texture. Only a locked destination is borrowed by the native copy.
+    private delegate int CreateSession(nint name, int length, int width, int height, int allowWgc, out nint session);
+    private delegate long ReadSession(GpuHandle session, NativeFrames.GpuStep step, int half, uint waitMs);
+    private delegate void CloseSession(nint session);
+    private static readonly CreateSession Open = NativeFrames.Export<CreateSession>("rd_dxgi_open");
+    private static readonly ReadSession Read = NativeFrames.Export<ReadSession>("rd_dxgi_read");
+    private static readonly CloseSession Close = NativeFrames.Export<CloseSession>("rd_dxgi_close");
+
+    private sealed class GpuHandle : SafeHandle
+    {
+        internal GpuHandle(nint value) : base(0, true) => SetHandle(value);
+        public override bool IsInvalid => handle == 0;
+        protected override bool ReleaseHandle() { DxgiCapture.Close(handle); return true; }
+    }
+
+    private readonly GpuHandle session;
+    private readonly Size size;
+    internal string Method { get; }
+
+    private DxgiCapture(nint handle, Size size, string method)
+    {
+        session = new(handle);
+        this.size = size;
+        Method = method;
+    }
+
+    public static unsafe DxgiCapture? Create(string deviceName, Size size, bool allowGraphicsCapture)
+    {
+        bool wgc = allowGraphicsCapture && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+        fixed (char* name = deviceName)
+        {
+            int method = Open((nint)name, deviceName.Length, size.Width, size.Height, wgc ? 1 : 0, out var handle);
+            return method switch
+            {
+                0 => null,
+                1 or 2 when handle != 0 => new DxgiCapture(handle, size, method == 1 ? "DXGI" : "WGC"),
+                _ => throw new InvalidOperationException("GPU capture unavailable.")
+            };
+        }
+    }
+
+    public string Capture(Bitmap target, Bitmap? half, uint waitMs)
+    {
+        if (target.Size != size || half != null && (2L * half.Width != size.Width || 2L * half.Height != size.Height))
+            throw new InvalidOperationException("Desktop duplication geometry changed.");
+        var destination = half ?? target;
+        BitmapData? pixels = null;
+        Exception? fault = null;
+
+        int Step(NativeFrames.GpuOp op, uint wait, out nint data, out int pitch)
+        {
+            data = 0; pitch = 0;
+            try
+            {
+                switch (op)
+                {
+                    case NativeFrames.GpuOp.Map:
+                        ReadyTicks = WanLatency.Timestamp();
+                        return 1;
+                    case NativeFrames.GpuOp.Lock when pixels == null:
+                        pixels = destination.LockBits(new Rectangle(Point.Empty, destination.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        data = pixels.Scan0; pitch = pixels.Stride;
+                        return 1;
+                    case NativeFrames.GpuOp.Unlock when pixels != null:
+                        var locked = pixels; pixels = null;
+                        destination.UnlockBits(locked);
+                        return 1;
+                    default: return -1;
+                }
+            }
+            catch (Exception ex) { fault ??= ex; return -1; }
+        }
+
+        lock (session)
+        {
+            ObjectDisposedException.ThrowIf(session.IsClosed, this);
+            long version;
+            try { version = Read(session, Step, half != null ? 1 : 0, waitMs); }
+            finally { if (pixels != null) destination.UnlockBits(pixels); }
+            if (fault != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(fault);
+            if (version <= 0) throw new InvalidDataException("Desktop duplication returned no usable surface.");
+            return identity + ":" + version;
+        }
+    }
+
+    public void Dispose() { lock (session) session.Dispose(); }
+#else
     private ID3D11Device? device;
     private ID3D11DeviceContext? context;
     private IDXGIOutputDuplication? duplication;
@@ -17,8 +113,6 @@ internal sealed class DxgiCapture : IDisposable
     internal string Method => graphics == null ? "DXGI" : "WGC";
     private bool hasFrame;
     private long version;
-    internal long ReadyTicks { get; private set; }
-    private readonly string identity = Guid.NewGuid().ToString("N");
 
     private DxgiCapture(IDXGIAdapter adapter, IDXGIOutput1 output, Size size, bool allowGraphicsCapture)
     {
@@ -68,91 +162,6 @@ internal sealed class DxgiCapture : IDisposable
         return Acquire(target, half, waitMs) ?? throw new InvalidOperationException("Desktop duplication returned no usable initial surface.");
     }
 
-#if RD_NATIVE_DESKTOP
-    // Rust drives the transaction. Only this synchronous adapter can access the
-    // existing session, Vortice objects, and bitmap locks. No COM pointer crosses.
-    private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
-    {
-        int width = target.Width, height = target.Height;
-        if (half != null && (2L * half.Width != width || 2L * half.Height != height))
-            throw new InvalidOperationException("Desktop duplication geometry changed.");
-        var destination = half ?? target;
-        BitmapData? pixels = null;
-        IDXGIResource? resource = null;
-        bool acquired = false, mapped = false;
-        Exception? fault = null;
-
-        int Step(NativeFrames.GpuOp op, uint wait, out nint data, out int pitch)
-        {
-            data = 0; pitch = 0;
-            try
-            {
-                switch (op)
-                {
-                    case NativeFrames.GpuOp.Acquire:
-                        if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                            return graphics.TryCopy(context!, staging!, (int)wait) ? 1 : 0;
-                        var result = duplication!.AcquireNextFrame(wait, out var info, out resource);
-                        if (result.Code == unchecked((int)0x887A0027)) return 0; // WAIT_TIMEOUT
-                        result.CheckError();
-                        acquired = true;
-                        return info.LastPresentTime == 0 ? 2 : 1;
-                    case NativeFrames.GpuOp.Map:
-                        ReadyTicks = WanLatency.Timestamp();
-                        if (graphics == null)
-                        {
-                            using var texture = resource!.QueryInterface<ID3D11Texture2D>();
-                            var description = texture.Description;
-                            if (description.Width != width || description.Height != height || description.Format != Format.B8G8R8A8_UNorm)
-                                throw new InvalidOperationException("Desktop duplication geometry changed.");
-                            context!.CopyResource(staging!, texture);
-                        }
-                        context!.Map(staging!, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var rows).CheckError();
-                        mapped = true;
-                        // A pitch that exceeds Int32 is rejected by Rust before
-                        // reading, while still unwinding Map before ReleaseFrame.
-                        data = rows.DataPointer; pitch = unchecked((int)rows.RowPitch);
-                        return 1;
-                    case NativeFrames.GpuOp.Lock:
-                        pixels = destination.LockBits(new Rectangle(Point.Empty, destination.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                        data = pixels.Scan0; pitch = pixels.Stride;
-                        return 1;
-                    case NativeFrames.GpuOp.Unlock when pixels != null:
-                        var locked = pixels; pixels = null;
-                        destination.UnlockBits(locked);
-                        return 1;
-                    case NativeFrames.GpuOp.Unmap when mapped:
-                        mapped = false;
-                        context!.Unmap(staging!, 0);
-                        return 1;
-                    case NativeFrames.GpuOp.Release when acquired:
-                        acquired = false;
-                        try { resource?.Dispose(); }
-                        finally { resource = null; duplication!.ReleaseFrame().CheckError(); }
-                        return 1;
-                    default: return -1;
-                }
-            }
-            catch (Exception ex) { fault ??= ex; return -1; }
-        }
-
-        int status;
-        try { status = NativeFrames.ReadGpu(Step, width, height, graphics != null ? 1 : 0, hasFrame ? 1 : 0, half != null ? 1 : 0, waitMs); }
-        finally
-        {
-            // Backup if interop fails while a resource is still on loan.
-            if (pixels != null) Step(NativeFrames.GpuOp.Unlock, 0, out _, out _);
-            if (mapped) Step(NativeFrames.GpuOp.Unmap, 0, out _, out _);
-            if (acquired) Step(NativeFrames.GpuOp.Release, 0, out _, out _);
-            resource?.Dispose();
-        }
-        if (fault != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(fault);
-        if (status == 0) return hasFrame ? identity + ":" + version : null;
-        if (status != 1) throw new InvalidDataException("Invalid GPU frame.");
-        hasFrame = true; version++;
-        return identity + ":" + version;
-    }
-#else
     private string? Acquire(Bitmap target, Bitmap? half, uint waitMs)
     {
         if (graphics != null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
@@ -220,6 +229,7 @@ internal sealed class DxgiCapture : IDisposable
 #endif
     }
 
+#if !RD_NATIVE_DESKTOP
     public void Dispose()
     {
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) graphics?.Dispose();
@@ -227,4 +237,5 @@ internal sealed class DxgiCapture : IDisposable
         staging?.Dispose(); staging = null; duplication?.Dispose(); duplication = null;
         context?.Dispose(); context = null; device?.Dispose(); device = null;
     }
+#endif
 }

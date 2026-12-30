@@ -16,7 +16,7 @@ internal static class SupportService
 #if RD_NATIVE_DESKTOP
         if (!NativeStandby.Installed || !string.Equals(Environment.ProcessPath,
             SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
-        var image = SupportInstaller.UpdateGuard.LoadService();
+        var image = NativeSupportBroker.Module;
         var run = Marshal.GetDelegateForFunctionPointer<Dispatcher>(NativeLibrary.GetExport(image, "rd_support_run"));
         var lifetime = new BrokerLifetime();
         // The delegate and its state stay rooted for the blocking SCM dispatch.
@@ -115,7 +115,9 @@ internal sealed class SupportBrokerHost : IDisposable
     private readonly PrivilegedPowerManager power;
     private readonly UnattendedSupportHost unattended;
     private readonly ConsoleShareBroker shares = new();
+#if !RD_NATIVE_DESKTOP
     private readonly SemaphoreSlim clients = new(16, 16);
+#endif
     private int sessionGeneration;
     private Task? server;
     private int disposed;
@@ -143,7 +145,11 @@ internal sealed class SupportBrokerHost : IDisposable
     {
         WanFirewall.Remove(); // Prune a lease left by a previous service crash.
         power.Start();
+#if RD_NATIVE_DESKTOP
+        server = NativeSupportBroker.Start(configuration, unattended, DispatchAsync, lifetime);
+#else
         server = Task.Run(AcceptAsync);
+#endif
         unattended.Start();
         if (NativeStandby.Installed) _ = Task.Run(() => NativeStandby.ListenAsync(unattended, lifetime), lifetime);
         _ = Task.Run(AfterServiceStartAsync, lifetime);
@@ -206,6 +212,7 @@ internal sealed class SupportBrokerHost : IDisposable
     internal bool NotifySystemShutdown(VerifiedProcessIdentity? desktop = null) =>
         !power.RestartPending && unattended.NotifyShutdown(desktop);
 
+#if !RD_NATIVE_DESKTOP
     private async Task AcceptAsync()
     {
         var security = SupportPipeSecurity.Create(configuration.RegisteredUserSid);
@@ -248,75 +255,10 @@ internal sealed class SupportBrokerHost : IDisposable
                     requestTimeout.CancelAfter(TimeSpan.FromSeconds(35));
                     var request = await Wire.ReadAsync<Request>(pipe, requestTimeout.Token);
                     requestId = request.Id;
-                    if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
-                    if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
-                        request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
-                        throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
-                    if (unattended.IsLockScreenWorker(caller) && request.Operation != "unattended.attach" &&
-                        (!unattended.IsCurrentSignInHelper(caller) || request.Operation is not
-                        ("update.status" or "updater.checkNow" or "unattended.secureAttention")))
-                        throw new UnauthorizedAccessException("This connection is limited to Windows sign-in.");
-                    if (request.Operation == "firewall.wan.open")
-                    {
-                        if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
-                        await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
-                        return;
-                    }
-                    if (request.Operation == "maintenance.open")
-                    {
-                        var lease = caller.CreateLease();
-                        lease.Validate();
-                        await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId, processId = lease.ProcessId, sessionId = lease.SessionId, protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = false }), requestTimeout.Token);
-                        await ServeMaintenanceAsync(pipe, lease, lifetime);
-                        return;
-                    }
-
-                    requestTimeout.CancelAfter(request.Operation switch
-                    {
-                        "update.stage" => TimeSpan.FromSeconds(SupportOperationTimeouts.UpdateStageSeconds),
-                        "update.arm" => TimeSpan.FromMinutes(1),
-                        "platform.status" => TimeSpan.FromSeconds(SupportOperationTimeouts.PlatformStatusExecutionSeconds),
-                        "firewall.ensure" => TimeSpan.FromSeconds(SupportOperationTimeouts.FirewallEnsureExecutionSeconds),
-                        _ => TimeSpan.FromSeconds(35)
-                    });
-
-                    object result = request.Operation switch
-                    {
-                        "unattended.configure" => unattended.Configure(caller, request.Args),
-                        "unattended.claim" => unattended.Claim(caller),
-                        "unattended.desktopStatus" => unattended.DesktopStatus(caller, request.Args.Str("pipe")),
-                        "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller,
-                            request.Args.TryGetProperty("end", out var end) && end.ValueKind == JsonValueKind.True),
-                        "unattended.attach" => await unattended.AttachAsync(caller, request.Args, requestTimeout.Token),
-                        "unattended.shutdown" when caller.SessionId > 0 && !unattended.Owns(caller) =>
-                            NotifySystemShutdown(caller),
-                        "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
-                            await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
-                                request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
-                                    ? unattended.SharingScope : null, requestTimeout.Token),
-                        "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
-                        var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
-                        "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
-                        "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
-                        "updater.prepare" when !unattended.Owns(caller) => MachineEnrollmentIdentity() != null
-                            ? new { machineManaged = true } : SupportInstaller.PrepareUpdater(configuration, null),
-                        "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
-                        "updater.checkNow" when caller.SessionId != 0 || unattended.Enabled && unattended.Owns(caller) => SupportInstaller.CheckForUpdatesNow(),
-                        "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
-                        "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
-                        "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),
-                        "update.startupHealthy" => await updates.ReportStartupHealthyAsync(caller, request.Args, requestTimeout.Token),
-                        "update.probe" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token, commit: false),
-                        "update.remoteHealthy" => await CommitAsync(caller, request.Args, requestTimeout.Token),
-                        "update.status" => updates.Status(request.Args),
-                        "update.cancel" => await updates.CancelAsync(request.Args, requestTimeout.Token),
-                        "power.abandonRestart" when unattended.Owns(caller) => power.Dispatch(caller, request.Operation, request.Args),
-                        "power.preflight" or "power.validateLogin" or "power.issue" or "power.cancel" or "power.returned" => power.Dispatch(caller, request.Operation, request.Args),
-                        _ => throw new ArgumentException("Unsupported privileged broker operation.")
-                    };
-                    bool keepAlive = request.KeepAlive && request.Operation != "update.arm";
-                    await Wire.WriteAsync(pipe, Reply.Success(request.Id, result) with { KeepAlive = keepAlive }, requestTimeout.Token);
-                    if (!keepAlive) return;
+                    var reply = await DispatchAsync(pipe, caller, request, requestTimeout);
+                    if (reply == null) return;
+                    await Wire.WriteAsync(pipe, reply, requestTimeout.Token);
+                    if (!reply.KeepAlive) return;
                 }
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or IOException or OperationCanceledException or System.ComponentModel.Win32Exception)
@@ -339,6 +281,91 @@ internal sealed class SupportBrokerHost : IDisposable
                 clients.Release();
             }
         }
+    }
+
+#endif
+    private async Task<Reply?> DispatchAsync(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
+        Request request, CancellationTokenSource requestTimeout)
+    {
+        if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
+#if RD_NATIVE_DESKTOP
+        bool locked = unattended.IsLockScreenWorker(caller);
+        int plan = NativeSupportBroker.Plan(request, caller.SessionId == 0, locked,
+            locked && request.Operation != "unattended.attach" && unattended.IsCurrentSignInHelper(caller));
+#else
+        if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
+            request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
+            throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations.");
+        if (unattended.IsLockScreenWorker(caller) && request.Operation != "unattended.attach" &&
+            (!unattended.IsCurrentSignInHelper(caller) || request.Operation is not
+            ("update.status" or "updater.checkNow" or "unattended.secureAttention")))
+            throw new UnauthorizedAccessException("This connection is limited to Windows sign-in.");
+#endif
+        if (request.Operation == "firewall.wan.open")
+        {
+            if (unattended.Owns(caller)) throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent.");
+            await WanFirewall.ServeAsync(pipe, request, configuration.RegisteredApplicationPath, lifetime);
+            return null;
+        }
+        if (request.Operation == "maintenance.open")
+        {
+            var lease = caller.CreateLease();
+            lease.Validate();
+            await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { active = true, leaseId = lease.LeaseId, processId = lease.ProcessId, sessionId = lease.SessionId, protocolVersion = SupportPlatformPaths.ProtocolVersion, interactiveInput = false }), requestTimeout.Token);
+            await ServeMaintenanceAsync(pipe, lease, lifetime);
+            return null;
+        }
+
+#if RD_NATIVE_DESKTOP
+        requestTimeout.CancelAfter(TimeSpan.FromSeconds(plan & 0xffff));
+        bool keepAlive = (plan & 0x10000) != 0;
+#else
+        bool keepAlive = request.KeepAlive && request.Operation != "update.arm";
+        requestTimeout.CancelAfter(request.Operation switch
+        {
+            "update.stage" => TimeSpan.FromSeconds(SupportOperationTimeouts.UpdateStageSeconds),
+            "update.arm" => TimeSpan.FromMinutes(1),
+            "platform.status" => TimeSpan.FromSeconds(SupportOperationTimeouts.PlatformStatusExecutionSeconds),
+            "firewall.ensure" => TimeSpan.FromSeconds(SupportOperationTimeouts.FirewallEnsureExecutionSeconds),
+            _ => TimeSpan.FromSeconds(35)
+        });
+
+#endif
+        object result = request.Operation switch
+        {
+            "unattended.configure" => unattended.Configure(caller, request.Args),
+            "unattended.claim" => unattended.Claim(caller),
+            "unattended.desktopStatus" => unattended.DesktopStatus(caller, request.Args.Str("pipe")),
+            "unattended.releaseDesktop" => unattended.ReleaseDesktop(caller,
+                request.Args.TryGetProperty("end", out var end) && end.ValueKind == JsonValueKind.True),
+            "unattended.attach" => await unattended.AttachAsync(caller, request.Args, requestTimeout.Token),
+            "unattended.shutdown" when caller.SessionId > 0 && !unattended.Owns(caller) =>
+                NotifySystemShutdown(caller),
+            "console.share" when caller.SessionId == 0 && unattended.Enabled && unattended.Owns(caller) =>
+                await shares.PrepareAsync(caller, configuration, request.Args.Str("controller"),
+                    request.Args.TryGetProperty("windows", out var windows) && windows.ValueKind == JsonValueKind.True
+                        ? unattended.SharingScope : null, requestTimeout.Token),
+            "console.forget" when caller.SessionId == 0 && unattended.Owns(caller) => shares.Reset(),
+            var op when WindowsAdmin.IsInstallationTask(op) => await MaintainInstallationAsync(caller, request, requestTimeout.Token),
+            "unattended.secureAttention" when unattended.Owns(caller) => SendSecureAttention(pipe),
+            "platform.status" => await GetStatusAsync(caller, requestTimeout.Token),
+            "updater.prepare" when !unattended.Owns(caller) => MachineEnrollmentIdentity() != null
+                ? new { machineManaged = true } : SupportInstaller.PrepareUpdater(configuration, null),
+            "updater.enrolled" when !unattended.Owns(caller) => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
+            "updater.checkNow" when caller.SessionId != 0 || unattended.Enabled && unattended.Owns(caller) => SupportInstaller.CheckForUpdatesNow(),
+            "firewall.ensure" => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
+            "update.stage" => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
+            "update.arm" => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),
+            "update.startupHealthy" => await updates.ReportStartupHealthyAsync(caller, request.Args, requestTimeout.Token),
+            "update.probe" => await updates.ReportRemoteHealthyAsync(caller, request.Args, requestTimeout.Token, commit: false),
+            "update.remoteHealthy" => await CommitAsync(caller, request.Args, requestTimeout.Token),
+            "update.status" => updates.Status(request.Args),
+            "update.cancel" => await updates.CancelAsync(request.Args, requestTimeout.Token),
+            "power.abandonRestart" when unattended.Owns(caller) => power.Dispatch(caller, request.Operation, request.Args),
+            "power.preflight" or "power.validateLogin" or "power.issue" or "power.cancel" or "power.returned" => power.Dispatch(caller, request.Operation, request.Args),
+            _ => throw new ArgumentException("Unsupported privileged broker operation.")
+        };
+        return Reply.Success(request.Id, result) with { KeepAlive = keepAlive };
     }
 
     private async Task<object> MaintainInstallationAsync(VerifiedProcessIdentity caller, Request request, CancellationToken ct)
@@ -478,11 +505,15 @@ internal sealed class SupportBrokerHost : IDisposable
     internal void Dispose(bool windowsShutdown)
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+#if RD_NATIVE_DESKTOP
+        // Cancellation signals the listener and drains outstanding overlapped I/O.
+        if (server != null && !server.Wait(TimeSpan.FromSeconds(5)))
+            System.Diagnostics.Trace.WriteLine("Support operations still draining on shutdown.");
+#endif
         WanFirewall.Remove();
         power.Stop(windowsShutdown);
         unattended.Dispose();
         updates.Dispose();
-        // Active pipe handlers still release their slots while service cancellation
-        // unwinds. The managed semaphore is collected after those handlers finish.
+
     }
 }
