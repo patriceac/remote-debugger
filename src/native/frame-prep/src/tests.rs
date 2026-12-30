@@ -123,6 +123,87 @@ fn packed_comparison_sees_every_byte_in_multiple_blocks_and_tail() {
 }
 
 #[test]
+fn jpeg_baseline_survives_full_frames_and_clips_partial_edge_tiles() {
+    let (w, h) = (65, 49);
+    for pitch in [260i32, 269, -269] {
+        let mut pixels = vec![0x53; 1 + h * pitch.unsigned_abs() as usize];
+        let mut previous = vec![0; w * h * 4];
+        let mut update = |compare, edits: &[(usize, usize, u8)]| {
+            for &(x, y, alpha) in edits {
+                pixels[row(y, h, pitch) + 4 * x + 3] = alpha;
+            }
+            // Padding changes and alpha-only pixels exercise different rules.
+            if pitch != 260 {
+                pixels[1 + 4 * w] ^= 1;
+            }
+            let mut bounds = [-1; 4];
+            let result = unsafe {
+                rd_frame_jpeg_region(
+                    pixels.as_ptr().add(row(0, h, pitch)),
+                    pitch,
+                    w as i32,
+                    h as i32,
+                    previous.as_mut_ptr(),
+                    (w * h) as i32,
+                    compare,
+                    &mut bounds,
+                )
+            };
+            for y in 0..h {
+                let i = row(y, h, pitch);
+                assert_eq!(&pixels[i..i + 4 * w], &previous[4 * w * y..4 * w * (y + 1)]);
+            }
+            (result, bounds)
+        };
+        assert_eq!(update(0, &[]), (0, [-1; 4]));
+        assert_eq!(update(1, &[(21, 3, 1), (34, 17, 2)]), (2, [16, 0, 32, 32]));
+        assert_eq!(update(1, &[]), (1, [-1; 4]));
+        assert_eq!(update(1, &[(0, 0, 3), (64, 48, 4)]), (0, [-1; 4]));
+        assert_eq!(update(1, &[(64, 48, 5)]), (2, [64, 48, 1, 1]));
+        assert_eq!(update(0, &[(2, 2, 7)]), (0, [-1; 4]));
+        assert_eq!(update(1, &[]), (1, [-1; 4]));
+    }
+}
+
+#[test]
+fn jpeg_accepts_exactly_half_and_refuses_a_short_baseline_before_writing() {
+    let mut source = [0; 32 * 16 * 4];
+    let mut previous = [0; 32 * 16 * 4];
+    let mut rect = [0; 4];
+    source[15 * 4] = 1;
+    unsafe {
+        assert_eq!(
+            rd_frame_jpeg_region(
+                source.as_ptr(),
+                128,
+                32,
+                16,
+                previous.as_mut_ptr(),
+                511,
+                1,
+                &mut rect
+            ),
+            -1
+        );
+        assert_eq!(previous[15 * 4], 0);
+        assert_eq!(
+            rd_frame_jpeg_region(
+                source.as_ptr(),
+                128,
+                32,
+                16,
+                previous.as_mut_ptr(),
+                512,
+                1,
+                &mut rect
+            ),
+            2
+        );
+    }
+    assert_eq!(rect, [0, 0, 16, 16]);
+}
+
+#[test]
 fn invalid_layouts_are_rejected_before_writing() {
     let mut bytes = [42; 64];
     let p = bytes.as_mut_ptr();

@@ -1,10 +1,12 @@
 //! Synchronous transforms over caller-owned BGRA rows. No capture, allocation
 //! or retained pointers. Scan0 addresses the first logical row, even when the
-//! byte stride is negative. The ABI returns 1 for true/success, 0 for false,
-//! and -1 for an invalid layout without touching the destination.
+//! byte stride is negative. The predicates return 1 for true, 0 for false.
+//! Invalid layouts return -1 without touching the destination.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+mod region;
+pub use region::rd_frame_jpeg_region;
 #[cfg(test)]
 mod tests;
 
@@ -70,6 +72,14 @@ impl Rows {
     }
 }
 
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if a.len() >= 128 && is_x86_feature_detected!("avx2") {
+        return unsafe { avx2::equal(a, b) };
+    }
+    a == b
+}
+
 /// # Safety
 /// Both locked inputs must have height readable rows of width * 4 initialized
 /// bytes. Inputs may alias. Alpha participates, row padding does not.
@@ -90,13 +100,6 @@ pub unsafe extern "system" fn rd_frame_same(
     };
     // Both rows have the same byte count. Packed buffers in the same
     // orientation are one continuous span, including bottom-up pairs.
-    let equal = |a: &[u8], b: &[u8]| {
-        #[cfg(target_arch = "x86_64")]
-        if a.len() >= 128 && is_x86_feature_detected!("avx2") {
-            return unsafe { avx2::equal(a, b) };
-        }
-        a == b
-    };
     unsafe {
         if a.packed() && a.stride == b.stride {
             let len = a.end - a.low;

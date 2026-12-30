@@ -34,10 +34,17 @@ internal sealed class JpegRegions
         if (bitmap.PixelFormat != PixelFormat.Format32bppArgb) return null;
         int width = current.Width, height = current.Height;
         if (previous.Length != checked(width * height)) previous = new uint[width * height];
+#if RD_NATIVE_DESKTOP
+        Rectangle? region;
+#else
         int left = width, right = 0, top = height, bottom = 0;
+#endif
         var pixels = bitmap.LockBits(new Rectangle(Point.Empty, current), ImageLockMode.ReadOnly, bitmap.PixelFormat);
         try
         {
+#if RD_NATIVE_DESKTOP
+            region = NativeFrames.UpdateRegion(pixels, previous, compare);
+#else
             for (int y = 0; y < height; y++)
             {
                 var row = new ReadOnlySpan<uint>((pixels.Scan0 + y * pixels.Stride).ToPointer(), width);
@@ -56,12 +63,17 @@ internal sealed class JpegRegions
                 }
                 row.CopyTo(old);
             }
+#endif
         }
         finally { bitmap.UnlockBits(pixels); }
         size = current;
         layout = layoutId;
+#if RD_NATIVE_DESKTOP
+        return region;
+#else
         if (bottom == 0) return compare ? Rectangle.Empty : null;
         var region = Rectangle.FromLTRB(left & ~15, top & ~15, Math.Min(width, (right + 15) & ~15), Math.Min(height, (bottom + 15) & ~15));
         return region.Width * region.Height <= previous.Length / 2 ? region : null;
+#endif
     }
 }

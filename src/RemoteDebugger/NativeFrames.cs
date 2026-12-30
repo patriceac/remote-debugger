@@ -1,4 +1,5 @@
 #if RD_NATIVE_DESKTOP
+using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
@@ -10,6 +11,7 @@ internal static class NativeFrames
 {
     private delegate int Rows(nint a, int pitchA, nint b, int pitchB, int width, int height);
     private delegate int Scan(nint a, int pitch, int width, int height);
+    private delegate int Delta(nint src, int pitch, int width, int height, nint baseline, int count, int compare, nint bounds);
     private static readonly nint Module = SupportInstaller.UpdateGuard.LoadFramePrep();
     private static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
@@ -18,6 +20,7 @@ internal static class NativeFrames
     private static readonly Rows Scale = Export<Rows>("rd_frame_copy_half");
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
     private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");
+    private static readonly Delta Region = Export<Delta>("rd_frame_jpeg_region");
 
     private static bool Checked(int result) => result switch
     {
@@ -27,6 +30,20 @@ internal static class NativeFrames
     internal static bool Empty(nint src, int pitch, int width, int height) => Checked(IsZero(src, pitch, width, height));
     internal static bool Same(BitmapData a, BitmapData b) =>
         a.Width == b.Width && a.Height == b.Height && Checked(Match(a.Scan0, a.Stride, b.Scan0, b.Stride, a.Width, a.Height));
+    internal static unsafe Rectangle? UpdateRegion(BitmapData src, uint[] previous, bool compare)
+    {
+        int* rect = stackalloc int[4];
+        fixed (uint* baseline = previous)
+        {
+            return Region(src.Scan0, src.Stride, src.Width, src.Height, (nint)baseline, previous.Length, compare ? 1 : 0, (nint)rect) switch
+            {
+                0 => null,
+                1 => Rectangle.Empty,
+                2 => new Rectangle(rect[0], rect[1], rect[2], rect[3]),
+                _ => throw new InvalidDataException("Invalid JPEG frame layout.")
+            };
+        }
+    }
     internal static void Copy(nint src, int pitch, BitmapData target, bool half)
     {
         if ((half ? Scale : CopyRows)(src, pitch, target.Scan0, target.Stride, target.Width, target.Height) != 1)
