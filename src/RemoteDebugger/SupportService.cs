@@ -151,7 +151,11 @@ internal sealed class SupportBrokerHost : IDisposable
         server = Task.Run(AcceptAsync);
 #endif
         unattended.Start();
+#if RD_NATIVE_DESKTOP
+        server = Task.WhenAll(server, NativeSupportBroker.ListenStandby(unattended, lifetime));
+#else
         if (NativeStandby.Installed) _ = Task.Run(() => NativeStandby.ListenAsync(unattended, lifetime), lifetime);
+#endif
         _ = Task.Run(AfterServiceStartAsync, lifetime);
     }
 
@@ -514,6 +518,5 @@ internal sealed class SupportBrokerHost : IDisposable
         power.Stop(windowsShutdown);
         unattended.Dispose();
         updates.Dispose();
-
     }
 }

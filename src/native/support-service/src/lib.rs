@@ -2,6 +2,7 @@
 //! No network endpoints, credentials or per-user tokens cross this boundary.
 mod broker;
 mod peer;
+mod standby;
 use std::{
     ffi::OsString,
     sync::{Mutex, mpsc},

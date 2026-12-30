@@ -83,6 +83,7 @@ internal static class NativeStandby
         }
     }
 
+#if !RD_NATIVE_DESKTOP
     // The Rust service owns idle discovery and the one outbound registration.
     // The existing broker accepts events only from the actual SCM process. Its
     // attested network worker receives socket handles via WSADuplicateSocket.
@@ -117,6 +118,7 @@ internal static class NativeStandby
             }
         }
     }
+#endif
 }
 
 internal sealed record NativeDelivery(int Worker, string Fingerprint, string SupportId, bool Connected,
@@ -127,8 +129,15 @@ internal sealed record NativeDelivery(int Worker, string Fingerprint, string Sup
 
 internal sealed partial class UnattendedSupportHost
 {
+#if RD_NATIVE_DESKTOP
+    private static int PendingDeliveries => NativeSupportBroker.Pending;
+    private static void ResetDeliveries() => NativeSupportBroker.Reset();
+#else
     private readonly Queue<NativeDelivery> nativeQueue = new();
     private NativeDelivery? nativeStatus;
+    private int PendingDeliveries => nativeStatus == null ? -1 : nativeQueue.Count;
+    private void ResetDeliveries() { nativeQueue.Clear(); nativeStatus = null; }
+#endif
     private long lastNativeUpdate;
     private VerifiedProcessIdentity? workspace;
     private long activeUntil = Environment.TickCount64 + 10_000;
@@ -141,8 +150,9 @@ internal sealed partial class UnattendedSupportHost
         if (DesktopIsAlive(current)) return false;
         lock (sync)
         {
-            if (Volatile.Read(ref workspace) != current || Environment.TickCount64 < Volatile.Read(ref activeUntil) || nativeQueue.Count != 0 ||
-                Enabled && (nativeStatus == null || Environment.TickCount64 - lastNativeUpdate >= 5_000)) return false;
+            int pending = PendingDeliveries;
+            if (Volatile.Read(ref workspace) != current || Environment.TickCount64 < Volatile.Read(ref activeUntil) || pending is > 0 or < -1 ||
+                Enabled && (pending < 0 || Environment.TickCount64 - lastNativeUpdate >= 5_000)) return false;
             // Atomically stop accepting handoffs before SCM begins the shutdown.
             // A simultaneous connection stays queued in Rust for the next worker.
             parking = true;
@@ -157,10 +167,27 @@ internal sealed partial class UnattendedSupportHost
             // The one-time boot handoff has a dedicated signed-out worker.
             // It is still the broker's exact SYSTEM child, never a desktop client.
             lock (sync) return workerIdentity is { UserSid: UnattendedSupport.SystemSid } owner && worker is { HasExited: false } &&
-                !parking && nativeQueue.Count < 12 && Enabled && stopping == 0 && disposed == 0 && !shuttingDown ? owner.ProcessId : 0;
+                !parking && PendingDeliveries is >= -1 and < 12 && Enabled && stopping == 0 && disposed == 0 && !shuttingDown ? owner.ProcessId : 0;
         }
     }
 
+#if RD_NATIVE_DESKTOP
+    internal int AcceptStandby(int workerId, nint body, int size)
+    {
+        lock (sync)
+        {
+            // A worker can retire between the pipe greeting and the final byte.
+            if (workerId <= 0 || NativeTarget != workerId) return 0;
+            int result = NativeSupportBroker.Push(workerId, body, size);
+            if (result <= 0) return 0;
+            lastNativeUpdate = Environment.TickCount64;
+            if (result == 2) { KeepActive(); NotifyDesktopChange(); }
+            return 1;
+        }
+    }
+
+    private static NativeDelivery[]? DrainStandby() => NativeSupportBroker.Drain();
+#else
     internal bool Enqueue(NativeDelivery delivery)
     {
         lock (sync)
@@ -186,6 +213,7 @@ internal sealed partial class UnattendedSupportHost
         nativeQueue.Clear();
         return batch;
     }
+#endif
 }
 
 public sealed partial class AgentServer

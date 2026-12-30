@@ -32,14 +32,14 @@ const DEADLINE: Duration = Duration::from_secs(35);
 type Client = extern "system" fn(HANDLE, u32, i64, u32, *const u16, *const u16);
 type Exchange = extern "system" fn(*const u8, i32, *mut *const u8) -> i32;
 
-fn stopped(stop: HANDLE) -> bool {
+pub(super) fn stopped(stop: HANDLE) -> bool {
     unsafe { WaitForSingleObject(stop, 0) != WAIT_TIMEOUT }
 }
 
 // The low bit suppresses completion packets for our own I/O when the host
 // has associated a borrowed stream with its thread pool. On timeout, drain
 // cancellation before the OVERLAPPED or its buffer can leave the stack.
-fn transfer(
+pub(super) fn transfer(
     pipe: HANDLE,
     stop: HANDLE,
     wait: u32,
@@ -73,7 +73,12 @@ fn transfer(
     }
 }
 
-fn exact(pipe: HANDLE, stop: HANDLE, deadline: Instant, mut data: &mut [u8]) -> Option<()> {
+pub(super) fn exact(
+    pipe: HANDLE,
+    stop: HANDLE,
+    deadline: Instant,
+    mut data: &mut [u8],
+) -> Option<()> {
     while !data.is_empty() {
         let left = deadline.checked_duration_since(Instant::now())?.as_millis() as u32;
         let n = transfer(pipe, stop, left, false, |op| unsafe {

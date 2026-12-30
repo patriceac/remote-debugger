@@ -667,8 +667,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments)
     {
-        nativeQueue.Clear();
-        nativeStatus = null;
+        ResetDeliveries();
         Volatile.Write(ref stopping, 0);
         handoff = null;
         // The power journal is cleared as soon as the owner logs on. Retain the

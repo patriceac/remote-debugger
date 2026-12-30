@@ -9,10 +9,13 @@ mod avx2;
 #[cfg(windows)]
 mod dxgi;
 mod encoder;
+mod fingerprint;
 #[cfg(windows)]
 mod gdi;
 mod gpu;
 mod jpeg;
+#[cfg(windows)]
+mod monitors;
 mod pacing;
 mod region;
 mod source;

@@ -24,6 +24,48 @@ internal static class NativeSupportBroker
     private static readonly Pump Serve = Export<Pump>("rd_broker_pump");
     private static readonly Schedule Check = Export<Schedule>("rd_broker_plan");
 
+    private delegate int Target(int pid);
+    private delegate int Receive(int worker, nint payload, int length);
+    private delegate int Standby(byte[] security, SafeWaitHandle stop, Target target, Receive receive);
+    private delegate int QueueAction(int operation, int worker, nint data, int length);
+    private static readonly Standby Handoff = Export<Standby>("rd_standby_listen");
+    private static readonly QueueAction Queue = Export<QueueAction>("rd_standby_queue");
+
+    internal static Task ListenStandby(UnattendedSupportHost host, CancellationToken lifetime)
+    {
+        var security = SupportPipeSecurity.Create(UnattendedSupport.SystemSid).GetSecurityDescriptorBinaryForm();
+        return Task.Factory.StartNew(() =>
+        {
+            int error = Handoff(security, lifetime.WaitHandle.SafeWaitHandle, pid =>
+            {
+                try { ServiceProcessIdentity.VerifyStandby(pid); return host.NativeTarget; }
+                catch { return -1; }
+            }, (worker, body, size) =>
+            {
+                try { return host.AcceptStandby(worker, body, size); }
+                catch { return 0; }
+            });
+            if (error != 0) throw new System.ComponentModel.Win32Exception(error);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    internal static void Reset() => Queue(0, 0, 0, 0);
+    internal static int Pending => Queue(1, 0, 0, 0);
+    internal static int Push(int worker, nint body, int length) => Queue(2, worker, body, length);
+    internal static unsafe NativeDelivery[]? Drain()
+    {
+        if (Pending < 0) return null;
+        byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            int count;
+            fixed (byte* data = bytes) count = Queue(3, 0, (nint)data, 65536);
+            if (count < 0) throw new InvalidDataException("Invalid standby handoff.");
+            return count == 0 ? null : JsonSerializer.Deserialize<NativeDelivery[]>(bytes.AsSpan(0, count), Json.Options);
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+    }
+
     internal static int Plan(Request request, bool machine, bool locked, bool current)
     {
         if (request.Operation is not { Length: > 0 and <= 128 }) throw new ArgumentException("Invalid broker operation.");
