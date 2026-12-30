@@ -127,6 +127,7 @@ internal sealed partial class SupportBrokerHost : IDisposable
     private int Generation => Volatile.Read(ref sessionGeneration);
 #else
     private static ulong Generation => NativeSupportBroker.Generation();
+    private volatile Task delivery = Task.CompletedTask;
 #endif
     private Task? server;
     private int disposed;
@@ -585,7 +586,7 @@ internal sealed partial class SupportBrokerHost : IDisposable
         // Cancellation signals the listener and drains outstanding overlapped I/O.
         try
         {
-            if (server != null && !server.Wait(TimeSpan.FromSeconds(5)))
+            if (server != null && !Task.WhenAll(server, delivery).Wait(TimeSpan.FromSeconds(5)))
                 System.Diagnostics.Trace.WriteLine("Support operations still draining on shutdown.");
         }
         catch (AggregateException ex)

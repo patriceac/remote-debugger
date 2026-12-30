@@ -1,18 +1,21 @@
 //! Preserve the DACL of each protected target across replacement and recovery.
+#[path = "acl.rs"]
+mod acl;
 use crate::{
     checked, require,
     storage::{self, Paths},
     wide,
 };
+use acl::{Local, apply, descriptor, sid_text, valid_sid, win32};
 use serde_json::Value;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
-    ptr::{null, null_mut},
+    ptr::null_mut,
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, LocalFree},
+    Foundation::HANDLE,
     Security::{Authorization::*, *},
     Storage::FileSystem::CreateDirectoryW,
     System::{
@@ -20,46 +23,6 @@ use windows_sys::Win32::{
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
-
-struct Local(*mut std::ffi::c_void);
-impl Drop for Local {
-    fn drop(&mut self) {
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-
-fn win32(code: u32) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code as i32))
-    }
-}
-
-fn sid_text(sid: PSID) -> io::Result<String> {
-    let mut raw = null_mut();
-    unsafe {
-        checked(ConvertSidToStringSidW(sid, &mut raw))?;
-        let _owned = Local(raw.cast());
-        let mut len = 0;
-        while *raw.add(len) != 0 {
-            len += 1;
-        }
-        String::from_utf16(std::slice::from_raw_parts(raw, len))
-            .map_err(|_| io::ErrorKind::InvalidData.into())
-    }
-}
-
-fn valid_sid(value: &str) -> io::Result<()> {
-    let mut sid = null_mut();
-    unsafe {
-        checked(ConvertStringSidToSidW(wide(value).as_ptr(), &mut sid))?;
-    }
-    let sid = Local(sid);
-    require(sid_text(sid.0)? == value)
-}
 
 pub fn user(token: HANDLE) -> io::Result<String> {
     #[repr(C)]
@@ -133,19 +96,6 @@ impl Registration {
     }
 }
 
-fn descriptor(sddl: &str) -> io::Result<Local> {
-    let mut d = null_mut();
-    unsafe {
-        checked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(sddl).as_ptr(),
-            SDDL_REVISION_1,
-            &mut d,
-            null_mut(),
-        ))?;
-    }
-    Ok(Local(d))
-}
-
 pub fn directory(path: &Path, read_sid: Option<&str>) -> io::Result<()> {
     storage::safe(path)?;
     if path.try_exists()? {
@@ -185,29 +135,6 @@ fn dacl(path: &Path) -> io::Result<Option<Local>> {
     }
 }
 
-fn apply(path: &Path, sd: &Local) -> io::Result<()> {
-    let mut present = 0;
-    let mut acl = null_mut();
-    unsafe {
-        checked(GetSecurityDescriptorDacl(
-            sd.0,
-            &mut present,
-            &mut acl,
-            &mut 0,
-        ))?;
-        require(present != 0 && !acl.is_null())?;
-        win32(SetNamedSecurityInfoW(
-            wide(path).as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            acl,
-            null(),
-        ))
-    }
-}
-
 pub fn replace(tmp: &Path, dest: &Path, registered_sid: Option<&str>) -> io::Result<()> {
     storage::safe(tmp)?;
     storage::safe(dest)?;
@@ -216,9 +143,7 @@ pub fn replace(tmp: &Path, dest: &Path, registered_sid: Option<&str>) -> io::Res
             apply(tmp, &sd)?;
         }
     } else if let Some(sid) = registered_sid {
-        valid_sid(sid)?;
-        let sd = descriptor(&format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})"))?;
-        apply(tmp, &sd)?;
+        acl::set_reader(tmp, sid)?;
     }
     storage::replace(tmp, dest)
 }

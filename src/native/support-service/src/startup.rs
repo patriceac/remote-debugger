@@ -7,7 +7,6 @@ const RESTART: i32 = 2;
 const POWER_JOURNAL: i32 = 3;
 pub(super) const TRIAL: i32 = 4;
 pub(super) const FEED: i32 = 5;
-const DELIVERY: i32 = 6;
 const STANDBY: i32 = 7;
 pub(super) const READY: i32 = 8;
 pub(super) const ENROLLED: i32 = 9;
@@ -25,20 +24,12 @@ const DONE: i32 = 8;
 #[unsafe(no_mangle)]
 pub extern "system" fn rd_service_busy(read: Probe) -> i32 {
     // Stop at the first blocker. A failed probe must never authorize parking.
-    for fact in [
-        UPDATE,
-        RESTART,
-        POWER_JOURNAL,
-        TRIAL,
-        FEED,
-        DELIVERY,
-        STANDBY,
-    ] {
+    for fact in [UPDATE, RESTART, POWER_JOURNAL, TRIAL, FEED, STANDBY] {
         if read(fact) != 0 {
             return 1;
         }
     }
-    0
+    i32::from(crate::delivery::active())
 }
 
 #[unsafe(no_mangle)]

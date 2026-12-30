@@ -1,10 +1,9 @@
 //! Both update-check routes send the same fixed user control to the installed updater.
-use crate::{
-    startup::{ENROLLED, FEED, Probe, READY, TRIAL},
-    version_info::{VersionInfo, version, wide},
-};
+use crate::startup::{ENROLLED, FEED, Probe, READY, TRIAL};
+use rd_update_job::file_version;
 use std::{
     ffi::{CStr, OsStr, OsString, c_char},
+    os::windows::ffi::OsStrExt,
     path::Path,
     ptr,
 };
@@ -23,7 +22,8 @@ fn registered(command: &OsStr, exe: &Path) -> bool {
     let mut expected = OsString::from("\"");
     expected.push(exe);
     expected.push("\"");
-    let (a, b) = (wide(command), wide(expected));
+    let a: Vec<_> = command.encode_wide().collect();
+    let b: Vec<_> = expected.encode_wide().collect();
     // Compare the entire quoted command line, including any extra arguments.
     a.len() == b.len()
         && unsafe {
@@ -65,10 +65,7 @@ pub(super) fn check_now(read: Probe) -> Check {
     {
         return Err(NOT_READY);
     }
-    let release = VersionInfo::read(&exe)
-        .and_then(|v| v.string("FileVersion"))
-        .and_then(|s| version(&s))
-        .map_err(|_| BAD_VERSION)?;
+    let release = file_version(&exe).map_err(|_| BAD_VERSION)?;
     if release < [1, 0, 6, 0] {
         return Err(NOT_READY);
     }

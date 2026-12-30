@@ -8,8 +8,11 @@ use crate::{
     poll, require,
     storage::{self, Paths, Release},
 };
-use rd_update_job::{MaintenanceOrder as Order, digest_id};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use rd_update_job::{
+    MaintenanceOrder as Order, digest_id,
+    mailbox::{LEASE, ResultCode, Ticket, read as mailbox},
+};
+use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 use time::{Duration, OffsetDateTime, serde::rfc3339};
 
@@ -33,64 +36,6 @@ struct Presence {
     account_name: String,
     #[serde(with = "rfc3339")]
     seen: OffsetDateTime,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Ticket {
-    order: Order,
-    phase: String,
-    #[serde(with = "rfc3339")]
-    until: OffsetDateTime,
-}
-
-const LEASE: Duration = Duration::seconds(90);
-
-#[derive(Deserialize)]
-struct ResultCode {
-    id: String,
-    phase: String,
-    exit: i32,
-    #[serde(with = "rfc3339")]
-    at: OffsetDateTime,
-    #[serde(with = "rfc3339")]
-    until: OffsetDateTime,
-}
-impl ResultCode {
-    fn answers(&self, request: &Ticket) -> bool {
-        self.id == request.order.id
-            && self.phase == request.phase
-            && (self.until == request.until || self.at >= request.until - LEASE)
-    }
-    fn label(&self) -> String {
-        const EXITS: [&str; 14] = [
-            "Prepared",
-            "PendingActivation",
-            "Installed",
-            "Retry",
-            "NoUser",
-            "Elevated",
-            "InvalidPackage",
-            "Failed",
-            "Superseded",
-            "LauncherPending",
-            "StorageFailure",
-            "Reverted",
-            "InUse",
-            "Interrupted",
-        ];
-        self.exit
-            .checked_sub(20)
-            .and_then(|i| EXITS.get(i as usize))
-            .map_or_else(|| self.exit.to_string(), |v| v.to_string())
-    }
-}
-
-fn mailbox<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    if path.try_exists()? {
-        storage::decode(&storage::read(path, 8192)?).map(Some)
-    } else {
-        Ok(None)
-    }
 }
 
 fn account(paths: &Paths) -> (String, String) {

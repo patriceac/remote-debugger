@@ -1,8 +1,11 @@
 //! Windows service lifetime for the installed, signed support host.
 //! No network endpoints, credentials or per-user tokens cross this boundary.
+#[path = "../../update-job/src/acl.rs"]
+mod acl;
 mod broker;
 mod cache;
 mod console;
+mod delivery;
 mod dispatch;
 mod peer;
 mod pipe_io;
@@ -15,8 +18,6 @@ mod update_check;
 #[path = "../../frame-prep/src/update_client.rs"]
 mod update_client;
 mod updater;
-#[path = "../../update-job/src/version_info.rs"]
-mod version_info;
 mod wire;
 mod wts;
 use std::{

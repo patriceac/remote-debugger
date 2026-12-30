@@ -1,7 +1,9 @@
 using System.Diagnostics;
+#if !RD_NATIVE_DESKTOP
 using System.Security.AccessControl;
 using System.Security.Principal;
 using RemoteDebugger.Core;
+#endif
 
 namespace RemoteDebugger;
 
@@ -9,6 +11,7 @@ namespace RemoteDebugger;
 // interactive token. No application paths, arguments or exit text cross back.
 internal static class SoftwareDelivery
 {
+#if !RD_NATIVE_DESKTOP
     internal static bool Active => Volatile.Read(ref active) != 0;
     private static int active;
     internal static async Task ListenAsync(SupportConfiguration config, CancellationToken ct)
@@ -75,30 +78,35 @@ internal static class SoftwareDelivery
         acl.AddAccessRule(new(new SecurityIdentifier(sid), FileSystemRights.Read, AccessControlType.Allow));
         new FileInfo(temp).SetAccessControl(acl);
         UpdateTrial.Replace(temp, path);
+        try { return await RunWorkerAsync(config, ticket.Order.Id, session, sid, ct); }
+        finally { File.Delete(path); }
+    }
+#endif
+
+    internal static async Task<SoftwareExit> RunWorkerAsync(SupportConfiguration config, string orderId,
+        int session, string sid, CancellationToken ct)
+    {
+        using var image = ConsoleShareBroker.OpenInteractiveApplication(config.PublisherThumbprint);
+        var known = InstalledImages.Match(image, InstalledImages.RecordPath, SupportPlatformPaths.ApplicationExecutable,
+            SupportPlatformPaths.ServiceExecutable);
+        if (known?.Publisher != config.PublisherThumbprint)
+        {
+            AuthenticodeVerifier.VerifyPinnedTrusted(image.Name, config.PublisherThumbprint);
+            if (FileVersionInfo.GetVersionInfo(image.Name) is not { ProductName: "RemoteDebugger", OriginalFilename: "RemoteDebugger.dll" })
+                return SoftwareExit.InvalidPackage;
+        }
+        if (!InteractiveProcessLauncher.IsConsoleUnlocked(session, sid)) return SoftwareExit.NoUser;
+        ct.ThrowIfCancellationRequested();
+        int id;
         try
         {
-            using var image = ConsoleShareBroker.OpenInteractiveApplication(config.PublisherThumbprint);
-            var known = InstalledImages.Match(image, InstalledImages.RecordPath, SupportPlatformPaths.ApplicationExecutable,
-                SupportPlatformPaths.ServiceExecutable);
-            if (known?.Publisher != config.PublisherThumbprint)
-            {
-                AuthenticodeVerifier.VerifyPinnedTrusted(image.Name, config.PublisherThumbprint);
-                if (FileVersionInfo.GetVersionInfo(image.Name) is not { ProductName: "RemoteDebugger", OriginalFilename: "RemoteDebugger.dll" })
-                    return SoftwareExit.InvalidPackage;
-            }
-            if (!InteractiveProcessLauncher.IsConsoleUnlocked(session, sid)) return SoftwareExit.NoUser;
-            int id;
-            try
-            {
-                id = InteractiveProcessLauncher.Start(session, sid, image.Name,
-                    ["--user-software", ticket.Order.Id], SupportPlatformPaths.ProductDirectory);
-            }
-            catch (UnauthorizedAccessException) { return SoftwareExit.Elevated; }
-            using var worker = Process.GetProcessById(id);
-            try { await worker.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromMinutes(15), ct); }
-            catch (TimeoutException) { return SoftwareExit.Interrupted; }
-            return Enum.IsDefined((SoftwareExit)worker.ExitCode) ? (SoftwareExit)worker.ExitCode : SoftwareExit.Failed;
+            id = InteractiveProcessLauncher.Start(session, sid, image.Name,
+                ["--user-software", orderId], SupportPlatformPaths.ProductDirectory);
         }
-        finally { File.Delete(path); }
+        catch (UnauthorizedAccessException) { return SoftwareExit.Elevated; }
+        using var worker = Process.GetProcessById(id);
+        try { await worker.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromMinutes(15), ct); }
+        catch (TimeoutException) { return SoftwareExit.Interrupted; }
+        return Enum.IsDefined((SoftwareExit)worker.ExitCode) ? (SoftwareExit)worker.ExitCode : SoftwareExit.Failed;
     }
 }

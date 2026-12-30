@@ -1,6 +1,8 @@
-//! Verification shared by the Windows application packager and the fixed updater job.
-//! The library never contacts the network, mutates the installation or starts a process.
+//! Local verification and durable records shared by the Windows packager,
+//! support service and updater. No network access or process launch.
 mod authenticode;
+pub mod durable;
+pub mod mailbox;
 mod order;
 mod version_info;
 
@@ -18,6 +20,10 @@ pub use authenticode::Publisher;
 pub use order::MaintenanceOrder;
 pub use version_info::version;
 pub(crate) use version_info::{VersionInfo, checked, require, wide};
+
+pub fn file_version(path: &Path) -> io::Result<[u32; 4]> {
+    version(&VersionInfo::read(path)?.string("FileVersion")?)
+}
 
 /// Return true for a 32-byte digest encoded in the uppercase format used on the wire.
 pub fn digest_id(value: &str) -> bool {
