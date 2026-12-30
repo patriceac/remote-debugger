@@ -480,6 +480,9 @@ impl App {
         self.dirty = true
     }
     fn action(&mut self, action: Action) {
+        if action == Action::End && !self.view.showing_controller_session() {
+            return;
+        }
         if self.view_only
             && matches!(
                 action,
@@ -534,12 +537,9 @@ impl App {
             }
             Action::End => self.end_session(),
             Action::Retry => self.start_video(),
+            Action::Page(Page::Give) => self.view.show_give(&self.cancel_connect),
             Action::Page(p) => self.view.set_page(p),
-            Action::Take => self.view.set_page(if self.view.status.connected {
-                Page::Screen
-            } else {
-                Page::Connection
-            }),
+            Action::Take => self.view.set_page(self.view.take_page()),
             Action::Advanced => self.view.advanced = !self.view.advanced,
             Action::Row(i) => {
                 if self.view.status.can_choose_device() {

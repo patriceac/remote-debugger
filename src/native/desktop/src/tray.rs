@@ -79,7 +79,9 @@ impl App {
         };
         match command {
             1 => self.show_window(),
-            2 if self.playback.is_some() => self.end_session(),
+            2 if self.view.showing_controller_session() && self.playback.is_some() => {
+                self.end_session()
+            }
             3 => {
                 // Equivalent to Quit in the ordinary Windows tray. Do not stop
                 // the installed receiver, support service, or updater.
@@ -110,7 +112,10 @@ impl App {
             if menu.is_null() {
                 return 0;
             }
-            let end = if self.playback.is_none() || self.view.status.ending {
+            let end = if !self.view.showing_controller_session()
+                || self.playback.is_none()
+                || self.view.status.ending
+            {
                 MF_GRAYED
             } else {
                 MF_ENABLED

@@ -420,10 +420,10 @@ impl App {
             Err(e) => {
                 if !self.cancel_connect.load(Ordering::Acquire) {
                     self.device_failure("synchronization_failed", &e);
+                    self.view.status.message = e.to_string();
                 }
-                self.view.status.message = e.to_string();
                 self.active_peer = None;
-                self.view.set_page(Page::Connection);
+                self.view.controller_finished();
                 if self.closing {
                     self.finish_close();
                 }
@@ -812,7 +812,7 @@ impl App {
             .map(|key| self.view.text(key).to_owned())
             .or_else(|| result.err().map(|e| e.to_string()))
             .unwrap_or_default();
-        self.view.set_page(Page::Connection);
+        self.view.controller_finished();
         self.next_refresh = Instant::now();
         if self.closing {
             self.finish_close();

@@ -49,10 +49,11 @@ impl View {
             18
         };
         let hero = matches!(self.page, Give | Connection);
-        if !hero && self.status.connected {
+        let outgoing = self.showing_controller_session();
+        if !hero && outgoing {
             self.session_header(c, w, heading)
         } else {
-            let max = w - 218 - 2 * inset - if self.status.connected { 285 } else { 0 };
+            let max = w - 218 - 2 * inset - if outgoing { 285 } else { 0 };
             c.text(
                 Rect(218 + inset, if hero { 15 } else { 20 }, max, 55),
                 self.text(heading),
@@ -73,7 +74,7 @@ impl View {
                 p.muted,
                 DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            if self.status.connected {
+            if outgoing {
                 self.button(
                     c,
                     Rect(w - inset - 128, 22, 128, 44),

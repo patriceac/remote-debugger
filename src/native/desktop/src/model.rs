@@ -156,6 +156,7 @@ impl Roster {
 }
 #[derive(Default)]
 pub struct Status {
+    last_take: Option<Page>,
     pub message: String,
     pub connecting: bool,
     pub connected: bool,
@@ -345,9 +346,42 @@ impl View {
     pub fn text(&self, key: &'static str) -> &'static str {
         self.language.text(key)
     }
+    pub fn showing_controller_session(&self) -> bool {
+        self.page != Page::Give && self.status.connected
+    }
+    pub fn take_page(&self) -> Page {
+        if !self.status.connected || self.status.ending {
+            return Page::Connection;
+        }
+        match self.status.last_take {
+            Some(Page::Connection) => Page::Connection,
+            Some(page @ (Page::Files | Page::Processes | Page::Diagnostics))
+                if self.viewer.tools =>
+            {
+                page
+            }
+            _ => Page::Screen,
+        }
+    }
+    pub fn show_give(&mut self, cancel_pairing: &std::sync::atomic::AtomicBool) {
+        if self.page != Page::Give && self.status.connecting {
+            cancel_pairing.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.set_page(Page::Give);
+    }
+    pub fn controller_finished(&mut self) {
+        // A late connection or shutdown result belongs to Take control only.
+        self.status.last_take = None;
+        if self.page != Page::Give {
+            self.set_page(Page::Connection);
+        }
+    }
     pub fn set_page(&mut self, page: Page) {
         if !self.can_control && page != Page::Give {
             return;
+        }
+        if page != Page::Give {
+            self.status.last_take = Some(page);
         }
         self.dropdown = None;
         self.page = page;
@@ -402,6 +436,41 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn changing_roles_cancels_only_pending_pairs_and_restores_available_pages() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut v = crate::accessibility::tests::test_view();
+        let cancel = AtomicBool::new(false);
+        v.status.connected = true;
+        v.viewer.tools = true;
+        for page in [
+            Page::Connection,
+            Page::Screen,
+            Page::Files,
+            Page::Processes,
+            Page::Diagnostics,
+        ] {
+            v.set_page(page);
+            assert!(v.showing_controller_session());
+            v.show_give(&cancel);
+            assert!(!v.showing_controller_session());
+            assert!(!cancel.load(Ordering::Acquire));
+            assert_eq!(v.take_page(), page);
+        }
+        v.viewer.tools = false;
+        assert_eq!(v.take_page(), Page::Screen);
+        v.status.connected = false;
+        v.controller_finished();
+        assert_eq!(v.page, Page::Give);
+        assert_eq!(v.take_page(), Page::Connection);
+        v.set_page(Page::Connection);
+        v.status.connecting = true;
+        v.show_give(&cancel);
+        assert!(cancel.load(Ordering::Acquire));
+        v.status.connecting = false;
+        v.controller_finished();
+        assert_eq!(v.page, Page::Give);
+    }
     #[test]
     fn scrolled_buttons_cannot_intercept_the_header_or_footer() {
         let mut v = crate::accessibility::tests::test_view();
