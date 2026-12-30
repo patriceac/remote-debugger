@@ -134,7 +134,7 @@ impl Journal<'_> {
         }
     }
 
-    pub fn unchanged(&self, entry: &Entry) -> io::Result<bool> {
+    fn unchanged(&self, entry: &Entry) -> io::Result<bool> {
         for (path, old) in self.0.targets.iter().zip(&entry.hashes) {
             if (if path.try_exists()? {
                 Some(hash(path)?)
@@ -148,14 +148,27 @@ impl Journal<'_> {
         Ok(true)
     }
 
-    pub fn restore(&self, entry: &Entry) -> io::Result<()> {
+    pub fn restore(&self, entry: &Entry, stop: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         entry.validate()?;
-        // Verify all four slots before touching any live file.
+        // Verify before shutdown and keep the backups pinned through the swap.
+        let mut backups = Vec::new();
         for (i, expected) in entry.hashes.iter().enumerate() {
             if let Some(value) = expected {
-                require(hash(&self.backup(entry.slot, i))? == *value)?;
+                let path = self.backup(entry.slot, i);
+                storage::safe(&path)?;
+                let file = rd_update_job::pin_file(&path)?;
+                require(rd_update_job::digest(&file)? == *value)?;
+                backups.push(file);
             }
         }
+        if !self.unchanged(entry)? {
+            stop()?;
+            self.restore_files(entry)?;
+        }
+        replace(&self.0.install.join(PENDING), &self.0.install.join(FAILED))
+    }
+
+    fn restore_files(&self, entry: &Entry) -> io::Result<()> {
         for (i, (dest, expected)) in self.0.targets.iter().zip(&entry.hashes).enumerate() {
             let Some(value) = expected else {
                 remove(dest)?;
@@ -181,7 +194,7 @@ impl Journal<'_> {
             };
             security::replace(&tmp, dest, user.as_deref())?;
         }
-        replace(&self.0.install.join(PENDING), &self.0.install.join(FAILED))
+        Ok(())
     }
 
     /// Supervised installs have their own protected slot. Once a matching
@@ -291,7 +304,14 @@ mod tests {
                 save(path, b"new").unwrap();
             }
             let after = Journal(paths);
-            after.restore(&after.pending().unwrap().unwrap()).unwrap();
+            let mut stopped = false;
+            after
+                .restore(&after.pending().unwrap().unwrap(), || {
+                    stopped = true;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(stopped, n != 0);
             assert!(after.pending().unwrap().is_none());
             assert_eq!(after.last().unwrap().unwrap().release, old);
             assert_eq!(after.failed().unwrap().unwrap(), new.sha256);
@@ -306,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn damaged_backup_is_rejected_before_first_mutation() {
+    fn damaged_or_missing_final_backup_is_rejected_before_shutdown() {
         let fixture = Fixture::new();
         let paths = &fixture.paths;
         let journal = Journal(paths);
@@ -317,7 +337,10 @@ mod tests {
         let entry = journal.begin(&new, false, false, None, false).unwrap();
         save(paths.app(), b"new").unwrap();
         save(&journal.backup(0, 3), b"broken").unwrap();
-        assert!(journal.restore(&entry).is_err());
+        let stop = || panic!("shutdown before backup verification");
+        assert!(journal.restore(&entry, stop).is_err());
+        remove(&journal.backup(0, 3)).unwrap();
+        assert!(journal.restore(&entry, stop).is_err());
         assert_eq!(hash(paths.app()).unwrap(), new.sha256);
         assert!(journal.pending().unwrap().is_some());
     }

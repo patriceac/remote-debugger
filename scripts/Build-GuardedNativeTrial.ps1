@@ -1,17 +1,19 @@
 #Requires -Version 7.0
 # StageOnly. Reuse verified PC-PATRICE inputs without modifying the original trial.
 [CmdletBinding()]
-param()
+param([ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$StageName)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ([Environment]::MachineName -cne 'PC-PATRICE') { throw 'Only PC-PATRICE can stage this trial.' }
 $root = Split-Path $PSScriptRoot
 $trial = Join-Path $root 'artifacts\dogfood\0127'
-$guarded = Join-Path $trial 'guarded'
+$stage = if ($StageName) { Join-Path $trial $StageName } else { $trial }
+if ((Get-Item -LiteralPath $stage).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected redirected stage.' }
+$guarded = Join-Path $stage 'guarded'
 $payload = Join-Path $guarded 'payload'
 $release = Join-Path $guarded 'release'
 $app = Join-Path $release 'RemoteDebugger.exe'
-$native = Join-Path $trial 'native-desktop'
+$native = Join-Path $stage 'native-desktop'
 $install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RemoteDebugger'
 $info = Get-Content -LiteralPath "$install\build-info.json" -Raw | ConvertFrom-Json
 $manifestHash = (Get-FileHash -LiteralPath "$native\trial.json").Hash

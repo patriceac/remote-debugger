@@ -116,12 +116,11 @@ impl Installer<'_> {
 
     fn restore(&self, entry: &Entry) -> io::Result<()> {
         let p = self.paths;
-        let journal = self.journal();
-        if !journal.unchanged(entry)? {
+        self.journal().restore(entry, || {
             service::stop(p)?;
             service::desktop(p, true)?;
-        }
-        journal.restore(entry)?;
+            Ok(())
+        })?;
         // An unhealthy previous broker must not prevent a later forward fix.
         if entry.restart
             && service::running(p).is_ok_and(|r| !r)

@@ -12,7 +12,8 @@ using static RemoteDebugger.SupportPlatformPaths;
 
 namespace RemoteDebugger;
 
-internal sealed record NativeDesktopSlot(string Image, string Metadata, string? PreviousMetadata);
+internal sealed record NativeDesktopSlot(string Image, string Metadata, string? PreviousMetadata,
+    string? PreviousConfiguration, string? PreviousReceipt);
 
 internal static partial class SupportInstaller
 {
@@ -27,7 +28,6 @@ internal static partial class SupportInstaller
         private const string NoticeName = "RemoteDebugger.Notice.dll";
         private const string FrameName = "RemoteDebugger.FramePrep.dll";
         private const string ServiceModuleName = "RemoteDebugger.Service.dll";
-        private const string TrialVersion = "0.12.7";
         private static readonly string[] DesktopFiles =
         [
             @"codecs\avcodec-63.dll", @"codecs\avutil-61.dll", @"codecs\swscale-10.dll",
@@ -86,7 +86,11 @@ internal static partial class SupportInstaller
         {
             if (!NativeStandby.Installed || name is not (NoticeName or FrameName or ServiceModuleName))
                 throw new InvalidOperationException("The installed trial host is required.");
-            string path = DesktopPath(name);
+            return LoadVerifiedModule(DesktopPath(name), name);
+        }
+
+        private static nint LoadVerifiedModule(string path, string name)
+        {
             using var image = File.OpenRead(path);
             Verify(path, ResourceDigest(name), DesktopManifest().Str("publisher"));
             const uint SearchSystem32 = 0x800;
@@ -97,28 +101,35 @@ internal static partial class SupportInstaller
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         private static extern nint LoadLibraryExW(string path, nint file, uint flags);
+
+        private delegate int DesktopCheck(byte[] data, nuint length);
+        private static bool DesktopValid<T>(T request)
+        {
+            byte[] data = JsonSerializer.SerializeToUtf8Bytes(request);
+            return NativeInstall.Export<DesktopCheck>("rd_desktop_install_check")(data, (nuint)data.Length) == 1;
+        }
 #endif
 
         private static Dictionary<string, string> DesktopPins(string publisher)
         {
+#if RD_NATIVE_DESKTOP
             var manifest = DesktopManifest();
-            var files = manifest.GetProperty("files").Deserialize<Dictionary<string, string>>()!;
-            if (manifest.Str("computer") != "PC-PATRICE" || manifest.Str("version") != TrialVersion ||
-                manifest.Str("publisher") != publisher || manifest.GetProperty("localTrial").ValueKind != JsonValueKind.True ||
-                files.Count != DesktopFiles.Length + 1 ||
-                !DesktopFiles.Append("RemoteDebugger.Tray.exe").All(name => MaintenanceOrder.Hash(files.GetValueOrDefault(name))) ||
-                files[DesktopName] != ResourceDigest(DesktopName) ||
-                files[NoticeName] != ResourceDigest(NoticeName) ||
-                files[FrameName] != ResourceDigest(FrameName) ||
-                files[ServiceModuleName] != ResourceDigest(ServiceModuleName) ||
-                files["RemoteDebugger.Tray.exe"] != ResourceDigest("RemoteDebugger.Tray.exe"))
+            var expected = DesktopFiles.Append("RemoteDebugger.Tray.exe").ToDictionary(name => name,
+                name => name.StartsWith(@"codecs\", StringComparison.Ordinal) ? null : ResourceDigest(name));
+            // Count before converting to a dictionary so repeated file names cannot disappear.
+            int entries = manifest.GetProperty("files").EnumerateObject().Count();
+            if (!DesktopValid(new { package = new { manifest, publisher, expected, entries } }))
                 throw new InvalidDataException("The signed native trial package is inconsistent.");
+            var files = manifest.GetProperty("files").Deserialize<Dictionary<string, string>>()!;
             using var image = Resource("RemoteDebugger.Tray.exe");
             using var tray = new MemoryStream();
             image.CopyTo(tray);
             if (tray.ToArray().AsSpan().IndexOf(Encoding.ASCII.GetBytes(files[DesktopName])) < 0)
                 throw new InvalidDataException("The tray is not bound to this desktop.");
             return files;
+#else
+            throw new InvalidDataException("Missing desktop resource.");
+#endif
         }
 
         private static void PreflightDesktopSlot(string publisher)
@@ -162,20 +173,11 @@ internal static partial class SupportInstaller
         internal static bool MatchesNativeBuild(JsonElement info, string candidate, string desktop,
             IReadOnlyDictionary<string, string> payload)
         {
-            static bool Keys(JsonElement value, params string[] names) => value.ValueKind == JsonValueKind.Object &&
-                value.EnumerateObject().Count() == names.Length && names.All(n => value.TryGetProperty(n, out _));
-            static bool Pinned(JsonElement value, string name, string hash) =>
-                MaintenanceOrder.Hash(hash) && value.GetProperty(name).ValueKind == JsonValueKind.String &&
-                value.GetProperty(name).GetString() == hash;
-            return Keys(info, "version", "sourceCommit", "sourceDirty", "updaterSha256", "executableSha256",
-                       "desktopSha256", "localTrial", "payloadSha256") &&
-                info.Str("version") == TrialVersion && info.GetProperty("localTrial").ValueKind == JsonValueKind.True &&
-                info.GetProperty("sourceDirty").ValueKind is JsonValueKind.True or JsonValueKind.False &&
-                info.Str("sourceCommit") is { Length: 40 or 64 } commit && commit.All(char.IsAsciiHexDigit) &&
-                Pinned(info, "executableSha256", candidate) && Pinned(info, "desktopSha256", desktop) &&
-                payload.Count == 4 && payload.TryGetValue("Updater", out var updater) && Pinned(info, "updaterSha256", updater) &&
-                Keys(info.GetProperty("payloadSha256"), "Standby", "Tray", "UpdateJob", "Updater") &&
-                payload.All(entry => Pinned(info.GetProperty("payloadSha256"), entry.Key, entry.Value));
+#if RD_NATIVE_DESKTOP
+            return DesktopValid(new { build = new { info, candidate, desktop, payload } });
+#else
+            return false;
+#endif
         }
 
         private static Dictionary<string, string> PayloadDigests() => new[] { "Updater", "UpdateJob", "Standby", "Tray" }
@@ -300,16 +302,34 @@ internal static partial class SupportInstaller
             }
         }
 
+#if RD_NATIVE_DESKTOP
+        private static void VerifySavedState(string id, NativeDesktopSlot slot)
+        {
+            Check("config", slot.PreviousConfiguration);
+            Check("receipt", slot.PreviousReceipt);
+            Check("build", slot.PreviousMetadata);
+
+            void Check(string name, string? previous)
+            {
+                string path = Backup(id, name);
+                bool exists = !MachineMarkerAbsent(path);
+                string? actual = exists && previous != null ? Digest(path) : null;
+                if ((name == "config" && !exists) || !DesktopValid(new { backup = new { previous, exists, actual } }))
+                    throw new InvalidDataException($"The saved {name} file changed.");
+            }
+        }
+#endif
+
         private static Dictionary<string, string> ValidateDesktopRemoval(GuardedRelease record)
         {
-            if (!HasDesktopPayload || record.Desktop is not { } slot || record.PreviousUpdater == null ||
-                record.TransactionId != null || slot.Image != ResourceDigest(DesktopName))
+#if RD_NATIVE_DESKTOP
+            if (record.Desktop is not { } slot || !DesktopValid(new { rollback = new {
+                image = slot.Image, embedded = ResourceDigest(DesktopName),
+                local = record.TransactionId == null, updater = record.PreviousUpdater != null } }))
                 throw new InvalidDataException("Invalid native rollback record.");
             Verify(Worker, record.Candidate, record.Publisher);
             var pins = DesktopPins(record.Publisher);
-            var old = Backup(record.Id, "build");
-            if (slot.PreviousMetadata != null ? !File.Exists(old) || Digest(old) != slot.PreviousMetadata : File.Exists(old))
-                throw new InvalidDataException("The previous build information changed.");
+            VerifySavedState(record.Id, slot);
             RequireDesktopIdle(record, partial: true);
             foreach (string name in DesktopFiles.Append("build-info.json"))
             {
@@ -317,6 +337,9 @@ internal static partial class SupportInstaller
                 _ = PendingFile(record, name);
             }
             return pins;
+#else
+            throw new InvalidDataException("Invalid native rollback record.");
+#endif
         }
 
         private static void RemoveDesktopSlot(GuardedRelease record, IReadOnlyDictionary<string, string> pins)

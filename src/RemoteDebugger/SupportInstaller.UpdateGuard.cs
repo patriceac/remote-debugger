@@ -15,8 +15,10 @@ internal sealed record GuardedRelease(string Id, string? TransactionId, int Owne
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     NativeDesktopSlot? Desktop = null)
 {
+#if !RD_NATIVE_DESKTOP
     internal bool RollBack(bool ownerAlive, DateTimeOffset now) =>
         Abort || !ownerAlive || now >= Deadline;
+#endif
 }
 
 internal static partial class SupportInstaller
@@ -46,8 +48,12 @@ internal static partial class SupportInstaller
         {
             using var input = File.OpenRead(source);
             using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
+#if RD_NATIVE_DESKTOP
+            NativeInstall.Copy(input, output);
+#else
             input.CopyTo(output);
             output.Flush(true);
+#endif
         }
 
         private static string? Verify(string path, string digest, string publisher)
@@ -138,16 +144,25 @@ internal static partial class SupportInstaller
             CopyDurable(ServiceExecutable, Backup(id, "service"));
             Verify(Backup(id, "app"), previous, publisher);
             Verify(Backup(id, "service"), service, publisher);
-            CopyDurable(ConfigurationPath, Backup(id, "config"));
-            if (File.Exists(ProvisioningReceiptPath)) CopyDurable(ProvisioningReceiptPath, Backup(id, "receipt"));
-            if (File.Exists(BuildInfo)) CopyDurable(BuildInfo, Backup(id, "build"));
+            string SaveState(string path, string name)
+            {
+                using var held = File.OpenRead(path);
+                string hash = Convert.ToHexString(SHA256.HashData(held));
+                string backup = Backup(id, name);
+                CopyDurable(path, backup);
+                if (Digest(backup) != hash) throw new InvalidDataException($"Incomplete {name} backup.");
+                return hash;
+            }
+            string configuration = SaveState(ConfigurationPath, "config");
+            string? receipt = MachineMarkerAbsent(ProvisioningReceiptPath) ? null : SaveState(ProvisioningReceiptPath, "receipt");
+            string? metadata = MachineMarkerAbsent(BuildInfo) ? null : SaveState(BuildInfo, "build");
             CopyDurable(source, Worker + ".new");
             Verify(Worker + ".new", candidate, publisher);
             UpdateTrial.Replace(Worker + ".new", Worker);
             RegisterRecovery();
             var desktop = nativeBuild == null ? null : new NativeDesktopSlot(
                 ResourceDigest(DesktopName), Convert.ToHexString(SHA256.HashData(nativeBuild)),
-                File.Exists(Backup(id, "build")) ? Digest(Backup(id, "build")) : null);
+                metadata, configuration, receipt);
             var record = new GuardedRelease(id, remote?.TransactionId, ownerId, owner.StartTicks,
                 remote?.ReconnectExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(15), candidate, previous, service, publisher,
                 remote != null || IsApplicationRunning(), PreviousUpdater: updater, Desktop: desktop);
@@ -165,14 +180,32 @@ internal static partial class SupportInstaller
             return false;
         }
 
-        private static bool OwnerAlive(GuardedRelease record)
+        private static long OwnerStart(GuardedRelease record)
         {
             try
             {
                 using var owner = Process.GetProcessById(record.Owner);
-                return !owner.HasExited && owner.StartTime.ToUniversalTime().Ticks == record.OwnerStart;
+                return owner.HasExited ? 0 : owner.StartTime.ToUniversalTime().Ticks;
             }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return 0; }
+        }
+
+        private enum Decision { Wait, Restore, Finish }
+        private static Decision Decide(GuardedRelease record, bool completed = false)
+        {
+#if RD_NATIVE_DESKTOP
+            return NativeInstall.Export<NativeInstall.Resolve>("rd_install_decide")(
+                completed ? 1 : 0, record.Abort ? 1 : 0, record.OwnerStart, completed ? 0 : OwnerStart(record),
+                record.Deadline.UtcTicks, DateTimeOffset.UtcNow.UtcTicks) switch
+            {
+                0 => Decision.Wait, 1 => Decision.Restore, 2 => Decision.Finish,
+                _ => throw new InvalidDataException("Invalid upgrade decision.")
+            };
+#else
+            if (completed) return Decision.Finish;
+            return record.RollBack(record.OwnerStart > 0 && OwnerStart(record) == record.OwnerStart,
+                DateTimeOffset.UtcNow) ? Decision.Restore : Decision.Wait;
+#endif
         }
 
         internal static void ArmRemote(string transactionId)
@@ -185,7 +218,7 @@ internal static partial class SupportInstaller
         internal static InstalledImages CheckCandidate(string? transactionId)
         {
             var record = Current ?? throw new InvalidOperationException("Missing recovery snapshot.");
-            if (record.TransactionId != transactionId || record.RollBack(OwnerAlive(record), DateTimeOffset.UtcNow))
+            if (record.TransactionId != transactionId || Decide(record) != Decision.Wait)
                 throw new InvalidOperationException("Update is expired or cancelled.");
             var app = Verify(ApplicationExecutable, record.Candidate, record.Publisher);
             var service = Verify(ServiceExecutable, record.Candidate, record.Publisher);
@@ -203,6 +236,9 @@ internal static partial class SupportInstaller
             if (!Native.IsElevated() || pid <= 0) return 3;
             try
             {
+#if RD_NATIVE_DESKTOP
+                using var native = new NativeInstall();
+#endif
                 byte[]? nativeBuild = operation == "--installer-begin-upgrade" && HasDesktopPayload ? ReadInstallerBuild() : null;
                 if (operation == "--installer-begin-upgrade" && NativeStandby.Trial && SupportServiceRegistration.HasStandby)
                     RestoreBeforeTrialRefresh();
@@ -227,7 +263,8 @@ internal static partial class SupportInstaller
                 }
                 else
                 {
-                    if (Current is not { TransactionId: null } record || record.Owner != pid || !OwnerAlive(record) ||
+                    if (Current is not { TransactionId: null } record || record.Owner != pid ||
+                        record.OwnerStart <= 0 || OwnerStart(record) != record.OwnerStart ||
                         !UpdatePolicy.FixedHexEquals(Digest(Environment.ProcessPath!), record.Candidate))
                         throw new InvalidOperationException("Installer no longer owns this upgrade.");
                     if (operation == "--installer-commit-upgrade")
@@ -290,9 +327,13 @@ internal static partial class SupportInstaller
             {
                 using var held = AcquireUpdateLock(TimeSpan.FromSeconds(35));
                 if (Current is not { } record) { RecoveryTask(false); return 0; }
+#if RD_NATIVE_DESKTOP
+                using var native = new NativeInstall();
+#endif
                 var remote = record.TransactionId == null ? null : PrivilegedUpdateManager.ReadTransaction(record.TransactionId);
-                if (remote?.State == UpdateTransactionState.Completed) { Finish(record); return 0; }
-                if (!record.RollBack(OwnerAlive(record), DateTimeOffset.UtcNow)) return 0;
+                var decision = Decide(record, remote?.State == UpdateTransactionState.Completed);
+                if (decision == Decision.Finish) { Finish(record); return 0; }
+                if (decision == Decision.Wait) return 0;
                 UpdateTrial.Write(UpdateTrial.Marker, record with { Abort = true });
                 // Validate both slots before disturbing a still-running process.
                 Verify(Backup(record.Id, "app"), record.Application, record.Publisher);

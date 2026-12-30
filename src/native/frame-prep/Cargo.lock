@@ -119,6 +119,7 @@ name = "rd-frame-prep"
 version = "0.12.7"
 dependencies = [
  "rd-video",
+ "serde",
  "serde_json",
  "sha2",
  "windows",

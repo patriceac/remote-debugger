@@ -11,6 +11,7 @@ mod capture;
 mod clipboard;
 #[cfg(windows)]
 mod cursor;
+mod desktop_install;
 #[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
@@ -27,6 +28,8 @@ mod gpu;
 mod handoff;
 #[cfg(windows)]
 mod input;
+#[cfg(windows)]
+mod install;
 mod jpeg;
 #[cfg(windows)]
 mod maintenance;

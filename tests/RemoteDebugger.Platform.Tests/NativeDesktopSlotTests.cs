@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using RemoteDebugger;
+using RemoteDebugger.Core;
 using Xunit;
 using static RemoteDebugger.SupportInstaller.UpdateGuard;
 
@@ -9,6 +9,17 @@ namespace RemoteDebugger.Platform.Tests;
 
 public sealed class NativeDesktopSlotTests
 {
+    [Fact]
+    public void RecoveryRetainsSavedStatePinsAndCanReadThePriorTrial()
+    {
+        var old = JsonSerializer.Deserialize<NativeDesktopSlot>(
+            """{"image":"desktop","metadata":"build","previousMetadata":null}""", Json.Options)!;
+        Assert.Equal("desktop", old.Image);
+        Assert.Null(old.PreviousConfiguration);
+        var current = old with { PreviousConfiguration = new string('A', 64), PreviousReceipt = new string('B', 64) };
+        Assert.Equal(current, JsonSerializer.Deserialize<NativeDesktopSlot>(Json.Text(current), Json.Options));
+    }
+
     [Fact]
     public void RefreshRequiresExactlyThePinnedCodecFilesBeforeRecovery()
     {
@@ -38,34 +49,6 @@ public sealed class NativeDesktopSlotTests
             foreach (string name in names) File.Delete(Path.Combine(folder, name));
             if (Directory.Exists(extra)) Directory.Delete(extra);
             Directory.Delete(folder);
-        }
-    }
-
-    [Fact]
-    public void BuildInfoMustPinTheExactSignedHostAndAllFiveNativeImages()
-    {
-        string host = new('1', 64), desktop = new('2', 64);
-        var pins = new Dictionary<string, string> {
-            ["Tray"] = new('3', 64), ["Standby"] = new('4', 64), ["UpdateJob"] = new('5', 64), ["Updater"] = new('6', 64)
-        };
-        var correct = JsonSerializer.SerializeToNode(new {
-            version = "0.12.7", sourceCommit = new string('a', 40), sourceDirty = true,
-            updaterSha256 = pins["Updater"], executableSha256 = host, desktopSha256 = desktop,
-            localTrial = true, payloadSha256 = pins
-        })!;
-        bool Valid(JsonNode value) => MatchesNativeBuild(JsonSerializer.SerializeToElement(value), host, desktop, pins);
-        Assert.True(Valid(correct));
-        foreach (var key in pins.Keys)
-        {
-            var changed = correct.DeepClone();
-            changed["payloadSha256"]![key] = host;
-            Assert.False(Valid(changed));
-        }
-        foreach (var key in new[] { "localTrial", "version", "desktopSha256", "executableSha256", "updaterSha256" })
-        {
-            var changed = correct.DeepClone();
-            changed[key] = "unexpected";
-            Assert.False(Valid(changed));
         }
     }
 

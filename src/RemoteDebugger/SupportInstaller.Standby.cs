@@ -88,6 +88,9 @@ internal static partial class SupportInstaller
                 var config = Read<SupportConfiguration>(ConfigurationPath);
                 bool repeat = SupportServiceRegistration.HasStandby;
                 if (!SupportServiceRegistration.SupportsStandby(FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).Comments)) return 8;
+#if RD_NATIVE_DESKTOP
+                using var native = new NativeInstall(preflight: true);
+#endif
                 if (repeat) PreviousTrial(config);
                 else if (!TrialHost(Environment.MachineName, UpdatePolicy.ReleaseVersion(config.ServiceVersion),
                     false, NativeStandby.Busy) || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
@@ -281,6 +284,10 @@ internal static partial class SupportInstaller
                 Verify(Backup(record.Id, "app"), record.Application, record.Publisher);
                 Verify(Backup(record.Id, "service"), record.Service, record.Publisher);
                 Verify(Backup(record.Id, "updater"), record.PreviousUpdater, record.Publisher);
+#if RD_NATIVE_DESKTOP
+                using var native = new NativeInstall();
+                if (record.Desktop is { } slot) VerifySavedState(record.Id, slot);
+#endif
                 RequireDesktopIdle(record);
                 RegisterRecovery();
                 Abort(record);
