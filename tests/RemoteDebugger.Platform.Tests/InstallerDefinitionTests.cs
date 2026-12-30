@@ -77,10 +77,26 @@ public sealed class InstallerDefinitionTests
         Assert.Contains("--installer-ensure-support", definition, StringComparison.Ordinal);
         Assert.Contains("ewWaitUntilTerminated, ResultCode", definition, StringComparison.Ordinal);
         Assert.Contains("CustomMessage('SupportSetupFailed')", definition, StringComparison.Ordinal);
-        Assert.DoesNotContain("cli admin-disable", definition, StringComparison.Ordinal);
-        Assert.DoesNotContain("cli admin-import", definition, StringComparison.Ordinal);
         Assert.Contains("PostInstallIncomplete := True", definition, StringComparison.Ordinal);
         Assert.Contains("if PostInstallIncomplete then Result := 9", definition, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ControllerTaskUsesTheOriginalUserAndLeavesSilentUpgradesAlone()
+    {
+        string setup = File.ReadAllText(ProjectFile("installer", "RemoteDebugger.iss"));
+        string role = File.ReadAllText(ProjectFile("installer", "ControllerMode.iss"));
+        Assert.Contains("UsePreviousTasks=no", setup);
+        Assert.Contains("#include \"ControllerMode.iss\"", setup);
+        Assert.Contains("english.ControllerMode=Enable controller mode", role);
+        Assert.Contains("english.ControllerScope=Current Windows user only", role);
+        Assert.Contains("Flags: unchecked; Check: not WizardSilent", role);
+        Assert.Contains("ExecAsOriginalUser(ControllerApp()", role);
+        Assert.Contains("ControllerCommand('cli admin-status')", role);
+        Assert.Contains("if WizardSilent or not ControllerInitialized then Exit", role);
+        Assert.Contains("ControllerCommand('cli admin-import", role);
+        Assert.Contains("ControllerCommand('cli admin-disable')", role);
+        Assert.DoesNotContain("Exec(", role);
     }
 
     [Fact]

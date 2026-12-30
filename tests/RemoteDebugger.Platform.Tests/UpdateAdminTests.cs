@@ -113,6 +113,7 @@ public sealed class UpdateAdminTests
             Assert.True(File.Exists(pendingSetup));
             restored.Restore(restored.PendingPath, "fixture password 1234");
             Assert.True(restored.IsAdmin);
+            Assert.False(new UpdateAdminStore(Path.Combine(root, "other-user"), publicKey).CanControl);
             Assert.Equal(settings.WithoutSecrets(), InternetSettings.Load(target));
             Assert.False(File.Exists(pendingSetup));
             string proof = restored.Sign(new('C', 64), new('D', 64), "update.begin", new('E', 64));
@@ -122,6 +123,7 @@ public sealed class UpdateAdminTests
             Assert.Equal(before, File.ReadAllBytes(Path.Combine(target, "update-admin.dpapi")));
             Assert.True(restored.Disable());
             Assert.False(restored.IsAdmin);
+            Assert.True(new UpdateAdminStore(source, publicKey).CanControl);
             Assert.False(File.Exists(restored.PendingPath));
             Assert.False(restored.Disable());
         }

@@ -4,11 +4,14 @@ param(
     [switch]$Sign,
     [string]$InternetProfilePath,
     [switch]$WithoutInternetProfile,
+    [switch]$ControllerOnly,
     [switch]$Install,
     [switch]$Unattended
 )
 $ErrorActionPreference = 'Stop'
 if ($Unattended -and -not $Install) { throw 'Unattended requires -Install.' }
+if ($ControllerOnly -and ($Unattended -or $WithoutInternetProfile)) { throw 'Controller setup is interactive and private.' }
+. (Join-Path $PSScriptRoot 'ControllerCredential.ps1')
 . (Join-Path $PSScriptRoot 'InstallerArguments.ps1')
 $projectRoot = Split-Path $PSScriptRoot
 $releaseExecutable = Join-Path $projectRoot 'artifacts\release\RemoteDebugger.exe'
@@ -45,7 +48,10 @@ if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does 
 & "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 
 $compilerArguments = @('/DAppVersion=' + $version)
-if (-not $WithoutInternetProfile) {
+if (-not $WithoutInternetProfile) { $compilerArguments += Get-ControllerCredentialArgument }
+if ($ControllerOnly) {
+    $definition = Join-Path $projectRoot 'installer\ControllerSetup.iss'
+} elseif (-not $WithoutInternetProfile) {
     if (!$InternetProfilePath) {
         $InternetProfilePath = Join-Path $projectRoot 'artifacts\release\RemoteDebugger-Network.rdrelay'
         & $releaseExecutable cli network-profile --file $InternetProfilePath | Out-Null
@@ -70,7 +76,7 @@ New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
 & $CompilerPath @compilerArguments $definition
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
-$suffix = if ($WithoutInternetProfile) { '-Setup.exe' } else { '-Private-Setup.exe' }
+$suffix = if ($ControllerOnly) { '-Controller-Setup.exe' } elseif ($WithoutInternetProfile) { '-Setup.exe' } else { '-Private-Setup.exe' }
 $installer = Join-Path $outputDirectory ('RemoteDebugger-' + $version + $suffix)
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'The installer compiler did not produce the expected file.' }
 if ($Sign) {
@@ -85,7 +91,7 @@ $signature = Get-AuthenticodeSignature -LiteralPath $installer
     SHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
     SignatureStatus = $signature.Status.ToString()
     Signed = $null -ne $signature.SignerCertificate -and $signature.Status -ne 'HashMismatch'
-    InternetPreconfigured = -not $WithoutInternetProfile
+    InternetPreconfigured = -not ($WithoutInternetProfile -or $ControllerOnly)
 } | ConvertTo-Json
 
 if ($Install) {

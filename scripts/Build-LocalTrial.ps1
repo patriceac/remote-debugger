@@ -1,6 +1,7 @@
 #Requires -Version 7.0
 param([string]$CompilerPath, [switch]$StageOnly, [ValidatePattern('^[0-9A-F]{64}$')][string]$ReceiverFingerprint)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\ControllerCredential.ps1"
 $root = Split-Path $PSScriptRoot
 $version = '0.12.7'
 $trial = Join-Path $root 'artifacts\dogfood\0127'
@@ -74,7 +75,7 @@ try {
         $probe = Start-Process -FilePath $helper -ArgumentList '--verify-payload' -WindowStyle Hidden -PassThru -Wait
         if ($probe.ExitCode -ne 0) { throw 'The signed helper rejected the trial image.' }
         if ($StageOnly) { return }
-        & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 "/DTrialBootstrap=$helper" "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
+        & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 (Get-ControllerCredentialArgument) "/DTrialBootstrap=$helper" "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
         if ($LASTEXITCODE) { throw 'Receiver trial installer compilation failed.' }
         $setupHash = Set-LocalTrialSignature $setup $version
         [pscustomobject]@{ Installer = $setup; SHA256 = $setupHash; Version = $version; ExecutableSha256 = $appHash; HelperSha256 = $helperHash }
@@ -113,7 +114,7 @@ try {
     } | ConvertTo-Json | Set-Content -LiteralPath "$release\build-info.json" -Encoding utf8
 
     if ($StageOnly) { return }
-    & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
+    & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 (Get-ControllerCredentialArgument) "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
     if ($LASTEXITCODE) { throw 'Local trial installer compilation failed.' }
     $setupHash = Set-LocalTrialSignature $setup $version
     [pscustomobject]@{ Installer = $setup; SHA256 = $setupHash; Version = $version; ExecutableSha256 = $appHash; PayloadSha256 = $hashes }

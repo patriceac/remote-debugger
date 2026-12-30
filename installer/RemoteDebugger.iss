@@ -69,6 +69,15 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
+#ifdef AdminCredentialPath
+  #ifndef RelayProfilePath
+    #ifndef NativeStandby
+      #error Controller credentials are restricted to private installers
+    #endif
+  #endif
+  #include "ControllerMode.iss"
+#endif
+
 [Files]
 #ifdef RelayProfilePath
 ; A signed relay address and public identifiers only. No enrollment credentials.
@@ -298,6 +307,9 @@ begin
       if not RunInstallerHelper('--installer-commit-upgrade ' + IntToStr(GetCurrentProcessId())) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       UpgradePending := False;
+#ifdef AdminCredentialPath
+      ApplyControllerMode();
+#endif
       PostInstallIncomplete := False;
       Log('Verified the candidate under the original user and committed the protected upgrade.');
       Exit;
@@ -338,6 +350,9 @@ begin
       RaiseException(CustomMessage('SupportSetupFailed'));
     if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
     Log('Program Files installation and protected support service setup completed.');
+#ifdef AdminCredentialPath
+    ApplyControllerMode();
+#endif
     PostInstallIncomplete := False;
 #endif
   end;

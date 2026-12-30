@@ -34,12 +34,13 @@ installation also waits for unlock at the first normal launch. Reinstalling
 the same unlocked profile preserves remembered access. The passphrase is never
 an installer argument. See [security setup](SECURITY_SETUP.md).
 
-When an encrypted `RemoteDebugger-Admin.rdadmin` credential is supplied to the
-builder, the installer also offers **Authorize device updates**. Its initial check
-state reflects the current Windows user's saved update administrator access. Checking it requires
-the admin password at launch when access is not already present; unchecking it removes
-that user's existing admin credential. Preserve this personal installer for recovery
-after reinstalling Windows.
+The private installer includes an encrypted controller credential. **Enable controller
+mode** starts unchecked for a new Windows user and reflects that user's existing access
+on reinstall. Select it and enter the RD admin password when RD opens. Clearing it
+removes controller access only for the Windows user who started setup. Silent upgrades
+leave access unchanged. On an existing installation, use the private
+`RemoteDebugger-<version>-Controller-Setup.exe` to change this setting without
+reinstalling RD. Keep both installers private.
 
 Without successful controller enrollment, **Take control** is disabled. Agents have
 **Support enabled** permanently ON. Controllers default OFF and can enable receiving
