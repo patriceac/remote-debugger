@@ -23,6 +23,26 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
 }
 
+/// Wire values shared with SoftwareMailbox and ResultCode::label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum SoftwareExit {
+    Prepared = 20,
+    PendingActivation = 21,
+    Installed = 22,
+    Retry = 23,
+    NoUser = 24,
+    Elevated = 25,
+    InvalidPackage = 26,
+    Failed = 27,
+    Superseded = 28,
+    LauncherPending = 29,
+    StorageFailure = 30,
+    Reverted = 31,
+    InUse = 32,
+    Interrupted = 33,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct ResultCode {
     pub id: String,

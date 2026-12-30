@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 using RemoteDebugger.Core;
@@ -12,11 +13,6 @@ namespace RemoteDebugger;
 
 internal static class UserSoftware
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false
-    }) { Timeout = TimeSpan.FromSeconds(90), MaxResponseContentBufferSize = UserPackage.ChunkSize };
-
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int type, out int value, int size, out int length);
 
@@ -24,6 +20,50 @@ internal static class UserSoftware
         user.User != null && !user.IsSystem && !user.IsAnonymous && !user.IsGuest &&
         !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator) &&
         GetTokenInformation(user.AccessToken, 20 /* TokenElevation */, out int elevated, sizeof(int), out _) && elevated == 0;
+
+#if RD_NATIVE_DESKTOP
+    private delegate int Eligible(nint ticket);
+    private delegate SoftwareExit Profile(nint json, int length, [MarshalAs(UnmanagedType.LPWStr)] string file,
+        nint recheck, nint ticket);
+    private delegate SoftwareExit Worker(byte[] id, nuint length, byte[] locale, nuint count, Profile profile);
+
+    internal static Task<SoftwareExit> RunAsync(string id) => Task.Run(() =>
+    {
+        try
+        {
+            var job = Encoding.UTF8.GetBytes(id);
+            var locale = Encoding.UTF8.GetBytes(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
+            return NativeFrames.Export<Worker>("rd_user_software")(job, (nuint)job.Length, locale, (nuint)locale.Length, ApplyProfile);
+        }
+        catch (Exception) { return SoftwareExit.Failed; }
+    });
+
+    // Rust holds the verified file and ticket until the synchronous callback returns.
+    private static unsafe SoftwareExit ApplyProfile(nint json, int length, string file, nint recheck, nint ticket)
+    {
+        try
+        {
+            var entry = JsonSerializer.Deserialize<CatalogEntry>(new ReadOnlySpan<byte>((void*)json, length), Json.Options)
+                ?? throw new InvalidDataException();
+            InstallerProfile.Verify(file, entry);
+            if (recheck == 0) return SoftwareExit.Prepared;
+            var eligible = Marshal.GetDelegateForFunctionPointer<Eligible>(recheck);
+            bool Current() => eligible(ticket) switch
+            {
+                1 => true, 0 => false, _ => throw new InvalidDataException("Invalid software ticket.")
+            };
+            return InstallerProfile.InstallAsync(entry, file, Current).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or UnauthorizedAccessException or
+            InvalidDataException or FormatException or ArgumentException) { return SoftwareExit.InvalidPackage; }
+        catch (IOException) { return SoftwareExit.StorageFailure; }
+        catch (Exception) { return SoftwareExit.Failed; }
+    }
+#else
+    private static readonly HttpClient Http = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false
+    }) { Timeout = TimeSpan.FromSeconds(90), MaxResponseContentBufferSize = UserPackage.ChunkSize };
 
     private static bool Current(int session) => session > 0 && InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
         InteractiveProcessLauncher.SessionLocked(session) == false;
@@ -153,4 +193,5 @@ internal static class UserSoftware
         }
         finally { File.Delete(partial); }
     }
+#endif
 }

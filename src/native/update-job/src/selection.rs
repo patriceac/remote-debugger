@@ -1,6 +1,7 @@
 //! Validate the registered Solitaire release and the launcher's current selection.
 use crate::{
     VersionInfo, digest, durable,
+    mailbox::SoftwareExit,
     order::numbered,
     pin_file, require,
     user_package::{PUBLISHER, UserPackage},
@@ -12,18 +13,6 @@ use std::{fs::File, io, path::Path};
 const PRODUCT: &str = "Solitaire Collection";
 const LAUNCHER: &str = "Solitaire Collection Launcher";
 const EXE: &str = "SolitaireCollection.exe";
-
-/// Wire values shared with SoftwareMailbox and ResultCode::label.
-#[derive(Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub enum SoftwareExit {
-    PendingActivation = 21,
-    Installed = 22,
-    Failed = 27,
-    Superseded = 28,
-    LauncherPending = 29,
-    Reverted = 31,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -12,7 +12,9 @@ internal sealed record CatalogEntry(string Id, string Name, string Version, stri
 {
     internal const int ChunkSize = 1024 * 1024;
     internal const int MaximumSize = 512 * ChunkSize;
+#if !RD_NATIVE_DESKTOP
     internal string Extension => Kind switch { "msi" => ".msi", "msix" => ".msix", _ => ".exe" };
+#endif
     private static bool Label(string? s) => s is { Length: > 0 and <= 160 } && s == s.Trim() && s.All(c =>
         !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format && c is not ('|' or '\u2028' or '\u2029' or >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069'));
 
@@ -41,6 +43,7 @@ internal sealed record CatalogEntry(string Id, string Name, string Version, stri
             throw new UnauthorizedAccessException("Unverified catalog entry.");
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static CatalogEntry Parse(byte[] metadata, MaintenanceOrder order)
     {
         if (metadata.Length is 0 or > 8192) throw new InvalidDataException();
@@ -48,6 +51,7 @@ internal sealed record CatalogEntry(string Id, string Name, string Version, stri
         entry.Verify(order);
         return entry;
     }
+#endif
 }
 
 internal sealed record WingetResult(string Name, string Id, string Version);

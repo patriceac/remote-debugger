@@ -1,6 +1,7 @@
 //! Local verification and durable records shared by the Windows packager,
 //! support service and updater. No network access or process launch.
 mod authenticode;
+pub mod catalog;
 pub mod durable;
 pub mod mailbox;
 mod order;
