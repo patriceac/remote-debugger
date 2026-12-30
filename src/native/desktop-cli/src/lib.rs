@@ -14,6 +14,7 @@ mod catalog;
 mod platform;
 mod preferences;
 mod reports;
+mod user_context;
 mod wake;
 mod worker;
 pub use reports::recent_errors;

@@ -10,12 +10,10 @@ use rd_update_job::{
     mailbox::SoftwareExit::{self, *},
     pin_file,
 };
-use serde::Serialize;
 use std::{
-    ffi::OsString,
     fs::File,
     io::{self, Read},
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::ffi::OsStrExt,
     path::Path,
     ptr, slice,
 };
@@ -24,7 +22,6 @@ use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::*};
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
 const DEBUGGER: &str = "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
 
-#[derive(Serialize)]
 struct Profile {
     kind: &'static str,
     name: String,
@@ -192,50 +189,70 @@ pub(super) fn install(
     })
 }
 
-/// Read-only catalog review. Installation is reachable only from the signed worker.
-/// # Safety
-/// The host lends disjoint, valid UTF-16 input and UTF-8 output buffers for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_installer_profile(
-    file: *const u16,
-    len: usize,
-    winget: i32,
-    output: *mut u8,
-    capacity: usize,
-) -> i32 {
-    if file.is_null()
-        || !(1..=32767).contains(&len)
-        || !matches!(winget, 0 | 1)
-        || output.is_null()
-        || capacity > 8192
-    {
-        return -1;
+/// Hold the same regular file against writes and replacement throughout review.
+/// A WinGet source supplies the exact package ID, version and advertised digest.
+pub(super) fn candidate(path: &Path, source: Option<(&str, &str, &str)>) -> io::Result<Entry> {
+    let invalid_file = || io::Error::new(INVALID, "Select a regular installer of up to 512 MiB.");
+    if !path.is_absolute() {
+        return Err(invalid_file());
     }
-    let raw = unsafe { slice::from_raw_parts(file, len) };
-    let name = OsString::from_wide(raw);
-    let path = Path::new(&name);
-    if raw.contains(&0) || !path.is_absolute() {
-        return -1;
+    let held = pin_file(path).map_err(|_| invalid_file())?;
+    let size = held.metadata().map_err(|_| invalid_file())?.len();
+    if !(1..=512 * 1024 * 1024).contains(&size) {
+        return Err(invalid_file());
     }
-    let profile = match read(path, winget != 0) {
-        Ok(value) => value,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return -2,
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => return -3,
-        Err(_) => return -1,
+    let sha256 = digest(&held).map_err(|_| invalid_file())?;
+    if source.is_some_and(|(_, _, expected)| expected != sha256) {
+        return Err(io::Error::new(INVALID, "WinGet installer hash mismatch."));
+    }
+    let profile = read(path, source.is_some()).map_err(|e| {
+        let message = match e.kind() {
+            io::ErrorKind::PermissionDenied => "Windows could not verify the installer publisher.",
+            io::ErrorKind::Unsupported => "Use the Remote Debugger tab for this publisher.",
+            _ => "No verified silent per-user mode. Try the user version in WinGet.",
+        };
+        io::Error::new(e.kind(), message)
+    })?;
+    let (source, winget_id, version) = match source {
+        Some((id, version, _)) => ("winget", id, version.to_owned()),
+        None => ("file", "", profile.version),
     };
-    let Ok(data) = serde_json::to_vec(&profile) else {
-        return -1;
+    let entry = Entry {
+        id: format!("app-{}", sha256.to_ascii_lowercase()),
+        name: profile.name,
+        version,
+        kind: profile.kind.into(),
+        source: source.into(),
+        winget_id: winget_id.into(),
+        publisher: profile.publisher,
+        publisher_sha256: profile.pin,
+        sha256,
+        size: size as u32,
+        signature: String::new(),
     };
-    if data.len() > capacity {
-        return -1;
-    }
-    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), output, data.len()) };
-    data.len() as i32
+    entry.validate_candidate()?;
+    Ok(entry)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a locally staged signed per-user Inno installer"]
+    fn review_local_and_winget_candidates() {
+        let path = std::path::PathBuf::from(std::env::var_os("RD_TEST_INNO_USER").unwrap());
+        let local = candidate(&path, None).unwrap();
+        assert_eq!(local.source, "file");
+        assert_eq!(local.kind, "inno");
+        assert!(local.winget_id.is_empty() && local.signature.is_empty());
+        let selected = candidate(&path, Some(("Example.App", "1.2-beta", &local.sha256))).unwrap();
+        assert_eq!(selected.id, local.id);
+        assert_eq!(selected.publisher_sha256, local.publisher_sha256);
+        assert_eq!(selected.version, "1.2-beta");
+        assert_eq!(selected.winget_id, "Example.App");
+        assert!(candidate(&path, Some(("Example.App", "1.2-beta", &"0".repeat(64)))).is_err());
+    }
 
     #[test]
     fn manifest_requires_one_non_privileged_execution_level() {

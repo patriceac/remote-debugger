@@ -42,7 +42,7 @@ impl Default for Snapshot {
 fn jpeg_bytes(data: &Value) -> io::Result<Vec<u8>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid screenshot.");
     let encoded = data["data"].as_str().ok_or_else(invalid)?;
-    if data["mime"] != "image/jpeg" || encoded.len() > (2 * 1024 * 1024 + 2) / 3 * 4 {
+    if data["mime"] != "image/jpeg" || encoded.len() > (2usize * 1024 * 1024).div_ceil(3) * 4 {
         return Err(invalid());
     }
     let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;

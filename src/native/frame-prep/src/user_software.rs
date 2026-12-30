@@ -3,7 +3,11 @@
 mod feed;
 mod session;
 
-use crate::{installer, user_package};
+use crate::{
+    installer,
+    user_context::{folder, standard_sid},
+    user_package,
+};
 use feed::Feed;
 use rd_update_job::{
     catalog::Entry,
@@ -17,28 +21,22 @@ use rd_update_job::{
     user_package::UserPackage,
 };
 use std::{
-    ffi::OsString,
     fs,
     io::{self, Write},
-    os::windows::{
-        ffi::{OsStrExt, OsStringExt},
-        process::CommandExt,
-    },
-    path::{Path, PathBuf},
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::Path,
     process::Command,
-    ptr, slice, str,
+    slice, str,
 };
 use time::OffsetDateTime;
-use windows_sys::{
-    Win32::{
-        Globalization::{CSTR_EQUAL, CompareStringOrdinal},
-        System::{Com::CoTaskMemFree, Threading::CREATE_NO_WINDOW},
-        UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
-    },
-    core::GUID,
+use windows_sys::Win32::{
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
+    System::Threading::CREATE_NO_WINDOW,
+    UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFiles},
 };
 
 type Outcome<T> = Result<T, SoftwareExit>;
+
 fn storage(e: io::Error) -> SoftwareExit {
     match e.kind() {
         io::ErrorKind::InvalidData
@@ -56,29 +54,10 @@ fn download(e: io::Error) -> SoftwareExit {
     }
 }
 
-fn folder(id: &GUID) -> Outcome<PathBuf> {
-    let mut raw = ptr::null_mut();
-    unsafe {
-        let status = SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut raw);
-        if raw.is_null() || status < 0 {
-            CoTaskMemFree(raw.cast());
-            return Err(StorageFailure);
-        }
-        let mut len = 0;
-        while *raw.add(len) != 0 {
-            len += 1;
-        }
-        let path = PathBuf::from(OsString::from_wide(slice::from_raw_parts(raw, len)));
-        CoTaskMemFree(raw.cast());
-        if !path.is_absolute() {
-            return Err(InvalidPackage);
-        }
-        Ok(path)
-    }
-}
-
 fn ticket(id: &str) -> Outcome<Ticket> {
-    let product = folder(&FOLDERID_ProgramFiles)?.join("RemoteDebugger");
+    let product = folder(&FOLDERID_ProgramFiles)
+        .map_err(storage)?
+        .join("RemoteDebugger");
     let file = std::env::current_exe().map_err(storage)?;
     let actual: Vec<_> = file.as_os_str().encode_wide().collect();
     let expected: Vec<_> = product
@@ -117,7 +96,7 @@ fn eligible(ticket: &Ticket) -> Outcome<()> {
     if !session::current() {
         return Err(NoUser);
     }
-    authorize(ticket, &session::standard_sid().ok_or(NoUser)?)
+    authorize(ticket, &standard_sid().ok_or(NoUser)?)
 }
 
 enum Package {
@@ -235,7 +214,7 @@ fn prepare(
 }
 
 fn run(id: &str, locale: &str) -> Outcome<SoftwareExit> {
-    let sid = session::standard_sid().ok_or(Elevated)?;
+    let sid = standard_sid().ok_or(Elevated)?;
     if !session::current() {
         return Err(NoUser);
     }
@@ -251,7 +230,7 @@ fn run(id: &str, locale: &str) -> Outcome<SoftwareExit> {
         Package::Catalog(Entry::parse(&bytes, order).map_err(|_| InvalidPackage)?)
     };
     let (size, chunk, ext) = package.layout();
-    let local = folder(&FOLDERID_LocalAppData)?;
+    let local = folder(&FOLDERID_LocalAppData).map_err(storage)?;
     let root = local.join(r"Programs\Solitaire Collection");
     let cache = local
         .join(r"RemoteDebugger\Software")
@@ -362,7 +341,7 @@ mod tests {
     #[test]
     #[ignore = "requires a locally staged signed Solitaire release"]
     fn prepare_local_release_without_launching_setup() {
-        let source = PathBuf::from(std::env::var_os("RD_TEST_SOFTWARE_DIR").unwrap());
+        let source = std::path::PathBuf::from(std::env::var_os("RD_TEST_SOFTWARE_DIR").unwrap());
         let manifest = fs::read(source.join("manifest.json")).unwrap();
         let release = UserPackage::parse(&manifest, None).unwrap();
         let dir = std::env::temp_dir().join(format!("rd-worker-signed-{}", std::process::id()));

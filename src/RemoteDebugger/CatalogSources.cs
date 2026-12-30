@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -116,3 +117,4 @@ internal static class CatalogSources
         throw new InvalidOperationException($"WinGet could not {arguments[0]} this package in user scope (0x{process.ExitCode:X8}).");
     }
 }
+#endif

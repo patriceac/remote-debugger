@@ -56,6 +56,7 @@ internal sealed record CatalogEntry(string Id, string Name, string Version, stri
 
 internal sealed record WingetResult(string Name, string Id, string Version);
 
+#if !RD_NATIVE_DESKTOP
 internal sealed class CatalogCandidate(CatalogEntry entry, string file, DirectoryInfo? download = null) : IDisposable
 {
     internal CatalogEntry Entry => entry;
@@ -66,3 +67,4 @@ internal sealed class CatalogCandidate(CatalogEntry entry, string file, Director
         CatalogSources.DiscardDownload(download);
     }
 }
+#endif

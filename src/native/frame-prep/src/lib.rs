@@ -8,6 +8,8 @@
 mod avx2;
 mod capture;
 #[cfg(windows)]
+mod catalog_sources;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod cursor;
@@ -54,6 +56,9 @@ mod stream;
 mod transfer;
 #[cfg(windows)]
 mod update_client;
+#[cfg(windows)]
+#[path = "../../desktop-cli/src/user_context.rs"]
+mod user_context;
 #[cfg(windows)]
 mod user_package;
 #[cfg(windows)]
