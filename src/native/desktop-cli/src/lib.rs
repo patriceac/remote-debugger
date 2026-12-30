@@ -9,8 +9,11 @@ use std::{
 };
 
 mod attached;
+mod preferences;
 mod reports;
+mod worker;
 pub use reports::recent_errors;
+pub use worker::run_worker;
 
 pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io::Result<Value>> {
     attached::connected(request, root, cancel)
@@ -55,7 +58,7 @@ fn unprovisioned(install: &Path, state: &Path) -> Option<Value> {
     }))
 }
 
-fn query(verb: &str, root: &Path) -> io::Result<(Value, i32)> {
+fn query(verb: &str, root: &Path, option: Option<&str>) -> io::Result<(Value, i32)> {
     match verb {
         "device-id" => {
             let fingerprint = rd_controller::device_fingerprint(root).map_err(|e| {
@@ -74,10 +77,10 @@ fn query(verb: &str, root: &Path) -> io::Result<(Value, i32)> {
             let is_admin = rd_controller::is_admin(root);
             Ok((json!({"ok":true,"isAdmin":is_admin}), i32::from(!is_admin)))
         }
-        "auto-wan" => Ok((
-            json!({"ok":true,"enabled":!root.join("automatic-wan.disabled").is_file()}),
-            0,
-        )),
+        "auto-wan" => {
+            let enabled = preferences::auto_wan(root, option)?;
+            Ok((json!({"ok":true,"enabled":enabled}), 0))
+        }
         "discover" => {
             let (peers, fallback) = Controller::open(root)?.discover_presence_with_fallback()?;
             Ok((discovery(peers, fallback), 0))
@@ -103,6 +106,7 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     let verb = args.get(1).map(String::as_str).unwrap_or("help");
     // Let the installed host handle named options such as --data-root.
     let plain = args.iter().skip(2).all(|s| !s.starts_with("--"));
+    let option = args.get(2).map(String::as_str);
     match (verb, args.len()) {
         ("help", _) if plain => {
             // Windows Console.WriteLine ends each command with CRLF. Embedded
@@ -124,9 +128,9 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
             let result = unprovisioned(&install, &state)?;
             return Some((0, format!("{result}\r\n")));
         }
-        ("auto-wan", _) if plain => match args.get(2).map(String::as_str) {
-            Some("on" | "off") => return None,
-            Some("status") => {}
+        ("auto-wan", _) if plain => match option {
+            Some("on" | "off") if args.len() != 3 => return None,
+            Some("on" | "off" | "status") => {}
             _ => {
                 let result = json!({"ok":false,"error":"transport_or_input",
                     "message":"Use auto-wan on, off or status on the receiving PC."});
@@ -136,7 +140,7 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
         ("device-id" | "admin-status" | "discover" | "updater-status", 2) => {}
         _ => return None,
     }
-    let (result, exit) = query(verb, root).unwrap_or_else(|e| {
+    let (result, exit) = query(verb, root, option).unwrap_or_else(|e| {
         let error = match e.kind() {
             io::ErrorKind::PermissionDenied => "access_denied",
             io::ErrorKind::Interrupted => "cancelled",
@@ -244,14 +248,42 @@ mod tests {
     }
 
     #[test]
-    fn mutating_nondefault_and_unrecognized_verbs_are_left_untouched() {
+    fn wan_preference_only_uses_the_user_marker_and_preserves_unexpected_content() -> io::Result<()>
+    {
+        let sandbox = std::env::current_exe()?.with_file_name(rd_local_api::identifier()?);
+        std::fs::create_dir(&sandbox)?;
+        let root = sandbox.join("fixture");
+        let run = |arg: &str| {
+            let (code, text) =
+                execute(&["cli".into(), "auto-wan".into(), arg.into()], &root).unwrap();
+            (code, serde_json::from_str::<Value>(&text).unwrap())
+        };
+        assert_eq!(run("status").1["enabled"], true);
+        assert!(!root.exists());
+        for arg in ["off", "off", "on", "on"] {
+            assert_eq!(run(arg), (0, json!({"ok":true,"enabled":arg == "on"})));
+            assert_eq!(run("status").1["enabled"], arg == "on");
+        }
+        let marker = root.join("automatic-wan.disabled");
+        std::fs::write(&marker, "unrelated")?;
+        for arg in ["on", "off"] {
+            assert_eq!(run(arg).1["error"], "access_denied");
+            assert_eq!(std::fs::read(&marker)?, b"unrelated");
+        }
+        std::fs::remove_file(marker)?;
+        std::fs::remove_dir(root)?;
+        std::fs::remove_dir(sandbox)
+    }
+
+    #[test]
+    fn scoped_or_unsupported_verbs_are_left_untouched() {
         for line in [
             "cli device-id --new",
             "cli admin-status --data-root X",
             "cli updater-status --data-root X",
             "cli updater-status --check",
-            "cli auto-wan off",
-            "cli auto-wan on",
+            "cli auto-wan off --data-root X",
+            "cli auto-wan on --worker",
             "cli auto-wan status --data-root X",
             "cli help --unattended-agent",
             "CLI help",

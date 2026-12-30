@@ -1001,6 +1001,10 @@ impl TextBox for Editor {
     }
 
     fn shortcut(&mut self, hwnd: HWND, key: u16, ctrl: bool, shift: bool, read_only: bool) -> bool {
+        let (key, ctrl, shift) = crate::window::text_fields::edit_chord(key, ctrl, shift);
+        if read_only && ctrl && matches!(key, VK_V | VK_X) {
+            return true;
+        }
         if ctrl && key == VK_Z && !read_only {
             self.undo
                 .swap(&mut self.text, &mut self.caret, &mut self.anchor);

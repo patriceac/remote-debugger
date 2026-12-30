@@ -30,8 +30,8 @@ struct Row {
 }
 
 impl Row {
-    fn new(activity: Activity) -> Self {
-        let mut tracker = Tracker::new(Default::default());
+    fn new(activity: Activity, timings: rd_update_ui::Timings) -> Self {
+        let mut tracker = Tracker::new(timings);
         // A confirmed download implies preparation, and an installation
         // receipt implies transfer and verification. Do not invent durations.
         tracker.report("checking", 0, 0);
@@ -47,7 +47,7 @@ impl Row {
         if let Activity::Downloading { bytes, .. } = activity
             && !matches!(self.activity, Activity::Downloading{bytes: old,..} if old <= bytes)
         {
-            *self = Self::new(activity);
+            *self = Self::new(activity, self.tracker.timings().clone());
         }
         self.activity = activity;
         match activity {
@@ -143,7 +143,7 @@ impl Updates {
                     self.pending.insert(id);
                 }
                 Some(activity) => {
-                    let mut row = previous.unwrap_or_else(|| Row::new(activity));
+                    let mut row = previous.unwrap_or_else(|| Row::new(activity, report.timings));
                     row.observe(activity, &report.last_report);
                     self.rows.insert(id, row);
                 }
@@ -566,6 +566,7 @@ mod tests {
     fn sample(activity: Option<Activity>) -> DeviceUpdate {
         DeviceUpdate {
             fingerprint: "A".repeat(64),
+            timings: Default::default(),
             last_report: Receipt {
                 at: OffsetDateTime::UNIX_EPOCH,
                 outcome: if activity == Some(Activity::Installing) {
@@ -590,7 +591,9 @@ mod tests {
         assert_eq!(summary(en, 0, 2, 1), "2 online · 1 offline");
         assert_eq!(summary(en, 1, 1, 0), "1 synchronizing · 1 online");
         let mut updates = Updates::default();
-        let receipt = sample(Some(Activity::Installing));
+        let mut receipt = sample(Some(Activity::Installing));
+        receipt.timings.insert("restart".into(), 30.);
+        receipt.timings.insert("reconnect".into(), 7.);
         let id = receipt.fingerprint.clone();
         let mut roster = Roster::default();
         updates.apply(&roster, vec![receipt.clone()]);
@@ -601,6 +604,10 @@ mod tests {
         });
         updates.apply(&roster, vec![receipt]);
         assert!(updates.active() && updates.animating());
+        let estimate = updates.rows[&id].progress();
+        assert!(estimate.estimated && estimate.restart_remaining.is_some());
+        assert_eq!(estimate.reconnect_remaining, Some(Duration::from_secs(7)));
+        assert_eq!(estimate.percent, None);
         updates.apply(&roster, vec![]);
         assert!(!updates.active() && updates.pending.contains(&id));
         updates.apply(&roster, vec![sample(None)]);
@@ -618,7 +625,7 @@ mod tests {
             total,
         };
         let receipt = sample(None).last_report;
-        let mut row = Row::new(transfer(None));
+        let mut row = Row::new(transfer(None), Default::default());
         row.observe(transfer(None), &receipt);
         assert_eq!(row.progress().percent, None);
         assert_eq!(row.explanation(Language::English), "16.0 MiB");

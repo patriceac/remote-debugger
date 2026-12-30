@@ -1,6 +1,11 @@
 //! Device-specific controls for the existing Take control page. Settings
 //! use the selected fingerprint, never the displayed name or a row index.
-use crate::{App, Event, clipboard, draw::*, model::*};
+use crate::{
+    App, Event, clipboard,
+    draw::*,
+    model::*,
+    window::text_fields::{Undo, edit_chord},
+};
 use rd_controller::{DeviceOptions, Peer, RosterChange, WakeSettings};
 use serde_json::Value;
 use std::{
@@ -80,9 +85,11 @@ struct Edit {
     caret: usize,
     anchor: usize,
     high: Option<u16>,
+    undo: Undo,
 }
 impl Edit {
     fn set(&mut self, text: &str) {
+        self.undo = Undo::default();
         self.value = text.to_owned();
         self.caret = self.value.len();
         self.anchor = self.caret;
@@ -112,9 +119,11 @@ impl Edit {
             left -= ch.len_utf16();
             part.push(ch);
         }
-        if !text.is_empty() && part.is_empty() {
+        if part.is_empty() && (!text.is_empty() || range.is_empty()) {
             return;
         }
+        self.undo
+            .remember(&self.value, self.caret, self.anchor, &part);
         self.caret = range.start + part.len();
         self.anchor = self.caret;
         self.value.replace_range(range, &part);
@@ -132,28 +141,22 @@ impl Edit {
             self.insert(field, &value);
         }
     }
-    fn move_to(&mut self, key: u16, extend: bool, field: Field) {
-        let left = self.value[..self.caret]
-            .char_indices()
-            .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or_default();
-        let right = self.caret
-            + self.value[self.caret..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or_default();
-        let sel = self.selection();
+    fn move_to(&mut self, key: u16, ctrl: bool, extend: bool, field: Field) {
+        let (left, right) =
+            crate::diagnostics::text_steps(&self.value, self.caret, self.anchor, ctrl, extend);
         let next = match key {
-            VK_LEFT if !extend && !sel.is_empty() => sel.start,
-            VK_RIGHT if !extend && !sel.is_empty() => sel.end,
+            VK_Z if ctrl => {
+                self.high = None;
+                self.undo
+                    .swap(&mut self.value, &mut self.caret, &mut self.anchor);
+                return;
+            }
             VK_LEFT => left,
             VK_RIGHT => right,
             VK_HOME => 0,
             VK_END => self.value.len(),
             VK_BACK | VK_DELETE => {
-                if sel.is_empty() {
+                if self.selection().is_empty() {
                     self.anchor = if key == VK_BACK { left } else { right };
                 }
                 self.insert(field, "");
@@ -348,6 +351,14 @@ impl App {
     }
 
     pub fn device_tick(&mut self) {
+        let editing = (self.view.page == Page::Connection && !self.view.modal && !self.closing)
+            .then(|| focus_field(self.view.focus))
+            .flatten();
+        for (index, field) in self.view.devices.fields.iter_mut().enumerate() {
+            if editing.map(|f| f as usize) != Some(index) {
+                field.undo = Undo::default();
+            }
+        }
         if self.view.devices.overlay.pending_removal() {
             return;
         }
@@ -853,7 +864,7 @@ impl App {
             return true;
         }
         let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
-        let ctrl = unsafe { GetKeyState(i32::from(VK_CONTROL)) } < 0;
+        let ctrl = crate::diagnostics::text_ctrl();
         if overlay == Overlay::Menu {
             if matches!(k, VK_TAB | VK_UP | VK_DOWN | VK_HOME | VK_END) {
                 let android = self.view.roster.current().is_some_and(|d| d.android);
@@ -911,6 +922,7 @@ impl App {
             return true;
         }
         let input = &mut self.view.devices.fields[field as usize];
+        let (k, ctrl, shift) = edit_chord(k, ctrl, shift);
         if ctrl {
             match k {
                 VK_A => input.select_all(),
@@ -927,10 +939,10 @@ impl App {
                         input.insert(field, "");
                     }
                 }
-                _ => (),
+                _ => input.move_to(k, ctrl, shift, field),
             }
         } else {
-            input.move_to(k, shift, field);
+            input.move_to(k, ctrl, shift, field);
         }
         true
     }
@@ -1553,7 +1565,7 @@ mod tests {
         e.input(Field::Nickname, 0xd83d);
         e.input(Field::Nickname, 0xde42);
         assert_eq!(e.value, "Zoë🙂");
-        e.move_to(VK_BACK, false, Field::Nickname);
+        e.move_to(VK_BACK, false, false, Field::Nickname);
         assert_eq!(e.value, "Zoë");
         e.select_all();
         e.insert(Field::Port, "4a5832!");
@@ -1561,5 +1573,19 @@ mod tests {
         e.select_all();
         e.insert(Field::Nickname, &"🙂".repeat(22));
         assert_eq!(e.value.encode_utf16().count(), 28);
+    }
+
+    #[test]
+    fn word_edits_undo_and_reset_with_the_device_field() {
+        let mut field = Edit::default();
+        field.set("Zoë 🙂 Two");
+        field.move_to(VK_LEFT, true, true, Field::Nickname);
+        assert_eq!(&field.value[field.selection()], "Two");
+        field.insert(Field::Nickname, "One");
+        field.move_to(VK_Z, true, false, Field::Nickname);
+        assert_eq!(field.value, "Zoë 🙂 Two");
+        field.set("Next");
+        field.move_to(VK_Z, true, false, Field::Nickname);
+        assert_eq!(field.value, "Next");
     }
 }

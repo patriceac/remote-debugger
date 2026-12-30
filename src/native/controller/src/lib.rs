@@ -28,7 +28,7 @@ pub use session::Session;
 pub use session::clipboard::Clipboard;
 pub use session::files::{TransferProgress, VerifiedTransfer};
 pub use session::input::{InputEvent, InputTarget, MouseButton, PhoneAction};
-use std::{io, path::Path, sync::Arc};
+use std::{collections::HashMap, io, path::Path, sync::Arc};
 pub use stream::{Frame, Geometry, StreamOptions, recoverable_stream_error};
 use tokio::runtime::{Builder, Runtime};
 pub use wire::remote_error_code;
@@ -63,6 +63,21 @@ impl Controller {
     /// Fetch enrolled-device reports without requesting a check or installation.
     pub fn update_reports(&self) -> io::Result<serde_json::Value> {
         self.runtime.block_on(discovery::reports(&self.network))
+    }
+
+    /// Read only the current user's historical estimates for active, approved
+    /// Windows peers. Unknown hosts and the legacy combined samples stay local.
+    pub fn update_timings(
+        &self,
+        active: &[&str],
+    ) -> io::Result<HashMap<String, HashMap<String, f64>>> {
+        if active.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.network.check()?;
+        let raw = enrollment::read(&self.network.profile.root.join("update-timings.dpapi"))?;
+        let approved = self.network.approved.read().map_err(|_| denied())?;
+        active_timings(&raw, active, &approved)
     }
 
     /// A visible controller refresh records last-seen history for approved
@@ -117,6 +132,40 @@ impl Controller {
             &mut bytes,
         )
     }
+}
+
+fn active_timings(
+    raw: &[u8],
+    active: &[&str],
+    approved: &HashMap<String, String>,
+) -> io::Result<HashMap<String, HashMap<String, f64>>> {
+    let mut history: HashMap<String, HashMap<String, f64>> = serde_json::from_slice(raw)?;
+    history.retain(|id, samples| {
+        samples.retain(|stage, value| {
+            matches!(stage.as_str(), "restart" | "reconnect") && (0.25..3600.).contains(value)
+        });
+        !samples.is_empty()
+            && active.contains(&id.as_str())
+            && approved
+                .get(id)
+                .is_some_and(|platform| platform == "windows")
+    });
+    Ok(history)
+}
+
+#[test]
+fn timing_history_is_limited_to_active_approved_windows_peers() {
+    let approved = HashMap::from([
+        ("pc".to_owned(), "windows".to_owned()),
+        ("phone".to_owned(), "android".to_owned()),
+        ("idle".to_owned(), "windows".to_owned()),
+    ]);
+    let blob = br#"{"pc":{"restart":3,"reconnect":3600,"restarting":4},
+        "other":{"restart":8},"phone":{"restart":5},"idle":{"restart":4}}"#;
+    let history = active_timings(blob, &["pc", "other", "phone"], &approved).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history["pc"], HashMap::from([("restart".into(), 3.)]));
+    assert!(active_timings(b"broken", &["pc"], &approved).is_err());
 }
 
 fn invalid(message: &'static str) -> io::Error {

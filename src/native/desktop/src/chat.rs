@@ -40,6 +40,31 @@ pub enum PanelAction {
 }
 use PanelAction as A;
 
+impl PanelAction {
+    fn menu_item(self) -> bool {
+        matches!(self, A::Another | A::Account(_) | A::Usage | A::SignOut)
+    }
+}
+
+fn next_focus(
+    options: &[Action],
+    current: Option<Action>,
+    key: u16,
+    shift: bool,
+) -> Option<Action> {
+    let last = options.len().checked_sub(1)?;
+    let index = options.iter().position(|&a| Some(a) == current);
+    let next = match key {
+        VK_HOME => 0,
+        VK_END => last,
+        _ if key == VK_UP || key == VK_TAB && shift => {
+            index.and_then(|i| i.checked_sub(1)).unwrap_or(last)
+        }
+        _ => index.map_or(0, |i| (i + 1) % options.len()),
+    };
+    Some(options[next])
+}
+
 #[derive(Default)]
 struct Prompt {
     text: String,
@@ -636,40 +661,22 @@ impl App {
             }
             return true;
         }
-        if key == VK_TAB || (chat.menu && matches!(key, VK_DOWN | VK_UP)) {
+        if key == VK_TAB || (chat.menu && matches!(key, VK_DOWN | VK_UP | VK_HOME | VK_END)) {
             let options = self
                 .view
                 .areas
                 .iter()
                 .filter_map(|&(_, a)| match a {
                     Action::ChatPanel(A::Transcript) => None,
-                    Action::ChatPanel(item)
-                        if !chat.menu
-                            || matches!(
-                                item,
-                                A::Another | A::Account(_) | A::Usage | A::SignOut
-                            ) =>
-                    {
-                        Some(a)
-                    }
+                    Action::ChatPanel(item) if item.menu_item() == chat.menu => Some(a),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            if !options.is_empty() {
-                let prev = shift || key == VK_UP;
-                let index = options.iter().position(|&a| Some(a) == self.view.focus);
-                let next = match index {
-                    Some(i) if prev => (i + options.len() - 1) % options.len(),
-                    Some(i) => (i + 1) % options.len(),
-                    None if prev => options.len() - 1,
-                    None => 0,
-                };
-                self.view.focus = Some(options[next]);
-            }
+            self.view.focus = next_focus(&options, self.view.focus, key, shift);
             return true;
         }
         let focus = match self.view.focus {
-            Some(Action::ChatPanel(a)) => Some(a),
+            Some(Action::ChatPanel(a)) if a.menu_item() == chat.menu => Some(a),
             _ => None,
         };
         if key == VK_RETURN || key == VK_SPACE && focus != Some(A::Prompt) {
@@ -707,6 +714,7 @@ impl TextBox for Prompt {
         }
     }
     fn shortcut(&mut self, hwnd: HWND, key: u16, ctrl: bool, shift: bool, _: bool) -> bool {
+        let (key, ctrl, shift) = crate::window::text_fields::edit_chord(key, ctrl, shift);
         match key {
             VK_Z if ctrl => {
                 self.undo
@@ -1171,6 +1179,26 @@ fn logo(c: &Canvas, b: Rect, color: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_navigation_stays_in_enabled_items_and_wraps() {
+        let items = [A::Another, A::Usage, A::SignOut].map(Action::ChatPanel);
+        assert!(!A::Connect.menu_item() && !A::Prompt.menu_item());
+        assert_eq!(
+            next_focus(&items, Some(items[1]), VK_HOME, false),
+            Some(items[0])
+        );
+        assert_eq!(next_focus(&items, None, VK_END, false), Some(items[2]));
+        assert_eq!(
+            next_focus(&items, Some(items[0]), VK_UP, false),
+            Some(items[2])
+        );
+        assert_eq!(
+            next_focus(&items, Some(items[2]), VK_DOWN, false),
+            Some(items[0])
+        );
+        assert_eq!(next_focus(&[], None, VK_TAB, true), None);
+    }
     #[test]
     fn original_asset_and_panel_size_are_preserved() {
         let path = logo_path().expect("bundled ChatGPT vector");

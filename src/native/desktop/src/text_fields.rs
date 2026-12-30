@@ -62,6 +62,16 @@ pub(crate) trait TextBox {
     fn shortcut(&mut self, hwnd: HWND, key: u16, ctrl: bool, shift: bool, read_only: bool) -> bool;
 }
 
+// Standard Windows EDIT shortcuts. Only local text fields call this helper.
+pub(crate) fn edit_chord(key: u16, ctrl: bool, shift: bool) -> (u16, bool, bool) {
+    match (key, ctrl, shift) {
+        (VK_INSERT, true, false) => (VK_C, true, false),
+        (VK_INSERT, false, true) => (VK_V, true, false),
+        (VK_DELETE, false, true) => (VK_X, true, false),
+        other => other,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Bar {
     track: Rect,
@@ -359,6 +369,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_insert_and_delete_shortcuts_use_the_existing_clipboard_commands() {
+        assert_eq!(edit_chord(VK_INSERT, true, false), (VK_C, true, false));
+        assert_eq!(edit_chord(VK_INSERT, false, true), (VK_V, true, false));
+        assert_eq!(edit_chord(VK_DELETE, false, true), (VK_X, true, false));
+        assert_eq!(edit_chord(VK_DELETE, true, false), (VK_DELETE, true, false));
+    }
+
     #[test]
     fn ime_uses_scaled_local_caret_and_keeps_candidates_clear_of_text() {
         let field = Field {

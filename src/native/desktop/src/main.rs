@@ -230,7 +230,13 @@ impl App {
                     let reports = if peers.iter().any(|p| {
                         p.platform == "windows" && (p.independent_updater || p.hidden_service)
                     }) {
-                        rd_update_ui::observe_updates(&client, &mut peers, None).unwrap_or_default()
+                        rd_update_ui::observe_updates(
+                            &client,
+                            &mut peers,
+                            installed::product,
+                            option_env!("RD_PUBLISHER_PIN"),
+                        )
+                        .unwrap_or_default()
                     } else {
                         Vec::new()
                     };
@@ -639,10 +645,14 @@ fn main() {
         }
         if args.get(1).is_some_and(|a| a == "connected") {
             let loopback = args.iter().any(|a| a == "--loopback-only");
+            let panel = !loopback && rd_local_api::installed_panel_running(VERSION);
+            if args == ["cli", "connected", "--worker"] && !panel {
+                std::process::exit(rd_desktop_cli::run_worker(&root));
+            }
             let managed_scope = args
                 .iter()
                 .any(|a| matches!(a.as_str(), "--connection" | "--data-root" | "--worker"));
-            if !loopback && (managed_scope || rd_local_api::installed_panel_running(VERSION)) {
+            if !loopback && (managed_scope || panel) {
                 // Both peers must be the same signed image. Decide once,
                 // before consuming stdin or attempting the command.
                 std::process::exit(installed::forward_cli(&args));

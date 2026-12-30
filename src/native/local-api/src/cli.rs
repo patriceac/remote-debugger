@@ -243,6 +243,20 @@ pub fn run_connected_with_fallback(
     i32::from(reply["ok"] != true)
 }
 
+/// A persistent reader may inspect the local controller but cannot start or
+/// end support, navigate, or dispatch a command to a connected device.
+pub fn worker_local_read(request: &Value, cancel: Cancel) -> io::Result<Value> {
+    if !matches!(
+        request["operation"].as_str(),
+        Some("local.status" | "local.devices")
+    ) {
+        return Err(malformed("Expected a local status or device list request."));
+    }
+    execute(request, None, cancel, crate::wake_self, |_, _| {
+        Err(malformed(INVALID))
+    })
+}
+
 pub fn run_connected(args: &[String], wake: impl FnOnce() -> bool) -> i32 {
     run_connected_with_fallback(args, wake, |request, _| {
         Ok(failure(
@@ -258,6 +272,26 @@ pub fn run_connected(args: &[String], wake: impl FnOnce() -> bool) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn worker_reads_reject_actions_and_preserve_cancellation() {
+        let cancelled = Arc::new(AtomicBool::new(true));
+        for operation in [
+            "local.status",
+            "local.devices",
+            "local.connect",
+            "local.end_support",
+            "status",
+        ] {
+            let request =
+                json!({"operation":operation,"id":identifier().unwrap(),"timeoutSeconds":5});
+            let error = worker_local_read(&request, cancelled.clone()).unwrap_err();
+            assert_eq!(
+                error.kind() == io::ErrorKind::Interrupted,
+                matches!(operation, "local.status" | "local.devices")
+            );
+        }
+    }
 
     #[test]
     fn invalid_scopes_never_select_the_default_workspace() {

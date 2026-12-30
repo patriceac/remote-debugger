@@ -4,12 +4,12 @@ mod cli;
 mod identity;
 mod protocol;
 
-pub use cli::{run_connected, run_connected_with_fallback};
+pub use cli::{run_connected, run_connected_with_fallback, worker_local_read};
 pub use identity::{machine_name, support_paths, wake_self};
-pub use protocol::{Command, controller_id, device_id, remote_id, uuid};
+pub use protocol::{Command, controller_id, device_id, identifier, remote_id, uuid};
 
 use identity::{Identity, Workspace};
-use protocol::{LIMIT, failure, identifier};
+use protocol::{LIMIT, failure};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{

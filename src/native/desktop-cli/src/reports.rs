@@ -9,11 +9,11 @@ use std::{
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -149,11 +149,20 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn read(root: &Path, filter: &str, cancel: &AtomicBool) -> io::Result<Value> {
+pub fn read(root: &Path, filter: &str, cancel: &AtomicBool, budget: Duration) -> io::Result<Value> {
+    let deadline = Instant::now() + budget;
     let reports = scan(
         root,
         filter,
-        cancel,
+        || {
+            if cancel.load(Ordering::Acquire) {
+                Err(io::ErrorKind::Interrupted.into())
+            } else if Instant::now() >= deadline {
+                Err(io::ErrorKind::TimedOut.into())
+            } else {
+                Ok(())
+            }
+        },
         !filter.is_empty(),
         if filter.is_empty() { 100 } else { 1 },
         |_| true,
@@ -169,38 +178,46 @@ pub fn recent_errors(
     address: &str,
     alias: &str,
 ) -> io::Result<Vec<Value>> {
-    scan(root, "", &AtomicBool::new(false), true, 2, |event| {
-        let context = &event.context;
-        if context.role != "controller"
-            || !matches!(
-                event.name.as_str(),
-                "route_failed"
-                    | "synchronization_failed"
-                    | "connection_lost"
-                    | "stream_interrupted"
-                    | "stream_failed"
-            )
-        {
-            return false;
-        }
-        if !context.peer_fingerprint.is_empty() {
-            return context.peer_fingerprint.eq_ignore_ascii_case(fingerprint);
-        }
-        !context.machine.is_empty()
-            && [address, alias]
-                .iter()
-                .any(|name| name.to_uppercase() == context.machine.to_uppercase())
-    })
+    scan(
+        root,
+        "",
+        || Ok(()),
+        true,
+        2,
+        |event| {
+            let context = &event.context;
+            if context.role != "controller"
+                || !matches!(
+                    event.name.as_str(),
+                    "route_failed"
+                        | "synchronization_failed"
+                        | "connection_lost"
+                        | "stream_interrupted"
+                        | "stream_failed"
+                )
+            {
+                return false;
+            }
+            if !context.peer_fingerprint.is_empty() {
+                return context.peer_fingerprint.eq_ignore_ascii_case(fingerprint);
+            }
+            !context.machine.is_empty()
+                && [address, alias]
+                    .iter()
+                    .any(|name| name.to_uppercase() == context.machine.to_uppercase())
+        },
+    )
 }
 
 fn scan(
     root: &Path,
     filter: &str,
-    cancel: &AtomicBool,
+    check: impl Fn() -> io::Result<()>,
     detailed: bool,
     limit: usize,
     matches: impl Fn(&Event) -> bool,
 ) -> io::Result<Vec<Value>> {
+    check()?;
     if !filter.is_empty() && !valid_id(filter) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -210,14 +227,8 @@ fn scan(
     // Match that boundary without deleting files in the read-only CLI.
     let expired_through = cutoff.date().to_string().replace('-', "");
     // Hold the original directory without delete sharing for the full listing.
-    let _folder = match File::options()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(&directory)
-    {
-        Ok(f) if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => f,
-        Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+    let _folder = match crate::preferences::directory(&directory) {
+        Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(vec![]);
         }
@@ -225,9 +236,7 @@ fn scan(
     };
     let mut rows = Vec::new();
     for entry in fs::read_dir(&directory)? {
-        if cancel.load(Ordering::Acquire) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
+        check()?;
         let Ok(file) = entry else {
             continue;
         };
@@ -256,6 +265,7 @@ fn scan(
             rows.truncate(limit);
         }
     }
+    check()?;
     Ok(rows.into_iter().map(|(_, data)| data).collect())
 }
 
@@ -297,7 +307,12 @@ mod tests {
         fs::create_dir(&root)?;
         let directory = root.join("support-reports");
         let cancel = AtomicBool::new(false);
-        assert_eq!(read(&root, "", &cancel)?["reports"], json!([]));
+        let budget = Duration::from_secs(60);
+        assert_eq!(
+            read(&root, "", &cancel, Duration::ZERO).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(read(&root, "", &cancel, budget)?["reports"], json!([]));
         assert!(!directory.exists());
         fs::create_dir(&directory)?;
         for (n, age, file_age) in [(1, 0, 0), (2, 1, 1), (3, 31, 31), (4, 0, 30)] {
@@ -312,7 +327,8 @@ mod tests {
                 "failure":{"at":date,"name":"stream_interrupted","hResult":-1,"context":{
                     "machine":"Fixture","role":"controller","version":"0.12.7","token":"hidden",
                     "peerFingerprint":if n==1{"A".repeat(64)}else{String::new()},
-                    "desktopTiming":{"transition":{"waitMs":{"black":42}}}
+                    "desktopTiming":{"transition":{"waitMs":{"black":42}}},
+                    "viewerTiming":{"generation":4,"maxGapMs":1200,"maxVisibleGapMs":425,"maxBlackMs":250,"pixels":"hidden"}
                 }},"history":[],"payload":"hidden"});
             fs::write(
                 directory.join(format!("{tag}-incident-{id}.json")),
@@ -320,7 +336,7 @@ mod tests {
             )?;
         }
         let id = format!("{:032x}", 1);
-        let summaries = read(&root, "", &cancel)?;
+        let summaries = read(&root, "", &cancel, budget)?;
         assert_eq!(
             recent_errors(&root, &"a".repeat(64), "", "fixture")?.len(),
             2
@@ -333,9 +349,13 @@ mod tests {
         assert_eq!(summaries["reports"].as_array().unwrap().len(), 2);
         assert_eq!(summaries["reports"][0]["id"], id);
         assert!(summaries["reports"][0].get("failure").is_none());
-        let details = read(&root, &id, &cancel)?;
+        let details = read(&root, &id, &cancel, budget)?;
         let failure = &details["reports"][0]["failure"];
         assert_eq!(failure["hResult"], -1);
+        let viewer = &failure["context"]["viewerTiming"];
+        assert_eq!(viewer["maxVisibleGapMs"], 425);
+        assert_eq!(viewer["maxBlackMs"], 250);
+        assert_eq!(viewer["maxGapMs"], 1200);
         assert_eq!(
             failure["context"]["desktopTiming"]["transition"]["waitMs"]["black"],
             42

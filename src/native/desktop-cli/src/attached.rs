@@ -87,6 +87,17 @@ struct Reply<'a> {
 }
 
 impl Reply<'_> {
+    fn for_request(request: &Value) -> Reply<'_> {
+        Reply {
+            id: request["id"].as_str().unwrap_or_default(),
+            target: request["targetId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            machine: None,
+        }
+    }
+
     fn query(
         &mut self,
         query: Query<'_>,
@@ -99,7 +110,7 @@ impl Reply<'_> {
             if self.target.is_some() {
                 return Err(invalid("Reports require a local target."));
             }
-            let data = reports::read(root, filter, cancel)?;
+            let data = reports::read(root, filter, cancel, Duration::from_secs(seconds))?;
             self.target = Some("local-reports".into());
             self.machine = Some(rd_local_api::machine_name()?);
             return Ok(data);
@@ -207,6 +218,10 @@ fn changed() -> io::Error {
     io::ErrorKind::Interrupted.into()
 }
 
+pub(super) fn failure(request: &Value, error: io::Error, cancel: &AtomicBool) -> Value {
+    Reply::for_request(request).finish(Err(error), cancel)
+}
+
 pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io::Result<Value>> {
     let operation = request["operation"].as_str()?;
     if !matches!(
@@ -215,17 +230,9 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
     ) {
         return None;
     }
-    let id = request["id"].as_str().unwrap_or_default();
-    let mut reply = Reply {
-        id,
-        target: request["targetId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned),
-        machine: None,
-    };
+    let mut reply = Reply::for_request(request);
     let result = (|| {
-        if !rd_local_api::uuid(id) {
+        if !rd_local_api::uuid(reply.id) {
             return Err(invalid("id must be a UUID."));
         }
         if request.get("targetId").is_some_and(|s| !s.is_string()) {
