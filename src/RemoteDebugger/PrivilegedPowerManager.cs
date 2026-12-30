@@ -37,7 +37,6 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private bool restartClaimed;
     private int restartSessionId;
     private bool restartWasUnlocked;
-    public bool HasActiveWork { get { lock (gate) return journal != null; } }
     internal bool RestartPending
     {
         get { lock (gate) return journal is { Issued: true, Action: "restart" } pending &&

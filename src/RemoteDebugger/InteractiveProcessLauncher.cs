@@ -13,12 +13,6 @@ internal static class InteractiveProcessLauncher
     private const int SecurityImpersonation = 2;
     private const int TokenPrimary = 1;
 
-    public static int Start(int sessionId, string expectedUserSid, string executable, IReadOnlyList<string> arguments, string workingDirectory)
-        => StartCore(sessionId, expectedUserSid, executable, arguments, workingDirectory, false);
-
-    internal static int StartInputHelper(int sessionId, string expectedUserSid, string pipeName) =>
-        StartCore(sessionId, expectedUserSid, SupportPlatformPaths.ServiceExecutable, ["--input-helper", pipeName], SupportPlatformPaths.InstallDirectory, true);
-
     internal static uint ActiveConsoleSessionId => WTSGetActiveConsoleSessionId();
 
     internal static (int Id, string? UserSid) ConsoleSession()
@@ -105,7 +99,7 @@ internal static class InteractiveProcessLauncher
         }
     }
 
-    private static int StartCore(int sessionId, string expectedUserSid, string executable, IReadOnlyList<string> arguments, string workingDirectory, bool inputHelper)
+    public static int Start(int sessionId, string expectedUserSid, string executable, IReadOnlyList<string> arguments, string workingDirectory)
     {
         if (sessionId <= 0) throw new ArgumentException("An interactive session is required.");
         if (!WTSQueryUserToken((uint)sessionId, out var sessionToken)) throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot obtain the original interactive user token.");
@@ -114,16 +108,12 @@ internal static class InteractiveProcessLauncher
             using var identity = new WindowsIdentity(sessionToken.DangerousGetHandle());
             if (!string.Equals(identity.User?.Value, expectedUserSid, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("Interactive session user changed during update.");
-            if (arguments is ["--user-software", _] && (inputHelper || !UserSoftware.StandardUser(identity)))
+            if (arguments is ["--user-software", _] && !UserSoftware.StandardUser(identity))
                 throw new UnauthorizedAccessException("Software installation requires an unelevated interactive token.");
-            using var serviceIdentity = WindowsIdentity.GetCurrent();
-            if (inputHelper && !serviceIdentity.IsSystem) throw new UnauthorizedAccessException("Only the provisioned service can launch interactive input.");
-            if (!DuplicateTokenEx(inputHelper ? serviceIdentity.AccessToken : sessionToken, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out var primary))
+            if (!DuplicateTokenEx(sessionToken, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out var primary))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot duplicate the interactive user token.");
             using (primary)
             {
-                if (inputHelper && !SetTokenInformation(primary, 12, ref sessionId, sizeof(int)))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot bind input to the authorized desktop session.");
                 if (!CreateEnvironmentBlock(out IntPtr environment, primary, false))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot create the interactive user environment.");
                 try

@@ -14,10 +14,8 @@ public static partial class UiText
     public static string ConnectionRemaining => Get(nameof(ConnectionRemaining));
     public static string ConnectionEstimatedRemaining => Get(nameof(ConnectionEstimatedRemaining));
     public static string ConnectionOpensWhenReady => Get(nameof(ConnectionOpensWhenReady));
-    public static string ConnectionComputerSummary => Get(nameof(ConnectionComputerSummary));
     public static string ConnectionAgentUpdate => Get(nameof(ConnectionAgentUpdate));
     public static string ConnectionOffline => Get(nameof(ConnectionOffline));
-    public static string ConnectionLastKnown => Get(nameof(ConnectionLastKnown));
     public static string ConnectionConfirmationPending => Get(nameof(ConnectionConfirmationPending));
     public static string ConnectionPrivateNetwork => Get(nameof(ConnectionPrivateNetwork));
     public static string ConnectionPrepare => Get(nameof(ConnectionPrepare));
@@ -33,9 +31,7 @@ public static partial class UiText
     public static string ConnectionTransferring => Get(nameof(ConnectionTransferring));
     public static string ConnectionVerifying => Get(nameof(ConnectionVerifying));
     public static string ConnectionSaveSettings => Get(nameof(ConnectionSaveSettings));
-    public static string WakeSenderHelp => Get(nameof(WakeSenderHelp));
     public static string WakeDestinationHelp => Get(nameof(WakeDestinationHelp));
-    public static string WakeHelperBroadcastHelp => Get(nameof(WakeHelperBroadcastHelp));
     public static string WakePrerequisite => Get(nameof(WakePrerequisite));
     public static string WakeAfterSaving => Get(nameof(WakeAfterSaving));
     public static string ConnectionUpdateAll => Get(nameof(ConnectionUpdateAll));

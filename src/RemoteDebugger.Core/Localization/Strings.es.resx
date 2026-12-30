@@ -90,12 +90,6 @@
   <data name="AuthenticatedSession" xml:space="preserve">
     <value>Sesión autenticada</value>
   </data>
-  <data name="AutoCloseCountdown" xml:space="preserve">
-    <value>Cierre automático en {0:mm\:ss}</value>
-  </data>
-  <data name="AutoCloseTenMinutes" xml:space="preserve">
-    <value>Cierre automático en diez minutos</value>
-  </data>
   <data name="AutomaticPreparationFailedPrefix" xml:space="preserve">
     <value>No se pudo preparar automáticamente: </value>
   </data>
@@ -104,9 +98,6 @@
   </data>
   <data name="AvailablePcCount" xml:space="preserve">
     <value>Dispositivos disponibles: {0}</value>
-  </data>
-  <data name="AvailablePcs" xml:space="preserve">
-    <value>Dispositivos disponibles</value>
   </data>
   <data name="Cancel" xml:space="preserve">
     <value>Cancelar</value>
@@ -128,9 +119,6 @@
   </data>
   <data name="ChoosePcPeriod" xml:space="preserve">
     <value>Elija un dispositivo o introduzca su dirección IP.</value>
-  </data>
-  <data name="ClickScreenToControl" xml:space="preserve">
-    <value>Haga clic en la pantalla para controlar</value>
   </data>
   <data name="CloseNotice" xml:space="preserve">
     <value>Cerrar la notificación</value>
@@ -209,9 +197,6 @@
   <data name="ControlAwaitingConnection" xml:space="preserve">
     <value>Control pendiente de conexión</value>
   </data>
-  <data name="ControlTemporarilyUnavailable" xml:space="preserve">
-    <value>Control no disponible temporalmente</value>
-  </data>
   <data name="ControllerConnected" xml:space="preserve">
     <value>Controlador conectado</value>
   </data>
@@ -226,9 +211,6 @@
   </data>
   <data name="Download" xml:space="preserve">
     <value>Descargar</value>
-  </data>
-  <data name="DownloadFailedPrefix" xml:space="preserve">
-    <value>No se pudo descargar: </value>
   </data>
   <data name="DownloadVerified" xml:space="preserve">
     <value>Descarga verificada</value>
@@ -284,9 +266,6 @@
   <data name="File" xml:space="preserve">
     <value>Archivo</value>
   </data>
-  <data name="FileSavedPrefix" xml:space="preserve">
-    <value>Archivo guardado: </value>
-  </data>
   <data name="FileType" xml:space="preserve">
     <value>Tipo</value>
   </data>
@@ -301,15 +280,6 @@
   </data>
   <data name="Folder" xml:space="preserve">
     <value>Carpeta</value>
-  </data>
-  <data name="FolderUploadVerified" xml:space="preserve">
-    <value>Carpeta subida y verificada</value>
-  </data>
-  <data name="FreshFrameTime" xml:space="preserve">
-    <value>Imagen actualizada · {0:F0} ms</value>
-  </data>
-  <data name="FrozenFrame" xml:space="preserve">
-    <value>Imagen congelada · esperando una captura actualizada…</value>
   </data>
   <data name="GiveControl" xml:space="preserve">
     <value>Ceder el control</value>
@@ -401,9 +371,6 @@
   <data name="MonitorNumber" xml:space="preserve">
     <value>Pantalla {0}</value>
   </data>
-  <data name="MouseKeyboardActive" xml:space="preserve">
-    <value>Ratón y teclado activos</value>
-  </data>
   <data name="MouseKeyboardControl" xml:space="preserve">
     <value>Control del ratón y teclado</value>
   </data>
@@ -418,9 +385,6 @@
   </data>
   <data name="NewSupport" xml:space="preserve">
     <value>Nueva asistencia</value>
-  </data>
-  <data name="NewSupportForCode" xml:space="preserve">
-    <value>Inicie una nueva asistencia para obtener un código</value>
   </data>
   <data name="NoActiveConnection" xml:space="preserve">
     <value>Sin conexión activa</value>
@@ -488,9 +452,6 @@
   <data name="PrivateNetwork" xml:space="preserve">
     <value>Red privada</value>
   </data>
-  <data name="PrivateSupportSuffix" xml:space="preserve">
-    <value> · Asistencia en la red privada</value>
-  </data>
   <data name="ProcessMeasurement" xml:space="preserve">
     <value>{0} procesos · medidos a las {1:T}</value>
   </data>
@@ -538,9 +499,6 @@
   </data>
   <data name="RemoteTextPlaceholder" xml:space="preserve">
     <value>Texto para el dispositivo remoto · Intro para enviar</value>
-  </data>
-  <data name="ReparsePointsNotUploaded" xml:space="preserve">
-    <value>No se suben puntos de reanálisis.</value>
   </data>
   <data name="ResourcesUnavailable" xml:space="preserve">
     <value>Recursos no disponibles</value>
@@ -686,9 +644,6 @@
   <data name="TargetAddress" xml:space="preserve">
     <value>Dirección del dispositivo que se va a asistir</value>
   </data>
-  <data name="TargetChanged" xml:space="preserve">
-    <value>El destino ha cambiado.</value>
-  </data>
   <data name="TargetOfflineExpiration" xml:space="preserve">
     <value>Destino sin conexión · caducidad automática activa</value>
   </data>
@@ -710,9 +665,6 @@
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Controlador</value>
   </data>
-  <data name="TrayNotice" xml:space="preserve">
-    <value>La conexión sigue activa. Haga doble clic en el icono para volver a abrir la ventana.</value>
-  </data>
   <data name="TypeText" xml:space="preserve">
     <value>Enviar texto</value>
   </data>
@@ -730,9 +682,6 @@
   </data>
   <data name="UploadDestination" xml:space="preserve">
     <value>Destino de las subidas</value>
-  </data>
-  <data name="UploadFailedPrefix" xml:space="preserve">
-    <value>No se pudo subir: </value>
   </data>
   <data name="UploadFile" xml:space="preserve">
     <value>Subir archivo</value>
@@ -757,9 +706,6 @@
   </data>
   <data name="ViewSession" xml:space="preserve">
     <value>Ver sesión</value>
-  </data>
-  <data name="ViewingPaused" xml:space="preserve">
-    <value>Visualización en pausa</value>
   </data>
   <data name="ViewingSuspended" xml:space="preserve">
     <value>Visualización suspendida</value>
@@ -832,40 +778,21 @@
   <data name="PublicIp" xml:space="preserve"><value>IP pública</value></data>
   <data name="SupportId" xml:space="preserve"><value>ID de asistencia</value></data>
   <data name="InternetInstructions" xml:space="preserve"><value>En el dispositivo de asistencia, seleccione este dispositivo por su nombre y pulse Conectar.</value></data>
-  <data name="PrivateSupportReady" xml:space="preserve"><value>Asistencia activada</value></data>
   <data name="PrivateEnableInstructions" xml:space="preserve"><value>Pulse Activar asistencia para que su controlador pueda acceder a este dispositivo.</value></data>
-  <data name="PrivateAccessNote" xml:space="preserve"><value>Su instalador privado autentica la conexión. Finalizar asistencia revoca el acceso.</value></data>
   <data name="PrivateConnectInstructions" xml:space="preserve"><value>Seleccione un dispositivo conectado y pulse Conectar.</value></data>
   <data name="NoInternetPcs" xml:space="preserve"><value>No hay dispositivos conectados. Active la asistencia en el otro dispositivo.</value></data>
-  <data name="InternetSupportSuffix" xml:space="preserve"><value> · Asistencia por Internet</value></data>
   <data name="SelectComputer" xml:space="preserve"><value>Seleccione un dispositivo</value></data>
   <data name="InternetLabel" xml:space="preserve"><value>Internet</value></data>
-  <data name="InternetMaintenanceNotice" xml:space="preserve"><value>La activación de Windows solo es necesaria para la red local y la asistencia de administrador.</value></data>
   <data name="SecurityTitle" xml:space="preserve"><value>Seguridad</value></data>
   <data name="SecurityPassphrase" xml:space="preserve"><value>Frase de acceso</value></data>
-  <data name="SecurityConfirmPassphrase" xml:space="preserve"><value>Confirmar frase de acceso</value></data>
   <data name="SecurityUnlock" xml:space="preserve"><value>Autorizar este dispositivo</value></data>
-  <data name="SecurityCreate" xml:space="preserve"><value>Crear configuración protegida</value></data>
-  <data name="SecurityMigrate" xml:space="preserve"><value>Proteger los dispositivos Windows existentes</value></data>
-  <data name="SecurityComputer" xml:space="preserve"><value>Dispositivo</value></data>
-  <data name="SecurityState" xml:space="preserve"><value>Estado de seguridad</value></data>
-  <data name="SecuritySetupHelp" xml:space="preserve"><value>Elija una frase de acceso para las nuevas instalaciones. Esta cuenta de Windows recuerda el acceso. Puede proteger a distancia los dispositivos Windows existentes.</value></data>
   <data name="SecurityUnlockHelp" xml:space="preserve"><value>Introduzca la frase de acceso una vez para esta cuenta de Windows. No se pedirá en cada conexión.</value></data>
-  <data name="SecurityPassphraseHelp" xml:space="preserve"><value>Use varias palabras aleatorias, al menos 16 caracteres. Guarde la frase en su gestor de contraseñas; la aplicación no la guarda.</value></data>
-  <data name="SecurityMigrationHelp" xml:space="preserve"><value>Los dispositivos protegidos rechazan las credenciales antiguas. Los dispositivos sin conexión quedan pendientes. Active la asistencia y vuelva a intentarlo. Retire el acceso antiguo al relé cuando todos los dispositivos previstos estén protegidos.</value></data>
-  <data name="SecurityPreparing" xml:space="preserve"><value>Es necesario preparar la seguridad del relay antes de crear la configuración.</value></data>
-  <data name="SecurityPassphraseMismatch" xml:space="preserve"><value>Use al menos 16 caracteres e introduzca la misma frase en ambos campos.</value></data>
   <data name="SecurityWorking" xml:space="preserve"><value>Operación en curso… Mantenga esta ventana abierta.</value></data>
   <data name="SecurityWrongPassphrase" xml:space="preserve"><value>Frase incorrecta o archivo dañado. El acceso existente no ha cambiado.</value></data>
   <data name="SecuritySetupFailed" xml:space="preserve"><value>No se pudo completar la configuración. Compruebe la conexión y reintente; el progreso se conserva.</value></data>
   <data name="SecuritySessionActive" xml:space="preserve"><value>Finalice la sesión de asistencia actual antes de configurar la seguridad.</value></data>
   <data name="SecurityProtected" xml:space="preserve"><value>Protegido</value></data>
-  <data name="SecurityUpdating" xml:space="preserve"><value>Actualizando la aplicación…</value></data>
-  <data name="SecurityVerifying" xml:space="preserve"><value>Verificando el nuevo acceso…</value></data>
-  <data name="SecurityPending" xml:space="preserve"><value>Pendiente — active la asistencia</value></data>
-  <data name="SecurityRetry" xml:space="preserve"><value>Incompleto — reintente</value></data>
   <data name="SecurityStopping" xml:space="preserve"><value>Deteniendo… Se conservará el progreso.</value></data>
-  <data name="SecurityStopped" xml:space="preserve"><value>Detenido. Puede reanudar la migración desde esta ventana.</value></data>
   <data name="TransferPaused" xml:space="preserve"><value>Transferencia en pausa. Vuelva a intentarlo para reanudar.</value></data>
   <data name="RemoteFolder" xml:space="preserve"><value>Carpeta remota</value></data>
   <data name="RemoteFolderPlaceholder" xml:space="preserve"><value>Escriba una ruta remota, p. ej. C:\Users</value></data>
@@ -915,7 +842,6 @@
   <data name="AdminCredentialRejected" xml:space="preserve"><value>No se pudo verificar la contraseña o la credencial de administrador. Inténtelo de nuevo.</value></data>
   <data name="OptionalWanAddress" xml:space="preserve"><value>Dirección WAN (opcional)</value></data>
   <data name="SaveWanAddress" xml:space="preserve"><value>Guardar</value></data>
-  <data name="WanAddressHelp" xml:space="preserve"><value>LAN → WAN → relé. Puerto predeterminado: 45832. Déjelo vacío para omitir WAN.</value></data>
   <data name="InvalidWanAddress" xml:space="preserve"><value>Introduzca un nombre de host o una dirección IPv4, seguido opcionalmente de :puerto (1–65535), o déjelo vacío.</value></data>
   <data name="WanAddressSaved" xml:space="preserve"><value>Preferencia de conexión guardada para este dispositivo.</value></data>
   <data name="RelayEconomy" xml:space="preserve"><value>Modo ahorro</value></data>
@@ -923,8 +849,6 @@
   <data name="WakeSettings" xml:space="preserve"><value>Configurar WOL</value></data>
   <data name="WakeSettingsTitle" xml:space="preserve"><value>Wake-on-LAN · {0}</value></data>
   <data name="WakeMac" xml:space="preserve"><value>Dirección MAC del adaptador</value></data>
-  <data name="WakeSender" xml:space="preserve"><value>Enviar desde</value></data>
-  <data name="WakeThisPc" xml:space="preserve"><value>Este dispositivo</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Dirección de difusión / router (opcional)</value></data>
   <data name="WakePort" xml:space="preserve"><value>Puerto UDP</value></data>
   <data name="WakeHelp" xml:space="preserve"><value>Active Wake-on-LAN en el firmware y el adaptador de red del dispositivo de destino. Deje la dirección vacía para difundir en la LAN del emisor. Para otra red, elija un dispositivo Windows encendido en esa LAN. Usará su propia difusión local. Enviar un paquete no confirma el arranque.</value></data>
@@ -951,18 +875,9 @@
   <data name="PowerSignInOnce" xml:space="preserve"><value>Iniciar sesión automáticamente una sola vez</value></data>
   <data name="PowerSignInHint" xml:space="preserve"><value>Opcional · Requiere la contraseña de la cuenta de Windows.</value></data>
   <data name="ShutdownRemotePc" xml:space="preserve"><value>Apagar dispositivo</value></data>
-  <data name="ManualSignInExpected" xml:space="preserve"><value>El usuario debe iniciar sesión en Windows en el dispositivo remoto. La asistencia se reconectará después.</value></data>
-  <data name="AutomaticDesktopExpected" xml:space="preserve"><value>Se espera el inicio de sesión y el regreso al escritorio automáticos solo para este reinicio. Después se restaurará la configuración de inicio de sesión.</value></data>
-  <data name="ConfirmRemoteRestart" xml:space="preserve"><value>¿Reiniciar {0}?
-
-Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre de aplicaciones con trabajo sin guardar. El controlador esperará hasta una hora; puede detener la espera en cualquier momento.</value></data>
-  <data name="ConfirmRemoteShutdown" xml:space="preserve"><value>¿Apagar {0}?
-
-Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre de aplicaciones con trabajo sin guardar. Se detendrá la reconexión automática.</value></data>
   <data name="ShutdownAccepted" xml:space="preserve"><value>Windows aceptó la solicitud de apagado.</value></data>
   <data name="PowerOffNotConfirmed" xml:space="preserve"><value>Desconectado. No se ha confirmado el apagado físico del dispositivo.</value></data>
   <data name="PreparingPowerOperation" xml:space="preserve"><value>Preparando</value></data>
-  <data name="RestartingRemotePc" xml:space="preserve"><value>Reiniciando</value></data>
   <data name="RestartCountdown" xml:space="preserve"><value>Cuenta atrás para reiniciar</value></data>
   <data name="RestartingIn" xml:space="preserve"><value>Reinicio en</value></data>
   <data name="RestartReconnectClock" xml:space="preserve"><value>Tiempo restante para reconectar</value></data>
@@ -993,20 +908,12 @@ Puede cancelar durante la cuenta atrás de 10 segundos. No se forzará el cierre
   <data name="DragAgainToResume" xml:space="preserve"><value>Copia en pausa. Arrastre de nuevo los mismos elementos para reanudar las transferencias parciales verificadas.</value></data>
   <data name="DropInExplorer" xml:space="preserve"><value>Suelte en una carpeta del Explorador local. Se conservarán los archivos originales.</value></data>
   <data name="ResumeTransfers" xml:space="preserve"><value>Reanudar</value></data>
-  <data name="ExistingAutomaticDesktopExpected" xml:space="preserve"><value>Este dispositivo ya tiene configurado el inicio de sesión automático para esta cuenta. Su configuración actual debería restaurar el escritorio.</value></data>
   <data name="RestartRequestAccepted" xml:space="preserve"><value>Solicitud de reinicio aceptada</value></data>
   <data name="TransferSkipped" xml:space="preserve"><value>Omitido en el Explorador</value></data>
   <data name="TransferSkippedFiles" xml:space="preserve"><value>Copia finalizada · {0} archivo(s) omitido(s) en el Explorador</value></data>
   <data name="FullScreen" xml:space="preserve"><value>Pantalla completa</value></data>
   <data name="ExitFullScreen" xml:space="preserve"><value>Salir de pantalla completa</value></data>
-  <data name="ReleaseKeyboard" xml:space="preserve"><value>Ctrl+Alt+F12 o Ctrl+Mayús+F12: alternar pantalla completa</value></data>
-  <data name="EconomyExplanation" xml:space="preserve"><value>Reducir la frecuencia y el tamaño de las imágenes para ahorrar ancho de banda en esta conexión por relé.</value></data>
-  <data name="EconomyUnavailable" xml:space="preserve"><value>El modo ahorro solo se aplica al compartir pantalla por relé. Las conexiones directas LAN/WAN usan la calidad normal.</value></data>
-  <data name="SendTextHint" xml:space="preserve"><value>Envíe este texto al campo activo del dispositivo remoto. También puede pulsar Intro aquí.</value></data>
-  <data name="RemoteEnterHint" xml:space="preserve"><value>Pulse la tecla Intro en el dispositivo remoto.</value></data>
-  <data name="SecureAttentionHint" xml:space="preserve"><value>Envíe Ctrl+Alt+Supr mediante el servicio remoto. Se requiere el servicio de asistencia. Use la pantalla de seguridad de Windows en el dispositivo remoto.</value></data>
   <data name="DiskActivity" xml:space="preserve"><value>Disco</value></data>
-  <data name="ResourceChartsHint" xml:space="preserve"><value>CPU, memoria usada, actividad del disco y motor GPU más activo. Actualización cada 5 segundos en conexiones directas LAN/WAN. — indica no disponible o en pausa.</value></data>
   <data name="ConnectionSelectedComputer" xml:space="preserve"><value>DISPOSITIVO SELECCIONADO</value></data>
   <data name="ConnectionComputers" xml:space="preserve"><value>Dispositivos</value></data>
   <data name="ConnectionInstructions" xml:space="preserve"><value>Elija un dispositivo para iniciar la asistencia remota.</value></data>
@@ -1025,10 +932,8 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ConnectionRemaining" xml:space="preserve"><value>Restante</value></data>
   <data name="ConnectionEstimatedRemaining" xml:space="preserve"><value>Tiempo restante estimado</value></data>
   <data name="ConnectionOpensWhenReady" xml:space="preserve"><value>La pantalla remota se abre cuando la conexión está lista.</value></data>
-  <data name="ConnectionComputerSummary" xml:space="preserve"><value>{0} en línea · {1} sin conexión · {2} sincronizando</value></data>
   <data name="ConnectionAgentUpdate" xml:space="preserve"><value>Actualización del agente en curso</value></data>
   <data name="ConnectionOffline" xml:space="preserve"><value>Sin conexión</value></data>
-  <data name="ConnectionLastKnown" xml:space="preserve"><value>Última versión conocida</value></data>
   <data name="ConnectionConfirmationPending" xml:space="preserve"><value>Confirmación pendiente</value></data>
   <data name="ConnectionPrivateNetwork" xml:space="preserve"><value>Red privada de asistencia</value></data>
   <data name="ConnectionPrepare" xml:space="preserve"><value>Preparar actualización</value></data>
@@ -1047,9 +952,7 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ConnectionTransferring" xml:space="preserve"><value>Transfiriendo archivos…</value></data>
   <data name="ConnectionVerifying" xml:space="preserve"><value>Verificando archivos…</value></data>
   <data name="ConnectionSaveSettings" xml:space="preserve"><value>Guardar ajustes</value></data>
-  <data name="WakeSenderHelp" xml:space="preserve"><value>Para otra red, elija un dispositivo Windows en línea en la red local del destino.</value></data>
   <data name="WakeDestinationHelp" xml:space="preserve"><value>Deje la dirección vacía para usar la difusión local del emisor.</value></data>
-  <data name="WakeHelperBroadcastHelp" xml:space="preserve"><value>El dispositivo auxiliar usa su propia difusión local.</value></data>
   <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN debe estar activado en el firmware y el adaptador de red del dispositivo de destino.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Use Activar dispositivo después de guardar.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Actualizar todos</value></data>
@@ -1083,7 +986,6 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ConnectionRelay" xml:space="preserve"><value>Retransmisión</value></data>
   <data name="ConnectionRouteTimeout" xml:space="preserve"><value>Tiempo de espera agotado ({0})</value></data>
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>Error de conexión ({0})</value></data>
-  <data name="ConnectionTimeout" xml:space="preserve"><value>Tiempo de conexión agotado</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Acceso denegado a la sesión de asistencia</value></data>
   <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>El dispositivo remoto se está apagando. La sesión de asistencia ha finalizado.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Sesión de asistencia finalizada</value></data>

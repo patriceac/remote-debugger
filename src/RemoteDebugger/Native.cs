@@ -224,7 +224,7 @@ public static partial class Native
     {
         if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => HandleSharedInput(a));
         string kind = a.Str("kind");
-        if (SignedOutDesktop.UsesSystemPointer)
+        if (SignedOutDesktop.IsPrivileged)
         {
             // The sign-in desktop has one Windows pointer and no user overlays.
             if (kind is not ("pointer" or "pointerLeave")) HandleInput(a);

@@ -1,5 +1,5 @@
 use crate::{
-    Progress, Release, Timings, Tracker, active_stage,
+    Progress, Release, Tracker, active_stage,
     progress::format_bytes,
     reports::{self, Change, Follow, Reports},
 };
@@ -122,14 +122,6 @@ impl Fleet {
             return None;
         }
         self.tracks.get(id).map(Tracker::snapshot)
-    }
-    pub fn set_timings(&mut self, device: &str, timings: Timings) {
-        if !self.jobs.contains_key(device) && digest_id(device) {
-            self.tracks.insert(device.into(), Tracker::new(timings));
-        }
-    }
-    pub fn timings(&self) -> impl Iterator<Item = (&str, &Timings)> {
-        self.tracks.iter().map(|(id, t)| (id.as_str(), t.timings()))
     }
     pub fn busy(&self) -> bool {
         !self.jobs.is_empty()

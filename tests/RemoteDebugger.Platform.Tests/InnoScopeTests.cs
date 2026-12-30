@@ -26,7 +26,7 @@ public sealed class InnoScopeTests
     [Fact]
     public void RejectsNonInstallersAndChecksLocalSignedBuildsWhenPresent()
     {
-        Assert.False(InnoScope.SupportsCurrentUser(typeof(InnoScopeTests).Assembly.Location));
+        Assert.False(InnoScope.InspectCurrentUser(typeof(InnoScopeTests).Assembly.Location));
         var project = new DirectoryInfo(AppContext.BaseDirectory);
         while (project != null && !File.Exists(Path.Combine(project.FullName, "installer", "RemoteDebugger.iss")))
             project = project.Parent;

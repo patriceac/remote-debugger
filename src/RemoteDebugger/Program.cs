@@ -29,7 +29,6 @@ public static class Program
         if (args is ["--presence-tray", var trayPipe]) return ConsoleShare.Run(trayPipe, presenceTray: true);
         if (args is ["--share-desktop", var pipeName]) return ConsoleShare.Run(pipeName);
         if (args.Contains("--unattended-agent")) return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
-        if (args.Length == 2 && args[0] == "--input-helper") return InteractiveInputBroker.RunHelperAsync(args[1]).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--support-provision") return SupportInstaller.ExecuteElevated(args[1]);
         if (args.Length == 2 && args[0] == "--installer-provision-request") return SupportInstaller.WriteInstallerProvisionRequest(args[1]);
         if (args.Length == 2 && args[0] == "--installer-ensure-support") return SupportInstaller.EnsureSupportFromInstaller(args[1]);

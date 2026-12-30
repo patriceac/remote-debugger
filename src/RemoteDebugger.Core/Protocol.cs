@@ -116,7 +116,6 @@ public sealed class PairingGate(TimeProvider? clock = null)
     private readonly Queue<DateTimeOffset> attempts = new();
     public string? CurrentCode { get { lock (sync) { RotateIfExpired(); return privateSecret == null ? code : null; } } }
     public DateTimeOffset ExpiresUtc { get { lock (sync) { RotateIfExpired(); return expires; } } }
-    public int AttemptsRemaining { get { lock (sync) { RotateIfExpired(); return Math.Max(0, 5 - failures); } } }
     public string Open()
     {
         lock (sync) { privateSecret = null; open = true; Rotate(); return code!; }

@@ -74,12 +74,6 @@ final class ChatGptAuth {
         return profile.optString("email", "ChatGPT") + (profiles().length() > 1 ? " · " + (index + 1) : "");
     }
 
-    void signIn(Activity activity, Consumer<Throwable> finished) { signIn(activity, false, finished); }
-
-    void signIn(Activity activity, boolean anotherAccount, Consumer<Throwable> finished) {
-        synchronized (STORE) { signIn(activity, anotherAccount ? -1 : selected(), finished); }
-    }
-
     void signIn(Activity activity, int index, Consumer<Throwable> finished) {
         cancelSignIn();
         var flow = new ChatGptAuthFlow();
@@ -165,8 +159,6 @@ final class ChatGptAuth {
             } catch (Exception error) { throw new IOException(); }
         }
     }
-
-    void signOut() { signOut(null); }
 
     void signOut(Consumer<Boolean> revoked) {
         synchronized (STORE) {

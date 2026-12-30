@@ -288,7 +288,6 @@ public static class DesktopCapture
     }
     internal static bool OnSignInDesktop => OnInputDesktop("Winlogon");
     internal static bool IsAvailable => ReadDesktopState().Available;
-    internal static bool IsDefaultDesktop => ReadDesktopState().Thread.Equals("Default", StringComparison.OrdinalIgnoreCase);
     public static void RequireDesktop()
     {
         if (!ReadDesktopState().Available) throw new InvalidOperationException("Interactive desktop unavailable or secure desktop active; unlock or handle the Windows prompt locally.");

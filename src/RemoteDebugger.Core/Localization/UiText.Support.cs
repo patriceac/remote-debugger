@@ -5,7 +5,6 @@ public static partial class UiText
     public static string TransferSkipped => Get(nameof(TransferSkipped));
     public static string TransferSkippedFiles => Get(nameof(TransferSkippedFiles));
     public static string RestartRequestAccepted => Get(nameof(RestartRequestAccepted));
-    public static string ExistingAutomaticDesktopExpected => Get(nameof(ExistingAutomaticDesktopExpected));
     public static string TransferAlreadyRunning => Get(nameof(TransferAlreadyRunning));
     public static string TransferQueueWaiting => Get(nameof(TransferQueueWaiting));
     public static string ConfirmReplaceFiles => Get(nameof(ConfirmReplaceFiles));
@@ -16,14 +15,9 @@ public static partial class UiText
     public static string ShareClipboard => Get(nameof(ShareClipboard));
     public static string RestartRemotePc => Get(nameof(RestartRemotePc));
     public static string ShutdownRemotePc => Get(nameof(ShutdownRemotePc));
-    public static string ManualSignInExpected => Get(nameof(ManualSignInExpected));
-    public static string AutomaticDesktopExpected => Get(nameof(AutomaticDesktopExpected));
-    public static string ConfirmRemoteRestart => Get(nameof(ConfirmRemoteRestart));
-    public static string ConfirmRemoteShutdown => Get(nameof(ConfirmRemoteShutdown));
     public static string ShutdownAccepted => Get(nameof(ShutdownAccepted));
     public static string PowerOffNotConfirmed => Get(nameof(PowerOffNotConfirmed));
     public static string PreparingPowerOperation => Get(nameof(PreparingPowerOperation));
-    public static string RestartingRemotePc => Get(nameof(RestartingRemotePc));
     public static string RestartCountdown => Get(nameof(RestartCountdown));
     public static string ShutdownCountdown => Get(nameof(ShutdownCountdown));
     public static string WaitingForRemotePc => Get(nameof(WaitingForRemotePc));

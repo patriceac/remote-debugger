@@ -49,7 +49,7 @@ public sealed partial class MainForm
         var left = new Forms.Panel { Name = "agentOverview" };
         var right = new Forms.Panel { Name = "agentPermissions" };
         var divider = new Forms.Panel { BackColor = Divider };
-        columns.Controls.AddRange([left, divider, right]); viewport.Controls.Add(columns); page.Controls.Add(viewport); rolePages.TabPages.Add(page);
+        columns.Controls.AddRange([left, divider, right]); viewport.Controls.Add(columns); page.Controls.Add(viewport); rolePages.AddPage(page);
 
         Forms.Label Label(string name, Func<string> text, float size, bool bold = false, bool muted = false) => new WorkspaceLabel
         {

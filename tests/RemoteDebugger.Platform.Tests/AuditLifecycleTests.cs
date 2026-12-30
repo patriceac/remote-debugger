@@ -15,12 +15,13 @@ public sealed class AuditLifecycleTests
         Assert.Equal(expected, SupportInstaller.CanUninstall(state));
 
     [Fact]
-    public void ElevatedInputPipeRejectsCommandsAndOversizedRequests()
+    public void ConsoleShareRejectsInvalidAndOversizedInputRequests()
     {
         var request = new Request(Guid.NewGuid().ToString(), "", "ui.input", Json.Element(new { kind = "release" }));
-        InteractiveInputBroker.ValidateRequest(request);
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Operation = "command" }));
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Id = "not-a-request" }));
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Args = Json.Element(new { text = new string('x', 32769) }) }));
+        ConsoleShare.ValidateInputRequest(request);
+        Assert.Throws<ArgumentException>(() => ConsoleShare.ValidateInputRequest(request with { Operation = "command" }));
+        Assert.Throws<ArgumentException>(() => ConsoleShare.ValidateInputRequest(request with { Operation = "desktop.capture" }));
+        Assert.Throws<ArgumentException>(() => ConsoleShare.ValidateInputRequest(request with { Id = "not-a-request" }));
+        Assert.Throws<ArgumentException>(() => ConsoleShare.ValidateInputRequest(request with { Args = Json.Element(new { text = new string('x', 32769) }) }));
     }
 }

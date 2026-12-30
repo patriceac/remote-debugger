@@ -322,21 +322,12 @@ impl Controller {
         }
     }
 
-    pub fn attach(&self, peer: &Peer) -> io::Result<Session> {
-        self.borrow_session(Some(peer), None, "", Duration::from_secs(60))
-    }
-    pub fn attach_saved(&self) -> io::Result<Session> {
-        self.attach_saved_for("")
-    }
-    pub fn attach_saved_for(&self, expected_target: &str) -> io::Result<Session> {
-        self.attach_saved_for_timeout(expected_target, Duration::from_secs(60))
-    }
     pub fn attach_saved_for_timeout(
         &self,
         expected_target: &str,
         budget: Duration,
     ) -> io::Result<Session> {
-        self.borrow_session(None, None, expected_target, budget)
+        self.borrow_session(None, expected_target, budget)
     }
     /// Do not contact a replacement viewer if the CLI has been waiting
     /// for an operator to finish supplying a diagnostic request.
@@ -346,11 +337,10 @@ impl Controller {
         expected_target: &str,
         budget: Duration,
     ) -> io::Result<Session> {
-        self.borrow_session(None, Some(expected_connection), expected_target, budget)
+        self.borrow_session(Some(expected_connection), expected_target, budget)
     }
     fn borrow_session(
         &self,
-        selected: Option<&Peer>,
         expected_connection: Option<&str>,
         expected: &str,
         budget: Duration,
@@ -373,13 +363,6 @@ impl Controller {
                 .split_once('.')
                 .is_some_and(|(prefix, suffix)| prefix == id && is_hex(suffix, 64))
         {
-            return Err(changed());
-        }
-        if selected.is_some_and(|p| {
-            p.fingerprint != peer.fingerprint
-                || p.platform != peer.platform
-                || (p.platform == "android" && p.support_id != peer.support_id)
-        }) {
             return Err(changed());
         }
         if saved.native_lease.is_empty() || !lease_path(root, saved.native_lease)?.try_exists()? {

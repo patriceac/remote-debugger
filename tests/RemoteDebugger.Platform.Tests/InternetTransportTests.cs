@@ -521,7 +521,6 @@ public sealed class InternetTransportTests
                 WanEndpoint: directHost == "localhost" ? new(directHost, port) : null)) { AdminRoot = controllerRoot };
 
             Assert.True(await client.TryPreferDirectAsync([new DirectEndpoint(directHost, port)]));
-            Assert.True(client.UsesDirectTransport);
             Assert.Equal(directHost, client.Connection.DirectHost);
             Assert.Equal(port, client.Connection.DirectPort);
             Assert.Equal("https://relay.example", client.Connection.RelayUrl);

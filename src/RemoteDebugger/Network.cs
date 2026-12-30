@@ -341,7 +341,6 @@ public sealed partial class AgentServer : IDisposable
     public bool Paired { get { lock (authLock) return tokenHash.Length != 0; } }
     public AgentUpdateProgress UpdateProgress => updates.Progress;
     public InternetAgent? Internet { get; private set; }
-    public bool AdminMaintenanceEnabled => Operations.Maintenance.Enabled;
     public bool SupportEnabled => supportEnabled;
     public event Action<string>? Status;
     public event Action<AgentStopReason>? TerminationRequested;
@@ -1381,8 +1380,6 @@ public sealed partial class AgentServer : IDisposable
             }
         }
     }
-    internal static bool CanPatchDesktop(string method, Size source, (int Width, int Height) encoded) =>
-        DesktopStreamSender.CanPatchDesktop(method, source, encoded);
 }
 
 // The consenting user process supplies only a stream and has no broker or desktop handoff.
@@ -2255,7 +2252,6 @@ public sealed partial class RemoteClient
         RestoringLanAfterUpdate = false;
         failedRoutes.TryRemove($"{paired.DirectHost}:{paired.DirectPort}", out _);
     }
-    public bool UsesDirectTransport => Connection.DirectHost.Length > 0 || Connection.PhoneWan?.Active == true;
     public string ScreenRoute { get; private set; } = "";
     internal async Task<IReadOnlyList<DirectEndpoint>> GetDirectEndpointsAsync(CancellationToken ct = default, bool includeWan = true)
     {

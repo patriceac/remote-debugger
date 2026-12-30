@@ -7,8 +7,8 @@ mod progress;
 mod reports;
 
 use rd_controller::Peer;
-use rd_update_job::{Product, digest, digest_id, pin_file, version};
-use std::{io, path::Path};
+use rd_update_job::{digest_id, version};
+use std::io;
 
 pub use fleet::{Acknowledgment, Blocked, Check, Fleet, LOCAL_TRIAL, POLL_INTERVAL};
 pub use local::{Image, LocalStatus, Outcome, Receipt, Schedule, UpdateError, local_status};
@@ -36,13 +36,6 @@ impl Release {
             hash: hash.into(),
             size,
         })
-    }
-
-    /// Snapshot a pinned signed application while holding its file against swaps.
-    pub fn from_application(path: &Path, publisher_pin: &str) -> io::Result<Self> {
-        let held = pin_file(path)?;
-        let info = Product::inspect(path, publisher_pin)?;
-        Self::new(&info.version, &digest(&held)?, held.metadata()?.len())
     }
 }
 

@@ -24,7 +24,7 @@ public sealed class DesktopCaptureTests
     [InlineData("DXGI", 1408, 792, false)]
     [InlineData("GDI", 1920, 1080, false)]
     public void DesktopPatchesRequireNativeGpuFrames(string method, int width, int height, bool expected) =>
-        Assert.Equal(expected, AgentServer.CanPatchDesktop(method, new Size(1920, 1080), (width, height)));
+        Assert.Equal(expected, DesktopStreamSender.CanPatchDesktop(method, new Size(1920, 1080), (width, height)));
 
     [Theory]
     [InlineData(0, 65, 49)]

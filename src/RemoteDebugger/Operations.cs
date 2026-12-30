@@ -273,10 +273,6 @@ public sealed partial class Operations
         await using var f = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         return new BinaryInfo(path, f.Length, Convert.ToHexString(await SHA256.HashDataAsync(f, ct)), FileVersionInfo.GetVersionInfo(path).FileVersion);
     }
-    private static object ProcessSummary(Process p)
-    {
-        using (p) { try { return new { pid = p.Id, name = p.ProcessName, window = p.MainWindowTitle, responding = p.Responding, memoryBytes = p.WorkingSet64 }; } catch { return new { pid = p.Id, name = "<access unavailable>", window = "", responding = false, memoryBytes = 0L }; } }
-    }
     private static async Task<object> ProcessInfoAsync(int pid, CancellationToken ct)
     {
         using var p = Process.GetProcessById(pid); string path = p.MainModule?.FileName ?? throw new UnauthorizedAccessException();

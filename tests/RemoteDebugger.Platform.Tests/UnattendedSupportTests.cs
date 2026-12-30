@@ -164,17 +164,6 @@ public sealed class UnattendedSupportTests
     }
 
     [Fact]
-    public void InteractiveHelperAllowsOnlyBoundedCaptureAlongsideInput()
-    {
-        var request = new Request(Guid.NewGuid().ToString(), "", "desktop.capture", Json.Element(new { monitor = 0 }));
-        InteractiveInputBroker.ValidateRequest(request);
-        InteractiveInputBroker.ValidateRequest(request with { Args = Json.Element(new { monitor = -1, fingerprint = new string('A', 64) }) });
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Args = Json.Element(new { monitor = -2 }) }));
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Args = Json.Element(new { fingerprint = "bad" }) }));
-        Assert.Throws<ArgumentException>(() => InteractiveInputBroker.ValidateRequest(request with { Operation = "command" }));
-    }
-
-    [Fact]
     public void MissingUserSetupDoesNotDisableTheMachineReceiver()
         => Assert.Null(UnattendedSupport.CreateProfile(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), true));
 

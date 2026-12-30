@@ -11,8 +11,6 @@ internal static class InnoScope
 {
     private const int Limit = 4 * 1024 * 1024;
 
-    internal static bool SupportsCurrentUser(string path) => InspectCurrentUser(path) == true;
-
     // Unknown format versions may be independently classified by a trusted
     // package source. Corruption or a failure to decode a known format is a veto.
     internal static bool? InspectCurrentUser(string path)

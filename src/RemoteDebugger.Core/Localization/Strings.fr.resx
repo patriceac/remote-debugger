@@ -90,12 +90,6 @@
   <data name="AuthenticatedSession" xml:space="preserve">
     <value>Session authentifiée</value>
   </data>
-  <data name="AutoCloseCountdown" xml:space="preserve">
-    <value>Fermeture automatique dans {0:mm\:ss}</value>
-  </data>
-  <data name="AutoCloseTenMinutes" xml:space="preserve">
-    <value>Fermeture automatique dans dix minutes</value>
-  </data>
   <data name="AutomaticPreparationFailedPrefix" xml:space="preserve">
     <value>Préparation automatique impossible : </value>
   </data>
@@ -104,9 +98,6 @@
   </data>
   <data name="AvailablePcCount" xml:space="preserve">
     <value>Appareils disponibles : {0}</value>
-  </data>
-  <data name="AvailablePcs" xml:space="preserve">
-    <value>Appareils disponibles</value>
   </data>
   <data name="Cancel" xml:space="preserve">
     <value>Annuler</value>
@@ -128,9 +119,6 @@
   </data>
   <data name="ChoosePcPeriod" xml:space="preserve">
     <value>Choisissez un appareil ou saisissez son adresse IP.</value>
-  </data>
-  <data name="ClickScreenToControl" xml:space="preserve">
-    <value>Cliquez dans l’écran pour contrôler</value>
   </data>
   <data name="CloseNotice" xml:space="preserve">
     <value>Fermer la notification</value>
@@ -209,9 +197,6 @@
   <data name="ControlAwaitingConnection" xml:space="preserve">
     <value>Contrôle en attente de connexion</value>
   </data>
-  <data name="ControlTemporarilyUnavailable" xml:space="preserve">
-    <value>Contrôle temporairement indisponible</value>
-  </data>
   <data name="ControllerConnected" xml:space="preserve">
     <value>Contrôleur connecté</value>
   </data>
@@ -226,9 +211,6 @@
   </data>
   <data name="Download" xml:space="preserve">
     <value>Télécharger</value>
-  </data>
-  <data name="DownloadFailedPrefix" xml:space="preserve">
-    <value>Téléchargement impossible : </value>
   </data>
   <data name="DownloadVerified" xml:space="preserve">
     <value>Téléchargement vérifié</value>
@@ -284,9 +266,6 @@
   <data name="File" xml:space="preserve">
     <value>Fichier</value>
   </data>
-  <data name="FileSavedPrefix" xml:space="preserve">
-    <value>Fichier enregistré : </value>
-  </data>
   <data name="FileType" xml:space="preserve">
     <value>Type</value>
   </data>
@@ -301,15 +280,6 @@
   </data>
   <data name="Folder" xml:space="preserve">
     <value>Dossier</value>
-  </data>
-  <data name="FolderUploadVerified" xml:space="preserve">
-    <value>Dossier téléversé et vérifié</value>
-  </data>
-  <data name="FreshFrameTime" xml:space="preserve">
-    <value>Image fraîche · {0:F0} ms</value>
-  </data>
-  <data name="FrozenFrame" xml:space="preserve">
-    <value>Image figée · en attente d’une capture fraîche…</value>
   </data>
   <data name="GiveControl" xml:space="preserve">
     <value>Donner le contrôle</value>
@@ -401,9 +371,6 @@
   <data name="MonitorNumber" xml:space="preserve">
     <value>Écran {0}</value>
   </data>
-  <data name="MouseKeyboardActive" xml:space="preserve">
-    <value>Souris et clavier actifs</value>
-  </data>
   <data name="MouseKeyboardControl" xml:space="preserve">
     <value>Contrôle souris et clavier</value>
   </data>
@@ -418,9 +385,6 @@
   </data>
   <data name="NewSupport" xml:space="preserve">
     <value>Nouvelle assistance</value>
-  </data>
-  <data name="NewSupportForCode" xml:space="preserve">
-    <value>Nouvelle assistance pour obtenir un code</value>
   </data>
   <data name="NoActiveConnection" xml:space="preserve">
     <value>Aucune connexion active</value>
@@ -488,9 +452,6 @@
   <data name="PrivateNetwork" xml:space="preserve">
     <value>Réseau privé</value>
   </data>
-  <data name="PrivateSupportSuffix" xml:space="preserve">
-    <value> · Assistance sur le réseau privé</value>
-  </data>
   <data name="ProcessMeasurement" xml:space="preserve">
     <value>{0} processus · mesuré à {1:T}</value>
   </data>
@@ -538,9 +499,6 @@
   </data>
   <data name="RemoteTextPlaceholder" xml:space="preserve">
     <value>Texte pour l’appareil distant · Entrée pour envoyer</value>
-  </data>
-  <data name="ReparsePointsNotUploaded" xml:space="preserve">
-    <value>Les points de reparse ne sont pas téléversés.</value>
   </data>
   <data name="ResourcesUnavailable" xml:space="preserve">
     <value>Ressources indisponibles</value>
@@ -686,9 +644,6 @@
   <data name="TargetAddress" xml:space="preserve">
     <value>Adresse de l’appareil à assister</value>
   </data>
-  <data name="TargetChanged" xml:space="preserve">
-    <value>La cible a changé.</value>
-  </data>
   <data name="TargetOfflineExpiration" xml:space="preserve">
     <value>Cible hors ligne · expiration automatique active</value>
   </data>
@@ -710,9 +665,6 @@
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Contrôleur</value>
   </data>
-  <data name="TrayNotice" xml:space="preserve">
-    <value>La connexion reste active. Double-cliquez sur l’icône pour rouvrir la fenêtre.</value>
-  </data>
   <data name="TypeText" xml:space="preserve">
     <value>Envoyer</value>
   </data>
@@ -730,9 +682,6 @@
   </data>
   <data name="UploadDestination" xml:space="preserve">
     <value>Destination des téléversements</value>
-  </data>
-  <data name="UploadFailedPrefix" xml:space="preserve">
-    <value>Téléversement impossible : </value>
   </data>
   <data name="UploadFile" xml:space="preserve">
     <value>Téléverser un fichier</value>
@@ -757,9 +706,6 @@
   </data>
   <data name="ViewSession" xml:space="preserve">
     <value>Voir la session</value>
-  </data>
-  <data name="ViewingPaused" xml:space="preserve">
-    <value>Vision en pause</value>
   </data>
   <data name="ViewingSuspended" xml:space="preserve">
     <value>Vision suspendue</value>
@@ -832,40 +778,21 @@
   <data name="PublicIp" xml:space="preserve"><value>IP publique</value></data>
   <data name="SupportId" xml:space="preserve"><value>Identifiant d’assistance</value></data>
   <data name="InternetInstructions" xml:space="preserve"><value>Sur l’appareil d’assistance, sélectionnez cet appareil par son nom et choisissez Connecter.</value></data>
-  <data name="PrivateSupportReady" xml:space="preserve"><value>Assistance activée</value></data>
   <data name="PrivateEnableInstructions" xml:space="preserve"><value>Choisissez Activer l’assistance pour rendre cet appareil accessible à votre contrôleur.</value></data>
-  <data name="PrivateAccessNote" xml:space="preserve"><value>Votre installateur privé authentifie la connexion. Terminer l’assistance révoque l’accès.</value></data>
   <data name="PrivateConnectInstructions" xml:space="preserve"><value>Sélectionnez un appareil en ligne et cliquez sur Connecter.</value></data>
   <data name="NoInternetPcs" xml:space="preserve"><value>Aucun appareil en ligne. Activez l’assistance sur l’autre appareil.</value></data>
-  <data name="InternetSupportSuffix" xml:space="preserve"><value> · Assistance par Internet</value></data>
   <data name="SelectComputer" xml:space="preserve"><value>Sélectionnez un appareil</value></data>
   <data name="InternetLabel" xml:space="preserve"><value>Internet</value></data>
-  <data name="InternetMaintenanceNotice" xml:space="preserve"><value>L’activation Windows sert uniquement au réseau local et à l’assistance administrateur.</value></data>
   <data name="SecurityTitle" xml:space="preserve"><value>Sécurité</value></data>
   <data name="SecurityPassphrase" xml:space="preserve"><value>Phrase secrète</value></data>
-  <data name="SecurityConfirmPassphrase" xml:space="preserve"><value>Confirmer la phrase secrète</value></data>
   <data name="SecurityUnlock" xml:space="preserve"><value>Autoriser cet appareil</value></data>
-  <data name="SecurityCreate" xml:space="preserve"><value>Créer la configuration protégée</value></data>
-  <data name="SecurityMigrate" xml:space="preserve"><value>Sécuriser les appareils Windows existants</value></data>
-  <data name="SecurityComputer" xml:space="preserve"><value>Appareil</value></data>
-  <data name="SecurityState" xml:space="preserve"><value>État de sécurité</value></data>
-  <data name="SecuritySetupHelp" xml:space="preserve"><value>Choisissez une phrase secrète pour les nouvelles installations. Ce compte Windows mémorise l’accès. Vous pouvez sécuriser les appareils Windows existants à distance ci-dessous.</value></data>
   <data name="SecurityUnlockHelp" xml:space="preserve"><value>Saisissez une fois la phrase secrète pour ce compte Windows. Elle ne sera pas demandée à chaque connexion.</value></data>
-  <data name="SecurityPassphraseHelp" xml:space="preserve"><value>Utilisez plusieurs mots aléatoires, au moins 16 caractères. Conservez la phrase dans votre gestionnaire de mots de passe ; l’application ne l’enregistre pas.</value></data>
-  <data name="SecurityMigrationHelp" xml:space="preserve"><value>Les appareils protégés refusent les anciens identifiants. Les appareils hors ligne restent en attente. Activez l’assistance et réessayez. Supprimez l’ancien accès au relais une fois tous les appareils prévus protégés.</value></data>
-  <data name="SecurityPreparing" xml:space="preserve"><value>La préparation de la sécurité du relais est nécessaire avant de créer la configuration.</value></data>
-  <data name="SecurityPassphraseMismatch" xml:space="preserve"><value>Utilisez au moins 16 caractères et saisissez la même phrase dans les deux champs.</value></data>
   <data name="SecurityWorking" xml:space="preserve"><value>Opération en cours… Gardez cette fenêtre ouverte.</value></data>
   <data name="SecurityWrongPassphrase" xml:space="preserve"><value>Phrase incorrecte ou fichier endommagé. L’accès existant n’a pas changé.</value></data>
   <data name="SecuritySetupFailed" xml:space="preserve"><value>La configuration n’a pas abouti. Vérifiez la connexion et réessayez ; la progression est conservée.</value></data>
   <data name="SecuritySessionActive" xml:space="preserve"><value>Terminez l’assistance en cours avant de configurer la sécurité.</value></data>
   <data name="SecurityProtected" xml:space="preserve"><value>Protégé</value></data>
-  <data name="SecurityUpdating" xml:space="preserve"><value>Mise à jour de l’application…</value></data>
-  <data name="SecurityVerifying" xml:space="preserve"><value>Vérification du nouvel accès…</value></data>
-  <data name="SecurityPending" xml:space="preserve"><value>En attente — activer l’assistance</value></data>
-  <data name="SecurityRetry" xml:space="preserve"><value>Incomplet — réessayer</value></data>
   <data name="SecurityStopping" xml:space="preserve"><value>Arrêt en cours… La progression sera conservée.</value></data>
-  <data name="SecurityStopped" xml:space="preserve"><value>Arrêté. Vous pouvez reprendre la migration depuis cette fenêtre.</value></data>
   <data name="TransferPaused" xml:space="preserve"><value>Transfert interrompu. Réessayez pour reprendre.</value></data>
   <data name="RemoteFolder" xml:space="preserve"><value>Dossier distant</value></data>
   <data name="RemoteFolderPlaceholder" xml:space="preserve"><value>Saisissez un chemin distant, ex. C:\Users</value></data>
@@ -915,7 +842,6 @@
   <data name="AdminCredentialRejected" xml:space="preserve"><value>Le mot de passe ou les identifiants administrateur n’ont pas pu être vérifiés. Réessayez.</value></data>
   <data name="OptionalWanAddress" xml:space="preserve"><value>Adresse WAN (facultative)</value></data>
   <data name="SaveWanAddress" xml:space="preserve"><value>Enregistrer</value></data>
-  <data name="WanAddressHelp" xml:space="preserve"><value>LAN → WAN → relais. Port par défaut : 45832. Laisser vide pour ignorer le WAN.</value></data>
   <data name="InvalidWanAddress" xml:space="preserve"><value>Saisissez un nom d’hôte ou une adresse IPv4, suivi éventuellement de :port (1–65535), ou laissez vide.</value></data>
   <data name="WanAddressSaved" xml:space="preserve"><value>Préférence de connexion enregistrée pour cet appareil.</value></data>
   <data name="RelayEconomy" xml:space="preserve"><value>Mode éco</value></data>
@@ -923,8 +849,6 @@
   <data name="WakeSettings" xml:space="preserve"><value>Réveil réseau</value></data>
   <data name="WakeSettingsTitle" xml:space="preserve"><value>Réveil réseau · {0}</value></data>
   <data name="WakeMac" xml:space="preserve"><value>Adresse MAC de la carte réseau</value></data>
-  <data name="WakeSender" xml:space="preserve"><value>Envoyer depuis</value></data>
-  <data name="WakeThisPc" xml:space="preserve"><value>Cet appareil</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Adresse de diffusion / routeur (facultatif)</value></data>
   <data name="WakePort" xml:space="preserve"><value>Port UDP</value></data>
   <data name="WakeHelp" xml:space="preserve"><value>Activez le réveil réseau dans le micrologiciel et la carte réseau de l’appareil cible. Laissez l’adresse vide pour diffuser sur le réseau local de l’expéditeur. Pour un autre réseau, choisissez un appareil Windows allumé sur ce réseau. Il utilise sa propre diffusion locale. Un paquet envoyé ne confirme pas le démarrage.</value></data>
@@ -951,18 +875,9 @@
   <data name="PowerSignInOnce" xml:space="preserve"><value>Se connecter automatiquement une seule fois</value></data>
   <data name="PowerSignInHint" xml:space="preserve"><value>Facultatif · Nécessite le mot de passe du compte Windows.</value></data>
   <data name="ShutdownRemotePc" xml:space="preserve"><value>Éteindre l’appareil</value></data>
-  <data name="ManualSignInExpected" xml:space="preserve"><value>L’utilisateur doit ouvrir sa session Windows sur l’appareil distant. L’assistance reprendra ensuite.</value></data>
-  <data name="AutomaticDesktopExpected" xml:space="preserve"><value>La connexion et le retour au bureau devraient être automatiques pour ce redémarrage uniquement. Les paramètres de connexion habituels seront ensuite rétablis.</value></data>
-  <data name="ConfirmRemoteRestart" xml:space="preserve"><value>Redémarrer {0} ?
-
-Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les applications contenant du travail non enregistré ne seront pas fermées de force. Le contrôleur attendra jusqu’à une heure ; vous pouvez arrêter l’attente à tout moment.</value></data>
-  <data name="ConfirmRemoteShutdown" xml:space="preserve"><value>Éteindre {0} ?
-
-Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les applications contenant du travail non enregistré ne seront pas fermées de force. La reconnexion automatique sera arrêtée.</value></data>
   <data name="ShutdownAccepted" xml:space="preserve"><value>Windows a accepté la demande d’arrêt.</value></data>
   <data name="PowerOffNotConfirmed" xml:space="preserve"><value>Déconnecté. L’extinction physique de l’appareil n’a pas été confirmée.</value></data>
   <data name="PreparingPowerOperation" xml:space="preserve"><value>Préparation</value></data>
-  <data name="RestartingRemotePc" xml:space="preserve"><value>Redémarrage</value></data>
   <data name="RestartCountdown" xml:space="preserve"><value>Compte à rebours avant redémarrage</value></data>
   <data name="RestartingIn" xml:space="preserve"><value>Redémarrage dans</value></data>
   <data name="RestartReconnectClock" xml:space="preserve"><value>Temps restant pour se reconnecter</value></data>
@@ -993,20 +908,12 @@ Vous pouvez annuler pendant le compte à rebours de 10 secondes. Les application
   <data name="DragAgainToResume" xml:space="preserve"><value>Copie en pause. Faites glisser les mêmes éléments à nouveau pour reprendre les transferts partiels vérifiés.</value></data>
   <data name="DropInExplorer" xml:space="preserve"><value>Déposez dans un dossier de l’Explorateur local. Les fichiers sources seront conservés.</value></data>
   <data name="ResumeTransfers" xml:space="preserve"><value>Reprendre</value></data>
-  <data name="ExistingAutomaticDesktopExpected" xml:space="preserve"><value>Cet appareil est déjà configuré pour ouvrir automatiquement ce compte. Ses réglages actuels devraient rétablir le bureau.</value></data>
   <data name="RestartRequestAccepted" xml:space="preserve"><value>Demande de redémarrage acceptée</value></data>
   <data name="TransferSkipped" xml:space="preserve"><value>Ignoré dans l’Explorateur</value></data>
   <data name="TransferSkippedFiles" xml:space="preserve"><value>Copie terminée · {0} fichier(s) ignoré(s) dans l’Explorateur</value></data>
   <data name="FullScreen" xml:space="preserve"><value>Plein écran</value></data>
   <data name="ExitFullScreen" xml:space="preserve"><value>Quitter le plein écran</value></data>
-  <data name="ReleaseKeyboard" xml:space="preserve"><value>Ctrl+Alt+F12 ou Ctrl+Maj+F12 : activer ou quitter le plein écran</value></data>
-  <data name="EconomyExplanation" xml:space="preserve"><value>Réduire la fréquence et la taille des images pour économiser la bande passante de cette connexion par relais.</value></data>
-  <data name="EconomyUnavailable" xml:space="preserve"><value>Le mode éco s'applique uniquement au partage d'écran par relais. Les connexions directes LAN/WAN utilisent la qualité normale.</value></data>
-  <data name="SendTextHint" xml:space="preserve"><value>Envoyez ce texte dans le champ actif de l’appareil distant. Vous pouvez aussi appuyer sur Entrée ici.</value></data>
-  <data name="RemoteEnterHint" xml:space="preserve"><value>Appuyez sur la touche Entrée de l’appareil distant.</value></data>
-  <data name="SecureAttentionHint" xml:space="preserve"><value>Envoyez Ctrl+Alt+Suppr via le service distant. Cette action nécessite le service d’assistance. Utilisez l’écran de sécurité Windows sur l’appareil distant.</value></data>
   <data name="DiskActivity" xml:space="preserve"><value>Disque</value></data>
-  <data name="ResourceChartsHint" xml:space="preserve"><value>CPU, mémoire utilisée, activité disque et moteur GPU le plus actif. Actualisation toutes les 5 secondes en connexion directe LAN/WAN. — signifie indisponible ou en pause.</value></data>
   <data name="ConnectionSelectedComputer" xml:space="preserve"><value>APPAREIL SÉLECTIONNÉ</value></data>
   <data name="ConnectionComputers" xml:space="preserve"><value>Appareils</value></data>
   <data name="ConnectionInstructions" xml:space="preserve"><value>Choisissez un appareil pour démarrer l’assistance.</value></data>
@@ -1025,10 +932,8 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ConnectionRemaining" xml:space="preserve"><value>Restant</value></data>
   <data name="ConnectionEstimatedRemaining" xml:space="preserve"><value>Temps restant estimé</value></data>
   <data name="ConnectionOpensWhenReady" xml:space="preserve"><value>L’écran distant s’ouvre dès que la connexion est prête.</value></data>
-  <data name="ConnectionComputerSummary" xml:space="preserve"><value>{0} en ligne · {1} hors ligne · {2} en synchronisation</value></data>
   <data name="ConnectionAgentUpdate" xml:space="preserve"><value>Mise à jour de l’agent en cours</value></data>
   <data name="ConnectionOffline" xml:space="preserve"><value>Hors ligne</value></data>
-  <data name="ConnectionLastKnown" xml:space="preserve"><value>Dernière version connue</value></data>
   <data name="ConnectionConfirmationPending" xml:space="preserve"><value>Confirmation en attente</value></data>
   <data name="ConnectionPrivateNetwork" xml:space="preserve"><value>Réseau privé d’assistance</value></data>
   <data name="ConnectionPrepare" xml:space="preserve"><value>Préparer la mise à jour</value></data>
@@ -1047,9 +952,7 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ConnectionTransferring" xml:space="preserve"><value>Transfert des fichiers…</value></data>
   <data name="ConnectionVerifying" xml:space="preserve"><value>Vérification des fichiers…</value></data>
   <data name="ConnectionSaveSettings" xml:space="preserve"><value>Enregistrer</value></data>
-  <data name="WakeSenderHelp" xml:space="preserve"><value>Pour un autre réseau, choisissez un appareil Windows en ligne sur le réseau local de la cible.</value></data>
   <data name="WakeDestinationHelp" xml:space="preserve"><value>Laissez l’adresse vide pour diffuser sur le réseau local de l’expéditeur.</value></data>
-  <data name="WakeHelperBroadcastHelp" xml:space="preserve"><value>L’appareil relais utilise sa propre diffusion locale.</value></data>
   <data name="WakePrerequisite" xml:space="preserve"><value>Le réveil réseau doit être activé dans le micrologiciel et la carte réseau de l’appareil cible.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Choisissez Réveiller l’appareil après l’enregistrement.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Tout mettre à jour</value></data>
@@ -1083,7 +986,6 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ConnectionRelay" xml:space="preserve"><value>Relais</value></data>
   <data name="ConnectionRouteTimeout" xml:space="preserve"><value>Délai de connexion dépassé ({0})</value></data>
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>Échec de la connexion ({0})</value></data>
-  <data name="ConnectionTimeout" xml:space="preserve"><value>Délai de connexion dépassé</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Accès à la session d’assistance refusé</value></data>
   <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>L’appareil distant s’éteint. La session d’assistance est terminée.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Session d’assistance terminée</value></data>

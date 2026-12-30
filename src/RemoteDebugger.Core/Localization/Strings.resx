@@ -90,12 +90,6 @@
   <data name="AuthenticatedSession" xml:space="preserve">
     <value>Authenticated session</value>
   </data>
-  <data name="AutoCloseCountdown" xml:space="preserve">
-    <value>Closing automatically in {0:mm\:ss}</value>
-  </data>
-  <data name="AutoCloseTenMinutes" xml:space="preserve">
-    <value>Closing automatically in ten minutes</value>
-  </data>
   <data name="AutomaticPreparationFailedPrefix" xml:space="preserve">
     <value>Automatic preparation failed: </value>
   </data>
@@ -104,9 +98,6 @@
   </data>
   <data name="AvailablePcCount" xml:space="preserve">
     <value>Available devices: {0}</value>
-  </data>
-  <data name="AvailablePcs" xml:space="preserve">
-    <value>Available devices</value>
   </data>
   <data name="Cancel" xml:space="preserve">
     <value>Cancel</value>
@@ -128,9 +119,6 @@
   </data>
   <data name="ChoosePcPeriod" xml:space="preserve">
     <value>Choose a device or enter its IP address.</value>
-  </data>
-  <data name="ClickScreenToControl" xml:space="preserve">
-    <value>Click the screen to control</value>
   </data>
   <data name="CloseNotice" xml:space="preserve">
     <value>Dismiss notification</value>
@@ -209,9 +197,6 @@
   <data name="ControlAwaitingConnection" xml:space="preserve">
     <value>Control awaiting connection</value>
   </data>
-  <data name="ControlTemporarilyUnavailable" xml:space="preserve">
-    <value>Control temporarily unavailable</value>
-  </data>
   <data name="ControllerConnected" xml:space="preserve">
     <value>Controller connected</value>
   </data>
@@ -226,9 +211,6 @@
   </data>
   <data name="Download" xml:space="preserve">
     <value>Download</value>
-  </data>
-  <data name="DownloadFailedPrefix" xml:space="preserve">
-    <value>Download failed: </value>
   </data>
   <data name="DownloadVerified" xml:space="preserve">
     <value>Download verified</value>
@@ -284,9 +266,6 @@
   <data name="File" xml:space="preserve">
     <value>File</value>
   </data>
-  <data name="FileSavedPrefix" xml:space="preserve">
-    <value>File saved: </value>
-  </data>
   <data name="FileType" xml:space="preserve">
     <value>Type</value>
   </data>
@@ -301,15 +280,6 @@
   </data>
   <data name="Folder" xml:space="preserve">
     <value>Folder</value>
-  </data>
-  <data name="FolderUploadVerified" xml:space="preserve">
-    <value>Folder uploaded and verified</value>
-  </data>
-  <data name="FreshFrameTime" xml:space="preserve">
-    <value>Fresh frame · {0:F0} ms</value>
-  </data>
-  <data name="FrozenFrame" xml:space="preserve">
-    <value>Frozen frame · waiting for a fresh capture…</value>
   </data>
   <data name="GiveControl" xml:space="preserve">
     <value>Give control</value>
@@ -401,9 +371,6 @@
   <data name="MonitorNumber" xml:space="preserve">
     <value>Display {0}</value>
   </data>
-  <data name="MouseKeyboardActive" xml:space="preserve">
-    <value>Mouse and keyboard active</value>
-  </data>
   <data name="MouseKeyboardControl" xml:space="preserve">
     <value>Mouse and keyboard control</value>
   </data>
@@ -418,9 +385,6 @@
   </data>
   <data name="NewSupport" xml:space="preserve">
     <value>New support session</value>
-  </data>
-  <data name="NewSupportForCode" xml:space="preserve">
-    <value>Start a new support session to get a code</value>
   </data>
   <data name="NoActiveConnection" xml:space="preserve">
     <value>No active connection</value>
@@ -488,9 +452,6 @@
   <data name="PrivateNetwork" xml:space="preserve">
     <value>Private network</value>
   </data>
-  <data name="PrivateSupportSuffix" xml:space="preserve">
-    <value> · Support on the private network</value>
-  </data>
   <data name="ProcessMeasurement" xml:space="preserve">
     <value>{0} processes · measured at {1:T}</value>
   </data>
@@ -538,9 +499,6 @@
   </data>
   <data name="RemoteTextPlaceholder" xml:space="preserve">
     <value>Text to send to the remote device · Enter to send</value>
-  </data>
-  <data name="ReparsePointsNotUploaded" xml:space="preserve">
-    <value>Reparse points are not uploaded.</value>
   </data>
   <data name="ResourcesUnavailable" xml:space="preserve">
     <value>Resources unavailable</value>
@@ -686,9 +644,6 @@
   <data name="TargetAddress" xml:space="preserve">
     <value>Address of the device to assist</value>
   </data>
-  <data name="TargetChanged" xml:space="preserve">
-    <value>The target has changed.</value>
-  </data>
   <data name="TargetOfflineExpiration" xml:space="preserve">
     <value>Target offline · automatic expiry active</value>
   </data>
@@ -710,9 +665,6 @@
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Controller</value>
   </data>
-  <data name="TrayNotice" xml:space="preserve">
-    <value>The connection stays active. Double-click the icon to reopen the window.</value>
-  </data>
   <data name="TypeText" xml:space="preserve">
     <value>Send text</value>
   </data>
@@ -730,9 +682,6 @@
   </data>
   <data name="UploadDestination" xml:space="preserve">
     <value>Upload destination</value>
-  </data>
-  <data name="UploadFailedPrefix" xml:space="preserve">
-    <value>Upload failed: </value>
   </data>
   <data name="UploadFile" xml:space="preserve">
     <value>Upload file</value>
@@ -757,9 +706,6 @@
   </data>
   <data name="ViewSession" xml:space="preserve">
     <value>View session</value>
-  </data>
-  <data name="ViewingPaused" xml:space="preserve">
-    <value>Viewing paused</value>
   </data>
   <data name="ViewingSuspended" xml:space="preserve">
     <value>Viewing suspended</value>
@@ -832,40 +778,21 @@
   <data name="PublicIp" xml:space="preserve"><value>Public IP</value></data>
   <data name="SupportId" xml:space="preserve"><value>Support ID</value></data>
   <data name="InternetInstructions" xml:space="preserve"><value>On the device providing support, select this device by name and click Connect.</value></data>
-  <data name="PrivateSupportReady" xml:space="preserve"><value>Support enabled</value></data>
   <data name="PrivateEnableInstructions" xml:space="preserve"><value>Choose Enable support to make this device available to your controller.</value></data>
-  <data name="PrivateAccessNote" xml:space="preserve"><value>Your private installer authenticates the connection. End support to revoke access.</value></data>
   <data name="PrivateConnectInstructions" xml:space="preserve"><value>Select an online device and click Connect.</value></data>
   <data name="NoInternetPcs" xml:space="preserve"><value>No devices online. Enable support on the other device.</value></data>
-  <data name="InternetSupportSuffix" xml:space="preserve"><value> · Internet support</value></data>
   <data name="SelectComputer" xml:space="preserve"><value>Select a device</value></data>
   <data name="InternetLabel" xml:space="preserve"><value>Internet</value></data>
-  <data name="InternetMaintenanceNotice" xml:space="preserve"><value>Windows activation is needed only for local network access and administrator support.</value></data>
   <data name="SecurityTitle" xml:space="preserve"><value>Security</value></data>
   <data name="SecurityPassphrase" xml:space="preserve"><value>Passphrase</value></data>
-  <data name="SecurityConfirmPassphrase" xml:space="preserve"><value>Confirm passphrase</value></data>
   <data name="SecurityUnlock" xml:space="preserve"><value>Unlock this device</value></data>
-  <data name="SecurityCreate" xml:space="preserve"><value>Create protected setup</value></data>
-  <data name="SecurityMigrate" xml:space="preserve"><value>Update existing Windows devices</value></data>
-  <data name="SecurityComputer" xml:space="preserve"><value>Device</value></data>
-  <data name="SecurityState" xml:space="preserve"><value>Security status</value></data>
-  <data name="SecuritySetupHelp" xml:space="preserve"><value>Choose a passphrase for new installations. This Windows account remembers access. You can update existing Windows devices remotely below.</value></data>
   <data name="SecurityUnlockHelp" xml:space="preserve"><value>Enter the setup passphrase once for this Windows account. You will not need it for each connection.</value></data>
-  <data name="SecurityPassphraseHelp" xml:space="preserve"><value>Use several random words, at least 16 characters. Keep the passphrase in your password manager; the app does not save it.</value></data>
-  <data name="SecurityMigrationHelp" xml:space="preserve"><value>Protected devices reject old installer credentials. Offline devices remain pending. Enable support and retry. Retire the old relay access only after every intended device is protected.</value></data>
-  <data name="SecurityPreparing" xml:space="preserve"><value>Relay security preparation is required before creating the setup.</value></data>
-  <data name="SecurityPassphraseMismatch" xml:space="preserve"><value>Use at least 16 characters and enter the same passphrase in both fields.</value></data>
   <data name="SecurityWorking" xml:space="preserve"><value>Working… Please keep this window open.</value></data>
   <data name="SecurityWrongPassphrase" xml:space="preserve"><value>Incorrect passphrase or damaged setup file. Existing access has not changed.</value></data>
   <data name="SecuritySetupFailed" xml:space="preserve"><value>Setup could not complete. Check the connection and retry; saved migration progress is retained.</value></data>
   <data name="SecuritySessionActive" xml:space="preserve"><value>Finish the current support session before configuring security.</value></data>
   <data name="SecurityProtected" xml:space="preserve"><value>Protected</value></data>
-  <data name="SecurityUpdating" xml:space="preserve"><value>Updating application…</value></data>
-  <data name="SecurityVerifying" xml:space="preserve"><value>Verifying new access…</value></data>
-  <data name="SecurityPending" xml:space="preserve"><value>Pending — enable support</value></data>
-  <data name="SecurityRetry" xml:space="preserve"><value>Incomplete — retry</value></data>
   <data name="SecurityStopping" xml:space="preserve"><value>Stopping safely… Saved progress will be kept.</value></data>
-  <data name="SecurityStopped" xml:space="preserve"><value>Stopped. You can resume the migration from this window.</value></data>
   <data name="TransferPaused" xml:space="preserve"><value>Transfer paused. Retry to resume.</value></data>
   <data name="RemoteFolder" xml:space="preserve"><value>Remote folder</value></data>
   <data name="RemoteFolderPlaceholder" xml:space="preserve"><value>Enter a remote path, e.g. C:\Users</value></data>
@@ -915,7 +842,6 @@
   <data name="AdminCredentialRejected" xml:space="preserve"><value>The password or admin credential could not be verified. Try again.</value></data>
   <data name="OptionalWanAddress" xml:space="preserve"><value>WAN address (optional)</value></data>
   <data name="SaveWanAddress" xml:space="preserve"><value>Save</value></data>
-  <data name="WanAddressHelp" xml:space="preserve"><value>LAN → WAN → relay. Default port: 45832. Leave blank to skip WAN.</value></data>
   <data name="InvalidWanAddress" xml:space="preserve"><value>Enter a hostname or IPv4 address, optionally followed by :port (1–65535), or leave blank.</value></data>
   <data name="WanAddressSaved" xml:space="preserve"><value>Connection preference saved for this device.</value></data>
   <data name="RelayEconomy" xml:space="preserve"><value>Economy mode</value></data>
@@ -923,8 +849,6 @@
   <data name="WakeSettings" xml:space="preserve"><value>Wake settings</value></data>
   <data name="WakeSettingsTitle" xml:space="preserve"><value>Wake-on-LAN · {0}</value></data>
   <data name="WakeMac" xml:space="preserve"><value>Network adapter MAC address</value></data>
-  <data name="WakeSender" xml:space="preserve"><value>Send from</value></data>
-  <data name="WakeThisPc" xml:space="preserve"><value>This device</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Broadcast / router address (optional)</value></data>
   <data name="WakePort" xml:space="preserve"><value>UDP port</value></data>
   <data name="WakeHelp" xml:space="preserve"><value>Enable Wake-on-LAN in the target device’s firmware and network adapter. Leave the address blank to broadcast on the sender’s LAN. For another network, select an awake Windows helper on that LAN. It uses its own local broadcasts. A sent packet does not confirm startup.</value></data>
@@ -951,18 +875,9 @@
   <data name="PowerSignInOnce" xml:space="preserve"><value>Sign in automatically just once</value></data>
   <data name="PowerSignInHint" xml:space="preserve"><value>Optional · Requires your Windows account password.</value></data>
   <data name="ShutdownRemotePc" xml:space="preserve"><value>Shut down remote device</value></data>
-  <data name="ManualSignInExpected" xml:space="preserve"><value>The user must sign in to Windows on the remote device. Support will reconnect afterward.</value></data>
-  <data name="AutomaticDesktopExpected" xml:space="preserve"><value>Automatic sign-in and desktop return are expected for this restart only. Normal sign-in settings are restored afterward.</value></data>
-  <data name="ConfirmRemoteRestart" xml:space="preserve"><value>Restart {0}?
-
-You can cancel during the 10-second countdown. Applications with unsaved work will not be forced to close. The controller will wait up to one hour; you can stop waiting at any time.</value></data>
-  <data name="ConfirmRemoteShutdown" xml:space="preserve"><value>Shut down {0}?
-
-You can cancel during the 10-second countdown. Applications with unsaved work will not be forced to close. Automatic reconnection will stop.</value></data>
   <data name="ShutdownAccepted" xml:space="preserve"><value>Windows accepted the shutdown request.</value></data>
   <data name="PowerOffNotConfirmed" xml:space="preserve"><value>Disconnected. Physical power-off has not been confirmed.</value></data>
   <data name="PreparingPowerOperation" xml:space="preserve"><value>Preparing</value></data>
-  <data name="RestartingRemotePc" xml:space="preserve"><value>Restarting</value></data>
   <data name="RestartCountdown" xml:space="preserve"><value>Restart countdown</value></data>
   <data name="RestartingIn" xml:space="preserve"><value>Restarting in</value></data>
   <data name="RestartReconnectClock" xml:space="preserve"><value>Time left to reconnect</value></data>
@@ -993,20 +908,12 @@ You can cancel during the 10-second countdown. Applications with unsaved work wi
   <data name="DragAgainToResume" xml:space="preserve"><value>Copy paused. Drag the same items again to resume verified partial transfers.</value></data>
   <data name="DropInExplorer" xml:space="preserve"><value>Drop in a local Explorer folder. Source files will be preserved.</value></data>
   <data name="ResumeTransfers" xml:space="preserve"><value>Resume</value></data>
-  <data name="ExistingAutomaticDesktopExpected" xml:space="preserve"><value>This device already has automatic sign-in configured for this account. Its existing settings should restore the desktop.</value></data>
   <data name="RestartRequestAccepted" xml:space="preserve"><value>Restart request accepted</value></data>
   <data name="TransferSkipped" xml:space="preserve"><value>Skipped in Explorer</value></data>
   <data name="TransferSkippedFiles" xml:space="preserve"><value>Copy finished · {0} file(s) skipped in Explorer</value></data>
   <data name="FullScreen" xml:space="preserve"><value>Full screen</value></data>
   <data name="ExitFullScreen" xml:space="preserve"><value>Exit full screen</value></data>
-  <data name="ReleaseKeyboard" xml:space="preserve"><value>Ctrl+Alt+F12 or Ctrl+Shift+F12: toggle full screen</value></data>
-  <data name="EconomyExplanation" xml:space="preserve"><value>Reduce frame rate and image size to save bandwidth on this relay connection.</value></data>
-  <data name="EconomyUnavailable" xml:space="preserve"><value>Economy mode applies only while the remote screen uses the relay. Direct LAN/WAN connections use normal quality.</value></data>
-  <data name="SendTextHint" xml:space="preserve"><value>Send this text to the focused field on the remote device. You can also press Enter here.</value></data>
-  <data name="RemoteEnterHint" xml:space="preserve"><value>Press the Enter key on the remote device.</value></data>
-  <data name="SecureAttentionHint" xml:space="preserve"><value>Send Ctrl+Alt+Del through the remote support service. Requires the support helper. Handle the Windows security screen on the remote device.</value></data>
   <data name="DiskActivity" xml:space="preserve"><value>Disk</value></data>
-  <data name="ResourceChartsHint" xml:space="preserve"><value>CPU, used memory, disk busy time and busiest GPU engine. Updates every 5 seconds on direct LAN/WAN connections. — means unavailable or paused.</value></data>
   <data name="ConnectionSelectedComputer" xml:space="preserve"><value>SELECTED DEVICE</value></data>
   <data name="ConnectionComputers" xml:space="preserve"><value>Devices</value></data>
   <data name="ConnectionInstructions" xml:space="preserve"><value>Choose a device to start remote support.</value></data>
@@ -1025,10 +932,8 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionRemaining" xml:space="preserve"><value>Remaining</value></data>
   <data name="ConnectionEstimatedRemaining" xml:space="preserve"><value>Estimated remaining</value></data>
   <data name="ConnectionOpensWhenReady" xml:space="preserve"><value>Remote screen opens when the connection is ready.</value></data>
-  <data name="ConnectionComputerSummary" xml:space="preserve"><value>{0} online · {1} offline · {2} synchronizing</value></data>
   <data name="ConnectionAgentUpdate" xml:space="preserve"><value>Agent update in progress</value></data>
   <data name="ConnectionOffline" xml:space="preserve"><value>Offline</value></data>
-  <data name="ConnectionLastKnown" xml:space="preserve"><value>Last known</value></data>
   <data name="ConnectionConfirmationPending" xml:space="preserve"><value>Confirmation pending</value></data>
   <data name="ConnectionPrivateNetwork" xml:space="preserve"><value>Private support network</value></data>
   <data name="ConnectionPrepare" xml:space="preserve"><value>Prepare update</value></data>
@@ -1047,9 +952,7 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionTransferring" xml:space="preserve"><value>Transferring files…</value></data>
   <data name="ConnectionVerifying" xml:space="preserve"><value>Verifying files…</value></data>
   <data name="ConnectionSaveSettings" xml:space="preserve"><value>Save settings</value></data>
-  <data name="WakeSenderHelp" xml:space="preserve"><value>For another network, choose an online Windows helper on the target’s local network.</value></data>
   <data name="WakeDestinationHelp" xml:space="preserve"><value>Leave the address blank to use the sender’s local broadcast.</value></data>
-  <data name="WakeHelperBroadcastHelp" xml:space="preserve"><value>The helper uses its own local broadcast.</value></data>
   <data name="WakePrerequisite" xml:space="preserve"><value>Wake-on-LAN must be enabled in the target device’s firmware and network adapter.</value></data>
   <data name="WakeAfterSaving" xml:space="preserve"><value>Use Wake device after saving.</value></data>
   <data name="ConnectionUpdateAll" xml:space="preserve"><value>Update all</value></data>
@@ -1083,7 +986,6 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ConnectionRelay" xml:space="preserve"><value>Relay</value></data>
   <data name="ConnectionRouteTimeout" xml:space="preserve"><value>{0} connection timed out</value></data>
   <data name="ConnectionRouteFailure" xml:space="preserve"><value>{0} connection failed</value></data>
-  <data name="ConnectionTimeout" xml:space="preserve"><value>Connection timed out</value></data>
   <data name="ConnectionAccessDenied" xml:space="preserve"><value>Support session access denied</value></data>
   <data name="ConnectionRemoteShuttingDown" xml:space="preserve"><value>The remote device is shutting down. Support ended.</value></data>
   <data name="ConnectionSessionEnded" xml:space="preserve"><value>Support session ended</value></data>

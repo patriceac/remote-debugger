@@ -7,7 +7,6 @@ namespace RemoteDebugger;
 internal static class SignedOutDesktop
 {
     [ThreadStatic] private static bool bound;
-    internal static bool IsHelper { get; set; }
     // Reset the display idle timer once. No simulated input or persistent power hold.
     internal static void WakeDisplay() => _ = SetThreadExecutionState(0x00000002 /* ES_DISPLAY_REQUIRED */);
     [DllImport("kernel32.dll")] private static extern uint SetThreadExecutionState(uint flags);
@@ -121,9 +120,8 @@ internal static class SignedOutDesktop
         // Ask Windows to power on the monitor. Never send input or switch desktops.
         _ = DefWindowProc(GetDesktopWindow(), 0x0112 /* WM_SYSCOMMAND */, 0xF170 /* SC_MONITORPOWER */, -1);
     }
-    internal static bool IsPrivileged => UnattendedSupport.IsWorker || IsHelper;
-    internal static bool NeedsDispatch => IsPrivileged && !bound && (UnattendedSupport.IsWorker || !DesktopCapture.IsAvailable);
-    internal static bool UsesSystemPointer => UnattendedSupport.IsWorker || IsHelper && !DesktopCapture.IsDefaultDesktop;
+    internal static bool IsPrivileged => UnattendedSupport.IsWorker;
+    internal static bool NeedsDispatch => IsPrivileged && !bound;
     internal static Point Pointer()
     {
         if (!GetCursorPos(out var point)) throw new Win32Exception(Marshal.GetLastWin32Error());

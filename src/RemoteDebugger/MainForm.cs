@@ -20,7 +20,6 @@ public sealed partial class MainForm : Forms.Form
     private static readonly Color Divider = Color.FromArgb(218, 230, 237);
     private static readonly Color SelectedRail = Color.FromArgb(31, 72, 85);
     private static readonly Color Teal = Color.FromArgb(0, 153, 165);
-    private static readonly Color TealHover = Color.FromArgb(7, 108, 112);
     private static readonly Color ConnectedText = Color.FromArgb(32, 107, 69);
     private static readonly Color ConnectedBack = Color.FromArgb(227, 243, 233);
     private static readonly Color WarningText = Color.FromArgb(139, 94, 18);
@@ -28,8 +27,8 @@ public sealed partial class MainForm : Forms.Form
     private static readonly Color DestructiveText = Color.FromArgb(184, 61, 73);
     private static readonly Color DestructiveBack = Color.FromArgb(255, 240, 241);
 
-    private readonly PageSwitcher rolePages = new() { Dock = Forms.DockStyle.Fill, NavigationVisible = false, Margin = Forms.Padding.Empty };
-    private readonly PageSwitcher controllerPages = new() { Dock = Forms.DockStyle.Fill, NavigationVisible = false };
+    private readonly PageSwitcher rolePages = new() { Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty };
+    private readonly PageSwitcher controllerPages = new() { Dock = Forms.DockStyle.Fill };
     private readonly Forms.TableLayoutPanel shell = new() { Dock = Forms.DockStyle.Fill, ColumnCount = 2, RowCount = 3 };
     private readonly Forms.Panel rail = new() { Dock = Forms.DockStyle.Fill, BackColor = Rail, Margin = Forms.Padding.Empty };
     private readonly Forms.Panel header = new() { Dock = Forms.DockStyle.Fill, BackColor = Surface, Margin = Forms.Padding.Empty };
@@ -224,7 +223,6 @@ public sealed partial class MainForm : Forms.Form
     public string? CurrentPairingCode { get; private set; }
     public AgentServer? Agent => agent;
     public bool AgentNetworkReady => loopbackOnly || agentNetworkPrepared || (PrivateInternet && agent?.RelayConnected == true);
-    public RemoteClient? Client => client;
 
     private readonly string? startupPreparationError;
     private readonly MaintenanceSession agentMaintenance;
@@ -496,12 +494,12 @@ public sealed partial class MainForm : Forms.Form
     {
         var page = new PagePanel(() => UiText.TakeControl) { BackColor = Canvas };
         page.Controls.Add(controllerPages);
-        controllerPages.TabPages.Add(BuildConnectionPage());
-        controllerPages.TabPages.Add(BuildScreenPage());
-        controllerPages.TabPages.Add(BuildProcessPage());
-        controllerPages.TabPages.Add(BuildFilePage());
-        controllerPages.TabPages.Add(BuildDiagnosticsPage());
-        rolePages.TabPages.Add(page);
+        controllerPages.AddPage(BuildConnectionPage());
+        controllerPages.AddPage(BuildScreenPage());
+        controllerPages.AddPage(BuildProcessPage());
+        controllerPages.AddPage(BuildFilePage());
+        controllerPages.AddPage(BuildDiagnosticsPage());
+        rolePages.AddPage(page);
     }
 
     private static string UpdateProgressDescription(AgentUpdateProgress progress) => progress.Stage switch
@@ -1001,13 +999,6 @@ public sealed partial class MainForm : Forms.Form
             agent?.Dispose(); agent = null; agentState.SetText(() => UiText.PreparationFailedPrefix + ex.Message); SetFooterMessage(() => UiText.AgentUnavailable);
             if (refreshUi) RefreshFooter();
         }
-    }
-
-    public void StopAgent()
-    {
-        pairingLifetime?.Cancel();
-        InvalidateInputSession();
-        _ = StopAgentAsync();
     }
 
     private async Task<bool> StopAgentAsync()
@@ -2123,11 +2114,6 @@ public sealed partial class MainForm : Forms.Form
             await TerminateControllerSessionAsync(remoteSessionEnded: true);
     }
 
-    private async Task RefreshScreenAsync()
-    {
-        RequireClient(); var watch = Stopwatch.StartNew(); var data = RemoteClient.Require(await client!.CallAsync("screenshot", new { monitor = MonitorValue() }, seconds: 30)); Present(data.Deserialize<ScreenFrame>(Json.Options)!); streamStatus.SetText(() => StreamStatusWithRoute(UiText.Format(UiText.FreshFrameTime, watch.Elapsed.TotalMilliseconds))); SetFooterDetail(() => streamStatus.Text); RefreshFooter();
-    }
-
     private async Task StartStreamAsync()
     {
         if (liveStream != null || client == null || trayVisible || rolePages.SelectedIndex != 1) return;
@@ -2778,8 +2764,6 @@ public sealed partial class MainForm : Forms.Form
         }
         catch (JsonException ex) { diagnosticState.SetText(() => UiText.InvalidJsonArguments); output.SetText(ex.Message); RefreshFooter(); }
     }
-
-    public async Task ExecuteAsync(string op, object args) => await ExecuteAsync(op, Json.Element(args));
 
     private async Task ExecuteAsync(string op, JsonElement args)
     {

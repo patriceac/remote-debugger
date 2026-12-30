@@ -362,7 +362,7 @@ internal static partial class ConsoleShare
             }
             else if (r.Operation == "ui.input")
             {
-                InteractiveInputBroker.ValidateRequest(r);
+                ValidateInputRequest(r);
                 ct.ThrowIfCancellationRequested();
                 result = Input(r.Args);
                 sender.WakeCapture(false);
@@ -371,6 +371,12 @@ internal static partial class ConsoleShare
             await Wire.WriteAsync(pipe, Reply.Success(r.Id, result), ct);
         }
         catch (Exception ex) { Trace.WriteLine("Desktop share request closed: " + ex.GetType().Name); }
+    }
+
+    internal static void ValidateInputRequest(Request request)
+    {
+        if (request.Operation != "ui.input" || !Guid.TryParse(request.Id, out _) || request.Args.GetRawText().Length > 32768)
+            throw new ArgumentException("Expected a bounded desktop input request.");
     }
 
     private static object Input(JsonElement args)
