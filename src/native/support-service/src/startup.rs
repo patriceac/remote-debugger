@@ -1,16 +1,16 @@
 //! Post-start policy. The signed host runs one effect at a time and resumes
 //! after each await. Probes are synchronous and never retained.
-type Probe = extern "system" fn(i32) -> i32;
+pub(super) type Probe = extern "system" fn(i32) -> i32;
 
 const UPDATE: i32 = 1;
 const RESTART: i32 = 2;
 const POWER_JOURNAL: i32 = 3;
-const TRIAL: i32 = 4;
-const FEED: i32 = 5;
+pub(super) const TRIAL: i32 = 4;
+pub(super) const FEED: i32 = 5;
 const DELIVERY: i32 = 6;
 const STANDBY: i32 = 7;
-const READY: i32 = 8;
-const ENROLLED: i32 = 9;
+pub(super) const READY: i32 = 8;
+pub(super) const ENROLLED: i32 = 9;
 
 const WAIT: i32 = 0;
 const QUERY_ACCESS: i32 = 1;

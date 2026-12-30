@@ -1,5 +1,7 @@
 #if RD_NATIVE_DESKTOP
 using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -11,10 +13,35 @@ internal sealed partial class SupportBrokerHost
     private delegate int Probe(Fact fact);
     private delegate int BusyCheck(Probe read);
     private delegate Step Advance(Step completed, Probe read);
+    private delegate nint CheckNow(Probe read);
+    private delegate int UpdateListener(byte[] security, SafeWaitHandle stop,
+        [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Probe read);
     private static readonly BusyCheck CheckBusy = Marshal.GetDelegateForFunctionPointer<BusyCheck>(
         NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_service_busy"));
     private static readonly Advance Next = Marshal.GetDelegateForFunctionPointer<Advance>(
         NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_service_startup"));
+    private static readonly CheckNow RequestCheck = Marshal.GetDelegateForFunctionPointer<CheckNow>(
+        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_now"));
+
+    private object CheckForUpdatesNow()
+    {
+        nint error = RequestCheck(ReadStartupFact);
+        if (error != 0) throw new InvalidOperationException(Marshal.PtrToStringUTF8(error));
+        return new { requested = true };
+    }
+
+    private Task ListenForUpdateChecksAsync(Probe read) => Task.Factory.StartNew(() =>
+    {
+        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+        var security = SupportPipeSecurity.Create(interactive.Value).GetSecurityDescriptorBinaryForm();
+        var listen = Marshal.GetDelegateForFunctionPointer<UpdateListener>(
+            NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_serve"));
+        var application = SupportPlatformPaths.ApplicationExecutable;
+        var authority = Convert.FromBase64String(UpdateAdminProof.TrustedPublicKey);
+        int error = listen(security, lifetime.WaitHandle.SafeWaitHandle, application, application.Length,
+            authority, authority.Length, read);
+        if (error != 0) throw new System.ComponentModel.Win32Exception(error);
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private int ReadStartupFact(Fact fact)
     {
@@ -58,7 +85,7 @@ internal sealed partial class SupportBrokerHost
                 case Step.Migrate: MigrateUpdater(); break;
                 case Step.Listen: _ = Task.Run(() => SoftwareDelivery.ListenAsync(configuration, lifetime), lifetime); break;
                 case Step.Enroll: await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime); break;
-                case Step.Check: await MachineUpdateCheck.ListenAsync(lifetime); break;
+                case Step.Check: await ListenForUpdateChecksAsync(read); break;
                 case Step.Done: return;
                 default: throw new InvalidDataException("Unknown service startup action.");
             }

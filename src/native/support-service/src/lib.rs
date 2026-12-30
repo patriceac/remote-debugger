@@ -5,11 +5,18 @@ mod cache;
 mod console;
 mod dispatch;
 mod peer;
+mod pipe_io;
 mod share;
 mod standby;
 mod startup;
 mod supervisor;
 mod update_check;
+#[cfg(test)]
+#[path = "../../frame-prep/src/update_client.rs"]
+mod update_client;
+mod updater;
+#[path = "../../update-job/src/version_info.rs"]
+mod version_info;
 mod wire;
 mod wts;
 use std::{

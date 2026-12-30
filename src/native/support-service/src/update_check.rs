@@ -1,9 +1,11 @@
 //! Single-use, local update checks. Only the installed console application can
-//! relay a proof. The signed host supplies the authority and a fixed SCM action.
+//! relay a proof. The signed host supplies the authority and live update state.
 use crate::{
-    broker::{exact, listen_single, reply, stopped},
+    broker::listen_single,
     peer::Peer,
-    wire::MAX_FRAME,
+    pipe_io::{read_frame, reply, stopped},
+    startup::Probe,
+    updater,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::{
@@ -13,7 +15,7 @@ use p256::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    ffi::OsString,
+    ffi::{CStr, OsString},
     fs::File,
     io::Read,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
@@ -28,10 +30,6 @@ use windows_sys::{
     },
     core::w,
 };
-
-// Zero means the check was requested, a positive length describes an error,
-// and a negative result closes the pipe without sending an answer.
-type Trigger = extern "system" fn(*mut u8, i32) -> i32;
 
 #[derive(Deserialize)]
 struct Proof {
@@ -78,7 +76,7 @@ fn exchange(
     key: &VerifyingKey,
     enrolled: impl FnOnce() -> Option<String>,
     current: impl FnOnce() -> bool,
-    trigger: Trigger,
+    trigger: impl FnOnce() -> Result<(), &'static CStr>,
 ) -> Option<()> {
     let send = |body: &[u8]| {
         let left = deadline.checked_duration_since(Instant::now())?.as_millis() as u32;
@@ -86,26 +84,19 @@ fn exchange(
     };
     let nonce = challenge()?;
     send(&serde_json::to_vec(&nonce).ok()?)?;
-    let mut header = [0; 4];
-    exact(pipe, stop, deadline, &mut header)?;
-    let len = u32::from_be_bytes(header) as usize;
-    if !(1..=MAX_FRAME).contains(&len) {
-        return None;
-    }
-    let mut body = vec![0; len];
-    exact(pipe, stop, deadline, &mut body)?;
+    let body = read_frame(pipe, stop, deadline)?;
     authorized(key, &nonce, &enrolled()?, &body)?;
     if !current() || stopped(stop) || Instant::now() >= deadline {
         return None;
     }
 
-    let mut error = [0u8; 1024];
-    let size = trigger(error.as_mut_ptr(), error.len() as i32);
-    let response = if size == 0 {
-        json!({"id":nonce,"ok":true,"data":{"requested":true},"error":null,"message":null,"keepAlive":false})
-    } else {
-        let message = str::from_utf8(error.get(..usize::try_from(size).ok()?)?).ok()?;
-        json!({"id":nonce,"ok":false,"data":null,"error":"update_unavailable","message":message,"keepAlive":false})
+    let response = match trigger() {
+        Ok(()) => {
+            json!({"id":nonce,"ok":true,"data":{"requested":true},"error":null,"message":null,"keepAlive":false})
+        }
+        Err(message) => {
+            json!({"id":nonce,"ok":false,"data":null,"error":"update_unavailable","message":message.to_str().ok()?,"keepAlive":false})
+        }
     };
     send(&serde_json::to_vec(&response).ok()?)
 }
@@ -114,14 +105,14 @@ fn exchange(
 /// The installed service owns the descriptor, event, application path, DER
 /// public key and synchronous callback for the full lifetime of the listener.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_update_check_listen(
+pub unsafe extern "system" fn rd_update_check_serve(
     sd: *mut std::ffi::c_void,
     stop: HANDLE,
     app: *const u16,
     chars: i32,
     authority: *const u8,
     size: i32,
-    trigger: Trigger,
+    read: Probe,
 ) -> i32 {
     let invalid = ERROR_INVALID_PARAMETER as i32;
     if app.is_null()
@@ -170,7 +161,7 @@ pub unsafe extern "system" fn rd_update_check_listen(
                     Peer::verify(pipe)
                         .is_some_and(|p| peer.same_process(&p) && peer.at_console(application))
                 },
-                trigger,
+                || updater::check_now(read),
             )
         },
     )
@@ -179,9 +170,9 @@ pub unsafe extern "system" fn rd_update_check_listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_client;
     use p256::ecdsa::{SigningKey, signature::Signer};
     use std::{
-        io::Write,
         os::windows::io::{FromRawHandle, OwnedHandle},
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -215,9 +206,9 @@ mod tests {
     #[test]
     fn pipe_checks_console_again_before_issuing_a_single_request() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        extern "system" fn request(_: *mut u8, _: i32) -> i32 {
+        fn request() -> Result<(), &'static CStr> {
             CALLS.fetch_add(1, Ordering::SeqCst);
-            0
+            Ok(())
         }
         let signer = SigningKey::from_slice(&[7; 32]).unwrap();
         let key = signer.verifying_key();
@@ -238,11 +229,12 @@ mod tests {
             };
             assert_ne!(raw, INVALID_HANDLE_VALUE);
             let server = unsafe { OwnedHandle::from_raw_handle(raw) };
-            let mut client = File::options().read(true).write(true).open(name).unwrap();
             let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
             assert!(!event.is_null());
             let stop = unsafe { OwnedHandle::from_raw_handle(event) };
+            let client = update_client::connect(&name, stop.as_raw_handle()).unwrap();
             std::thread::scope(|scope| {
+                let stop = &stop;
                 let task = scope.spawn(move || {
                     exchange(
                         server.as_raw_handle(),
@@ -254,31 +246,28 @@ mod tests {
                         request,
                     )
                 });
-                let read = |client: &mut File| {
-                    let mut header = [0; 4];
-                    client.read_exact(&mut header).unwrap();
-                    let mut body = vec![0; u32::from_be_bytes(header) as usize];
-                    client.read_exact(&mut body).unwrap();
-                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()
-                };
-                let challenge = read(&mut client);
-                let nonce = challenge.as_str().unwrap();
                 let binary = "C".repeat(64);
-                let msg = format!(
-                    "RemoteDebugger.UpdateAdmin.v1|{nonce}|{}|updater.checkNow|{binary}",
-                    "B".repeat(64)
+                let mut nonce = String::new();
+                let result = update_client::exchange(
+                    &client,
+                    stop.as_raw_handle(),
+                    &binary,
+                    |pid| pid as u32 == std::process::id(),
+                    |challenge| {
+                        nonce = challenge.to_owned();
+                        let msg = format!(
+                            "RemoteDebugger.UpdateAdmin.v1|{nonce}|{}|updater.checkNow|{binary}",
+                            "B".repeat(64)
+                        );
+                        let signature: Signature = signer.sign(msg.as_bytes());
+                        Some(STANDARD.encode(signature.to_bytes()))
+                    },
                 );
-                let signature: Signature = signer.sign(msg.as_bytes());
-                let payload =
-                    json!({"proof":STANDARD.encode(signature.to_bytes()),"binary":binary})
-                        .to_string();
-                client
-                    .write_all(&(payload.len() as u32).to_be_bytes())
-                    .unwrap();
-                client.write_all(payload.as_bytes()).unwrap();
+                drop(client);
+                assert_eq!(result.is_ok(), current);
                 if current {
                     assert_eq!(
-                        read(&mut client),
+                        serde_json::from_slice::<serde_json::Value>(&result.unwrap()).unwrap(),
                         json!({"id":nonce,"ok":true,"data":{"requested":true},"error":null,"message":null,"keepAlive":false})
                     );
                 }

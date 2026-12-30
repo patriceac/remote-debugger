@@ -1,5 +1,6 @@
 //! Local broker envelopes. Only handler arguments cross as JSON. They stay
 //! byte-for-byte intact, including property order, duplicate keys and numbers.
+use crate::pipe_io::MAX_FRAME;
 use serde::{
     Deserialize, Serialize,
     de::{self, MapAccess, Visitor},
@@ -8,7 +9,6 @@ use serde_json::value::RawValue;
 use std::{fmt, ptr, slice};
 use windows_sys::{Win32::System::Com::CoCreateGuid, core::GUID};
 
-pub(super) const MAX_FRAME: usize = 4 * 1024 * 1024;
 const KEEP: u32 = 1;
 const LEASE: u32 = 2;
 const ERROR: u32 = 4;

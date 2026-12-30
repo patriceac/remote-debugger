@@ -417,7 +417,11 @@ internal sealed partial class SupportBrokerHost : IDisposable
             BrokerJob.UpdaterPrepare => MachineEnrollmentIdentity() != null
                 ? new { machineManaged = true } : SupportInstaller.PrepareUpdater(configuration, null),
             BrokerJob.UpdaterEnrolled => SupportInstaller.PrepareUpdater(configuration, request.Args.Str("updater")),
+#if RD_NATIVE_DESKTOP
+            BrokerJob.UpdaterCheckNow => CheckForUpdatesNow(),
+#else
             BrokerJob.UpdaterCheckNow => SupportInstaller.CheckForUpdatesNow(),
+#endif
             BrokerJob.FirewallEnsure => await FirewallManager.EnsureAsync(configuration.RegisteredApplicationPath, requestTimeout.Token),
             BrokerJob.UpdateStage => await updates.StageAsync(caller, request.Args, requestTimeout.Token),
             BrokerJob.UpdateArm => await updates.ArmAsync(caller, request.Args, requestTimeout.Token),

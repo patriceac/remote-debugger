@@ -2,43 +2,22 @@
 //! The library never contacts the network, mutates the installation or starts a process.
 mod authenticode;
 mod order;
+mod version_info;
 
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr,
     fs::File,
     io::{self, Read},
-    os::windows::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
-    ptr::null_mut,
-    slice,
 };
 use subtle::ConstantTimeEq;
 use windows_sys::Win32::Storage::FileSystem::*;
 
 pub use authenticode::Publisher;
 pub use order::MaintenanceOrder;
-
-pub(crate) fn require(valid: bool) -> io::Result<()> {
-    valid
-        .then_some(())
-        .ok_or_else(|| io::ErrorKind::InvalidData.into())
-}
-
-pub(crate) fn checked(value: i32) -> io::Result<()> {
-    if value == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain([0]).collect()
-}
+pub use version_info::version;
+pub(crate) use version_info::{VersionInfo, checked, require, wide};
 
 /// Return true for a 32-byte digest encoded in the uppercase format used on the wire.
 pub fn digest_id(value: &str) -> bool {
@@ -55,22 +34,6 @@ fn same_hash(actual: &str, expected: &str) -> bool {
                 .as_bytes()
                 .ct_eq(expected.to_ascii_uppercase().as_bytes()),
         )
-}
-
-/// Compare three- or four-part release numbers numerically. A missing revision is zero.
-pub fn version(value: &str) -> io::Result<[u32; 4]> {
-    let mut fields = [0; 4];
-    let mut parts = value.split('.');
-    for (i, field) in fields.iter_mut().enumerate() {
-        let Some(s) = parts.next() else {
-            require(i == 3)?;
-            break;
-        };
-        require(!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?;
-        *field = s.parse::<i32>().map_err(|_| io::ErrorKind::InvalidData)? as u32;
-    }
-    require(parts.next().is_none())?;
-    Ok(fields)
 }
 
 /// Hold a regular image open against replacement and modification while checking it.
@@ -191,73 +154,6 @@ pub fn verify_package(
     expected_sha256_pin: &str,
 ) -> io::Result<()> {
     Product::verify(path, expected_version, expected_sha256, expected_sha256_pin).map(drop)
-}
-
-struct VersionInfo {
-    data: Vec<u32>,
-    language: u16,
-    code_page: u16,
-}
-
-impl VersionInfo {
-    fn read(path: &Path) -> io::Result<Self> {
-        let name = wide(path);
-        // File version data is an opaque aligned Windows buffer. VerQueryValueW
-        // returns views into it that never escape the lifetime of the buffer.
-        unsafe {
-            let size = GetFileVersionInfoSizeW(name.as_ptr(), null_mut());
-            require((1..=4 * 1024 * 1024).contains(&size))?;
-            let mut data = vec![0u32; (size as usize).div_ceil(4)];
-            checked(GetFileVersionInfoW(
-                name.as_ptr(),
-                0,
-                size,
-                data.as_mut_ptr().cast(),
-            ))?;
-            let mut info = Self {
-                data,
-                language: 0,
-                code_page: 0,
-            };
-            let lang = info.query(r"\VarFileInfo\Translation", true)?;
-            require(lang.len() >= 2)?;
-            (info.language, info.code_page) = (lang[0], lang[1]);
-            Ok(info)
-        }
-    }
-
-    fn query(&self, key: &str, binary: bool) -> io::Result<&[u16]> {
-        let mut ptr = null_mut();
-        let mut n = 0;
-        unsafe {
-            checked(VerQueryValueW(
-                self.data.as_ptr().cast(),
-                wide(key).as_ptr(),
-                &mut ptr,
-                &mut n,
-            ))?;
-            let count = if binary { n / 2 } else { n } as usize;
-            let start = ptr as usize;
-            let range = self.data.as_ptr_range();
-            require(
-                !ptr.is_null()
-                    && start.is_multiple_of(2)
-                    && start >= range.start as usize
-                    && start.saturating_add(count * 2) <= range.end as usize,
-            )?;
-            Ok(slice::from_raw_parts(ptr.cast(), count))
-        }
-    }
-
-    fn string(&self, label: &str) -> io::Result<String> {
-        let key = format!(
-            r"\StringFileInfo\{:04x}{:04x}\{label}",
-            self.language, self.code_page
-        );
-        let s = self.query(&key, false)?;
-        String::from_utf16(s.strip_suffix(&[0]).unwrap_or(s))
-            .map_err(|_| io::ErrorKind::InvalidData.into())
-    }
 }
 
 #[cfg(test)]

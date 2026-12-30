@@ -1,6 +1,8 @@
 //! Local-only support broker. The installed host supplies the provisioned DACL,
 //! and typed job handlers. Peer identity comes from the kernel, never the wire.
-use crate::wire::{Exchange, MAX_FRAME, respond};
+use crate::pipe_io::MAX_FRAME;
+pub(super) use crate::pipe_io::{exact, reply, stopped, transfer};
+use crate::wire::{Exchange, respond};
 use std::{
     io,
     mem::size_of,
@@ -10,21 +12,14 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{
-            ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
-        },
+        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
         Security::{IsValidSecurityDescriptor, SECURITY_ATTRIBUTES},
         Storage::FileSystem::{
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
-            WriteFile,
         },
         System::{
-            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
-            Threading::{
-                CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
-            },
+            Threading::{INFINITE, SetEvent, WaitForSingleObject},
         },
     },
     core::w,
@@ -33,90 +28,6 @@ use windows_sys::{
 const MAX_CLIENTS: usize = 16;
 const DEADLINE: Duration = Duration::from_secs(35);
 type Client = extern "system" fn(HANDLE, u32, i64, u32, *const u16, *const u16);
-
-pub(super) fn stopped(stop: HANDLE) -> bool {
-    unsafe { WaitForSingleObject(stop, 0) != WAIT_TIMEOUT }
-}
-
-// The low bit suppresses completion packets for our own I/O when the host
-// has associated a borrowed stream with its thread pool. On timeout, drain
-// cancellation before the OVERLAPPED or its buffer can leave the stack.
-pub(super) fn transfer(
-    pipe: HANDLE,
-    stop: HANDLE,
-    wait: u32,
-    connect: bool,
-    start: impl FnOnce(*mut OVERLAPPED) -> i32,
-) -> Option<usize> {
-    unsafe {
-        let event = CreateEventW(ptr::null(), 1, 0, ptr::null());
-        if event.is_null() {
-            return None;
-        }
-        let _owned = OwnedHandle::from_raw_handle(event);
-        let mut op = OVERLAPPED {
-            hEvent: event.map_addr(|addr| addr | 1),
-            ..Default::default()
-        };
-        let mut n = 0;
-        if start(&mut op) == 0 {
-            match GetLastError() {
-                ERROR_PIPE_CONNECTED if connect => return Some(0),
-                ERROR_IO_PENDING => {}
-                _ => return None,
-            }
-            if WaitForMultipleObjects(2, [stop, event].as_ptr(), 0, wait) != WAIT_OBJECT_0 + 1 {
-                CancelIoEx(pipe, &op);
-                GetOverlappedResult(pipe, &op, &mut n, 1);
-                return None;
-            }
-        }
-        (GetOverlappedResult(pipe, &op, &mut n, 1) != 0).then_some(n as usize)
-    }
-}
-
-pub(super) fn exact(
-    pipe: HANDLE,
-    stop: HANDLE,
-    deadline: Instant,
-    mut data: &mut [u8],
-) -> Option<()> {
-    while !data.is_empty() {
-        let left = deadline.checked_duration_since(Instant::now())?.as_millis() as u32;
-        let n = transfer(pipe, stop, left, false, |op| unsafe {
-            ReadFile(
-                pipe,
-                data.as_mut_ptr(),
-                data.len() as u32,
-                ptr::null_mut(),
-                op,
-            )
-        })?;
-        if n == 0 {
-            return None;
-        }
-        data = data.get_mut(n..)?;
-    }
-    Some(())
-}
-
-pub(super) fn reply(pipe: HANDLE, stop: HANDLE, data: &[u8], wait: u32) -> bool {
-    if !(1..=MAX_FRAME).contains(&data.len()) {
-        return false;
-    }
-    let mut frame = Vec::with_capacity(data.len() + 4);
-    frame.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    frame.extend_from_slice(data);
-    transfer(pipe, stop, wait, false, |op| unsafe {
-        WriteFile(
-            pipe,
-            frame.as_ptr(),
-            frame.len() as u32,
-            ptr::null_mut(),
-            op,
-        )
-    }) == Some(frame.len())
-}
 
 /// # Safety
 /// Both handles are borrowed until return. Exchange handles a single bounded
@@ -334,7 +245,11 @@ mod tests {
             io::{Read, Write},
             sync::atomic::{AtomicUsize, Ordering},
         };
-        use windows_sys::Win32::Security::{InitializeSecurityDescriptor, SECURITY_DESCRIPTOR};
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0,
+            Security::{InitializeSecurityDescriptor, SECURITY_DESCRIPTOR},
+            System::Threading::CreateEventW,
+        };
         static STOP: AtomicUsize = AtomicUsize::new(0);
         extern "system" fn answer(
             call: &crate::wire::Call,

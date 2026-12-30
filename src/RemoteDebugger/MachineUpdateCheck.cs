@@ -1,12 +1,12 @@
-using System.IO.Pipes;
 #if RD_NATIVE_DESKTOP
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 #else
+using System.IO.Pipes;
 using System.Security.Cryptography;
-#endif
 using System.Security.Principal;
+#endif
 using System.Text.Json;
 using RemoteDebugger.Core;
 
@@ -16,6 +16,64 @@ namespace RemoteDebugger;
 // existing signed feed, authorized for the updater enrolled on this PC.
 internal static class MachineUpdateCheck
 {
+#if RD_NATIVE_DESKTOP
+    private delegate int Verify(int pid);
+    private delegate int Prove(nint nonce, int length, nint output, int capacity);
+    private delegate int Receive(nint body, int length);
+    private delegate int Client(SafeWaitHandle stop, byte[] binary, int length, Verify verify, Prove prove, Receive receive);
+
+    // Rust owns the local pipe. Only the authenticated controller stream and
+    // the shared SCM attestation remain with the signed receiver.
+    internal static Task<JsonElement> RequestAsync(Stream controller, Request request, CancellationToken ct) => Task.Run(() =>
+    {
+        var client = NativeFrames.Export<Client>("rd_update_check_request");
+        byte[] binary = Encoding.UTF8.GetBytes(request.BinarySha256 ?? "");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Exception? failure = null;
+        Reply? result = null;
+        int VerifyServer(int pid)
+        {
+            try
+            {
+                deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                ServiceProcessIdentity.VerifyRunningService(pid);
+                return 1;
+            }
+            catch (Exception ex) { failure = ex; return 0; }
+        }
+        int Relay(nint nonce, int length, nint output, int capacity)
+        {
+            try
+            {
+                string checkNonce = Marshal.PtrToStringUTF8(nonce, length)!;
+                Wire.WriteAsync(controller, Reply.Success(request.Id, new { checkNonce }), deadline.Token).GetAwaiter().GetResult();
+                string proof = Wire.ReadAsync<string>(controller, deadline.Token).GetAwaiter().GetResult();
+                if (proof.Length > capacity) return 0;
+                byte[] bytes = Encoding.UTF8.GetBytes(proof);
+                if (bytes.Length > capacity) return 0;
+                Marshal.Copy(bytes, 0, output, bytes.Length);
+                return bytes.Length;
+            }
+            catch (Exception ex) { failure = ex; return 0; }
+        }
+        unsafe int Accept(nint body, int length)
+        {
+            try
+            {
+                result = JsonSerializer.Deserialize<Reply>(new ReadOnlySpan<byte>((void*)body, length), Json.Options);
+                return result == null ? 0 : 1;
+            }
+            catch (Exception ex) { failure = ex; return 0; }
+        }
+        int status = client(deadline.Token.WaitHandle.SafeWaitHandle, binary, binary.Length, VerifyServer, Relay, Accept);
+        ct.ThrowIfCancellationRequested();
+        if (deadline.IsCancellationRequested || status == -2) throw new TimeoutException("Update check timed out.");
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        if (status == -3) throw new InvalidDataException("Mismatched update check.");
+        if (status != 1 || result == null) throw new IOException("Update check unavailable.");
+        return RemoteClient.Require(result);
+    }, ct);
+#else
     private const string Pipe = "RemoteDebugger.UpdateCheck.v1";
 
     internal static async Task<JsonElement> RequestAsync(Stream controller, Request request, CancellationToken ct)
@@ -33,40 +91,6 @@ internal static class MachineUpdateCheck
         return RemoteClient.Require(result);
     }
 
-#if RD_NATIVE_DESKTOP
-    private unsafe delegate int Trigger(byte* message, int capacity);
-    private delegate int Listen(byte[] security, SafeWaitHandle stop,
-        [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Trigger trigger);
-
-    // Both broker routes use the same installed-updater readiness and SCM checks.
-    private static unsafe int CheckNow(byte* message, int capacity)
-    {
-        try { SupportInstaller.CheckForUpdatesNow(); return 0; }
-        catch (InvalidOperationException ex)
-        {
-            if (ex.Message.Length == 0 || Encoding.UTF8.GetByteCount(ex.Message) > capacity) return -1;
-            return Encoding.UTF8.GetBytes(ex.Message, new Span<byte>(message, capacity));
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.WriteLine("Update check unavailable: " + ex.GetType().Name);
-            return -1;
-        }
-    }
-
-    internal static unsafe Task ListenAsync(CancellationToken ct) => Task.Factory.StartNew(() =>
-    {
-        var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
-        var security = SupportPipeSecurity.Create(interactive.Value).GetSecurityDescriptorBinaryForm();
-        var listen = Marshal.GetDelegateForFunctionPointer<Listen>(
-            NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_listen"));
-        var application = SupportPlatformPaths.ApplicationExecutable;
-        var authority = Convert.FromBase64String(UpdateAdminProof.TrustedPublicKey);
-        int error = listen(security, ct.WaitHandle.SafeWaitHandle, application, application.Length,
-            authority, authority.Length, CheckNow);
-        if (error != 0) throw new System.ComponentModel.Win32Exception(error);
-    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-#else
     internal static async Task ListenAsync(CancellationToken ct)
     {
         var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);

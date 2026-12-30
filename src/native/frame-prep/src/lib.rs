@@ -38,6 +38,9 @@ mod monitors;
 #[cfg(windows)]
 mod network;
 mod pacing;
+#[cfg(windows)]
+#[path = "../../support-service/src/pipe_io.rs"]
+mod pipe_io;
 // The signed receiver payload is loaded by the network worker and desktop
 // helpers. Keep its active session state independent of the capture engines.
 mod receiver;
@@ -47,6 +50,8 @@ mod resources;
 mod source;
 mod stream;
 mod transfer;
+#[cfg(windows)]
+mod update_client;
 mod viewer;
 #[cfg(windows)]
 mod wgc;

@@ -91,7 +91,6 @@ internal static partial class SupportInstaller
         return VerifyUpdater(next, config);
     }
 
-    private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
     private static readonly Version UpdaterMigrationVersion = new(1, 1, 1, 0);
 
     // Alternate users cannot read the updater's private files. Its protected
@@ -104,6 +103,9 @@ internal static partial class SupportInstaller
         using var registration = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + WindowsFeed.ServiceName);
         return string.Equals(registration?.GetValue("ImagePath") as string, $"\"{exe}\"", StringComparison.OrdinalIgnoreCase);
     }
+
+#if !RD_NATIVE_DESKTOP
+    private static readonly Version CheckNowVersion = new(1, 0, 6, 0);
 
     internal static object CheckForUpdatesNow()
     {
@@ -119,6 +121,7 @@ internal static partial class SupportInstaller
         updater.ExecuteCommand(WindowsFeed.CheckNowCommand);
         return new { requested = true };
     }
+#endif
 
     // Explicit, one-time migration. Normal app upgrades leave the independent updater alone.
     internal static void MigrateUpdater(SupportConfiguration config, CancellationToken ct)
