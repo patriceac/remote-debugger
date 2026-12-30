@@ -487,6 +487,7 @@ internal static class AgentUpdateClient
         CancellationToken ct,
         IProgress<AgentUpdateProgress>? progress = null)
     {
+        NativeStandby.RequireDistributableBuild();
         try
         {
             var agent = ValidatedAgent(controller, snapshot);

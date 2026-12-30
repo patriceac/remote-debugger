@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -8,15 +9,18 @@ internal static class WanFirewall
 {
     private const string RuleName = "Remote Debugger - Temporary WAN TCP";
     private const int PrivateProfile = 2; // NET_FW_PROFILE2_PRIVATE
+    internal const int ReceiverPort = 45832, CallbackPort = 45834;
     private static readonly object Gate = new();
     private static Stream? owner;
 
-    internal static async Task<Stream> OpenAsync(IPAddress local, IPAddress controller, CancellationToken ct)
+    internal static async Task<Stream> OpenAsync(IPAddress local, IPAddress controller, bool phoneCallback, CancellationToken ct)
     {
         var pipe = await SupportPlatform.OpenBrokerPipeAsync(ct);
         try
         {
-            var args = Json.Element(new { local = local.ToString(), controller = controller.ToString() });
+            var args = phoneCallback
+                ? Json.Element(new { local = local.ToString(), controller = controller.ToString(), phoneCallback = true })
+                : Json.Element(new { local = local.ToString(), controller = controller.ToString() });
             var request = new Request(Guid.NewGuid().ToString(), "", "firewall.wan.open", args);
             await Wire.WriteAsync(pipe, request, ct);
             var reply = await Wire.ReadAsync<Reply>(pipe, ct);
@@ -26,11 +30,23 @@ internal static class WanFirewall
         catch { pipe.Dispose(); throw; }
     }
 
+    // The verified interactive caller can request a purpose, never a port or port range.
+    internal static int LeasePort(JsonElement args, bool nativeStandby)
+    {
+        if (args.EnumerateObject().Any(p => p.Name is not ("local" or "controller" or "phoneCallback")))
+            throw new ArgumentException("Unexpected WAN lease parameter.");
+        if (!args.TryGetProperty("phoneCallback", out var callback)) return ReceiverPort;
+        if (!nativeStandby || callback.ValueKind != JsonValueKind.True)
+            throw new ArgumentException("Dedicated phone callbacks require native standby.");
+        return CallbackPort;
+    }
+
     internal static async Task ServeAsync(Stream pipe, Request request, string applicationPath, CancellationToken lifetime)
     {
         if (!IPAddress.TryParse(request.Args.Str("local"), out var local) || !AutomaticWan.IsPrivate(local) ||
             !IPAddress.TryParse(request.Args.Str("controller"), out var controller) || !AutomaticWan.IsPublic(controller))
             throw new ArgumentException("Expected a private local IPv4 address and one public controller IPv4 address.");
+        int port = LeasePort(request.Args, NativeStandby.Installed);
         try
         {
             lock (Gate)
@@ -38,7 +54,7 @@ internal static class WanFirewall
                 lifetime.ThrowIfCancellationRequested();
                 if (owner != null) throw new InvalidOperationException("Another WAN firewall lease is active.");
                 owner = pipe;
-                try { Add(applicationPath, local, controller); }
+                try { Add(applicationPath, local, controller, port); }
                 catch (Exception ex) { throw new InvalidOperationException("Cannot authorize the WAN firewall lease.", ex); }
             }
             await Wire.WriteAsync(pipe, Reply.Success(request.Id, new { ready = true }), lifetime);
@@ -50,7 +66,7 @@ internal static class WanFirewall
 
     private static dynamic Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, throwOnError: true)!)!;
 
-    private static void Add(string applicationPath, IPAddress local, IPAddress controller)
+    private static void Add(string applicationPath, IPAddress local, IPAddress controller, int port)
     {
         var adapter = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
             .Select(n => n.GetIPProperties()).Single(n => n.UnicastAddresses.Any(a => a.Address.Equals(local)));
@@ -68,7 +84,7 @@ internal static class WanFirewall
         rule.Profiles = PrivateProfile;
         rule.Direction = 1; // NET_FW_RULE_DIR_IN
         rule.Protocol = 6;
-        rule.LocalPorts = "45832";
+        rule.LocalPorts = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         rule.LocalAddresses = local.ToString();
         rule.RemoteAddresses = controller.ToString();
         rule.Action = 1; // NET_FW_ACTION_ALLOW

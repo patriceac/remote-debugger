@@ -1,0 +1,36 @@
+[package]
+name = "rd-receiver"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rd-device-proof = { path = "../device-proof" }
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+native-tls = "0.2"
+p256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-native-tls = "0.3"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+zeroize = "1.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

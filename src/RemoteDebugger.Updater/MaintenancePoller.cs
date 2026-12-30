@@ -47,7 +47,7 @@ internal sealed class MaintenancePoller
         }
     }
 
-    private async Task<TimeSpan> PollAsync(ReleaseFeed feed, string target, CancellationToken ct)
+    internal async Task<TimeSpan> PollAsync(ReleaseFeed feed, string target, CancellationToken ct)
     {
         string account = "", name = "";
         try

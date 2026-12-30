@@ -131,7 +131,7 @@ internal sealed class UpdateService : ServiceBase
         catch (System.ComponentModel.Win32Exception ex) { Trace.WriteLine(ex.Message); return null; }
     }
 
-    private async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
+    internal async Task PollAsync(ReleaseFeed feed, ReleaseInstaller installer, X509Certificate2 publisher,
         string pin, bool recovered, CancellationToken ct)
     {
         var saved = InstalledImages.Load(InstalledImages.RecordPath);

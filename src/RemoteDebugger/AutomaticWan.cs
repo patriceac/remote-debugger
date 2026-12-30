@@ -8,7 +8,7 @@ internal sealed record PortLease(IPAddress ExternalAddress, int ExternalPort, in
     Func<CancellationToken, Task<PortLease?>> RenewAsync, Func<CancellationToken, Task> DeleteAsync);
 
 // One mapping per support grant. Its owner is the host, never an individual RPC socket.
-internal sealed class AutomaticWan
+internal sealed class AutomaticWan(bool phoneCallback = false)
 {
     private const int LeaseSeconds = 120;
     // Re-adding a live UPnP rule resets existing TCP flows on some Liveboxes.
@@ -21,6 +21,7 @@ internal sealed class AutomaticWan
     private volatile Task worker = Task.CompletedTask;
     private TaskCompletionSource? ready;
     private volatile DirectEndpoint? endpoint;
+    internal TcpListener? CallbackListener { get; private set; }
     private IPAddress? controller;
     private volatile bool directVerified;
     private int failures;
@@ -108,14 +109,19 @@ internal sealed class AutomaticWan
             using var start = CancellationTokenSource.CreateLinkedTokenSource(ct);
             start.CancelAfter(TimeSpan.FromSeconds(9));
             // The broker checks the Private profile before we contact the router.
-            using var firewall = await WanFirewall.OpenAsync(local, remote, start.Token).ConfigureAwait(false);
+            using var firewall = await WanFirewall.OpenAsync(local, remote, phoneCallback, start.Token).ConfigureAwait(false);
             var closed = firewall.ReadAsync(new byte[1], ct).AsTask();
+            int port = phoneCallback ? WanFirewall.CallbackPort : WanFirewall.ReceiverPort;
+            using var listener = phoneCallback ? new TcpListener(local, port) { ExclusiveAddressUse = true } : null;
+            listener?.Start(8);
+            using var stopListener = listener == null ? default : ct.Register(listener.Dispose);
+            CallbackListener = listener;
             // A responsive IGD can grant the lease before two silent UDP protocols time out.
-            lease = await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false)
-                ?? await UdpPortMapper.TryMapAsync(local, gateway, 45832, LeaseSeconds, start.Token).ConfigureAwait(false);
+            lease = await UpnpPortMapper.TryMapAsync(local, gateway, port, UpnpLeaseSeconds, start.Token).ConfigureAwait(false)
+                ?? await UdpPortMapper.TryMapAsync(local, gateway, port, LeaseSeconds, start.Token).ConfigureAwait(false);
             // Give a transient discovery failure one more chance inside the original request.
             if (lease == null && failures == 0 && !closed.IsCompleted)
-                lease = await UpnpPortMapper.TryMapAsync(local, gateway, 45832, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
+                lease = await UpnpPortMapper.TryMapAsync(local, gateway, port, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
             while (lease != null && !ct.IsCancellationRequested && !closed.IsCompleted)
             {
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||
@@ -140,6 +146,7 @@ internal sealed class AutomaticWan
         finally
         {
             NetworkChange.NetworkAddressChanged -= NetworkChanged;
+            CallbackListener = null;
             endpoint = null;
             ready!.TrySetResult();
             if (directVerified || ct.IsCancellationRequested) failures = 0;

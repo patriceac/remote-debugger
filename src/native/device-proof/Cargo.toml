@@ -1,0 +1,11 @@
+[package]
+name = "rd-device-proof"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+zeroize = "1.8"

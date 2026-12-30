@@ -10,7 +10,7 @@ namespace RemoteDebugger;
 // are SYSTEM/admin-only. The desktop can read the marker but cannot change it.
 internal sealed record GuardedRelease(string Id, string? TransactionId, int Owner, long OwnerStart,
     DateTimeOffset Deadline, string Candidate, string Application, string Service, string Publisher,
-    bool Relaunch, bool Abort = false)
+    bool Relaunch, bool Abort = false, string? PreviousUpdater = null)
 {
     internal bool RollBack(bool ownerAlive, DateTimeOffset now) =>
         Abort || !ownerAlive || now >= Deadline;
@@ -18,7 +18,7 @@ internal sealed record GuardedRelease(string Id, string? TransactionId, int Owne
 
 internal static partial class SupportInstaller
 {
-    internal static class UpdateGuard
+    internal static partial class UpdateGuard
     {
         private const string TaskName = "RemoteDebugger-UpdateRecovery";
         private static string Worker => Path.Combine(InstallDirectory, "RemoteDebugger.Recovery.exe");
@@ -121,6 +121,7 @@ internal static partial class SupportInstaller
             Directory.CreateDirectory(TransactionsDirectory);
             string id = Guid.NewGuid().ToString("N");
             string previous = remote?.Previous.Sha256 ?? Digest(app), service = Digest(ServiceExecutable);
+            string? updater = NativeStandby.Trial ? SnapshotStandby(id, config, remote != null, previous, service) : null;
             CopyDurable(app, Backup(id, "app"));
             CopyDurable(ServiceExecutable, Backup(id, "service"));
             Verify(Backup(id, "app"), previous, publisher);
@@ -134,7 +135,7 @@ internal static partial class SupportInstaller
             RegisterRecovery();
             var record = new GuardedRelease(id, remote?.TransactionId, ownerId, owner.StartTicks,
                 remote?.ReconnectExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(15), candidate, previous, service, publisher,
-                remote != null || IsApplicationRunning());
+                remote != null || IsApplicationRunning(), PreviousUpdater: updater);
             UpdateTrial.Write(UpdateTrial.Marker, record);
         }
 
@@ -213,6 +214,7 @@ internal static partial class SupportInstaller
                     if (operation == "--installer-commit-upgrade")
                     {
                         var installed = CheckCandidate(null);
+                        if (record.PreviousUpdater != null) InstallStandby(record);
                         Finish(record);
                         installed.Save(InstalledImages.RecordPath);
                     }
@@ -240,7 +242,7 @@ internal static partial class SupportInstaller
 
         private static void Discard(GuardedRelease record)
         {
-            foreach (string name in new[] { "app", "service", "config", "receipt", "build" })
+            foreach (string name in new[] { "app", "service", "config", "receipt", "build", "updater" })
                 try { DeleteIfExists(Backup(record.Id, name)); } catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); }
         }
 
@@ -272,6 +274,11 @@ internal static partial class SupportInstaller
                 var config = Read<SupportConfiguration>(Backup(record.Id, "config"));
                 if (config.PublisherThumbprint != record.Publisher || !PathsEqual(config.RegisteredApplicationPath, ApplicationExecutable))
                     throw new InvalidDataException("Rollback configuration has changed.");
+                if (record.PreviousUpdater != null)
+                {
+                    Verify(Backup(record.Id, "updater"), record.PreviousUpdater, record.Publisher);
+                    RemoveStandby(record);
+                }
                 StopExistingService();
                 StopKnownApplicationProcesses();
                 Restore("app", ApplicationExecutable);
@@ -284,6 +291,14 @@ internal static partial class SupportInstaller
                 RunSc(true, "start", ServiceName);
                 WaitForServiceReady();
                 VerifyServicePipe();
+                if (record.PreviousUpdater != null)
+                {
+                    new InstalledImages(UpdatePolicy.ReleaseVersion(config.ServiceVersion).ToString(3),
+                        record.Application, record.Publisher,
+                        Verify(ApplicationExecutable, record.Application, record.Publisher),
+                        Verify(ServiceExecutable, record.Service, record.Publisher)).Save(InstalledImages.RecordPath);
+                    if (File.Exists(LastGood) && Read<GuardedRelease>(LastGood).Id == record.Id) DeleteIfExists(LastGood);
+                }
                 UpdateTrial.Replace(UpdateTrial.Marker, Path.Combine(InstallDirectory, "rolled-back.json"));
                 if (record.Relaunch)
                 {

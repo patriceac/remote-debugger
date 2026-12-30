@@ -95,9 +95,9 @@ public sealed partial class MainForm
         pairButton.Enabled = state.CanPair && (!PrivateInternet || selectedPeer is { HasEndpoint: true });
         peers.Enabled = !removingComputer && !pairingBusy && !clientUpdateBusy && !terminating && !wakeBusy;
         updateClientButton.Visible = (supportSession || clientUpdateBusy) && !phone;
-        updateClientButton.Enabled = isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;
+        updateClientButton.Enabled = !NativeStandby.Trial && isUpdateAdmin && !NewerDeviceKnown && CanUpdateClient(supportSession, client != null, pairingBusy, clientUpdateBusy, terminating, clientUpToDate) && action == null;
         updateClientButton.SetText(() => clientUpdateBusy ? UiText.Synchronizing : clientUpToDate ? UiText.ClientUpToDate : UiText.UpdateClient);
-        updateAllDevices.Enabled = FleetBusy || isUpdateAdmin && !NewerDeviceKnown && !fleetRefreshing && !pairingBusy && !clientUpdateBusy && !terminating && action == null && fleet.Values.Any(CanUpdateNow);
+        updateAllDevices.Enabled = FleetBusy || !NativeStandby.Trial && isUpdateAdmin && !NewerDeviceKnown && !fleetRefreshing && !pairingBusy && !clientUpdateBusy && !terminating && action == null && fleet.Values.Any(CanUpdateNow);
         updateAllDevices.SetText(() => fleetRefreshing ? UiText.CheckingVersion : FleetBusy ? UiText.StopUpdates : UiText.ConnectionUpdateAll);
         if (NewerDeviceKnown) discoveryState.SetText(() => UiText.UpdateControllerFirst);
         discoverButton.Enabled = !RosterBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !fleetRefreshing && !terminating && !supportSession;

@@ -34,6 +34,7 @@ internal sealed record LocalCommand(string Id, string Operation, string TargetId
 public sealed partial class MainForm
 {
     private readonly string localTargetId = "local-" + Guid.NewGuid().ToString("N");
+    private int localOperations;
     private bool LocalDiscoveryBlocked => quitting || terminating || removingComputer;
     private bool LocalBusy => LocalDiscoveryBlocked || pairingBusy || clientUpdateBusy ||
         synchronizingAgent || FleetBusy || agent != null && IsOngoingUpdate(agent.UpdateProgress);
@@ -43,9 +44,11 @@ public sealed partial class MainForm
         var result = new TaskCompletionSource<ConnectedReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         PostUi(async () =>
         {
+            localOperations++;
             try
             {
                 ct.ThrowIfCancellationRequested();
+                idleSince = 0;
                 if (request.Operation != "local.status" && request.TargetId != localTargetId)
                     throw new RemoteOperationException("target_changed", "The desktop restarted. Check local_status again.");
                 if (request.Operation != "local.status" && (request.Operation == "local.devices" ? LocalDiscoveryBlocked : LocalBusy))
@@ -84,6 +87,7 @@ public sealed partial class MainForm
                 result.TrySetResult(new(request.Id, false, localTargetId, Environment.MachineName, Json.Element(null),
                     ex is RemoteOperationException rpc ? rpc.Code : "local_failed", ex.Message));
             }
+            finally { localOperations--; idleSince = 0; }
         });
         return result.Task;
     }

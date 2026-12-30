@@ -7,6 +7,38 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class WindowLifetimeTests
 {
     [Fact]
+    public void ConsolePollsDeferExitAndRealWorkRestartsTheIdlePeriod()
+    {
+        long since = 0;
+        Assert.False(MainForm.CanReleaseWorkspace(ref since, 1, false, false));
+        Assert.False(MainForm.CanReleaseWorkspace(ref since, 3_001, false, true));
+        Assert.False(MainForm.CanReleaseWorkspace(ref since, 10_001, false, true));
+        Assert.True(MainForm.CanReleaseWorkspace(ref since, 10_002, false, false));
+        Assert.False(MainForm.CanReleaseWorkspace(ref since, 10_003, true, false));
+        Assert.False(MainForm.CanReleaseWorkspace(ref since, 20_004, false, false));
+        Assert.True(MainForm.CanReleaseWorkspace(ref since, 30_004, false, false));
+    }
+
+    [Fact]
+    public void PrivateTrialCannotServeAsAnUpdateSource()
+    {
+        if (NativeStandby.Trial)
+            Assert.Throws<InvalidOperationException>(NativeStandby.RequireDistributableBuild);
+        else NativeStandby.RequireDistributableBuild();
+    }
+
+    [Fact]
+    public void LocalTrialRequiresTheApprovedIdlePcAndRelease()
+    {
+        var current = new Version(0, 12, 6, 0);
+        Assert.True(SupportInstaller.UpdateGuard.TrialHost("pc-patrice", current, false, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost("another-pc", current, false, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", current, true, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", current, false, true));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", new Version(0, 12, 7, 0), false, false));
+    }
+
+    [Fact]
     public void OnlyAutomaticLaunchesStartInTheTray()
     {
         Assert.False(WindowLifetime.StartInTray([]));

@@ -338,7 +338,7 @@ public sealed partial class AgentServer : IDisposable
         request.Operation == "screen.lock" || (request.Operation is "session.disconnect" or "session.end") &&
         request.Args.ValueKind == JsonValueKind.Object && request.Args.TryGetProperty("lockScreen", out var value) && value.ValueKind == JsonValueKind.True;
 
-    public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false)
+    public AgentServer(string root, int port = 45832, bool loopbackOnly = false, bool enableInternet = true, bool enableAdminMaintenance = true, MaintenanceSession? maintenance = null, bool reuseInvitation = false, bool isolateLoopbackDiscovery = false)
     {
         session = new(updating: () => updateOnly || resumed != null || UpdateProgress.Stage is not ("idle" or "complete"),
             activity: loopbackOnly ? null : receiverActivity.Set);
@@ -429,11 +429,11 @@ public sealed partial class AgentServer : IDisposable
             Dispose(); TerminationRequested?.Invoke(AgentStopReason.UpdateReplacement);
         };
         privateNetworkEnabled = !loopbackOnly || desktopTransport != null;
-        if (desktopTransport == null)
+        if (desktopTransport == null && !nativeReceiver)
         {
             var address = loopbackOnly ? IPAddress.Loopback : IPAddress.Any;
             listener = new TcpListener(address, port);
-            discovery = new UdpClient(new IPEndPoint(address, Discovery.Port));
+            discovery = new UdpClient(new IPEndPoint(address, loopbackOnly && isolateLoopbackDiscovery ? 0 : Discovery.Port));
         }
         if (enableInternet && settings != null)
         {
@@ -466,6 +466,7 @@ public sealed partial class AgentServer : IDisposable
                 Volatile.Write(ref listening, 1);
                 _ = AcceptDesktopAsync(desktop);
             }
+            else if (nativeReceiver) Volatile.Write(ref listening, 1);
             else
             {
                 NetworkListener.Start();
@@ -478,7 +479,7 @@ public sealed partial class AgentServer : IDisposable
         if (desktopTransport == null)
         {
             Internet?.SetEnabled(SupportEnabled);
-            Internet?.Start();
+            if (!nativeReceiver) Internet?.Start();
         }
         _ = Task.Run(() => StartMaintenanceAsync());
     }
@@ -902,9 +903,11 @@ public sealed partial class AgentServer : IDisposable
                     if (r.Operation == "pair.v2")
                     {
                         string expected = r.Args.Str("consoleChangeId");
-                        bool StillCurrent() => binding == serviceDesktop && (binding == null || binding.Available) &&
+                        bool cold = nativeReceiver && binding is { CurrentConsole: true, State.Mode: ReceiverMode.Registered, State.Transport: null };
+                        bool StillCurrent(bool preparing = false) => binding == serviceDesktop &&
+                            (binding == null || binding.Available || preparing && cold) &&
                             (expected.Length == 0 || mobile == null && privateProfile != null && UnattendedSupport.ConsoleChange?.Id == expected);
-                        if (!StillCurrent())
+                        if (!StillCurrent(preparing: true))
                         {
                             await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "Windows changed sessions again."), timeout.Token);
                             return;
@@ -924,6 +927,17 @@ public sealed partial class AgentServer : IDisposable
                             string? ticket = privateProfile == null ? null : r.Args.Str("ticket");
                             string? controller = ticket == null ? null :
                                 await AcceptControllerAsync(ticket, mobile?.PublicKey, handshake.Token);
+                            async Task<bool> PrepareAsync(CancellationToken ct)
+                            {
+                                var prepared = await PrepareRegisteredDesktopAsync(binding!.State, ct);
+                                if (prepared != null)
+                                {
+                                    binding = prepared;
+                                    if (StillCurrent()) return true;
+                                }
+                                await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "The Windows desktop is not available."), ct);
+                                throw new AuthenticationException("The registered desktop did not attach.");
+                            }
                             await PairingTransport.AcceptAsync(tls, r, Pairing, Fingerprint, (token, controllerHash) =>
                             {
                                 lock (authLock)
@@ -945,7 +959,7 @@ public sealed partial class AgentServer : IDisposable
                                         StartServiceDesktop(binding);
                                     }
                                 }
-                            }, handshake.Token, ticket, UnattendedSupport.IsPresence && (binding == null || binding.State.Mode == ReceiverMode.Presence)
+                            }, handshake.Token, ticket, cold ? PrepareAsync : UnattendedSupport.IsPresence && (binding == null || binding.State.Mode == ReceiverMode.Presence)
                                 ? ct => RequestShareAsync(controller, mobile?.PublicKey, ct, binding) : null);
                             // Prepare the same scoped lease while the phone opens its viewer. Pairing never waits for the router.
                             if (mobile != null) _ = RequestedWanAsync(r, pairedGrant);

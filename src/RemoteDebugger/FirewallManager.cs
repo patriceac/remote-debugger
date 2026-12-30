@@ -42,6 +42,9 @@ internal static class FirewallManager
 
     private static string BuildScript(string applicationPath, bool ensure)
     {
+        if (NativeStandby.Installed && File.Exists(NativeStandby.ServicePath) &&
+            string.Equals(applicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
+            applicationPath = NativeStandby.ServicePath;
         string escaped = applicationPath.Replace("'", "''");
         string ensureLiteral = ensure ? "$true" : "$false";
         return "$ErrorActionPreference='Stop';" +

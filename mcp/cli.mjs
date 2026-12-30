@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 
 // Reuse one authenticated worker; serialize operations and never replay a failed call.
-export function createCliRunner(executable, connection, { spawnProcess = spawn } = {}) {
-  let child, active, tail = Promise.resolve(), closed = false;
+export function createCliRunner(executable, connection, { spawnProcess = spawn, idleMs = 30_000 } = {}) {
+  let child, active, idle, tail = Promise.resolve(), closed = false;
   const failure = (request, error, message) => ({ id: request.id, ok: false,
     targetId: request.targetId ?? null, machine: null, data: null, rpcOk: null, exitCode: null, error, message });
   function start() {
@@ -14,6 +14,7 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
     process.stdout.setEncoding('utf8');
     process.stderr.setEncoding('utf8');
     process.stdout.on('data', chunk => {
+      if (child !== process) return;
       bytes += Buffer.byteLength(chunk); output += chunk;
       if (bytes > 24 * 1024 * 1024) { output = ''; active?.stop('output_limit'); return; }
       let end;
@@ -40,6 +41,7 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
   const run = (request, signal) => {
     const task = tail.then(() => new Promise(resolve => {
       if (signal?.aborted || closed) return resolve(failure(request, 'cancelled', 'Cancelled before dispatch.'));
+      clearTimeout(idle);
       if (!child) start();
       let stopReason, killTimer;
       const stop = reason => {
@@ -52,6 +54,14 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
       const timeout = setTimeout(() => stop('timeout'), (request.timeoutSeconds + 10) * 1000);
       active = { request, stop, finish(reply) {
         clearTimeout(timeout); clearTimeout(killTimer); signal?.removeEventListener('abort', abort); active = undefined;
+        // A request owns the worker until the complete reply has arrived. Between
+        // bursts, let the CLI release its runtime and any cached connection data.
+        if (child && !closed) idle = setTimeout(() => {
+          if (active || !child) return;
+          const previous = child;
+          child = undefined;
+          previous.stdin.end();
+        }, idleMs).unref();
         if (stopReason) reply = { ...reply, ok: false, error: stopReason,
           message: request.operation.startsWith('local.') ? 'The call was interrupted. Check local_status before taking any further action.'
             : request.operation.startsWith('android.')
@@ -70,6 +80,7 @@ export function createCliRunner(executable, connection, { spawnProcess = spawn }
   };
   run.close = () => {
     closed = true;
+    clearTimeout(idle);
     const process = child;
     process?.stdin.end();
     if (process) setTimeout(() => process.kill(), 7000).unref();

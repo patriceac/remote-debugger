@@ -8,6 +8,50 @@ using Xunit;
 public sealed class PhoneWanTests
 {
     [Fact]
+    public void FirewallOnlyAcceptsFixedReceiverAndTrialCallbackPurposes()
+    {
+        var ordinary = Json.Element(new { });
+        var callback = Json.Element(new { phoneCallback = true });
+        Assert.Equal(45832, WanFirewall.LeasePort(ordinary, false));
+        Assert.Equal(45832, WanFirewall.LeasePort(ordinary, true));
+        Assert.Equal(45834, WanFirewall.LeasePort(callback, true));
+        Assert.Throws<ArgumentException>(() => WanFirewall.LeasePort(callback, false));
+        Assert.Throws<ArgumentException>(() => WanFirewall.LeasePort(Json.Element(new { phoneCallback = 45832 }), true));
+        Assert.Throws<ArgumentException>(() => WanFirewall.LeasePort(Json.Element(new { phoneCallback = true, port = 443 }), true));
+    }
+
+    [Fact]
+    public async Task TrialCallbackOnlyAuthenticatesTheFreshTicketOnItsOwnListener()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        async Task SendAsync(string ticket, char marker, CancellationToken ct)
+        {
+            using var phone = new TcpClient();
+            await phone.ConnectAsync((IPEndPoint)listener.LocalEndpoint, ct);
+            await phone.GetStream().WriteAsync(Encoding.ASCII.GetBytes("R" + ticket + marker), ct);
+        }
+
+        string? previous = null;
+        int authenticated = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            using var direct = await PhoneWan.CallbackAsync(IPAddress.Loopback, async (ticket, ct) =>
+            {
+                await SendAsync(ticket, 'X', ct);
+                using var ordinary = await listener.AcceptTcpClientAsync(ct);
+                Assert.False(await PhoneWan.TryAcceptAsync(ordinary, IPAddress.Loopback, ct));
+                if (previous != null) await SendAsync(previous, 'X', ct);
+                await SendAsync(ticket, '*', ct);
+                previous = ticket;
+            }, (raw, _) => { authenticated++; return Task.FromResult(raw); }, deadline.Token, listener);
+            Assert.Equal((int)'*', direct.ReadByte());
+        }
+        Assert.Equal(2, authenticated);
+    }
+
+    [Fact]
     public void CellularKeepAliveTapersOnlyOnDirectWan()
     {
         Assert.Equal(40, MainForm.PhoneKeepAliveMs(true, -1));

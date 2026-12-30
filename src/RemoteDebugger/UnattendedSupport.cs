@@ -44,6 +44,8 @@ internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int Se
     // The network worker receives just the active pipe and grants each generation separately.
     private DesktopTransport? parked { get; init; }
     internal DesktopTransport? RegisteredPipe => Mode == ReceiverMode.Registered ? Transport : parked;
+    internal bool IsRegisteredLogin(long generation, int session) =>
+        Mode == ReceiverMode.Registered && generation > 0 && Generation == generation && session > 0 && SessionId == session;
     internal ServiceConsole WithRegisteredPipe(DesktopTransport? pipe) =>
         Mode == ReceiverMode.LockScreen ? this with { parked = pipe } : this with { Transport = pipe };
 
@@ -234,7 +236,7 @@ internal static class UnattendedSupport
             while (!lifetime.IsCancellationRequested)
             {
                 bool watch = IsPresence && agent.Session.Connected;
-                if (!watch) await Task.Delay(1000, lifetime.Token);
+                if (!watch && !(IsPresence && NativeStandby.Installed)) await Task.Delay(1000, lifetime.Token);
                 // Let the service replace an idle worker whose accept loop ended.
                 if (IsPresence && !agent.IsListening && !agent.Paired) break;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -280,7 +282,7 @@ internal static class UnattendedSupport
             relayConnected = agent.Internet?.Connected == true,
             ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired),
             watchVideo = IsPresence && watch && agent.WatchingConsoleVideo,
-            watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : 0
+            watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : IsPresence && NativeStandby.Installed ? 1000 : 0
         }, ct);
         if (state.TryGetProperty("shuttingDown", out var ending) && ending.ValueKind == JsonValueKind.True)
         {
@@ -288,11 +290,10 @@ internal static class UnattendedSupport
             return false;
         }
         ReadConsoleChange(state);
-        if (IsPresence || agent.UsesDesktopTransport)
-        {
-            ReadServiceConsole(state, agent);
-            return state.GetProperty("active").GetBoolean();
-        }
+        if (IsPresence || agent.UsesDesktopTransport) ReadServiceConsole(state, agent);
+        if (state.TryGetProperty("standby", out var incoming) && incoming.ValueKind == JsonValueKind.Array)
+            agent.ReceiveFromStandby(incoming);
+        if (IsPresence || agent.UsesDesktopTransport) return state.GetProperty("active").GetBoolean();
         if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
             Volatile.Write(ref desktopPending, true);
         if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
@@ -556,6 +557,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                     throw new UnauthorizedAccessException("This desktop does not own the connection.");
                 if (caller == serviceConsole.RegisteredPipe?.DesktopProcess)
                 {
+                    if (NativeStandby.Installed) desktopStarted = false;
                     if (end) StopWorker();
                     else if (serviceConsole.Mode == ReceiverMode.Registered) DetachDesktop();
                     else serviceConsole = serviceConsole.WithRegisteredPipe(null);
@@ -575,11 +577,24 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     {
         // Wait inside the existing authenticated pipe. WTS changes can now wake both
         // supervision and the paired worker, with a bounded fallback for lost events.
-        if (caller.SessionId == 0 && args.Int("watchMs") is 25 or 150 && Owns(caller))
+        if (caller.SessionId == 0 && (args.Int("watchMs") is 25 or 150 ||
+            NativeStandby.Installed && args.Int("watchMs") == 1000) && Owns(caller))
             await desktopChanged.WaitAsync(args.Int("watchMs"), ct);
         if (!Owns(caller)) throw new UnauthorizedAccessException("Unrecognized unattended agent.");
         if (shuttingDown || caller.SessionId == 0 && Interlocked.Exchange(ref shutdownOwner, null) == caller && args.Int("watchMs") > 0)
             return new { active = false, shuttingDown = true };
+        if (NativeStandby.Installed && caller.SessionId == 0 && args.TryGetProperty("prepareRegistered", out var generation))
+        {
+            lock (sync)
+            {
+                var activeConsole = ReadServiceConsole();
+                bool preparing = !shuttingDown && stopping == 0 && disposed == 0 && IsWorkerIdentity(caller, workerIdentity) &&
+                    serviceConsole.IsRegisteredLogin(generation.GetInt64(), activeConsole.Id) && ReceiverFor(activeConsole) == ReceiverMode.Registered &&
+                    InteractiveProcessLauncher.IsConsoleUnlocked(activeConsole.Id, configuration.RegisteredUserSid) && !UpdateActive() &&
+                    (DesktopIsAlive(serviceConsole.Transport?.DesktopProcess) || StartDesktop(activeConsole.Id, configuration.RegisteredUserSid, true));
+                return new { preparing };
+            }
+        }
         if (caller.SessionId == 0 || !IsWorkerIdentity(caller, Volatile.Read(ref workerIdentity)))
             return AttachConnection(caller, args);
         var console = InteractiveProcessLauncher.ConsoleSession();
@@ -592,8 +607,14 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         bool signedOut = mode == ReceiverMode.SignedOut;
         bool returning = mode == ReceiverMode.Registered;
         bool active = Volatile.Read(ref stopping) == 0 && console.Id == caller.SessionId && (signedOut || returning);
+        NativeDelivery[]? standby = null;
+        if (NativeStandby.Installed && active && args.TryGetProperty("ready", out _) && Monitor.TryEnter(sync, 50))
+        {
+            try { if (caller == workerIdentity && stopping == 0) standby = DrainStandby(); }
+            finally { Monitor.Exit(sync); }
+        }
         return new { active, desktopPending = active && returning,
-            consoleChange = active && signedOut ? change : null,
+            consoleChange = active && signedOut ? change : null, standby,
             desktopTransport = active && returning ? Volatile.Read(ref desktopTransport) : null,
             restart = active && signedOut && !publishing ? ReturningRestart() : null };
     }
@@ -612,6 +633,8 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     private int LaunchWorker(int sessionId, IReadOnlyList<string> arguments)
     {
+        nativeQueue.Clear();
+        nativeStatus = null;
         Volatile.Write(ref stopping, 0);
         handoff = null;
         if (sessionId != 0) desktopStarted = false;
@@ -663,7 +686,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                                 // Enrolled PCs start at login even without the installer's per-user shortcut.
                                 if (UpdaterEnrollment.Ready || returning) desktopStarted = false;
                             }
-                            if (!desktopStarted && console.UserSid is { Length: > 0 } sid &&
+                            if ((!NativeStandby.Installed || NativeStandby.Busy) && !desktopStarted && console.UserSid is { Length: > 0 } sid &&
                                 NeedsDesktop(mode, UpdaterEnrollment.Ready, profile != null && sid == configuration.RegisteredUserSid) &&
                                 InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, sid))
                                 StartDesktop(console.Id, sid, returning);
@@ -682,18 +705,22 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     internal static bool NeedsDesktop(ReceiverMode mode, bool enrolled, bool hasOwnerProfile) =>
         mode == ReceiverMode.Registered || mode == ReceiverMode.Disabled && enrolled && !hasOwnerProfile;
 
-    private void StartDesktop(int session, string sid, bool registered)
+    private bool StartDesktop(int session, string sid, bool registered)
     {
-        if (StartupEnabled(sid))
+        bool launch = StartupEnabled(sid);
+        if (launch)
         {
             using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint);
-            if (UpdateActive()) return;
+            if (UpdateActive()) return false;
             InteractiveProcessLauncher.Start(session, sid, image.Name,
-                registered ? ["--startup", "--data-root", profile!.DesktopRoot] : ["--machine-startup"],
+                !registered ? ["--machine-startup"] : NativeStandby.Installed ?
+                    ["--startup", "--data-root", profile!.DesktopRoot, "--local-request"] :
+                    ["--startup", "--data-root", profile!.DesktopRoot],
                 SupportPlatformPaths.ProductDirectory);
         }
         else if (registered && workerIdentity?.SessionId != 0) StopWorker();
         desktopStarted = true;
+        return launch;
     }
 
     internal static bool StartupAllowed(object? approval) =>

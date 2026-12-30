@@ -157,8 +157,16 @@ public sealed class SavedConnectionResumeTests
         Assert.True(status.Ok);
         generation++;
         var shot = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "screenshot", targetId = status.TargetId }), () => remote, default);
-        Assert.True(shot.Ok);
-        Assert.Equal(new long[] { 0, 3, 3, 4 }, sent);
+        Assert.False(shot.Ok);
+        Assert.Equal("target_changed", shot.Error);
+        Assert.Equal(new long[] { 0, 3, 3 }, sent);
+        // A new desktop requires a fresh status even if the network connection survived.
+        var current = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "status" }), () => remote, default);
+        Assert.True(current.Ok);
+        Assert.NotEqual(status.TargetId, current.TargetId);
+        shot = await ConnectedCli.ExecuteAsync(Json.Element(new { operation = "screenshot", targetId = current.TargetId }), () => remote, default);
+        Assert.True(shot.Ok, shot.Message);
+        Assert.Equal(new long[] { 0, 3, 3, 4, 4, 4, 4 }, sent);
     }
 
     [Fact]

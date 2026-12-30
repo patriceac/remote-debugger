@@ -8,6 +8,11 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(NativeUpdateJob)' == 'true'">
+    <Version>1.2.0</Version>
+    <DefineConstants>$(DefineConstants);NATIVE_UPDATE_JOB</DefineConstants>
+    <StartupObject>RemoteDebugger.Updater.UpdateJob</StartupObject>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />

@@ -45,6 +45,28 @@ function waitFor(predicate) {
 
 const ok = id => ({ id, ok: true, targetId: null, machine: 'TEST-PC', data: {}, rpcOk: true, exitCode: null });
 
+test('idle worker releases the runtime without interrupting or replaying requests', async () => {
+  const children = [];
+  const run = createCliRunner('RemoteDebugger.exe', undefined, {
+    idleMs: 15,
+    spawnProcess: () => { const child = new FakeWorker(); children.push(child); return child; }
+  });
+  const first = run({ id: 'one', operation: 'local.status', timeoutSeconds: 2 });
+  await waitFor(() => children[0]?.requests.length === 1);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(children[0].stdin.writableEnded, false);
+  children[0].reply(ok('one'));
+  assert.equal((await first).ok, true);
+  await waitFor(() => children[0].stdin.writableEnded);
+  const next = run({ id: 'two', operation: 'local.status', timeoutSeconds: 2 });
+  await waitFor(() => children[1]?.requests.length === 1);
+  children[0].emit('close', 0);
+  children[1].reply(ok('two'));
+  assert.equal((await next).ok, true);
+  assert.deepEqual(children.map(c => c.requests.map(r => r.id)), [['one'], ['two']]);
+  run.close();
+});
+
 test('cached worker cancels one request and sends the next request once', async () => {
   const children = [];
   const runner = createCliRunner('RemoteDebugger.exe', undefined, {

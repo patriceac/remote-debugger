@@ -1,0 +1,225 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Net.Sockets;
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+// Opt in at build time. A local experimental controller must never distribute
+// itself, even via direct sync or a command-line client.
+internal static class NativeStandby
+{
+    internal const string ServiceName = "RemoteDebuggerStandby";
+    internal static string ServicePath => Path.Combine(SupportPlatformPaths.InstallDirectory, "RemoteDebugger.Standby.exe");
+    internal static string TrayPath => Path.Combine(SupportPlatformPaths.ProductDirectory, "RemoteDebugger.Tray.exe");
+    private const string TrayEvent = @"Local\RemoteDebugger.NativeTray.Quit";
+    internal static bool LocalRequest => Trial && Environment.GetCommandLineArgs().Contains("--local-request");
+#if RD_NATIVE_STANDBY
+    internal static bool Trial => true;
+#else
+    internal static bool Trial => false;
+#endif
+    internal static bool Installed => Trial &&
+        (string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(Environment.ProcessPath, SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase));
+
+    internal static void RequireDistributableBuild()
+    {
+        if (Trial) throw new InvalidOperationException("This local trial cannot update other PCs. Both PCs need the same published version.");
+    }
+
+    internal static void QuitTray()
+    {
+        if (!Installed) return;
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(TrayEvent, out var quit))
+                using (quit) quit.Set();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.GetType().Name); }
+    }
+
+    internal static bool StartTray()
+    {
+        if (!Installed || !File.Exists(TrayPath)) return false;
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(TrayEvent, out var existing)) { existing.Dispose(); return true; }
+            using var tray = Process.Start(new ProcessStartInfo(TrayPath, "--startup") { UseShellExecute = false });
+            return tray != null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { return false; }
+    }
+
+    // The local API still talks to the real, same-user, verified desktop.
+    // A cold status request can wake it only while our tray is running.
+    internal static bool WakeForLocalStatus()
+    {
+        if (!Installed || !Environment.UserInteractive || Native.IsElevated() ||
+            !EventWaitHandle.TryOpenExisting(TrayEvent, out var tray)) return false;
+        using (tray)
+        using (var desktop = Process.Start(new ProcessStartInfo(SupportPlatformPaths.ApplicationExecutable,
+            "--machine-startup --local-request") { UseShellExecute = false })) return desktop != null;
+    }
+
+    internal static bool Busy
+    {
+        get
+        {
+            if (!Trial) return false;
+            try
+            {
+                if (EventWaitHandle.TryOpenExisting(WindowsFeed.SessionEvent, out var active))
+                    using (active) return active.WaitOne(0);
+                return false;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return true; }
+        }
+    }
+
+    // The Rust service owns idle discovery and the one outbound registration.
+    // The existing broker accepts events only from the actual SCM process. Its
+    // attested network worker receives socket handles via WSADuplicateSocket.
+    internal static async Task ListenAsync(UnattendedSupportHost host, CancellationToken ct)
+    {
+        var security = SupportPipeSecurity.Create(UnattendedSupport.SystemSid);
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var pipe = NamedPipeServerStreamAcl.Create("RemoteDebugger.Standby.v1", PipeDirection.InOut,
+                    1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, security);
+                await pipe.WaitForConnectionAsync(ct);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                var token = timeout.Token;
+                if (!SupportPipeIdentity.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid)) continue;
+                ServiceProcessIdentity.VerifyStandby(checked((int)pid));
+                int target = host.NativeTarget;
+                var hello = new byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(hello, target);
+                await pipe.WriteAsync(hello, token);
+                if (target == 0) continue;
+                var delivery = await Wire.ReadAsync<NativeDelivery>(pipe, token);
+                bool accepted = target == delivery.Worker && host.Enqueue(delivery);
+                await pipe.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                Trace.WriteLine("Standby handoff deferred: " + ex.GetType().Name);
+                await Task.Delay(100, ct);
+            }
+        }
+    }
+}
+
+internal sealed record NativeDelivery(int Worker, string Fingerprint, string SupportId, bool Connected,
+    string PublicIp, byte[]? Socket = null, string? Channel = null, string? ControllerIp = null)
+{
+    internal bool IsRequest => Socket != null || Channel != null;
+}
+
+internal sealed partial class UnattendedSupportHost
+{
+    private readonly Queue<NativeDelivery> nativeQueue = new();
+    private NativeDelivery? nativeStatus;
+    private long lastNativeUpdate;
+    private VerifiedProcessIdentity? workspace;
+    private long activeUntil;
+    internal void NoteWorkspace(VerifiedProcessIdentity caller)
+    {
+        Volatile.Write(ref workspace, caller);
+        KeepActive();
+    }
+
+    internal bool CanPark
+    {
+        get
+        {
+            if (Volatile.Read(ref workspace) is { } current && DesktopIsAlive(current)) return false;
+            lock (sync) return !Enabled || nativeQueue.Count == 0 && nativeStatus != null &&
+                Environment.TickCount64 - lastNativeUpdate < 5_000;
+        }
+    }
+    internal void KeepActive() => Volatile.Write(ref activeUntil, Environment.TickCount64 + 30_000);
+    internal bool NativeWork => Environment.TickCount64 < Volatile.Read(ref activeUntil);
+    internal int NativeTarget
+    {
+        get
+        {
+            // The one-time boot handoff has a dedicated signed-out worker.
+            // It is still the broker's exact SYSTEM child, never a desktop client.
+            lock (sync) return workerIdentity is { UserSid: UnattendedSupport.SystemSid } owner && worker is { HasExited: false } &&
+                nativeQueue.Count < 12 && Enabled && stopping == 0 && disposed == 0 && !shuttingDown ? owner.ProcessId : 0;
+        }
+    }
+
+    internal bool Enqueue(NativeDelivery delivery)
+    {
+        lock (sync)
+        {
+            if (delivery.Worker <= 0 || NativeTarget != delivery.Worker || nativeQueue.Count >= 12) return false;
+            lastNativeUpdate = Environment.TickCount64;
+            nativeStatus = delivery with { Channel = null, Socket = null, ControllerIp = null };
+            if (delivery.IsRequest)
+            {
+                nativeQueue.Enqueue(delivery);
+                KeepActive();
+                NotifyDesktopChange();
+            }
+            return true;
+        }
+    }
+
+    private NativeDelivery[]? DrainStandby()
+    {
+        if (!NativeStandby.Installed || nativeStatus == null) return null;
+        if (nativeQueue.Count == 0) return [nativeStatus];
+        var batch = nativeQueue.ToArray();
+        nativeQueue.Clear();
+        return batch;
+    }
+}
+
+public sealed partial class AgentServer
+{
+    private readonly bool nativeReceiver = NativeStandby.Installed && UnattendedSupport.IsWorker && !UnattendedSupport.ServiceDesktopWorker;
+
+    internal void ReceiveFromStandby(JsonElement deliveries)
+    {
+        if (!nativeReceiver || Internet == null) throw new UnauthorizedAccessException();
+        foreach (var delivery in deliveries.Deserialize<NativeDelivery[]>(Json.Options) ?? throw new InvalidDataException())
+        {
+            if (delivery.Worker != Environment.ProcessId || delivery.Fingerprint != Fingerprint ||
+                delivery.SupportId != Internet.SupportId) throw new InvalidDataException("Stale machine receiver.");
+            Internet.ReceiveFromStandby(delivery);
+            if (delivery.Socket == null) continue;
+            var socket = new Socket(new SocketInformation
+            {
+                Options = SocketInformationOptions.Connected, ProtocolInformation = delivery.Socket
+            });
+            if (stop.IsCancellationRequested || !SupportEnabled || !slots.Wait(0)) { socket.Dispose(); continue; }
+            _ = ServeAcceptedAsync(socket);
+        }
+    }
+
+    private async Task ServeAcceptedAsync(Socket socket)
+    {
+        using (socket)
+        {
+            NetworkStream stream;
+            System.Net.IPAddress? address;
+            try
+            {
+                address = (socket.RemoteEndPoint as System.Net.IPEndPoint)?.Address;
+                stream = new NetworkStream(socket);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ArgumentException)
+            { slots.Release(); return; }
+            using (stream) await ServeAsync(stream, directSource: address);
+        }
+    }
+}

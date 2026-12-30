@@ -16,6 +16,11 @@ public sealed partial class MainForm
     private async Task ChangeWindowsSharingAsync()
     {
         if (changingSharing || WindowsSharingScope is not { } scope || agent?.Session.HasPaired == true) return;
+        if (NativeMachineReceiver)
+        {
+            RefreshMachinePresence(force: true);
+            if (scope != WindowsSharingScope || NativeStandby.Busy) return;
+        }
         changingSharing = true;
         allUsers.Enabled = false;
         try { await WindowsSharing.ChangeAsync(scope, !allUsers.Checked); }
@@ -83,7 +88,7 @@ public sealed partial class MainForm
         var networkIcon = UiGlyph.Icon(UiGlyph.Globe, 38, PrimaryText);
         var sleepIcon = UiGlyph.Icon(UiGlyph.Moon, 38, PrimaryText);
         var adminIcon = UiGlyph.Icon(UiGlyph.Shield, 38, PrimaryText);
-        var networkLabel = Label("agentNetworkLabel", () => PrivateInternet && !presenceView ? UiText.InternetLabel : UiText.PrivateNetwork, 13.5f);
+        var networkLabel = Label("agentNetworkLabel", () => PrivateInternet && !presenceView && !NativeMachineReceiver ? UiText.InternetLabel : UiText.PrivateNetwork, 13.5f);
         var sleepLabel = Label("agentSleepLabel", () => UiText.Sleep, 13.5f);
         var adminLabel = Label("agentMaintenanceLabel", () => UiText.AdminMaintenance, 13.5f);
         var sleepHelp = Label("agentSleepHelp", () => UiText.Get("GiveSleepHelp"), 12, muted: true);
@@ -94,7 +99,7 @@ public sealed partial class MainForm
         var maintenanceIcon = UiGlyph.Icon(UiGlyph.Shield, 38, PrimaryText);
         var maintenanceLabel = Label("windowsMaintenanceLabel", () => UiText.Get("WindowsMaintenance"), 13.5f);
         var maintenanceHelp = Label("windowsMaintenanceHelp", () => UiText.Get(!windowsAdministrator ? "WindowsMaintenanceHelp" :
-            presenceView ? "WindowsMaintenanceShared" : "WindowsMaintenanceAdministrator"), 12, muted: true);
+            presenceView || NativeMachineReceiver ? "WindowsMaintenanceShared" : "WindowsMaintenanceAdministrator"), 12, muted: true);
         var usersRule = new Forms.Panel { BackColor = Divider };
         var usersIcon = UiGlyph.Icon(UiGlyph.Users, 38, PrimaryText);
         var usersLabel = Label("windowsSharingLabel", () => UiText.Get("WindowsSharing"), 13.5f);
@@ -111,7 +116,11 @@ public sealed partial class MainForm
         {
             allUsers.Font = adminMaintenanceToggle.Font;
             allUsers.Click += async (_, _) => await ChangeWindowsSharingAsync();
-            Activated += (_, _) => allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope);
+            Activated += (_, _) =>
+            {
+                RefreshMachinePresence(force: true);
+                allUsers.Checked = WindowsSharing.Enabled(WindowsSharingScope);
+            };
             right.Controls.AddRange([maintenanceRule, maintenanceIcon, maintenanceLabel, maintenanceHelp,
                 usersRule, usersIcon, usersLabel, allUsers, usersHelp]);
         }
@@ -207,7 +216,7 @@ public sealed partial class MainForm
                     if (agentMaintenanceState.Visible) y = TextAt(agentMaintenanceState, labelX, y + HeaderPixels(8), rw - labelX);
                     y += HeaderPixels(20);
                 }
-                bool showSharing = allUsers.Parent != null && (presenceView || managedRoster);
+                bool showSharing = allUsers.Parent != null && (presenceView || managedRoster || NativeMachineReceiver && WindowsSharingScope != null);
                 maintenanceRule.Visible = maintenanceIcon.Visible = maintenanceLabel.Visible = maintenanceHelp.Visible = showSharing;
                 usersRule.Visible = usersIcon.Visible = usersLabel.Visible = allUsers.Visible = usersHelp.Visible = showSharing;
                 if (showSharing)
@@ -257,7 +266,8 @@ public sealed partial class MainForm
         adminMaintenanceToggle.AccessibleName = UiText.AdminMaintenance;
         adminMaintenanceToggle.AccessibleDescription = UiText.Get("GiveMaintenanceHelp");
         allUsers.Enabled = !changingSharing && AgentServer.ValidPrivateIdentity(WindowsSharingScope) &&
-            (presenceView || agent?.Session.HasPaired != true && (agent?.SupportEnabled == true || allUsers.Checked));
+            (NativeMachineReceiver ? !NativeStandby.Busy :
+                presenceView || agent?.Session.HasPaired != true && (agent?.SupportEnabled == true || allUsers.Checked));
         allUsers.AccessibleName = UiText.Get("WindowsSharing");
         allUsers.AccessibleDescription = UiText.Get("WindowsSharingHelp");
         agentReadyIcon.SetReady(agentHeading.Text == UiText.GiveReady || agent?.Session.Connected == true);

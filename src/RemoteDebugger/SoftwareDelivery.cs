@@ -9,6 +9,8 @@ namespace RemoteDebugger;
 // interactive token. No application paths, arguments or exit text cross back.
 internal static class SoftwareDelivery
 {
+    internal static bool Active => Volatile.Read(ref active) != 0;
+    private static int active;
     internal static async Task ListenAsync(SupportConfiguration config, CancellationToken ct)
     {
         SoftwarePresence? last = null;
@@ -22,7 +24,7 @@ internal static class SoftwareDelivery
                     var target = File.ReadAllText(WindowsFeed.Enrolled);
                     var (session, sid) = InteractiveProcessLauncher.ConsoleSession();
                     string account = sid == null ? "" : MaintenanceOrder.UserId(target, sid);
-                    if (last == null || account != last.Account || last.Seen < DateTimeOffset.UtcNow.AddMinutes(-2))
+                    if (!NativeStandby.Installed && (last == null || account != last.Account || last.Seen < DateTimeOffset.UtcNow.AddMinutes(-2)))
                     {
                         string name = sid == null ? "" : new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value;
                         var presence = new SoftwarePresence(account, name, DateTimeOffset.UtcNow);
@@ -36,6 +38,7 @@ internal static class SoftwareDelivery
                         InteractiveProcessLauncher.IsConsoleUnlocked(session, sid))
                     {
                         SoftwareMailbox.Verify(ticket, target, sid, DateTimeOffset.UtcNow);
+                        Volatile.Write(ref active, 1);
                         bool install = ticket.Phase == "install";
                         using var guard = install ? SupportPlatformPaths.AcquireUpdateLock() : null;
                         // Never re-run a third-party installer with an unknown exit
@@ -52,6 +55,7 @@ internal static class SoftwareDelivery
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) { Trace.WriteLine("Software dispatch deferred: " + ex.GetType().Name); }
+            finally { Volatile.Write(ref active, 0); }
             await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }

@@ -39,24 +39,29 @@ internal static partial class SupportInstaller
         try
         {
             if (!PathsEqual(Environment.ProcessPath!, SupportPlatformPaths.ApplicationExecutable)) return 3;
-            Directory.CreateDirectory(Path.GetDirectoryName(UserStartupLink)!);
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
-            try
-            {
-                dynamic shortcut = shell.CreateShortcut(UserStartupLink);
-                try
-                {
-                    shortcut.TargetPath = SupportPlatformPaths.ApplicationExecutable;
-                    shortcut.WorkingDirectory = SupportPlatformPaths.ProductDirectory;
-                    shortcut.Arguments = "--startup";
-                    shortcut.Save();
-                }
-                finally { Marshal.FinalReleaseComObject(shortcut); }
-            }
-            finally { Marshal.FinalReleaseComObject(shell); }
+            WriteStartupLink(UserStartupLink, SupportPlatformPaths.ApplicationExecutable);
             return 0;
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); return 2; }
+    }
+
+    private static void WriteStartupLink(string path, string executable)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+        try
+        {
+            dynamic shortcut = shell.CreateShortcut(path);
+            try
+            {
+                shortcut.TargetPath = executable;
+                shortcut.WorkingDirectory = SupportPlatformPaths.ProductDirectory;
+                shortcut.Arguments = "--startup";
+                shortcut.Save();
+            }
+            finally { Marshal.FinalReleaseComObject(shortcut); }
+        }
+        finally { Marshal.FinalReleaseComObject(shell); }
     }
 
     internal static bool CanUninstall(UpdateTransactionState state) => state is
@@ -73,6 +78,7 @@ internal static partial class SupportInstaller
                 RequireNoActiveUpdate();
                 var configuration = File.Exists(SupportPlatformPaths.ConfigurationPath)
                     ? JsonSerializer.Deserialize<SupportConfiguration>(File.ReadAllText(SupportPlatformPaths.ConfigurationPath), Json.Options) : null;
+                if (NativeStandby.Installed) UpdateGuard.RemoveStandby(null);
                 RemoveUpdater();
                 StopKnownApplicationProcesses();
                 StopExistingService();

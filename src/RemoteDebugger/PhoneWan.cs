@@ -9,8 +9,8 @@ namespace RemoteDebugger;
 // The phone initiates TCP through its carrier NAT but remains the authenticated TLS server.
 internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDisposable
 {
-    private static readonly ConcurrentDictionary<(IPAddress Ip, string Ticket), TaskCompletionSource<Stream>> Pending = new();
-    private readonly AutomaticWan mapping = new();
+    private static readonly ConcurrentDictionary<(TcpListener? Listener, IPAddress Ip, string Ticket), TaskCompletionSource<Stream>> Pending = new();
+    private readonly AutomaticWan mapping = new(phoneCallback: NativeStandby.Installed);
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim gate = new(1, 1);
     private Func<Stream?, CancellationToken, Task<Stream>> open = null!;
@@ -28,8 +28,10 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
         {
             var endpoint = await mapping.RequestAsync(phoneIp.ToString(), controllerIp, lifetime.Token, startup.Token).ConfigureAwait(false);
             if (endpoint == null || endpoint.Port is < 1024 or > 65535) return false;
+            var listener = mapping.CallbackListener;
+            if (NativeStandby.Installed && listener == null) return false;
             open = (channel, token) => CallbackAsync(phoneIp, (ticket, deadline) =>
-                request(channel, ticket, endpoint.Port, deadline), authenticate, token);
+                request(channel, ticket, endpoint.Port, deadline), authenticate, token, listener);
             control = await open(null, startup.Token).ConfigureAwait(false);
             startup.Token.ThrowIfCancellationRequested();
             mapping.ObserveDirect(phoneIp);
@@ -53,16 +55,29 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
     }
 
     internal static async Task<Stream> CallbackAsync(IPAddress source, Func<string, CancellationToken, Task> request,
-        Func<Stream, CancellationToken, Task<Stream>> authenticate, CancellationToken ct)
+        Func<Stream, CancellationToken, Task<Stream>> authenticate, CancellationToken ct, TcpListener? listener = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         string ticket = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var incoming = new TaskCompletionSource<Stream>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!Pending.TryAdd((source, ticket), incoming)) throw new IOException("Could not register phone callback.");
+        if (!Pending.TryAdd((listener, source, ticket), incoming)) throw new IOException("Could not register phone callback.");
         try
         {
             await request(ticket, timeout.Token).ConfigureAwait(false);
+            // Standby owns the normal RD port in another process. Accept only while
+            // this controller has a pending request, never dispatch ordinary RPCs.
+            while (listener != null && !incoming.Task.IsCompleted)
+            {
+                var tcp = await listener.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
+                try
+                {
+                    if (tcp.Client.RemoteEndPoint is not IPEndPoint peer || !source.Equals(peer.Address)) continue;
+                    tcp.NoDelay = true;
+                    await TryAcceptAsync(tcp, source, timeout.Token, listener).ConfigureAwait(false);
+                }
+                finally { if (!incoming.Task.IsCompletedSuccessfully) tcp.Dispose(); }
+            }
             var raw = await incoming.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
             return await authenticate(raw, timeout.Token).ConfigureAwait(false);
         }
@@ -74,12 +89,12 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
                 throw new IOException("Phone callback timed out.", ex);
             throw;
         }
-        finally { Pending.TryRemove((source, ticket), out _); }
+        finally { Pending.TryRemove((listener, source, ticket), out _); }
     }
 
-    internal static async Task<bool> TryAcceptAsync(TcpClient tcp, IPAddress? source, CancellationToken ct)
+    internal static async Task<bool> TryAcceptAsync(TcpClient tcp, IPAddress? source, CancellationToken ct, TcpListener? listener = null)
     {
-        if (source == null || Pending.IsEmpty || !Pending.Any(p => p.Key.Ip.Equals(source))) return false;
+        if (source == null || Pending.IsEmpty || !Pending.Any(p => p.Key.Listener == listener && p.Key.Ip.Equals(source))) return false;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -92,7 +107,7 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
             await stream.ReadExactlyAsync(header, timeout.Token).ConfigureAwait(false);
             string ticket = Encoding.ASCII.GetString(header, 1, 64);
             // The returned NetworkStream owns the socket. Only the first matching callback can claim it.
-            if (!Pending.TryRemove((source, ticket), out var incoming) || !incoming.TrySetResult(stream)) tcp.Dispose();
+            if (!Pending.TryRemove((listener, source, ticket), out var incoming) || !incoming.TrySetResult(stream)) tcp.Dispose();
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
         {

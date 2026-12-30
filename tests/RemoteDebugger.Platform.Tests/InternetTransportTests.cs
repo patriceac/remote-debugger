@@ -502,7 +502,7 @@ public sealed class InternetTransportTests
         try
         {
             int port = ReserveTcpPort();
-            server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false);
+            server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false, isolateLoopbackDiscovery: true);
             server.Start();
             string code = server.Pairing.CurrentCode ?? throw new InvalidOperationException("Agent did not expose a pairing code.");
             var pairTarget = directHost == "localhost"
@@ -956,7 +956,7 @@ public sealed class InternetTransportTests
         try
         {
             int port = ReserveTcpPort();
-            server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false);
+            server = new AgentServer(root, port, loopbackOnly: true, enableInternet: false, isolateLoopbackDiscovery: true);
             server.Start();
             string code = server.Pairing.CurrentCode ?? throw new InvalidOperationException("Agent did not expose a pairing code.");
             string controllerRoot = ControllerRoot(root);

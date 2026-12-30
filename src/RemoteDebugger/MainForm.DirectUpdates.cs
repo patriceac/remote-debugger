@@ -17,7 +17,7 @@ public sealed partial class MainForm
     {
         if (IsDisposed) return;
         directUpdateTimer.Stop();
-        if (UpdateTrial.IsPending || AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
+        if (NativeStandby.Trial || UpdateTrial.IsPending || AttendedRestartTarget != null || !shown || !PrivateInternet || !isUpdateAdmin || quitting || terminating || directUpdateLifetime != null ||
             RosterBusy || fleetRefreshing || FleetBusy) return;
         var pending = PendingDirectUpdates();
         string Key(FleetDevice device) => DeviceKey(device.Peer) + ":" + ExecutableIdentity.Sha256;

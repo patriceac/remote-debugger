@@ -33,6 +33,7 @@ internal static class SupportService
             lifetime = new CancellationTokenSource();
             host = new SupportBrokerHost(lifetime.Token);
             host.Start();
+            if (NativeStandby.Installed) _ = host.ReturnToStandbyAsync(Stop);
         }
 
         protected override void OnStop() => StopHost();
@@ -88,7 +89,28 @@ internal sealed class SupportBrokerHost : IDisposable
         power.Start();
         server = Task.Run(AcceptAsync);
         unattended.Start();
+        if (NativeStandby.Installed) _ = Task.Run(() => NativeStandby.ListenAsync(unattended, lifetime), lifetime);
         _ = Task.Run(AfterServiceStartAsync, lifetime);
+    }
+
+    // Let SCM unload this session-only process once the Rust receiver is
+    // healthy. Recheck work immediately before stopping, including reconnects.
+    internal async Task ReturnToStandbyAsync(Action stop)
+    {
+        unattended.KeepActive();
+        while (!lifetime.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), lifetime).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (lifetime.IsCancellationRequested) return;
+            if (!unattended.CanPark || updates.HasActiveWork || power.RestartPending ||
+                File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
+                UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy)
+            {
+                unattended.KeepActive();
+                continue;
+            }
+            if (!unattended.NativeWork) { stop(); return; }
+        }
     }
 
     private async Task AfterServiceStartAsync()
@@ -156,6 +178,8 @@ internal sealed class SupportBrokerHost : IDisposable
             try
             {
                 var caller = SupportPipeIdentity.VerifyClient(pipe, configuration, unattended.Owns);
+                if (NativeStandby.Installed && caller.SessionId > 0 && !unattended.Owns(caller))
+                    unattended.NoteWorkspace(caller);
                 using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
                 while (true)
                 {

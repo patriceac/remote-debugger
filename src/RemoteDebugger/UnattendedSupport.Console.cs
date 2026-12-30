@@ -114,7 +114,7 @@ internal sealed partial class UnattendedSupportHost
             PresenceStartupTimedOut(Volatile.Read(ref presenceStartupDeadline), Environment.TickCount64))) StopWorker();
         if (worker == null) LaunchWorker(0, ["--unattended-agent", "--console-presence"]);
         bool leased = ObserveConsole(console, mode);
-        SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
+        if (!NativeStandby.Installed) SyncTray(mode == ReceiverMode.Presence ? console.Id : 0, console.UserSid ?? "");
         bool signIn = NeedsSignInHelper(mode, signInHelper != null);
         // WTS can still report the outgoing session as signed out until the new console attaches.
         if (mode == ReceiverMode.SignedOut && warmup?.Retiring(console.Id, Volatile.Read(ref consoleChange), Environment.TickCount64) == true) return;
@@ -287,6 +287,7 @@ internal sealed partial class UnattendedSupportHost
                 }
                 ownerRelayConnected = args.TryGetProperty("relayConnected", out var relay) && relay.ValueKind == JsonValueKind.True;
                 return new { active = true, serviceConsole, transitionTransport, transitionChange, videoSource,
+                    standby = args.TryGetProperty("ready", out _) ? DrainStandby() : null,
                     consoleChange = change?.AppliesTo(mode, console.Id, Environment.TickCount64) == true &&
                     (mode == ReceiverMode.SignedOut || InteractiveProcessLauncher.IsConsoleUnlocked(console.Id, console.UserSid!)) ? change : null };
             }

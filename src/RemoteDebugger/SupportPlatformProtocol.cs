@@ -170,18 +170,31 @@ internal static class ServiceProcessIdentity
     private const uint ServiceWin32OwnProcess = 0x00000010;
     private const int ErrorInsufficientBuffer = 122;
 
-    public static string VerifyRunningService(int pipeServerProcessId)
+    public static string VerifyRunningService(int pipeServerProcessId) =>
+        VerifyProcess(pipeServerProcessId, SupportPlatformPaths.ServiceName);
+
+    internal static void VerifyStandby(int clientProcessId) =>
+        VerifyProcess(clientProcessId, NativeStandby.ServiceName);
+
+    private static string VerifyProcess(int pipeServerProcessId, string name)
     {
         nint manager = OpenSCManager(null, null, ScManagerConnect);
         if (manager == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         try
         {
-            nint service = OpenService(manager, SupportPlatformPaths.ServiceName, ServiceQueryConfig | ServiceQueryStatus);
+            nint service = OpenService(manager, name, ServiceQueryConfig | ServiceQueryStatus);
             if (service == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             try
             {
                 var status = QueryStatus(service);
                 var config = QueryConfiguration(service);
+                if (name == NativeStandby.ServiceName)
+                {
+                    VerifyServiceIdentity(pipeServerProcessId, status.CurrentState, status.ProcessId, status.ServiceType, config.StartName);
+                    if (!string.Equals(config.BinaryPath, "\"" + NativeStandby.ServicePath + "\"", StringComparison.OrdinalIgnoreCase))
+                        throw new UnauthorizedAccessException("Unexpected RD standby service path.");
+                    return NativeStandby.ServicePath;
+                }
                 return ValidateScmAttestation(pipeServerProcessId, status.CurrentState, status.ProcessId,
                     status.ServiceType, config.StartName, config.BinaryPath);
             }
@@ -244,13 +257,19 @@ internal static class ServiceProcessIdentity
         string serviceStartName,
         string serviceCommand)
     {
+        VerifyServiceIdentity(pipeServerProcessId, serviceState, serviceProcessId, serviceType, serviceStartName);
+        return ValidateServiceCommand(serviceCommand);
+    }
+
+    private static void VerifyServiceIdentity(int pipeServerProcessId, uint serviceState, uint serviceProcessId,
+        uint serviceType, string serviceStartName)
+    {
         if (serviceState != ServiceRunning || serviceProcessId == 0 ||
             serviceProcessId != checked((uint)pipeServerProcessId) ||
             (serviceType & ServiceWin32OwnProcess) == 0)
             throw new UnauthorizedAccessException("The local support pipe PID does not match the running protected service.");
         if (!string.Equals(serviceStartName, "LocalSystem", StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("The local support service is not configured for LocalSystem.");
-        return ValidateServiceCommand(serviceCommand);
     }
 
     private static string ValidateServiceCommand(string command)

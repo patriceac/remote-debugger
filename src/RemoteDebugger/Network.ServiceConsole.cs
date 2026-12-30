@@ -23,13 +23,32 @@ public sealed partial class AgentServer
         internal string? Failure;
         internal bool Started; // guarded by authLock
         internal bool SignIn => State.Mode is ReceiverMode.SignedOut or ReceiverMode.LockScreen;
-        internal bool Available => !Stop.IsCancellationRequested && State.SessionId > 0 &&
-            InteractiveProcessLauncher.ActiveConsoleSessionId == State.SessionId &&
+        internal bool CurrentConsole => !Stop.IsCancellationRequested && State.SessionId > 0 &&
+            InteractiveProcessLauncher.ActiveConsoleSessionId == State.SessionId;
+        internal bool Available => CurrentConsole &&
             (State.Mode == ReceiverMode.Presence || State.Transport is { ServiceOwned: true } pipe &&
                 pipe.DesktopProcess.SessionId == State.SessionId && pipe.NetworkProcessId == Environment.ProcessId);
     }
 
     private volatile DesktopBinding? serviceDesktop;
+
+    // Called only by PairingTransport after controller proof. A successful launch is
+    // not a grant. Wait for the broker to verify the app on this exact login.
+    private async Task<DesktopBinding?> PrepareRegisteredDesktopAsync(ServiceConsole original, CancellationToken ct)
+    {
+        var result = await SupportPlatform.BrokerCallAsync("unattended.attach", new { prepareRegistered = original.Generation }, ct, 8);
+        if (!result.TryGetProperty("preparing", out var preparing) || !preparing.GetBoolean()) return null;
+        long deadline = Environment.TickCount64 + 8000;
+        while (serviceDesktop is { CurrentConsole: true } current &&
+            current.State.IsRegisteredLogin(original.Generation, original.SessionId))
+        {
+            if (current.Available) return current;
+            if (Environment.TickCount64 >= deadline) break;
+            await Task.Delay(50, ct);
+        }
+        return null;
+    }
+
     private readonly SemaphoreSlim captureReady = new(0, 1);
     private void MarkReady(DesktopBinding desktop)
     {

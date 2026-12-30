@@ -1,7 +1,8 @@
 #Requires -Version 7.0
 param(
     [string]$ExecutablePath = (Join-Path (Split-Path $PSScriptRoot) 'artifacts\release\RemoteDebugger.exe'),
-    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build\signing')
+    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RemoteDebugger-build\signing'),
+    [switch]$SkipRecovery
 )
 $ErrorActionPreference = 'Stop'
 if (!$PSBoundParameters.ContainsKey('SigningDirectory') -and !(Test-Path -LiteralPath "$SigningDirectory\publisher.pfx")) {
@@ -30,4 +31,4 @@ try {
     $password = $null
     if ($null -ne $certificate) { $certificate.Dispose() }
 }
-& "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh
+if (!$SkipRecovery) { & "$PSScriptRoot\Dev-Recovery.ps1" -Action Refresh }

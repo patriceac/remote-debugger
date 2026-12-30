@@ -376,6 +376,13 @@ public sealed class InternetAgent : IDisposable
         }
     }
     public void Start() => _ = RunAsync();
+    internal void ReceiveFromStandby(NativeDelivery delivery)
+    {
+        Connected = enabled && delivery.Connected;
+        PublicIp = delivery.PublicIp;
+        if (enabled && !stop.IsCancellationRequested && delivery.Channel != null && channels.Wait(0))
+            _ = OpenChannelAsync(delivery.Channel, delivery.ControllerIp ?? "");
+    }
     internal void SetAutomaticWan(bool value)
     {
         if (value == automaticWan) return;

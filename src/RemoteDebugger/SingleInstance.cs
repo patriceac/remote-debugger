@@ -86,6 +86,10 @@ internal sealed class SingleInstance : IDisposable
         await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
         try { await pipe.ConnectAsync(1500, token); }
+        catch (TimeoutException) when (request.Operation == "local.status" && NativeStandby.WakeForLocalStatus())
+        {
+            await pipe.ConnectAsync(10000, token);
+        }
         catch (TimeoutException) { throw new RemoteOperationException("local_unavailable", "Open Remote Debugger in this Windows session first."); }
         var hello = new byte[4];
         await pipe.ReadExactlyAsync(hello, token);

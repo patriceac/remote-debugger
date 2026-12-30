@@ -3,4 +3,12 @@
   <EmbeddedResource Include="$(UpdaterPayload)" LogicalName="RemoteDebugger.Updater.exe" />
 </ItemGroup>
 <ItemGroup><PackageReference Include="LZMA-SDK" Version="22.1.1" /></ItemGroup>
+<PropertyGroup Condition="'$(NativeStandby)' == 'true'">
+  <DefineConstants>$(DefineConstants);RD_NATIVE_STANDBY</DefineConstants>
+</PropertyGroup>
+<ItemGroup Condition="'$(NativeStandby)' == 'true' and '$(NativePayloadDir)' != ''">
+  <EmbeddedResource Include="$(NativePayloadDir)\RemoteDebugger.Standby.exe" LogicalName="RemoteDebugger.Standby.exe" />
+  <EmbeddedResource Include="$(NativePayloadDir)\RemoteDebugger.Tray.exe" LogicalName="RemoteDebugger.Tray.exe" />
+  <EmbeddedResource Include="$(NativePayloadDir)\RemoteDebugger.UpdateJob.exe" LogicalName="RemoteDebugger.UpdateJob.exe" />
+</ItemGroup>
 </Project>

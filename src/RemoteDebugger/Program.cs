@@ -9,6 +9,9 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--startup"] && NativeStandby.StartTray()) return 0;
+        if (args is ["--restore-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.RestoreStandby();
+        if (args is ["--check-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.Preflight();
         if (args is ["--user-software", var jobId]) return (int)UserSoftware.RunAsync(jobId).GetAwaiter().GetResult();
         if (args is ["--recover-update"]) return SupportInstaller.UpdateGuard.Recover();
         if (args is ["--installer-begin-upgrade" or "--installer-commit-upgrade" or "--installer-abort-upgrade", var owner] &&
@@ -97,6 +100,7 @@ public static class Program
             if (!instance.TryAcquire()) return 1;
         }
         bool controllerOnly = args.Contains("--controller");
+        if (NativeStandby.Installed && !loopbackOnly && !silentStartup) NativeStandby.StartTray();
         if (!loopbackOnly)
         {
             int trial = Array.IndexOf(args, "--update-transaction");

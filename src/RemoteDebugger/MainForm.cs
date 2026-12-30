@@ -279,7 +279,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
-        renderTimer.Tick += (_, _) => { _ = SyncConsoleReceiverAsync(); RefreshUiState(); RefreshDiscoveryIfDue(); };
+        renderTimer.Tick += (_, _) => { _ = SyncConsoleReceiverAsync(); RefreshUiState(); RefreshDiscoveryIfDue(); ReleaseIdleWorkspace(); };
         Load += (_, _) =>
         {
             RestoreWindowPlacement();
@@ -672,7 +672,7 @@ public sealed partial class MainForm : Forms.Form
         {
             menu.Items.Add("", null, async (_, _) => await TerminateSupportAsync()).WithText(() => UiText.EndSupport);
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("", null, (_, _) => RequestQuit()).WithText(() => UiText.Quit);
+            menu.Items.Add("", null, (_, _) => { NativeStandby.QuitTray(); RequestQuit(); }).WithText(() => UiText.Quit);
             tray.DoubleClick += (_, _) => ShowWorkspace();
         }
         tray.ContextMenuStrip = menu;
@@ -832,7 +832,7 @@ public sealed partial class MainForm : Forms.Form
         if (initialRole == 1)
         {
             if (agent == null && startAgentOnLaunch && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
-            if (client != null) _ = ResumeSavedSupportAsync();
+            if (client != null && !NativeStandby.LocalRequest) _ = ResumeSavedSupportAsync();
         }
         shown = true;
         if (!loopbackOnly) _ = Task.Run(() => UpdaterEnrollment.StartAsync(root, enrollmentLifetime.Token));
@@ -3021,6 +3021,26 @@ public sealed partial class MainForm : Forms.Form
     internal void RequestQuit()
     {
         if (quitting) return; quitting = true; Close();
+    }
+
+    private long idleSince;
+    private void ReleaseIdleWorkspace()
+    {
+        if (!NativeStandby.Installed || presenceView || loopbackOnly || !shown) return;
+        bool active = !trayVisible || Visible || LocalBusy || localOperations > 0 || RosterBusy || fleetRefreshing || wakeBusy || powerBusy ||
+            changingAdminMaintenance || InstallingUpdate || supportSession || agent?.Session.HasPaired == true ||
+            action != null || fileTransferLifetime != null || OwnedForms.Any(f => f.Visible) ||
+            agent is { SupportEnabled: true, IsServiceDesktop: false };
+        if (CanReleaseWorkspace(ref idleSince, Environment.TickCount64, active, consoleBusy) && !NativeStandby.Busy)
+            RequestQuit();
+    }
+
+    internal static bool CanReleaseWorkspace(ref long since, long now, bool active, bool checkingConsole)
+    {
+        if (active) { since = 0; return false; }
+        if (since == 0) since = now;
+        // The periodic health check may defer exit but must never restart the idle timer.
+        return !checkingConsole && now - since >= 10_000;
     }
 
     internal static bool AllowDesktopLogoff(Forms.CloseReason reason, bool presence, bool serviceDesktop, bool controlling) =>

@@ -1,4 +1,5 @@
 using RemoteDebugger.Core;
+using System.Text.Json;
 using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
@@ -9,6 +10,8 @@ public sealed partial class MainForm
     private string? internetSetupError;
     private bool internetConfigured;
     private bool machineReceiver;
+    private bool NativeMachineReceiver => machineReceiver && !presenceView && NativeStandby.Installed;
+    private long nextPresenceCheck;
     private bool PrivateInternet => internetConfigured;
     private bool managedRoster;
     private bool privateSupportEnabled;
@@ -42,15 +45,53 @@ public sealed partial class MainForm
         finally { enableSupport.Enabled = true; RefreshUiState(); }
     }
 
+    // Alternate logins cannot use the owner's broker. This hint only drives the UI.
+    // The local administrator and broker still validate their own sharing decisions.
+    internal static string? VerifiedMachineScope(byte[]? data, int session, uint active, Action<int> verify)
+    {
+        if (data is not { Length: > 0 and <= 512 } || session <= 0 || session != active) return null;
+        using var state = JsonDocument.Parse(data);
+        var value = state.RootElement;
+        int pid = value.Int("pid");
+        string scope = value.Str("scope");
+        if (pid <= 0 || value.Int("sessionId") != session || !AgentServer.ValidPrivateIdentity(scope) ||
+            !value.TryGetProperty("ready", out var ready) || ready.ValueKind != JsonValueKind.True) return null;
+        verify(pid);
+        return scope;
+    }
+
+    private void RefreshMachinePresence(bool force = false)
+    {
+        if (!NativeMachineReceiver || !Visible || !force && Environment.TickCount64 < nextPresenceCheck) return;
+        nextPresenceCheck = Environment.TickCount64 + 2000;
+        string? scope = null;
+        try
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\RemoteDebugger\Standby");
+            if (InteractiveProcessLauncher.SessionLocked(self.SessionId) == false)
+                scope = VerifiedMachineScope(key?.GetValue("Presence") as byte[], self.SessionId,
+                    InteractiveProcessLauncher.ActiveConsoleSessionId, ServiceProcessIdentity.VerifyStandby);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or
+            System.ComponentModel.Win32Exception or InvalidOperationException or JsonException or FormatException) { }
+        bool changed = WindowsSharingScope != scope;
+        WindowsSharingScope = scope;
+        allUsers.Checked = WindowsSharing.Enabled(scope);
+        if (changed) layoutAgent?.Invoke();
+    }
+
     private void UpdatePrivateAgentState()
     {
         if (machineReceiver)
         {
+            RefreshMachinePresence();
+            bool machineReady = presenceView || NativeMachineReceiver && WindowsSharingScope != null;
             enableSupport.Visible = pairingCountdownText.Visible = false;
-            agentHeading.SetText(() => presenceView ? UiText.GiveReady : UiText.AgentUnavailable);
-            agentSubtitle.SetText(() => presenceView ? UiText.GiveWaiting : UiText.NoActiveConnection);
-            agentSessionNote.SetText(() => presenceView ? UiText.Get("GiveAuthorizedOnly") : UiText.PcNoLongerAccessible);
-            agentNetworkState.SetText(() => presenceView ? UiText.Ready : UiText.Inactive);
+            agentHeading.SetText(() => machineReady ? UiText.GiveReady : UiText.AgentUnavailable);
+            agentSubtitle.SetText(() => machineReady ? UiText.GiveWaiting : UiText.NoActiveConnection);
+            agentSessionNote.SetText(() => machineReady ? UiText.Get("GiveAuthorizedOnly") : UiText.PcNoLongerAccessible);
+            agentNetworkState.SetText(() => machineReady ? UiText.Ready : UiText.Inactive);
             return;
         }
         if (agent is { SupportEnabled: false }) { enableSupport.Visible = false; return; }

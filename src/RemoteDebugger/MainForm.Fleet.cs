@@ -357,6 +357,7 @@ public sealed partial class MainForm
 
     private async Task UpdateAllDevicesAsync(FleetDevice[]? directTargets = null)
     {
+        NativeStandby.RequireDistributableBuild();
         if (UpdateTrial.IsPending || !PrivateInternet || !isUpdateAdmin || FleetBusy || fleetRefreshing || pairingBusy || clientUpdateBusy || terminating || action != null) return;
         if (directTargets == null && NewerDeviceKnown)
         { discoveryState.SetText(() => UiText.UpdateControllerFirst); return; }

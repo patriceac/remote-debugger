@@ -1,6 +1,14 @@
 #ifndef AppVersion
   #error AppVersion must be supplied by scripts\Build-Installer.ps1
 #endif
+#ifdef NativeStandby
+  #ifndef ReleaseDir
+    #error The local trial requires its own ReleaseDir
+  #endif
+  #ifdef RelayProfilePath
+    #error The local trial must retain the existing network profile
+  #endif
+#endif
 
 #define AppName "Remote Debugger"
 #define AppPublisher "Remote Debugger"
@@ -20,11 +28,16 @@ UsePreviousAppDir=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef NativeStandby
+OutputDir=..\artifacts\dogfood\0127\installer
+OutputBaseFilename=RemoteDebugger-{#AppVersion}-Local-Trial-Setup
+#else
 OutputDir=..\artifacts\installer
 #ifdef RelayProfilePath
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Private-Setup
 #else
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Setup
+#endif
 #endif
 SetupIconFile=..\src\RemoteDebugger\Assets\RemoteDebugger.ico
 UninstallDisplayIcon={app}\{#AppExeName}
@@ -53,12 +66,18 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 ; A signed relay address and public identifiers only. No enrollment credentials.
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
+#ifdef NativeStandby
+Source: "{#ReleaseDir}\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
+Source: "{#ReleaseDir}\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\build-info.json"; DestDir: "{app}"; Flags: ignoreversion
+#else
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: FreshInstall
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "..\artifacts\release\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\artifacts\release\build-info.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*.md"; DestDir: "{app}\docs"; Excludes: "VALIDATION*.md"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [Icons]
 Name: "{commonprograms}\Remote Debugger"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
@@ -139,6 +158,24 @@ var
 begin
   Result := '';
   InstalledPath := ExpandConstant('{autopf}\RemoteDebugger\{#AppExeName}');
+#ifdef NativeStandby
+  if (CompareText(GetComputerNameString, 'PC-PATRICE') <> 0) or
+     not FileExists(InstalledPath) or
+     not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Support\RemoteDebugger.Support.exe')) or
+     not FileExists(ExpandConstant('{commonappdata}\RemoteDebugger\Support\platform.json')) or
+     not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\RemoteDebugger.Updater.exe')) or
+     not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\enrolled.txt')) or
+     not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\ready.json')) then
+  begin
+    Result := 'This local trial requires the existing enrolled installation on PC-PATRICE.';
+    Exit;
+  end;
+  if FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\applying.json')) then
+  begin
+    Result := 'Finish the existing Remote Debugger update before installing this local trial.';
+    Exit;
+  end;
+#endif
   if not FileExists(InstalledPath) then Exit;
   if not GetVersionNumbers(InstalledPath, InstalledMS, InstalledLS) or
     not GetVersionNumbers(InstallerHelperPath(), CandidateMS, CandidateLS) then
@@ -181,11 +218,15 @@ begin
     UpgradePending := True;
     Exit;
   end;
+#ifdef NativeStandby
+  Result := CustomMessage('SupportSetupFailed');
+#else
   if not RunInstallerHelper('--installer-shutdown') then
   begin
     AbortUpgrade();
     Result := CustomMessage('InstallerShutdownFailed');
   end;
+#endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -220,6 +261,9 @@ begin
       Log('Verified the candidate under the original user and committed the protected upgrade.');
       Exit;
     end;
+#ifdef NativeStandby
+    RaiseException(CustomMessage('SupportSetupFailed'));
+#else
     if not ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'),
       '--installer-user-cleanup', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       RaiseException(CustomMessage('LegacyUninstallFailed'));
@@ -254,6 +298,7 @@ begin
     if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
     Log('Program Files installation and protected support service setup completed.');
     PostInstallIncomplete := False;
+#endif
   end;
 end;
 
