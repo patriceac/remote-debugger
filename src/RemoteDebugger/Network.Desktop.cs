@@ -117,9 +117,27 @@ public sealed partial class AgentServer
             : console.UserSid == null);
     }
 
+#if RD_NATIVE_DESKTOP
+    private static class DesktopHandoffApi
+    {
+        internal delegate int Grant(long generation, long remainingTicks, int facts);
+        internal delegate DesktopStart Start(long generation, int facts);
+        internal delegate int Interrupted(int facts);
+        internal static readonly Grant Eligible = NativeFrames.Export<Grant>("rd_receiver_desktop_grant");
+        internal static readonly Start Options = NativeFrames.Export<Start>("rd_receiver_desktop_start");
+        internal static readonly Interrupted Lost = NativeFrames.Export<Interrupted>("rd_receiver_desktop_interrupted");
+    }
+#endif
+
     internal static bool ValidDesktopGrant(DesktopHandoff grant, string fingerprint, string binary, bool signIn, DateTimeOffset now) =>
+#if RD_NATIVE_DESKTOP
+        DesktopHandoffApi.Eligible(grant.DesktopGeneration, (grant.ExpiresUtc - now).Ticks,
+            (grant.UpdateOnly ? 1 : 0) | (grant.AcceptedRestartTicketHash != null ? 2 : 0) |
+            (grant.MobileKey != null ? 4 : 0) | (signIn ? 8 : 0)) == 1 &&
+#else
         grant.DesktopGeneration > 0 && !grant.UpdateOnly && grant.AcceptedRestartTicketHash == null &&
         grant.ExpiresUtc > now && grant.ExpiresUtc <= now.AddSeconds(35) &&
+#endif
         grant.Fingerprint == fingerprint && grant.BinaryHash == binary && ValidPrivateIdentity(grant.ControllerFingerprint) &&
         PairingExchange.ValidHash(grant.GrantHash) && PairingExchange.ValidHash(grant.ControllerHash) &&
         (grant.MobileKey == null || !signIn && grant.MobileKey.Length == 124 &&
@@ -229,10 +247,30 @@ public sealed partial class AgentServer
         await RelayDesktopAsync(network, desktop, ct);
     }
 
-    private static bool CanRetryDesktopStart(Request r) =>
-        r.Operation == "screen.stream" && r.DesktopGeneration > 0 && r.Args.Str("codec") == "auto" &&
-        r.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == System.Text.Json.JsonValueKind.True &&
-        r.Args.TryGetProperty("retryDesktopStart", out var retry) && retry.ValueKind == System.Text.Json.JsonValueKind.True;
+    [Flags] private enum DesktopStart { None = 0, Follow = 1, Retry = 2 }
+    private static DesktopStart DesktopStartOptions(Request r)
+    {
+        if (r.Operation != "screen.stream" || r.DesktopGeneration <= 0) return DesktopStart.None;
+        bool Option(string key) => r.Args.ValueKind == JsonValueKind.Object &&
+            r.Args.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+#if RD_NATIVE_DESKTOP
+        return DesktopHandoffApi.Options(r.DesktopGeneration, 1 | (r.Args.Str("codec") == "auto" ? 2 : 0) |
+            (Option("followDesktop") ? 4 : 0) | (Option("retryDesktopStart") ? 8 : 0));
+#else
+        if (r.Args.Str("codec") != "auto" || !Option("followDesktop")) return DesktopStart.None;
+        return Option("retryDesktopStart") ? DesktopStart.Follow | DesktopStart.Retry : DesktopStart.Follow;
+#endif
+    }
+
+    private static bool CanRetryDesktopStart(Request r) => DesktopStartOptions(r).HasFlag(DesktopStart.Retry);
+
+    private static bool DesktopStartInterrupted(Exception ex, bool negotiating, CancellationToken ct, CancellationToken local) =>
+#if RD_NATIVE_DESKTOP
+        DesktopHandoffApi.Lost((negotiating ? 1 : 0) | (ct.IsCancellationRequested ? 2 : 0) |
+            (ex is IOException ? 4 : 0) | (ex is OperationCanceledException ? 8 : 0) | (local.IsCancellationRequested ? 16 : 0)) == 1;
+#else
+        negotiating && !ct.IsCancellationRequested && (ex is IOException || ex is OperationCanceledException && local.IsCancellationRequested);
+#endif
 
     // A single service-side stream owns the viewer's negotiation, frame sequence and
     // ACK window. Replacing a capture pipe never requires another viewer request.
@@ -461,8 +499,7 @@ public sealed partial class AgentServer
                 return true;
             }
         }
-        catch (Exception ex) when (negotiating && !ct.IsCancellationRequested &&
-            (ex is IOException || ex is OperationCanceledException && local.IsCancellationRequested)) { }
+        catch (Exception ex) when (DesktopStartInterrupted(ex, negotiating, ct, local.Token)) { }
         if (video != null) return true;
         if (!CanRetryDesktopStart(request)) return false;
         await Wire.WriteAsync(network, Reply.Failure(request.Id, "session_changed", "Windows is switching desktops.") with { KeepAlive = true }, ct);

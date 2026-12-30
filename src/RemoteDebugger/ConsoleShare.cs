@@ -13,6 +13,10 @@ namespace RemoteDebugger;
 // nor a controller token. Only an approved administrator can use the existing broker pipe.
 internal static partial class ConsoleShare
 {
+#if RD_NATIVE_DESKTOP
+    internal static bool IsDesktopOperation(string operation) => AgentServer.IsDesktopOperation(operation);
+    internal static bool IsUserOperation(string operation) => AgentServer.IsUserOperation(operation);
+#else
     internal static bool IsDesktopOperation(string operation) =>
         operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";
 
@@ -25,6 +29,7 @@ internal static partial class ConsoleShare
         "upload.begin" or "upload.chunk" or "upload.status" or "upload.commit" or "upload.abort" or
         "shell.dropTarget" or "shell.selection" or "shell.positionDesktop" or
         "files.manifest" or "files.conflicts" or "files.createDirectories";
+#endif
 
     private static Forms.NotifyIcon Tray(Icon icon, string status) =>
         new() { Icon = icon, Text = "Remote Debugger — " + status };

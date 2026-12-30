@@ -2,6 +2,9 @@
 //! use 100 ns units. Silence is measured on the monotonic clock, never UTC.
 mod access;
 mod channel;
+mod discovery;
+mod handoff;
+mod operation;
 
 const SECOND: i64 = 10_000_000;
 const SILENCE: i64 = 15 * SECOND;

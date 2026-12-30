@@ -189,6 +189,7 @@ public sealed partial class AgentServer
         await end;
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool OwnerOperation(string operation) => operation is
         "session.heartbeat" or "session.disconnect" or "session.end" or "revoke" or "connection.candidates";
 
@@ -200,6 +201,7 @@ public sealed partial class AgentServer
         ReceiverMode.Presence => AllowsPresenceRequest(operation),
         _ => false
     };
+#endif
 
     internal static bool MatchesDesktop(long request, long current, long initial) =>
 #if RD_NATIVE_DESKTOP

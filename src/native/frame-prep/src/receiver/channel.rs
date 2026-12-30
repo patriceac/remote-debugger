@@ -108,18 +108,25 @@ pub unsafe extern "system" fn rd_receiver_route(
     current: i64,
     initial: i64,
 ) -> i32 {
-    if name.is_null() || !(1..=128).contains(&len) {
-        return 0;
-    }
     let mut op = [0u8; 128];
+    let Some(name) = (unsafe { operation(name, len, &mut op) }) else {
+        return Route::Deny as i32;
+    };
+    route(name.as_bytes(), facts, requested, current, initial) as i32
+}
+
+pub(super) unsafe fn operation(name: *const u16, len: i32, op: &mut [u8; 128]) -> Option<&str> {
+    if name.is_null() || !(1..=128).contains(&len) {
+        return None;
+    }
     let units = unsafe { std::slice::from_raw_parts(name, len as usize) };
     for (out, &unit) in op.iter_mut().zip(units) {
         if !(1..=127).contains(&unit) {
-            return 0;
+            return None;
         }
         *out = unit as u8;
     }
-    route(&op[..units.len()], facts, requested, current, initial) as i32
+    std::str::from_utf8(&op[..units.len()]).ok()
 }
 
 // The signed app supplies the live Windows console and phone capabilities.
@@ -164,6 +171,29 @@ const INPUT: u32 = 1;
 const UPDATE: u32 = 2;
 const HEARTBEAT: u32 = 4;
 const COMMAND: u32 = 8;
+
+// Advertise the current console's capabilities in a heartbeat. These bits
+// describe the UI only. Each subsequent request still passes admission.
+#[unsafe(no_mangle)]
+pub extern "system" fn rd_receiver_capabilities(facts: u32) -> u32 {
+    const WORKER: u32 = 1;
+    const BINDING: u32 = 2;
+    const READY: u32 = 4;
+    const REGISTERED: u32 = 8;
+    const MOBILE: u32 = 16;
+    const SHARED_TOOLS: u32 = 32;
+    let has = |mask| facts & mask == mask;
+    let screen_only = if has(BINDING) {
+        !has(READY) || !has(REGISTERED) && !has(SHARED_TOOLS)
+    } else {
+        has(WORKER)
+    };
+    let commands = !has(MOBILE) && (has(SHARED_TOOLS) || !screen_only);
+    u32::from(has(BINDING) && !has(MOBILE))
+        | (u32::from(screen_only) << 1)
+        | (u32::from(commands) << 2)
+        | (u32::from(!has(SHARED_TOOLS)) << 3)
+}
 
 // One ordered reader owns this channel. Register cancellation once per
 // granted role, but refresh its timeout on every subsequent request.
@@ -215,6 +245,33 @@ pub extern "system" fn rd_receiver_next(flags: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn heartbeat_tracks_the_current_desktop_and_controller() {
+        for facts in 0..64 {
+            let worker = facts & 1 != 0;
+            let bound = facts & 2 != 0;
+            let ready = facts & 4 != 0;
+            let registered = facts & 8 != 0;
+            let phone = facts & 16 != 0;
+            let tools = facts & 32 != 0;
+            let caps = rd_receiver_capabilities(facts);
+            assert_eq!(caps & 1 != 0, bound && !phone);
+            assert_eq!(
+                caps & 2 != 0,
+                if bound {
+                    !ready || !registered && !tools
+                } else {
+                    worker
+                }
+            );
+            assert_eq!(
+                caps & 4 != 0,
+                !phone && (tools || if bound { ready && registered } else { !worker })
+            );
+            assert_eq!(caps & 8 != 0, !tools);
+        }
+    }
+
     #[test]
     fn a_channel_renews_without_duplicating_grant_callbacks() {
         let mut roles = 0;

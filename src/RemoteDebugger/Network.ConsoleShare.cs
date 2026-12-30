@@ -25,6 +25,7 @@ public sealed partial class AgentServer
             serviceDesktop?.SignIn ?? (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence));
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool IsSignInOperation(string operation, bool restarting) =>
         ConsoleShare.IsDesktopOperation(operation) || operation is "session.end" or "session.disconnect" or "revoke" or
             "session.heartbeat" or "connection.candidates" or "status" or "maintenance.status" or "ui.input.open" ||
@@ -34,6 +35,7 @@ public sealed partial class AgentServer
         WindowsAdmin.IsInstallationTask(operation) || operation == "maintenance.status" ||
         operation is "admin.inspect" or "admin.checkNow" or "pair.v2" or "session.heartbeat" or "session.end" or "session.disconnect" or
             "revoke" or "status" or "connection.candidates" or "ui.input.open";
+#endif
 
     internal static bool CanUseSharedTools(ServiceConsole console, DesktopTransport? share, bool windows, bool enabled) =>
         windows && enabled && console is { Mode: ReceiverMode.Presence, SessionId: > 0 } &&

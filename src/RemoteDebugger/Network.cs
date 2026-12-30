@@ -725,50 +725,6 @@ public sealed partial class AgentServer : IDisposable
         Vault.Save(authPath, []);
         Status?.Invoke("Access revoked. Active operations cancelled.");
     }
-    private async Task DiscoverAsync(UdpClient activeDiscovery)
-    {
-        var challenges = new Dictionary<string, (string Nonce, DateTimeOffset Expires)>();
-        while (!stop.IsCancellationRequested)
-        {
-            try
-            {
-                var r = await activeDiscovery.ReceiveAsync(stop.Token);
-                if (!SupportEnabled || r.Buffer.Length > 2048) continue;
-                string endpoint = r.RemoteEndPoint.ToString();
-                if (r.Buffer.Length == Discovery.Query.Length && Encoding.UTF8.GetString(r.Buffer) == Discovery.Query)
-                {
-                    foreach (string expired in challenges.Where(p => p.Value.Expires < DateTimeOffset.UtcNow).Select(p => p.Key).ToArray()) challenges.Remove(expired);
-                    if (challenges.Count >= 128) continue;
-                    string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                    challenges[endpoint] = (nonce, DateTimeOffset.UtcNow.AddSeconds(10));
-                    await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { nonce }), r.RemoteEndPoint, stop.Token);
-                    continue;
-                }
-                if (!challenges.TryGetValue(endpoint, out var pending) || pending.Expires < DateTimeOffset.UtcNow) continue;
-                try
-                {
-                    var proof = JsonSerializer.Deserialize<Discovery.Authorization>(r.Buffer, Json.Options);
-                    if (proof == null || proof.Nonce != pending.Nonce || proof.Mobile != null && privateProfile == null) continue;
-                    if (proof.Mobile == null)
-                        UpdateAdminProof.Verify(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "");
-                    else
-                        UpdateAdminProof.VerifyMobile(proof.Proof ?? "", pending.Nonce, Discovery.Identity, "support.discover", proof.Binary ?? "", proof.Mobile, DateTimeOffset.UtcNow, privateProfile!.GroupId);
-                    challenges.Remove(endpoint);
-                    if (privateProfile != null && (!ValidPrivateIdentity(proof.Discovery) ||
-                        !await PrivateAccess.DiscoveryAllowedAsync(securityRoot, privateProfile, Fingerprint,
-                            proof.Mobile?.PublicKey, proof.Discovery!, stop.Token))) continue;
-                    if (!SupportEnabled) continue;
-                    await activeDiscovery.SendAsync(JsonSerializer.SerializeToUtf8Bytes(
-                        new { nonce = pending.Nonce, peer = new Peer(Environment.MachineName, "", Port, Fingerprint, Internet?.SupportId ?? "") }, Json.Options),
-                        r.RemoteEndPoint, stop.Token);
-                }
-                catch (Exception ex) when (ex is JsonException or UnauthorizedAccessException or ArgumentException or CryptographicException or
-                    FormatException or System.Net.Http.HttpRequestException or IOException || ex is OperationCanceledException && !stop.IsCancellationRequested) { }
-            }
-            catch (SocketException ex) when (Discovery.PeerClosed(ex)) { }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { return; }
-        }
-    }
     private async Task AcceptAsync(TcpListener activeListener, long generation)
     {
         try
@@ -896,9 +852,10 @@ public sealed partial class AgentServer : IDisposable
                 var r = await Wire.ReadAsync<Request>(tls, handshake.Token);
                 while (true)
                 {
+                    var op = Classify(r.Operation);
                     var binding = serviceDesktop;
                     string? mobileKey = IsServiceDesktop ? controllerMobileKey : mobile?.PublicKey;
-                    if (RejectRequest(r, binding, localDesktop && !desktopLifetime.IsCancellationRequested,
+                    if (RejectRequest(r, op, binding, localDesktop && !desktopLifetime.IsCancellationRequested,
                         allowedAtAccept && SupportEnabled, mobileKey != null) is { } rejection)
                     {
                         await Wire.WriteAsync(tls, rejection, timeout.Token);
@@ -915,7 +872,7 @@ public sealed partial class AgentServer : IDisposable
                         // The next complete request is still on the same outer
                         // channel. Reopen ordered input/update only on the pipe.
                         timeout.CancelAfter(TimeSpan.FromHours(12));
-                        if (flow.Heartbeat && r.Operation == "session.heartbeat")
+                        if (flow.Heartbeat && op.Action == Handler.Heartbeat)
                             r = r with { Args = Json.Element(new { keepAlive = true }) };
                         await ForwardDesktopAsync(tls, r, inputOpen ?? updateOpen, timeout.Token);
                         return;
@@ -1038,7 +995,7 @@ public sealed partial class AgentServer : IDisposable
                             commandGrant = grant.Register(timeout.Cancel);
                         bool lockRequested = RequestsScreenLock(r);
                         var tools = authorized && !updateOnly && !resumePending &&
-                            (r.Operation == "session.heartbeat" || ConsoleShare.IsUserOperation(r.Operation))
+                            (op.Action == Handler.Heartbeat || op.Has(Scope.User))
                             ? SharedTools(binding, mobileKey) : null;
                         bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready &&
                             (!UnattendedSupport.IsWorker && Environment.UserInteractive || binding is { Ready: true, State.Mode: ReceiverMode.Registered });
@@ -1048,11 +1005,11 @@ public sealed partial class AgentServer : IDisposable
                             session.Observe();
                             if (directSource != null) automaticWan.ObserveDirect(directSource);
                         }
-                        var route = SelectRoute(r, binding, mobileKey != null, authorized && !grant.IsCancellationRequested, resumePending, tools != null);
+                        var route = SelectRoute(r, op, binding, mobileKey != null, authorized && !grant.IsCancellationRequested, resumePending, tools != null);
                         if (route == Route.Deny) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
                         else if (route == Route.Shutdown)
                         {
-                            reply = r.Operation == "session.heartbeat" ? Reply.Success(r.Id, new { shuttingDown = true })
+                            reply = op.Action == Handler.Heartbeat ? Reply.Success(r.Id, new { shuttingDown = true })
                                 : Reply.Failure(r.Id, "device_shutting_down", "Windows is shutting down.");
                             await Wire.WriteAsync(tls, reply, timeout.Token);
                             streamSender.ShutdownSent.TrySetResult();
@@ -1080,14 +1037,14 @@ public sealed partial class AgentServer : IDisposable
                             {
                                 "screen.refresh" => Reply.Success(r.Id, new { requested = false }),
                                 "status" => Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, desktopReady = false }),
-                                _ => Reply.Failure(r.Id, r.Operation == "screen.stream" ? "stream_failed" : "session_changed", "Windows is switching desktops.")
+                                _ => Reply.Failure(r.Id, op.Action == Handler.Stream ? "stream_failed" : "session_changed", "Windows is switching desktops.")
                             };
                         else if (route == Route.UserTools && tools != null && binding != null)
                         {
                             // Never dispatch user commands in the service process, even on a pipe failure.
                             using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding.Stop.Token);
                             await using var pipe = await OpenShareAsync(r, share.Token, tools);
-                            if (r.Operation is "file.upload" or "file.download")
+                            if (op.Action == Handler.Transfer)
                             {
                                 timeout.CancelAfter(TimeSpan.FromHours(12));
                                 await RelayDesktopAsync(tls, pipe, share.Token);
@@ -1124,12 +1081,12 @@ public sealed partial class AgentServer : IDisposable
                         else if (lockRequested && (!CanLockScreen() || !(binding == null ? await Native.TryLockScreenAsync(timeout.Token)
                             : await LockServiceDesktopAsync(r, binding, grant, timeout.Token))))
                             reply = Reply.Failure(r.Id, "lock_failed", "Windows could not confirm the screen was locked. The session remains open.");
-                        else if (r.Operation == "screen.lock")
+                        else if (op.Action == Handler.Lock)
                             reply = Reply.Success(r.Id, new { lockRequested });
-                        else if (UnattendedSupport.IsPresence && ConsoleShare.IsDesktopOperation(r.Operation))
+                        else if (UnattendedSupport.IsPresence && op.Has(Scope.Desktop))
                         {
                             using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding?.Stop.Token ?? default);
-                            if (r.Operation == "screen.stream")
+                            if (op.Action == Handler.Stream)
                             {
                                 timeout.CancelAfter(TimeSpan.FromHours(1));
                                 await StreamSharedDesktopAsync(tls, r, share.Token);
@@ -1137,40 +1094,39 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = await CallSharedDesktopAsync(r, share.Token);
                         }
-                        else if (r.Operation == "maintenance.status")
+                        else if (op.Action == Handler.Maintenance)
                             reply = Reply.Success(r.Id, SessionMaintenanceStatus());
-                        else if (UnattendedSupport.ScreenOnly && r.Operation == "status")
+                        else if (UnattendedSupport.ScreenOnly && op.Action == Handler.Status)
                             reply = Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, elevated = false,
                                 signedOut = UnattendedSupport.IsLockScreenOnly, display = IsServiceDesktop ? DesktopCapture.State() : null,
                                 clock = UnattendedSupport.IsLockScreenOnly ? SignedOutDesktop.ClockState : null });
-                        else if (r.Operation == "screen.refresh")
+                        else if (op.Action == Handler.Refresh)
                         {
                             WakeCapture(); reply = Reply.Success(r.Id, new { requested = true });
                         }
-                        else if (r.Operation == "session.heartbeat")
+                        else if (op.Action == Handler.Heartbeat)
                         {
                             if (flow.Bind(ChannelRole.Heartbeat, !flow.Heartbeat && r.Args.TryGetProperty("keepAlive", out var keepAlive)
                                 && keepAlive.ValueKind == JsonValueKind.True, timeout))
                                 heartbeatGrant = grant.Register(timeout.Cancel);
                             session.Observe();
+                            var capabilities = HeartbeatCapabilities(binding, mobileKey != null, tools != null);
                             reply = flow.Heartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
                                 ? Reply.Success(r.Id, new { ready = true })
                                 : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = flow.Heartbeat,
                                     desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
-                                    followDesktop = binding != null && mobileKey == null,
-                                    screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered && tools == null,
+                                    followDesktop = capabilities.Follow, screenShareOnly = capabilities.ScreenOnly,
                                     // 0.9.91 controllers need this flag to select the user command path.
-                                    userCommands = mobileKey == null && (tools != null || (binding == null ? !UnattendedSupport.IsWorker : binding is { Ready: true, State.Mode: ReceiverMode.Registered })),
-                                    clipboardAvailable = tools == null,
+                                    userCommands = capabilities.Commands, clipboardAvailable = capabilities.Clipboard,
                                     console = mobile == null ? ConsolePosition() : null, canLockScreen = CanLockScreen(), agentBinarySha256 = ExecutableIdentity.Sha256, controllerBinarySha256 = controllerBinaryHash, binaryMatched = Session.BinaryMatched, processId = Environment.ProcessId, maintenance = await HeartbeatMaintenanceAsync(timeout.Token) });
                         }
-                        else if (r.Operation == "session.disconnect")
+                        else if (op.Action == Handler.Disconnect)
                         {
                             Native.ReleaseAllInput(); Operations.Clipboard?.Pause(); session.Disconnect();
                             _ = automaticWan.Stop();
                             reply = Reply.Success(r.Id, new { session = Session, lockRequested });
                         }
-                        else if (r.Operation == "update.resume")
+                        else if (op.Action == Handler.Resume)
                         {
                             if (resumed == null || resumed.ExpiresUtc <= DateTimeOffset.UtcNow ||
                                 !Safety.Equal(resumed.TicketHash, Safety.Hash(r.Args.Str("ticket"))))
@@ -1181,7 +1137,7 @@ public sealed partial class AgentServer : IDisposable
                                 reply = Reply.Success(r.Id, new { resumed = true, agentBinarySha256 = ExecutableIdentity.Sha256, binaryMatched = Session.BinaryMatched });
                             }
                         }
-                        else if (r.Operation is "session.end" or "revoke")
+                        else if (op.Action == Handler.End)
                         {
                             // Keep this socket alive until the controller knows whether
                             // an armed replacement was safely cancelled.
@@ -1200,9 +1156,9 @@ public sealed partial class AgentServer : IDisposable
                             finally { updateGate.Release(); }
                             return;
                         }
-                        else if (r.Operation == "update.open" && !Guid.TryParse(r.Id, out _))
+                        else if (op.Action == Handler.UpdateOpen && !Guid.TryParse(r.Id, out _))
                             reply = Reply.Failure(r.Id, "invalid_id", "Request id must be a UUID.");
-                        else if (r.Operation == "update.open")
+                        else if (op.Action == Handler.UpdateOpen)
                         {
                             // The controller keeps this authenticated stream open
                             // for the ordered update transfer. Tie its lifetime to
@@ -1215,7 +1171,7 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = Reply.Success(r.Id, new { ready = true, binaryChunks = true });
                         }
-                        else if (r.Operation == "update.transfer")
+                        else if (op.Action == Handler.UpdateTransfer)
                         {
                             await updateGate.WaitAsync(timeout.Token);
                             try
@@ -1279,23 +1235,23 @@ public sealed partial class AgentServer : IDisposable
                             { r = await Wire.ReadAsync<Request>(tls, timeout.Token); continue; }
                             return;
                         }
-                        else if (r.Operation == "connection.candidates")
+                        else if (op.Action == Handler.Candidates)
                         {
                             var wan = await RequestedWanAsync(r, grant);
                             reply = Reply.Success(r.Id, new { candidates = DirectEndpoints(), wan });
                         }
-                        else if (r.Operation == "platform.ensureCurrent" && !Session.BinaryMatched)
+                        else if (op.Action == Handler.EnsureCurrent && !Session.BinaryMatched)
                             reply = Reply.Failure(r.Id, "binary_mismatch", "Verify the installed agent update before refreshing the support service.");
-                        else if (Session.State == "updating" && r.Operation is not ("status" or "maintenance.status" or "cancel" or "platform.ensureCurrent"))
+                        else if (Session.State == "updating" && op.Action is not (Handler.Status or Handler.Maintenance or Handler.Cancel or Handler.EnsureCurrent))
                             reply = Reply.Failure(r.Id, "update_in_progress", "Wait for the current update to finish before starting support.");
-                        else if (r.Operation.StartsWith("power.", StringComparison.Ordinal))
+                        else if (op.Action == Handler.Power)
                         {
                             using var powerLifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             reply = await HandlePowerAsync(r, powerLifetime.Token);
                         }
-                        else if (r.Operation == "ui.input.open" && !Guid.TryParse(r.Id, out _))
+                        else if (op.Action == Handler.InputOpen && !Guid.TryParse(r.Id, out _))
                             reply = Reply.Failure(r.Id, "invalid_id", "Request id must be a UUID.");
-                        else if (r.Operation == "ui.input.open")
+                        else if (op.Action == Handler.InputOpen)
                         {
                             // The controller keeps this authenticated stream open for
                             // ordered mouse/keyboard requests. Tie its lifetime to the
@@ -1317,16 +1273,16 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = Reply.Success(r.Id, new { ready = true, inputBatches = true });
                         }
-                        else if (r.Operation == "ui.input" && r.SignInDesktop && !UnattendedSupport.IsWorker)
+                        else if (op.Action == Handler.Input && r.SignInDesktop && !UnattendedSupport.IsWorker)
                             reply = Reply.Success(r.Id, new { sent = false, applied = false });
-                        else if (r.Operation is "file.upload" or "file.download")
+                        else if (op.Action == Handler.Transfer)
                         {
                             timeout.CancelAfter(TimeSpan.FromHours(12));
                             using var transferGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             await Operations.TransferAsync(tls, r, session.Observe, transferGrant.Token);
                             return;
                         }
-                        else if (r.Operation == "screen.stream")
+                        else if (op.Action == Handler.Stream)
                         {
                             bool mobileWan = mobile != null && directSource != null && AutomaticWan.IsPublic(directSource);
                             if (WanLatency.Enabled && transport is WebSocketStream relayStream && Internet is { } internet)
@@ -1341,15 +1297,15 @@ public sealed partial class AgentServer : IDisposable
                             finally { running.TryRemove(r.Id, out _); Native.ReleaseAllInput(); Status?.Invoke("Live screen stream ended."); }
                             return;
                         }
-                        else if (r.Operation == "cancel") { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
+                        else if (op.Action == Handler.Cancel) { if (running.TryGetValue(r.Args.Str("id"), out var job)) job.Cancel(); reply = Reply.Success(r.Id, new { cancellationRequested = true }); }
                         else if (WindowsAdmin.IsInstallationTask(r.Operation) && !CanMaintainInstallation())
                             reply = Reply.Failure(r.Id, "administrator_required", WindowsAdmin.Required);
-                        else if (r.Operation == "command" && (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive))
+                        else if (op.Action == Handler.Command && (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive))
                             reply = Reply.Failure(r.Id, "session_changed", "The active Windows desktop is unavailable.");
-                        else if (r.Operation is "maintenance.session" or "maintenance.elevated")
+                        else if (op.Action == Handler.Unsupported)
                             reply = Reply.Failure(r.Id, "unsupported", "Use command on the signed-in desktop. Windows controls elevation.");
                         else if (!Guid.TryParse(r.Id, out _)) reply = Reply.Failure(r.Id, "invalid_id", "Request id must be a UUID.");
-                        else if (r.Operation is "clipboard.begin" or "clipboard.read" or "clipboard.write" or "shell.dropTarget" or "shell.selection" or "shell.positionDesktop" or "files.manifest" or "files.conflicts" or "files.createDirectories" or "upload.begin" or "wake.info" or "screenshot" or "monitors" or "status" or "file.info" or "file.read" or "files" or "processes" or "process.info" or "system" or "network" or "services" or "events" or "history" or "windows" or "ui.inspect" or "upload.chunk" or "upload.status" or "ui.input") reply = await ExecuteAsync(r, grant);
+                        else if (op.Action is Handler.Direct or Handler.Status or Handler.Input) reply = await ExecuteAsync(r, grant);
                         else if (requests.Count >= 2048 && !requests.ContainsKey(r.Id)) reply = Reply.Failure(r.Id, "session_limit", "Restart the agent to clear its 2048-mutation retry cache.");
                         else
                         {
@@ -1358,9 +1314,9 @@ public sealed partial class AgentServer : IDisposable
                             reply = entry.Signature == signature ? await entry.Job.Value : Reply.Failure(r.Id, "id_conflict", "Request id already used with different arguments.");
                         }
                     }
-                    var continuation = flow.Next(reply.Ok, r.Operation == "session.disconnect");
+                    var continuation = flow.Next(reply.Ok, op.Action == Handler.Disconnect);
                     await Wire.WriteAsync(tls, reply with { KeepAlive = continuation.Keep }, timeout.Token);
-                    if (UnattendedSupport.ScreenOnly && r.Operation == "session.disconnect" && reply.Ok) await TerminateAsync();
+                    if (UnattendedSupport.ScreenOnly && op.Action == Handler.Disconnect && reply.Ok) await TerminateAsync();
                     if (!continuation.Read) return;
                     r = await Wire.ReadAsync<Request>(tls, timeout.Token);
                     if (inputOpen != null && r.Operation == "ui.input") WanLatency.Input("received", r.Args);

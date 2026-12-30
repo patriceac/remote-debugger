@@ -11,9 +11,13 @@ public sealed partial class AgentServer
 #if RD_NATIVE_DESKTOP
     private static class ReceiverApi
     {
+        internal unsafe delegate Handler Operation(char* name, int length, out Scope scopes);
+        internal static readonly Operation Classify = NativeFrames.Export<Operation>("rd_receiver_operation");
         internal delegate Admission Gate(int facts, long requested, long attached);
         internal unsafe delegate Route Select(char* op, int length, int facts, long requested, long current, long initial);
         internal delegate int Continue(int facts);
+        internal delegate int Capabilities(int facts);
+        internal static readonly Capabilities Advertise = NativeFrames.Export<Capabilities>("rd_receiver_capabilities");
         internal delegate int Register(ref int roles, ChannelRole role, int open);
         internal delegate int Duration(int requested, int worker, int live);
         internal static readonly Gate Admit = NativeFrames.Export<Gate>("rd_receiver_admit");
@@ -24,25 +28,40 @@ public sealed partial class AgentServer
     }
 #endif
 
+    private static (bool Follow, bool ScreenOnly, bool Commands, bool Clipboard) HeartbeatCapabilities(
+        DesktopBinding? binding, bool mobile, bool tools)
+    {
+        bool worker = UnattendedSupport.IsWorker, ready = binding?.Ready == true;
+        bool registered = binding?.State.Mode == ReceiverMode.Registered;
+#if RD_NATIVE_DESKTOP
+        int flags = ReceiverApi.Advertise((worker ? 1 : 0) | (binding != null ? 2 : 0) | (ready ? 4 : 0) |
+            (registered ? 8 : 0) | (mobile ? 16 : 0) | (tools ? 32 : 0));
+        return ((flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0);
+#else
+        return (binding != null && !mobile, binding == null ? worker : !ready || !registered && !tools,
+            !mobile && (tools || (binding == null ? !worker : ready && registered)), !tools);
+#endif
+    }
+
     // Only the transport and verified desktop can supply these facts. Never
     // derive a capability from a requested operation or a prior RPC on the socket.
-    private Reply? RejectRequest(Request r, DesktopBinding? binding, bool local, bool enabled, bool mobile)
+    private Reply? RejectRequest(Request r, ReceiverOperation op, DesktopBinding? binding, bool local, bool enabled, bool mobile)
     {
         bool service = IsServiceDesktop;
         bool worker = UnattendedSupport.IsWorker;
-        bool desktop = service && DesktopRequestAllowed(worker ? ReceiverMode.SignedOut : ReceiverMode.Registered, r.Operation);
+        bool desktop = service && op.Allows(worker ? ReceiverMode.SignedOut : ReceiverMode.Registered, r.Operation);
         bool limited = UnattendedSupport.ScreenOnly && (binding == null || UpdateAdminProof.IsAdminRequest(r.Operation));
         long attached = Volatile.Read(ref attachedGeneration);
 #if RD_NATIVE_DESKTOP
         var check = ReceiverApi.Admit((service ? 1 : 0) | (local ? 2 : 0) | (desktop ? 4 : 0) | (enabled ? 8 : 0) |
-            (limited ? 16 : 0) | (limited && AllowsPresenceRequest(r.Operation) ? 32 : 0) | (mobile ? 64 : 0) |
+            (limited ? 16 : 0) | (limited && op.Has(Scope.Presence) ? 32 : 0) | (mobile ? 64 : 0) |
             (privateProfile != null ? 128 : 0) | (mobile && MobileController.Allows(r.Operation) ? 256 : 0) |
             (worker ? 512 : 0) | (UnattendedSupport.IsPresence ? 1024 : 0) | (binding?.SignIn == true ? 2048 : 0),
             r.DesktopGeneration, attached);
 #else
         var check = service && (!local || !desktop || attached <= 0 || r.DesktopGeneration != 0 && r.DesktopGeneration != attached)
             ? Admission.Changed : !enabled ? Admission.Disabled :
-            limited && !AllowsPresenceRequest(r.Operation) ? Admission.Limited :
+            limited && !op.Has(Scope.Presence) ? Admission.Limited :
             mobile && (privateProfile == null || !MobileController.Allows(r.Operation) ||
                 worker && (!UnattendedSupport.IsPresence || binding?.SignIn == true)) ? Admission.Phone : Admission.Accept;
 #endif
@@ -57,34 +76,36 @@ public sealed partial class AgentServer
         };
     }
 
-    private unsafe Route SelectRoute(Request r, DesktopBinding? binding, bool mobile, bool authorized, bool resuming, bool tools)
+    private unsafe Route SelectRoute(Request r, ReceiverOperation op, DesktopBinding? binding, bool mobile, bool authorized, bool resuming, bool tools)
     {
         if (!authorized || session.ShouldExit) return Route.Deny;
         bool signIn = UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence;
-        bool follow = binding != null && !mobile && r.Operation == "screen.stream" && r.DesktopGeneration > 0 &&
-            r.Args.Str("codec") == "auto" && r.Args.TryGetProperty("followDesktop", out var value) && value.ValueKind == JsonValueKind.True;
+        var start = binding != null && !mobile ? DesktopStartOptions(r) : DesktopStart.None;
+        bool follow = start.HasFlag(DesktopStart.Follow);
+        bool desktop = binding != null && op.Allows(binding.State.Mode, r.Operation);
+        bool signInAllowed = op.Has(restartAuthorization == null ? Scope.SignIn : Scope.Restart);
 #if RD_NATIVE_DESKTOP
         int facts = 1 | (streamSender.Shutdown.IsCancellationRequested ? 2 : 0) | (updateOnly ? 4 : 0) |
-            (IsUpdateSessionOperation(r.Operation) ? 8 : 0) | (resuming ? 16 : 0) | (signIn ? 32 : 0) |
-            (signIn && IsSignInOperation(r.Operation, restartAuthorization != null) ? 64 : 0) |
+            (op.Has(Scope.Update) ? 8 : 0) | (resuming ? 16 : 0) | (signIn ? 32 : 0) |
+            (signIn && signInAllowed ? 64 : 0) |
             (binding != null ? 128 : 0) | (binding is { Ready: true, Available: true } ? 256 : 0) |
-            (follow && CanRetryDesktopStart(r) ? 512 : 0) | (tools && ConsoleShare.IsUserOperation(r.Operation) ? 1024 : 0) |
-            (binding != null && DesktopRequestAllowed(binding.State.Mode, r.Operation) ? 2048 : 0) |
+            (start.HasFlag(DesktopStart.Retry) ? 512 : 0) | (tools && op.Has(Scope.User) ? 1024 : 0) |
+            (desktop ? 2048 : 0) |
             (follow ? 4096 : 0) | (binding?.State.Mode == ReceiverMode.Presence ? 8192 : 0) | (mobile ? 16384 : 0);
         fixed (char* name = r.Operation)
             return ReceiverApi.Dispatch(name, r.Operation.Length, facts, r.DesktopGeneration, binding?.State.Generation ?? 0, initialDesktop);
 #else
         if (streamSender.Shutdown.IsCancellationRequested && r.Operation is "session.heartbeat" or "screen.stream") return Route.Shutdown;
-        if (updateOnly && !IsUpdateSessionOperation(r.Operation)) return Route.UpdateOnly;
+        if (updateOnly && !op.Has(Scope.Update)) return Route.UpdateOnly;
         if (r.Operation == "update.release") return Route.Release;
         if (resuming && r.Operation is not ("update.open" or "update.resume" or "update.cancel" or "update.status" or
             "power.resume" or "power.cancelWait" or "session.end" or "revoke")) return Route.Resume;
-        if (signIn && !IsSignInOperation(r.Operation, restartAuthorization != null)) return Route.SignIn;
-        if (binding == null || OwnerOperation(r.Operation)) return Route.Local;
+        if (signIn && !signInAllowed) return Route.SignIn;
+        if (binding == null || op.Has(Scope.Owner)) return Route.Local;
         if ((!binding.Ready || !binding.Available || !MatchesDesktop(r.DesktopGeneration, binding.State.Generation, initialDesktop)) &&
-            !(!mobile && CanRetryDesktopStart(r) && DesktopRequestAllowed(binding.State.Mode, r.Operation))) return Route.Switching;
-        if (tools && ConsoleShare.IsUserOperation(r.Operation)) return Route.UserTools;
-        if (!DesktopRequestAllowed(binding.State.Mode, r.Operation)) return Route.ScreenOnly;
+            !(start.HasFlag(DesktopStart.Retry) && desktop)) return Route.Switching;
+        if (tools && op.Has(Scope.User)) return Route.UserTools;
+        if (!desktop) return Route.ScreenOnly;
         if (follow) return Route.Follow;
         return binding.State.Mode != ReceiverMode.Presence ? Route.Desktop : Route.Local;
 #endif

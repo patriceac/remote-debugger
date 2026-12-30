@@ -6,10 +6,12 @@ namespace RemoteDebugger;
 
 public sealed partial class AgentServer
 {
+#if !RD_NATIVE_DESKTOP
     internal static bool IsUpdateSessionOperation(string operation) => operation is
         "update.open" or "update.snapshot" or "update.challenge" or "update.begin" or "update.status" or
         "update.chunk" or "update.chunk.binary" or "update.transfer" or "update.stage" or "update.commit" or "update.resume" or "update.health" or
         "update.confirm" or "update.cancel" or "update.release" or "platform.ensureCurrent" or "session.heartbeat" or "session.disconnect";
+#endif
 
     private async Task ServeAdminAsync(Stream stream, Request request, CancellationToken ct)
     {
