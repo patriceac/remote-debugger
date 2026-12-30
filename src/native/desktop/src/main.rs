@@ -148,6 +148,13 @@ impl App {
                 view.prefs.theme = preferences::Theme::Light;
             }
             if args.iter().any(|a| a == "--reference-online") {
+                // Compare the same selected row without overwriting the user's saved device.
+                if let Some(index) = args
+                    .iter()
+                    .find_map(|s| s.strip_prefix("--reference-index=")?.parse().ok())
+                {
+                    view.roster.select(index);
+                }
                 let selected = view.roster.selected;
                 for (i, d) in view.roster.devices.iter_mut().enumerate() {
                     if i == 0 || i == selected {
