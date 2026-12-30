@@ -118,11 +118,16 @@ public sealed record InternetSettings(string RelayUrl,
     }
 
     public static bool IsSupportId(string value) => value.Trim().StartsWith("RD-", StringComparison.OrdinalIgnoreCase);
+    internal static bool ValidId(string id, int expected) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? NativeNetwork.ValidId(id, expected) :
+#endif
+        id.Length == expected && id.All(Uri.IsHexDigit);
     public static string SessionId(string value)
     {
         string id = value.Trim().Replace("-", "").ToUpperInvariant();
         if (id.StartsWith("RD", StringComparison.Ordinal)) id = id[2..];
-        if (id.Length != 16 || !id.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid support ID.");
+        if (!ValidId(id, 16)) throw new ArgumentException("Invalid support ID.");
         return id;
     }
     public static string DisplayId(string id) => "RD-" + string.Join("-", Enumerable.Range(0, 4).Select(i => id.Substring(i * 4, 4)));
@@ -294,10 +299,16 @@ public sealed class WebSocketStream(WebSocket socket) : Stream
     private async Task SendRecordAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct)
     {
         // Leave headroom below the relay's 16 MiB/s disconnect limit.
-        if (writeBytes + buffer.Length > 1024 * 1024)
+        long delayTicks =
+#if RD_NATIVE_DESKTOP
+            NativeStandby.Installed ? NativeNetwork.RelayDelay(writeBytes, buffer.Length, System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow).Ticks) :
+#endif
+            writeBytes + buffer.Length > 1024 * 1024
+                ? Math.Max(0, TimeSpan.TicksPerMillisecond * 100 - System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow).Ticks)
+                : -1;
+        if (delayTicks >= 0)
         {
-            var delay = TimeSpan.FromMilliseconds(100) - System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow);
-            if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+            if (delayTicks > 0) await Task.Delay(TimeSpan.FromTicks(delayTicks), ct).ConfigureAwait(false);
             writeWindow = System.Diagnostics.Stopwatch.GetTimestamp(); writeBytes = 0;
         }
         try
@@ -448,6 +459,9 @@ public sealed class InternetAgent : IDisposable
         }
     }
     internal static TimeSpan RetryDelay(int failures, double jitter) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? TimeSpan.FromSeconds(NativeNetwork.RelayRetry(failures, jitter)) :
+#endif
         TimeSpan.FromSeconds(Math.Min(300, Math.Pow(2, Math.Clamp((long)failures - 1, 0, 9))) * (0.8 + 0.2 * Math.Clamp(jitter, 0, 1)));
     private async Task PulseAsync(ClientWebSocket socket, CancellationToken ct)
     {
@@ -464,7 +478,7 @@ public sealed class InternetAgent : IDisposable
     {
         try
         {
-            if (channel.Length != 32 || !channel.All(Uri.IsHexDigit)) return;
+            if (!InternetSettings.ValidId(channel, 32)) return;
             var address = settings.Address(invitation.Id, "channels/" + channel);
             var socket = settings.Socket(address, root, invitation.Key);
             await using var stream = new WebSocketStream(socket) { ControllerIp = controllerIp };

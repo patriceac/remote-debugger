@@ -795,8 +795,14 @@ public sealed partial class AgentServer : IDisposable
     private static bool IsLocalPeer(IPAddress peer)
     {
         if (IPAddress.IsLoopback(peer)) return true;
-        byte[] remote = peer.GetAddressBytes(); if (remote.Length != 4) return false;
-        return NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up).SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Any(a => a.Address.GetAddressBytes().Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask)).SequenceEqual(remote.Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask))));
+        if (peer.AddressFamily != AddressFamily.InterNetwork) return false;
+#if RD_NATIVE_DESKTOP
+        if (NativeStandby.Installed) return NativeNetwork.IsLanAddress(peer);
+#endif
+        var addresses = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
+        byte[] remote = peer.GetAddressBytes();
+        return addresses.Any(a => a.Address.GetAddressBytes().Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask)).SequenceEqual(remote.Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask))));
     }
     private IReadOnlyList<DirectEndpoint> DirectEndpoints()
     {

@@ -38,6 +38,9 @@ public sealed partial class RemoteClient
     {
         if (!IPAddress.TryParse(host, out var address)) return false;
         if (IPAddress.IsLoopback(address)) return true;
+#if RD_NATIVE_DESKTOP
+        if (NativeStandby.Installed) return NativeNetwork.IsLanAddress(address);
+#endif
         byte[] candidate = address.GetAddressBytes();
         return NetworkInterface.GetAllNetworkInterfaces().Where(nic => nic.OperationalStatus == OperationalStatus.Up)
             .SelectMany(nic => nic.GetIPProperties().UnicastAddresses)

@@ -133,7 +133,11 @@ public sealed partial class Operations
                 await ExecuteAsync("stop", Json.Element(new { pid, mode = a.Str("mode") }), ct);
                 return await ExecuteAsync("start", Json.Element(new { path, arguments = a.Strings("arguments") }), ct);
             }
+#if RD_NATIVE_DESKTOP
+            case "windows": return await NativeDiagnostics.WindowsAsync(a.Int("pid"), ct);
+#else
             case "windows": return Native.Windows(a.Int("pid"));
+#endif
             case "ui.inspect": case "ui.click": return await UiAutomationJob.RunAsync(op, a, Root, ct);
             case "ui.text": Native.TypeText(a.Int("pid"), a.Str("text")); return new { typed = true };
             case "ui.key": Native.Key(a.Int("pid"), a.Str("key")); return new { sent = true };
@@ -181,11 +185,24 @@ public sealed partial class Operations
                 if (platform.Available) await UnattendedSupport.ConfigureAsync(Root, Maintenance.Enabled, ct);
                 return platform;
             case "system": return await Resources.SystemAsync(ct);
+#if RD_NATIVE_DESKTOP
+            case "network": return await NativeDiagnostics.ReadAsync(NativeDiagnostics.Query.Network, 0, ct);
+            case "services": return await NativeDiagnostics.ReadAsync(NativeDiagnostics.Query.Services, 0, ct);
+            case "events":
+                var channel = a.Str("log", "Application") switch
+                {
+                    "Application" => NativeDiagnostics.Query.Application,
+                    "System" => NativeDiagnostics.Query.System,
+                    _ => throw new ArgumentException("Log must be Application or System.")
+                };
+                return await NativeDiagnostics.ReadAsync(channel, a.Int("count", 30), ct);
+#else
             case "network": return await PowerShellAsync("[pscustomobject]@{Adapters=@(Get-NetIPConfiguration | Select-Object InterfaceAlias,IPv4Address,IPv4DefaultGateway,DNSServer);Statistics=@(Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes)} | ConvertTo-Json -Depth 5 -Compress", ct);
             case "services": return await PowerShellAsync("Get-Service | Select-Object Name,DisplayName,Status,StartType | ConvertTo-Json -Compress", ct);
             case "events":
                 string log = a.Str("log", "Application"); if (log is not ("Application" or "System")) throw new ArgumentException("Log must be Application or System.");
                 return await PowerShellAsync($"Get-WinEvent -LogName {log} -MaxEvents {Math.Clamp(a.Int("count", 30), 1, 100)} -ErrorAction Stop | Select-Object TimeCreated,Id,LevelDisplayName,ProviderName,Message | ConvertTo-Json -Compress", ct);
+#endif
             default: throw new ArgumentException("Unknown operation: " + op);
         }
     }
@@ -265,7 +282,9 @@ public sealed partial class Operations
         using var p = Process.GetProcessById(pid); string path = p.MainModule?.FileName ?? throw new UnauthorizedAccessException();
         return new { pid, name = p.ProcessName, startUtc = p.StartTime.ToUniversalTime(), responding = p.Responding, threads = p.Threads.Count, binary = await FileInfoAsync(path, ct) };
     }
+#if !RD_NATIVE_DESKTOP
     private static async Task<object> PowerShellAsync(string script, CancellationToken ct) => await RunAsync(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell/v1.0/powershell.exe"), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], ct);
+#endif
     public static async Task<object> RunAsync(string file, string[] args, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(file)) throw new ArgumentException("Executable file is required.");

@@ -74,6 +74,7 @@ internal static class WindowsAdmin
     {
 #if RD_NATIVE_DESKTOP
         if (SupportService.UsingNativeBroker) return NativeSupportBroker.IsAdmin(type, member, denyOnly);
+        if (NativeStandby.Installed) return NativeMaintenanceState.IsAdmin(type, member, denyOnly);
 #endif
         return type switch
         {

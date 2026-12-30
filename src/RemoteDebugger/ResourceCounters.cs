@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -61,3 +62,4 @@ internal sealed class ResourceCounters : IDisposable
     [DllImport("pdh.dll", EntryPoint = "PdhGetFormattedCounterArrayW")] private static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint format, ref uint size, out uint count, IntPtr buffer);
     [DllImport("pdh.dll")] private static extern uint PdhCloseQuery(IntPtr query);
 }
+#endif

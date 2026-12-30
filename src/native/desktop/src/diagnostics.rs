@@ -32,7 +32,7 @@ use windows_sys::{
 
 const COLUMNS: [&str; 6] = ["pid", "name", "cpu", "ram", "responding", "window"];
 const WIDTHS: [i32; 6] = [80, 240, 100, 110, 100, 300];
-pub(super) const OPERATIONS: [&str; 11] = [
+pub(super) const OPERATIONS: [&str; 13] = [
     "status",
     "processes",
     "process.info",
@@ -43,6 +43,8 @@ pub(super) const OPERATIONS: [&str; 11] = [
     "windows",
     "files",
     "file.info",
+    "maintenance.status",
+    "maintenance.verifyRD",
     "history",
 ];
 const ROW: i32 = 21;
@@ -467,6 +469,8 @@ enum Query {
     Windows(u32),
     Files(String),
     File(String),
+    MaintenanceStatus,
+    VerifyInstallation,
     History,
 }
 impl Query {
@@ -504,6 +508,8 @@ impl Query {
             ("files", 0) => Ok(Self::Files(String::new())),
             ("files", 1) => Ok(Self::Files(path()?)),
             ("file.info", 1) => Ok(Self::File(path()?)),
+            ("maintenance.status", 0) => Ok(Self::MaintenanceStatus),
+            ("maintenance.verifyRD", 0) => Ok(Self::VerifyInstallation),
             ("history", 0) => Ok(Self::History),
             _ => Err(wrong()),
         }
@@ -520,6 +526,8 @@ impl Query {
             Self::Windows(pid) => session.windows(pid),
             Self::Files(path) => session.list_files(&path),
             Self::File(path) => session.file_info(&path),
+            Self::MaintenanceStatus => session.maintenance_status(),
+            Self::VerifyInstallation => session.verify_installation(),
             Self::History => session.history(),
         }
     }
@@ -2377,6 +2385,9 @@ mod tests {
         assert!(matches!(parse("windows", "{}", 0), Ok(Query::Windows(0))));
         for (name, text) in [
             ("command", "{}"),
+            ("maintenance.repairRD", "{}"),
+            ("maintenance.verifyRD", r#"{"path":"other"}"#),
+            ("maintenance.status", r#"{"count":1}"#),
             ("process.info", r#"{"Pid":55}"#),
             ("system", "[]"),
             ("status", r#"{"arbitrary":1}"#),

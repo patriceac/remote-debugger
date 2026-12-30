@@ -50,10 +50,22 @@ public sealed partial class AgentServer
         return share;
     }
 
-    private bool CanMaintainInstallation() =>
-        !updateOnly && Session.Connected && Session.Ready && privateProfile != null && AccessCurrent(false) &&
-        (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
-        WindowsAdmin.ReceiverIsAdministrator();
+    private bool CanMaintainInstallation()
+    {
+        if (updateOnly || !Session.Connected || !Session.Ready || privateProfile == null || !AccessCurrent(false))
+            return false;
+#if RD_NATIVE_DESKTOP
+        if (NativeStandby.Installed)
+        {
+            var share = consentedDesktop;
+            if (UnattendedSupport.IsWorker && share == null) return false;
+            bool admin = WindowsAdmin.ReceiverIsAdministrator();
+            return NativeMaintenanceState.CanMaintain(admin, share != null && ReferenceEquals(share, consentedDesktop));
+        }
+#endif
+        return (!UnattendedSupport.IsWorker || UnattendedSupport.IsPresence && consentedDesktop != null) &&
+            WindowsAdmin.ReceiverIsAdministrator();
+    }
 
     // Account lookup is advisory here. Never hold the desktop pipe or heartbeat open for it.
     private Task<object>? maintenanceProbe;

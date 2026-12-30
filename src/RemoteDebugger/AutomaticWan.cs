@@ -14,8 +14,16 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
     // Re-adding a live UPnP rule resets existing TCP flows on some Liveboxes.
     // Keep an active mapping longer, but remove an unverified one within a minute.
     private const int UpnpLeaseSeconds = 1800;
-    internal static int RenewalSeconds(int granted) => Math.Clamp(granted / 2, 1, UpnpLeaseSeconds / 2);
-    internal static int RetrySeconds(int failures) => failures switch { 1 => 2, 2 => 5, 3 => 15, 4 => 30, _ => 60 };
+    internal static int RenewalSeconds(int granted) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? NativeNetwork.RenewalSeconds(granted) :
+#endif
+        Math.Clamp(granted / 2, 1, UpnpLeaseSeconds / 2);
+    internal static int RetrySeconds(int failures) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? NativeNetwork.RetrySeconds(failures) :
+#endif
+        failures switch { 1 => 2, 2 => 5, 3 => 15, 4 => 30, _ => 60 };
     private readonly object sync = new();
     private CancellationTokenSource? lifetime;
     private volatile Task worker = Task.CompletedTask;
@@ -37,10 +45,18 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
         else File.WriteAllText(DisabledMarker(root), "");
     }
 
-    internal static bool IsPrivate(IPAddress address) => address.GetAddressBytes() is
+    internal static bool IsPrivate(IPAddress address) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? NativeNetwork.IsPrivate(address) :
+#endif
+        address.GetAddressBytes() is
         [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
 
-    internal static bool IsPublic(IPAddress address) => !IsPrivate(address) &&
+    internal static bool IsPublic(IPAddress address) =>
+#if RD_NATIVE_DESKTOP
+        NativeStandby.Installed ? NativeNetwork.IsPublic(address) :
+#endif
+        !IsPrivate(address) &&
         address.GetAddressBytes() is [> 0 and < 224 and not 127, _, _, _] and not
             ([100, >= 64 and <= 127, _, _] or [169, 254, _, _] or [192, 0, 0 or 2, _] or
              [198, 18 or 19, _, _] or [198, 51, 100, _] or [203, 0, 113, _]);
@@ -124,8 +140,16 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
                 lease = await UpnpPortMapper.TryMapAsync(local, gateway, port, UpnpLeaseSeconds, start.Token).ConfigureAwait(false);
             while (lease != null && !ct.IsCancellationRequested && !closed.IsCompleted)
             {
+                IPAddress.TryParse(publicIp, out var observed);
+#if RD_NATIVE_DESKTOP
+                if (NativeStandby.Installed)
+                {
+                    if (!NativeNetwork.WanMatch(lease.ExternalAddress, remote, observed)) break;
+                }
+                else
+#endif
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||
-                    IPAddress.TryParse(publicIp, out var observed) && IsPublic(observed) && !observed.Equals(lease.ExternalAddress)) break;
+                    observed != null && IsPublic(observed) && !observed.Equals(lease.ExternalAddress)) break;
                 endpoint = new(lease.ExternalAddress.ToString(), lease.ExternalPort);
                 ready!.TrySetResult();
                 var refresh = Task.Delay(TimeSpan.FromSeconds(RenewalSeconds(lease.LifetimeSeconds)), ct);

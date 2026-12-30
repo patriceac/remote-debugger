@@ -796,6 +796,12 @@ impl Session {
     pub fn services(&self) -> io::Result<Value> {
         self.diagnostic("services", json!({}))
     }
+    pub fn maintenance_status(&self) -> io::Result<Value> {
+        self.diagnostic("maintenance.status", json!({}))
+    }
+    pub fn verify_installation(&self) -> io::Result<Value> {
+        self.diagnostic("maintenance.verifyRD", json!({}))
+    }
     pub fn history(&self) -> io::Result<Value> {
         self.diagnostic("history", json!({}))
     }

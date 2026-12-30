@@ -143,7 +143,9 @@ public static partial class Native
     internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
     private const string Blocked = "Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally.";
     private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
+#if !RD_NATIVE_DESKTOP
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
+#endif
     public static object Inspect(int pid)
     {
         using var process = Process.GetProcessById(pid); var root = AutomationElement.FromHandle(process.MainWindowHandle);

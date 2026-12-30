@@ -31,9 +31,7 @@ internal static class UpnpPortMapper
             {
                 var reply = await udp.ReceiveAsync(timeout.Token);
                 if (!reply.RemoteEndPoint.Address.Equals(gateway) || reply.Buffer.Length > 8192) continue;
-                var lines = Encoding.ASCII.GetString(reply.Buffer).Split('\n');
-                if (!lines[0].StartsWith("HTTP/1.1 200 ", StringComparison.OrdinalIgnoreCase)) continue;
-                string? location = lines.FirstOrDefault(l => l.StartsWith("LOCATION:", StringComparison.OrdinalIgnoreCase))?[9..].Trim();
+                string? location = DiscoveryLocation(reply.Buffer);
                 if (!Uri.TryCreate(location, UriKind.Absolute, out var url) || !OnGateway(url, gateway)) continue;
                 timeout.CancelAfter(2500);
                 return await MapAsync(Http, url, local, gateway, port, lifetimeSeconds, timeout.Token);
@@ -44,6 +42,16 @@ internal static class UpnpPortMapper
             ct.ThrowIfCancellationRequested();
             return null;
         }
+    }
+
+    private static string? DiscoveryLocation(byte[] packet)
+    {
+#if RD_NATIVE_DESKTOP
+        if (NativeStandby.Installed) return NativeNetwork.DiscoveryLocation(packet);
+#endif
+        var lines = Encoding.ASCII.GetString(packet).Split('\n');
+        if (!lines[0].StartsWith("HTTP/1.1 200 ", StringComparison.OrdinalIgnoreCase)) return null;
+        return lines.FirstOrDefault(l => l.StartsWith("LOCATION:", StringComparison.OrdinalIgnoreCase))?[9..].Trim();
     }
 
     private static bool OnGateway(Uri url, IPAddress gateway) =>
@@ -110,8 +118,14 @@ internal static class UpnpPortMapper
             if (response.StatusCode == HttpStatusCode.InternalServerError)
             {
                 var code = envelope.Descendants().FirstOrDefault(e => e.Name.LocalName == "errorCode")?.Value.Trim();
-                if (action == "GetSpecificPortMappingEntry" && code == "714") return null;
-                if (action == "AddPortMapping" && code == "718") throw new PortConflictException();
+                int fault =
+#if RD_NATIVE_DESKTOP
+                    NativeStandby.Installed ? NativeNetwork.UpnpFault(action, code) :
+#endif
+                    action == "GetSpecificPortMappingEntry" && code == "714" ? 714 :
+                    action == "AddPortMapping" && code == "718" ? 718 : 0;
+                if (fault == 714) return null;
+                if (fault == 718) throw new PortConflictException();
             }
             response.EnsureSuccessStatusCode();
             return envelope.Descendants().FirstOrDefault(e => e.Name.LocalName == action + "Response")

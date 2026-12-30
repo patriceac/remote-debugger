@@ -12,6 +12,8 @@ mod clipboard;
 #[cfg(windows)]
 mod cursor;
 #[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
 mod dxgi;
 mod encoder;
 #[cfg(windows)]
@@ -27,12 +29,18 @@ mod handoff;
 mod input;
 mod jpeg;
 #[cfg(windows)]
+mod maintenance;
+#[cfg(windows)]
 mod monitors;
+#[cfg(windows)]
+mod network;
 mod pacing;
 // The signed receiver payload is loaded by the network worker and desktop
 // helpers. Keep its active session state independent of the capture engines.
 mod receiver;
 mod region;
+#[cfg(windows)]
+mod resources;
 mod source;
 mod stream;
 mod transfer;
