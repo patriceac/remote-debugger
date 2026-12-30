@@ -206,6 +206,26 @@ impl Session {
         )
     }
 
+    // A read that was in flight at disconnect must not return a result to
+    // a later viewer. Check the encrypted file and its live owner together.
+    pub fn check_attachment(&self, expected: &str) -> io::Result<()> {
+        let state = self.state();
+        if state.deadline.is_none() || self.target_id()? != expected {
+            return Err(changed());
+        }
+        state.route.network.check()?;
+        let root = &state.route.network.profile.root;
+        let bytes = enrollment::read(&root.join(CONNECTION)).map_err(|_| changed())?;
+        let saved = Saved::parse(&bytes)?;
+        if !saved.matches(&self.connection_id())
+            || saved.native_lease.is_empty()
+            || !lease_path(root, saved.native_lease)?.try_exists()?
+        {
+            return Err(changed());
+        }
+        state.check()
+    }
+
     /// The caller must be the authenticated, visible owner. The active marker
     /// disappears if the process exits, including an unclean shutdown.
     pub fn save_connection(&self) -> io::Result<()> {

@@ -446,7 +446,10 @@ impl App {
                 }
                 self.view.set_page(Page::Screen);
                 self.init_viewer();
-                if let Some(p) = &self.playback
+                // A view-only trial must not publish the session to a second
+                // CLI client. Its local video counters need no remote lease.
+                if !self.view_only
+                    && let Some(p) = &self.playback
                     && let Err(e) = p.session.save_connection()
                 {
                     // A different, live application may already own the CLI file.

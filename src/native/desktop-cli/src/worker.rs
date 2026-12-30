@@ -61,12 +61,11 @@ fn dispatch(root: &Path, request: &Value, cancel: Cancel) -> Value {
         Some("local.status" | "local.devices") => {
             rd_local_api::worker_local_read(request, cancel.clone())
         }
-        Some("reports" | "status" | "system" | "processes" | "process.info" | "file.info") => {
-            attached::connected(request, root, &cancel).unwrap_or_else(|| Err(invalid(INVALID)))
-        }
-        _ => Err(invalid(
-            "This operation is not exposed by the connected-session interface.",
-        )),
+        _ => attached::connected(request, root, &cancel).unwrap_or_else(|| {
+            Err(invalid(
+                "This operation is not exposed by the connected-session interface.",
+            ))
+        }),
     };
     result.unwrap_or_else(|error| attached::failure(request, error, &cancel))
 }

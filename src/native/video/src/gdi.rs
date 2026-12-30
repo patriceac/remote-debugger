@@ -100,7 +100,7 @@ impl Drop for MemoryStream {
 
 // Bound the decoded surface before passing even a small compressed stream to
 // the OS decoder. Reject malformed segment sizes and non-JPEG image formats.
-fn dimensions(mut bytes: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn dimensions(mut bytes: &[u8]) -> Option<(u32, u32)> {
     bytes = bytes.strip_prefix(&[0xff, 0xd8])?;
     while bytes.first() == Some(&0xff) {
         while bytes.first() == Some(&0xff) {

@@ -20,6 +20,13 @@ const MAX_PACKET: usize = 4 * 1024 * 1024 - 25;
 const MAX_PIXELS: u32 = 4096 * 4096;
 const PADDING: usize = 64;
 
+/// Check the JPEG header against the viewer bounds without allocating pixels.
+pub fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = gdi::dimensions(bytes)?;
+    size(w, h).ok()?;
+    (bytes.len() <= 2 * 1024 * 1024 && bytes.ends_with(&[0xff, 0xd9])).then_some((w, h))
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

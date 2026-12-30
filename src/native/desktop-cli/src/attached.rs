@@ -1,7 +1,9 @@
 //! A typed, borrowed session has no grant creation or session-end path. Only
 //! diagnostics are accepted. Argument errors never fall back to another client.
 use crate::reports;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_controller::Controller;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io,
@@ -18,6 +20,32 @@ enum Query<'a> {
     Processes,
     Process(u32),
     File(&'a str),
+    Screenshot(Snapshot),
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Snapshot {
+    monitor: i32,
+    max_width: u32,
+    quality: u8,
+}
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            monitor: 0,
+            max_width: 1920,
+            quality: 80,
+        }
+    }
+}
+fn valid_image(data: &Value) -> bool {
+    data["mime"] == "image/jpeg"
+        && data["data"]
+            .as_str()
+            .and_then(|encoded| STANDARD.decode(encoded).ok())
+            .and_then(|bytes| rd_video::jpeg_dimensions(&bytes))
+            .is_some_and(|(w, h)| data["encodedWidth"] == w && data["encodedHeight"] == h)
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -42,6 +70,20 @@ fn parse<'a>(operation: &str, request: &'a Value) -> io::Result<Query<'a>> {
         ("status", 0) => Ok(Query::Status),
         ("system", 0) => Ok(Query::System),
         ("processes", 0) => Ok(Query::Processes),
+        ("screenshot", _) => {
+            let options = if count == 0 {
+                Snapshot::default()
+            } else {
+                Snapshot::deserialize(args).map_err(|_| invalid("Invalid screenshot arguments."))?
+            };
+            if options.monitor < -1
+                || !(320..=3840).contains(&options.max_width)
+                || !(1..=100).contains(&options.quality)
+            {
+                return Err(invalid("Invalid screenshot monitor, width or quality."));
+            }
+            Ok(Query::Screenshot(options))
+        }
         ("process.info", 1) => args["pid"]
             .as_u64()
             .filter(|p| (1..=i32::MAX as u64).contains(p))
@@ -154,11 +196,24 @@ impl Reply<'_> {
             .ok_or(io::ErrorKind::InvalidData)?;
         self.machine = Some(machine.to_owned());
         active(cancel)?;
-        if session.target_id()? != target {
-            return Err(changed());
-        }
+        session.check_attachment(&target)?;
         let data = match query {
             Query::Status => status_data(&hb, details, machine),
+            Query::Screenshot(options) => {
+                let image = session.screenshot(
+                    &target,
+                    options.monitor,
+                    options.max_width,
+                    options.quality,
+                )?;
+                if !valid_image(&image) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Invalid screenshot.",
+                    ));
+                }
+                image
+            }
             _ if phone => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -172,9 +227,7 @@ impl Reply<'_> {
             Query::Reports(_) => unreachable!(),
         };
         active(cancel)?;
-        if session.target_id()? != target {
-            return Err(changed());
-        }
+        session.check_attachment(&target)?;
         Ok(data)
     }
 
@@ -226,7 +279,7 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
     let operation = request["operation"].as_str()?;
     if !matches!(
         operation,
-        "reports" | "status" | "system" | "processes" | "process.info" | "file.info"
+        "reports" | "status" | "system" | "processes" | "process.info" | "file.info" | "screenshot"
     ) {
         return None;
     }
@@ -256,6 +309,19 @@ mod tests {
     const ID: &str = "5be6d265-407f-4ecf-8652-15db90ae5ca1";
 
     #[test]
+    fn only_a_matching_bounded_jpeg_is_returned_to_the_caller() {
+        let frame = rd_video::Frame::from_bgra(16, 8, vec![220; 16 * 8 * 4]).unwrap();
+        let bytes = frame.jpeg(320, 80).unwrap();
+        let mut data = json!({"encodedWidth":16,"encodedHeight":8,"mime":"image/jpeg","data":STANDARD.encode(&bytes)});
+        assert!(valid_image(&data));
+        data["encodedWidth"] = 32.into();
+        assert!(!valid_image(&data));
+        data["encodedWidth"] = 16.into();
+        data["data"] = STANDARD.encode(&bytes[..bytes.len() - 1]).into();
+        assert!(!valid_image(&data));
+    }
+
+    #[test]
     fn read_queries_get_one_strictly_typed_argument_and_a_bound_target() {
         assert_eq!(
             parse("reports", &json!({"args":{"id":"wrong key"}}))
@@ -267,8 +333,23 @@ mod tests {
             parse("process.info", &json!({"args":{"pid":42}})).unwrap(),
             Query::Process(42)
         );
+        assert_eq!(
+            parse("screenshot", &json!({})).unwrap(),
+            Query::Screenshot(Snapshot::default())
+        );
+        for args in [
+            json!({"monitor":-2}),
+            json!({"maxWidth":3841}),
+            json!({"quality":0}),
+            json!({"quality":101}),
+            json!({"monitor":null}),
+            json!({"path":"irrelevant"}),
+        ] {
+            assert!(parse("screenshot", &json!({"args":args})).is_err());
+        }
         for (op, args) in [
             ("status", json!({"extra":1})),
+            ("screenshot", json!({})),
             ("system", json!({})),
             ("process.info", json!({"pid":-1})),
             ("process.info", json!({"pid":2147483648u64})),
@@ -288,13 +369,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(reply["error"], "cancelled_or_timeout");
-        for op in [
-            "command",
-            "upload",
-            "android.touch",
-            "local.connect",
-            "screenshot",
-        ] {
+        for op in ["command", "upload", "android.touch", "local.connect"] {
             assert!(
                 connected(
                     &json!({"id":ID,"operation":op}),

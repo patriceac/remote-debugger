@@ -88,7 +88,7 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    fn read(value: &Value) -> io::Result<Self> {
+    pub(crate) fn read(value: &Value) -> io::Result<Self> {
         let g: Self = serde_json::from_value(value.clone())
             .map_err(|_| invalid("Missing desktop geometry."))?;
         if !(1..=65536).contains(&g.width)

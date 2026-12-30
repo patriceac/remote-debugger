@@ -699,6 +699,44 @@ impl Session {
             .block_on(self.state().read("monitors", json!({}), 15))
     }
 
+    /// One snapshot of the already shared desktop. No sign-in surface, input
+    /// capability, new connection grant or retry across a session change.
+    pub fn screenshot(
+        &self,
+        target: &str,
+        monitor: i32,
+        width: u32,
+        quality: u8,
+    ) -> io::Result<Value> {
+        if monitor < -1 || !(320..=3840).contains(&width) || !(1..=100).contains(&quality) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.target_id()? != target || self.state().deadline.is_none() {
+            return Err(denied());
+        }
+        let state = self.state();
+        let d = state.desktop.borrow().clone();
+        state.current(&d)?;
+        if d.sign_in || !d.ready {
+            return Err(denied());
+        }
+        let args = if d.android {
+            // The phone's existing screen projection checks its active
+            // sharing permission again before returning the frame.
+            json!({})
+        } else {
+            d.require_tools()?;
+            json!({"monitor":monitor,"maxWidth":width,"quality":quality})
+        };
+        let result = self
+            .runtime
+            .block_on(state.exchange(&d, "screenshot", args, 30))?;
+        self.heartbeat()?;
+        state.current(&d)?;
+        crate::Geometry::read(&result["geometry"])?;
+        Ok(result)
+    }
+
     pub fn system(&self) -> io::Result<Value> {
         self.runtime
             .block_on(self.state().read("system", json!({}), 30))
