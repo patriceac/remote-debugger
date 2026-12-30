@@ -29,6 +29,9 @@ fn active(name: *const u16) -> Option<OwnedHandle> {
     }
 }
 impl Activity {
+    pub fn prevents_sleep(&self) -> bool {
+        self.power.is_some()
+    }
     pub fn hold() -> Self {
         let update = active(EVENT);
         let reason = REASON_CONTEXT {

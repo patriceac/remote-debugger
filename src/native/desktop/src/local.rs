@@ -11,6 +11,22 @@ use std::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+// Report the source independently of the pixels. When the screen is black
+// this distinguishes a desktop transition from a stalled capture.
+fn video_source(heartbeat: &Value) -> &'static str {
+    if heartbeat["platform"] == "android" {
+        "android"
+    } else if heartbeat["desktopReady"] == false {
+        "changing"
+    } else if heartbeat["signedOut"] == true {
+        "sign_in"
+    } else if heartbeat["signedOut"] == false {
+        "windows"
+    } else {
+        "unknown"
+    }
+}
+
 #[derive(Default)]
 pub struct Local {
     pub instance: Option<Instance>,
@@ -80,7 +96,10 @@ impl App {
             "framesPresented":p.drawn,"framesReceived":p.frame_count,"unchangedConfirmations":p.confirmations,
             "live":p.fresh()&&p.picture.as_ref().is_some_and(|f|p.last_drawn==Some((p.epoch,f.sequence))),
             "width":p.picture.as_ref().map(|v|v.frame.width),"height":p.picture.as_ref().map(|v|v.frame.height),
-            "sequence":p.picture.as_ref().map(|v|v.sequence),"route":p.session.route()
+            "sequence":p.picture.as_ref().map(|v|v.sequence),"route":p.session.route(),
+            "source":p.session.latest_heartbeat().ok().as_ref().map(video_source),
+            "frameAgeMs":p.picture.as_ref().map(|v|v.received.elapsed().as_millis()),
+            "sampleAgeMs":p.last_seen.map(|t|t.elapsed().as_millis())
         }));
         json!({
             "version":VERSION,"view":view,"viewOnly":self.view_only,
@@ -397,5 +416,21 @@ impl App {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn video_source_does_not_infer_a_login_from_an_empty_picture() {
+        assert_eq!(video_source(&json!({})), "unknown");
+        assert_eq!(video_source(&json!({"signedOut":true})), "sign_in");
+        assert_eq!(video_source(&json!({"signedOut":false})), "windows");
+        assert_eq!(
+            video_source(&json!({"desktopReady":false,"signedOut":true})),
+            "changing"
+        );
+        assert_eq!(video_source(&json!({"platform":"android"})), "android");
     }
 }

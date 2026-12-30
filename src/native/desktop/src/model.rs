@@ -163,6 +163,7 @@ pub struct Status {
     pub ending: bool,
     pub refreshing: bool,
     pub streaming: bool,
+    pub sleep_suspended: bool,
     pub route: String,
     pub subtitle: String,
     pub remote: String,

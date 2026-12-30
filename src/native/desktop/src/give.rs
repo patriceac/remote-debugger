@@ -4,12 +4,21 @@ impl View {
         self.can_control && !self.presence.support_enabled
     }
     pub fn readiness(&self) -> &'static str {
-        if self.support_disabled() {
+        if self.presence.receiving {
+            "PcBeingAssisted"
+        } else if self.support_disabled() {
             "AdminMaintenanceDisabled"
         } else if self.presence.ready {
             "GiveReady"
         } else {
             "AgentUnavailable"
+        }
+    }
+    pub fn sleep_status(&self) -> &'static str {
+        if self.status.sleep_suspended {
+            "Suspended"
+        } else {
+            "GiveSleepAllowed"
         }
     }
     pub fn maintenance_status(&self) -> &'static str {
@@ -75,7 +84,9 @@ impl View {
             x + 62,
             b + 4,
             lw - 62,
-            if ready {
+            if self.presence.receiving {
+                "ConnectionStaysVisible"
+            } else if ready {
                 "GiveWaiting"
             } else if self.support_disabled() {
                 "AdminMaintenanceDisabledMessage"
@@ -157,7 +168,9 @@ impl View {
             x + 54,
             note + 4,
             lw - 54,
-            if ready {
+            if self.presence.receiving {
+                "AuthenticatedControllerNote"
+            } else if ready {
                 "GiveAuthorizedOnly"
             } else {
                 "PcNoLongerAccessible"
@@ -223,7 +236,7 @@ impl View {
             vx + 5,
             yy + 33,
             rx + rw - vx - 5,
-            "GiveSleepAllowed",
+            self.sleep_status(),
             18,
             false,
             p.text,
@@ -349,5 +362,22 @@ impl View {
             c.colors.muted,
             LEFT,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn receiving_support_and_sleep_follow_their_own_active_signals() {
+        let mut v = crate::accessibility::tests::test_view();
+        v.presence.support_enabled = true;
+        v.presence.ready = true;
+        v.presence.busy = true;
+        assert_eq!(v.readiness(), "GiveReady");
+        v.presence.receiving = true;
+        assert_eq!(v.readiness(), "PcBeingAssisted");
+        assert_eq!(v.sleep_status(), "GiveSleepAllowed");
+        v.status.sleep_suspended = true;
+        assert_eq!(v.sleep_status(), "Suspended");
     }
 }

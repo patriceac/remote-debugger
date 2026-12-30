@@ -254,7 +254,7 @@ impl Video {
                 if c["desktopUnavailable"] == true {
                     return Ok(Some(self.notice("desktop_unavailable", false)));
                 }
-                if self.metadata.signed_out
+                if (self.metadata.signed_out && !self.service)
                     || c.get("repaint").is_some()
                     || c.get("desktopUnavailable").is_some_and(|v| v != false)
                     || c.get("desktopGeneration")
@@ -329,6 +329,16 @@ fn ack_before_decode(windows: bool, label: &str, kind: u8) -> bool {
     } else {
         label == "Direct WAN" && kind == 2
     }
+}
+
+fn confirms_sign_in(frame: &Frame, desktop: &Desktop) -> bool {
+    frame.signed_out
+        && frame.input_target.is_none()
+        && !frame.transition
+        && desktop.ready
+        && desktop.sign_in
+        && desktop.follows
+        && desktop.generation == frame.desktop_generation
 }
 
 async fn confirmed(state: &State, frame: &Frame) -> io::Result<bool> {
@@ -541,7 +551,16 @@ async fn run(
                 ack(&mut client, -1).await?;
                 if let Some(mut frame) = notice {
                     if frame.control == "stream_idle" {
-                        if viewing.idle(&mut frame) {
+                        // A stationary sign-in surface has no input capability. The
+                        // service still sends a capture notice every two seconds.
+                        // Validate it against the current heartbeat, separately from
+                        // input, so it can confirm only an existing matching image.
+                        let current = if frame.signed_out {
+                            confirms_sign_in(&frame, &state.desktop.borrow())
+                        } else {
+                            viewing.idle(&mut frame)
+                        };
+                        if current {
                             receive(frame)?;
                         }
                         continue;
@@ -697,6 +716,48 @@ mod tests {
     fn config() -> Value {
         json!({"type":"stream_started","geometry":{"x":0,"y":0,"width":1920,"height":1080,"layoutId":"A"},
             "codec":"h264","signedOut":false,"jpegRegions":true,"serviceVideo":true,"streamIdle":true,"desktopGeneration":4})
+    }
+    #[test]
+    fn unchanged_sign_in_is_video_only_and_ends_on_desktop_change() {
+        let mut start = config();
+        start["signedOut"] = true.into();
+        let options = StreamOptions {
+            h264: true,
+            ..Default::default()
+        };
+        let mut video = Video::start(&start, 4, true, true, &options, true).unwrap();
+        let idle = json!({"type":"stream_idle"});
+        let notice = video.control(&idle).unwrap().unwrap();
+        assert_eq!(notice.control, "stream_idle");
+        assert!(notice.input_target.is_none() && notice.payload.is_empty());
+        let mut desktop = Desktop {
+            generation: 4,
+            ready: true,
+            sign_in: true,
+            follows: true,
+            restricted: true,
+            android: false,
+            report: Value::Null,
+        };
+        assert!(confirms_sign_in(&notice, &desktop));
+        desktop.ready = false;
+        assert!(!confirms_sign_in(&notice, &desktop));
+        desktop.ready = true;
+        desktop.sign_in = false;
+        assert!(!confirms_sign_in(&notice, &desktop));
+        desktop.sign_in = true;
+        desktop.generation = 5;
+        assert!(!confirms_sign_in(&notice, &desktop));
+        assert!(
+            video
+                .control(&json!({"type":"stream_idle","repaint":{}}))
+                .unwrap()
+                .is_none()
+        );
+        video.control(&json!({"type":"desktop_switching"})).unwrap();
+        assert!(video.control(&idle).unwrap().is_none());
+        let mut unbound = Video::start(&start, 4, false, true, &options, true).unwrap();
+        assert!(unbound.control(&idle).unwrap().is_none());
     }
     #[test]
     fn switching_retires_old_h264_and_region_canvas() {

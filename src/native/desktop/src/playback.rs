@@ -135,7 +135,7 @@ impl Confirmation {
     }
 }
 pub struct Playback {
-    _activity: crate::activity::Activity,
+    activity: crate::activity::Activity,
     pub session: Session,
     pub pending: Arc<Mutex<Option<Option<Picture>>>>,
     pub picture: Option<Picture>,
@@ -156,7 +156,7 @@ pub struct Playback {
 impl Playback {
     fn new(session: Session) -> Self {
         Self {
-            _activity: crate::activity::Activity::hold(),
+            activity: crate::activity::Activity::hold(),
             session,
             pending: Default::default(),
             picture: None,
@@ -323,7 +323,9 @@ impl App {
                     .unwrap_or_default();
                 self.view.status.route = session.route();
                 self.view.status.subtitle = self.view.text("ConnectingStream").into();
-                self.playback = Some(Playback::new(session));
+                let playback = Playback::new(session);
+                self.view.status.sleep_suspended = playback.activity.prevents_sleep();
+                self.playback = Some(playback);
                 if self.closing || self.cancel_connect.load(Ordering::Acquire) {
                     self.end_session();
                     return;
@@ -639,6 +641,7 @@ impl App {
         self.view.diagnostics = Default::default();
         self.view.viewer = Default::default();
         self.playback = None;
+        self.view.status.sleep_suspended = false;
         if let Some(peer) = self.active_peer.take() {
             self.view.roster.restore_ended_device(&peer.fingerprint);
         }
@@ -789,7 +792,24 @@ mod tests {
         pic.transition = false;
         pic.signed_out = true;
         assert!(!notice.matches(&pic));
+        let mut locked = Confirmation {
+            received: now,
+            desktop: 2,
+            geometry: pic.geometry.clone(),
+            signed_out: true,
+            input: None,
+        };
+        // One quiet minute with an unchanged, verified image. A silent
+        // source still expires after three seconds, including at sign-in.
+        for n in 1..=30 {
+            let at = now + Duration::from_secs(n * 2);
+            assert!(pic.visible_at(Some(locked.received), at));
+            locked.received = at;
+            assert!(locked.matches(&pic));
+        }
+        assert!(!pic.visible_at(Some(locked.received), now + Duration::from_secs(63)));
         pic.signed_out = false;
+        assert!(!locked.matches(&pic));
         pic.generation = 3;
         assert!(!notice.matches(&pic));
         pic.generation = 2;

@@ -17,6 +17,7 @@ pub struct Presence {
     pub scope: Option<String>,
     pub support_enabled: bool,
     pub busy: bool,
+    pub receiving: bool,
 }
 fn standby_pid() -> Option<u32> {
     unsafe {
@@ -110,6 +111,7 @@ impl Presence {
         Self {
             support_enabled: support_preference(root),
             busy: crate::installed::busy(),
+            receiving: crate::tray::incoming_share(),
             ..Self::read()
         }
     }

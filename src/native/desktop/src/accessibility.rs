@@ -667,7 +667,7 @@ impl Tree {
                     "ConnectionOffline"
                 }),
                 view.text("Sleep"),
-                view.text("GiveSleepAllowed")
+                view.text(view.sleep_status())
             );
             if view.presence.scope.is_some() {
                 root.value.push_str(&format!(

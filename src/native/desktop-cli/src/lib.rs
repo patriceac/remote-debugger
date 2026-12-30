@@ -16,10 +16,13 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
     attached::connected(request, root, cancel)
 }
 
-fn discovery(peers: Vec<Peer>, fallback: bool) -> Value {
+fn discovery(mut peers: Vec<Peer>, fallback: bool) -> Value {
+    // PeerDiscovery.FindAsync lists LAN replies before relay-only invitations.
+    // The controller has already reconciled identities in roster order.
+    peers.sort_by_key(|peer| peer.host.eq_ignore_ascii_case(&peer.support_id));
     let rows = peers
         .into_iter()
-        .filter(|p| p.online && !p.host.is_empty())
+        .filter(|p| p.online && !p.host.trim().is_empty())
         .map(|p| {
             json!({
                 "name":p.name,"host":p.host,"port":p.port,"fingerprint":p.fingerprint,
@@ -210,6 +213,34 @@ mod tests {
         assert_eq!(found["peers"][0].as_object().unwrap().len(), 6);
         assert!(found["peers"][0].get("signedInUser").is_none());
         assert_eq!(found["usedLanFallback"], true);
+    }
+
+    #[test]
+    fn discover_lists_lan_before_relay_without_reordering_each_source() {
+        let relay = "RD-1234-1234-1234-1234";
+        let found = discovery(
+            [relay, "192.0.2.7", "192.0.2.2"]
+                .into_iter()
+                .map(|host| Peer {
+                    host: host.into(),
+                    online: true,
+                    support_id: if host == relay {
+                        relay.into()
+                    } else {
+                        String::new()
+                    },
+                    ..Peer::default()
+                })
+                .collect(),
+            false,
+        );
+        let hosts: Vec<_> = found["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(hosts, ["192.0.2.7", "192.0.2.2", relay]);
     }
 
     #[test]

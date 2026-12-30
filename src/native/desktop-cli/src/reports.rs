@@ -70,6 +70,20 @@ pub fn valid_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// DateTimeOffset is stored in 100 ns ticks. Both the CLI sort order and
+// serialized values must agree for native (Z) and managed (+00:00) records.
+fn timestamp(raw: &mut String, output: bool) -> Option<OffsetDateTime> {
+    let at = OffsetDateTime::parse(raw, &Rfc3339).ok()?;
+    if at.year() < 1 || at.offset().whole_minutes().unsigned_abs() > 14 * 60 {
+        return None;
+    }
+    let at = at.replace_nanosecond(at.nanosecond() / 100 * 100).ok()?;
+    if output {
+        *raw = at.format(&Rfc3339).ok()?.replace('Z', "+00:00");
+    }
+    Some(at)
+}
+
 fn row(
     bytes: &[u8],
     id: &str,
@@ -77,12 +91,12 @@ fn row(
     detailed: bool,
     matches: &impl Fn(&Event) -> bool,
 ) -> Option<(OffsetDateTime, Value)> {
-    let report: Report =
+    let mut report: Report =
         serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
-    let seen = OffsetDateTime::parse(&report.last_seen, &Rfc3339).ok()?;
-    let first = OffsetDateTime::parse(&report.first_seen, &Rfc3339).ok()?;
+    let seen = timestamp(&mut report.last_seen, true)?;
+    let first = timestamp(&mut report.first_seen, true)?;
     if report.id != id
-        || first.date() <= cutoff.date()
+        || first.checked_to_offset(time::UtcOffset::UTC)?.date() <= cutoff.date()
         || seen < cutoff
         || first > seen
         || report.occurrences < 1
@@ -91,6 +105,9 @@ fn row(
         || !matches(&report.failure)
     {
         return None;
+    }
+    for event in std::iter::once(&mut report.failure).chain(&mut report.history) {
+        timestamp(&mut event.at, detailed)?;
     }
     let result = if detailed {
         serde_json::to_value(report).ok()?
@@ -246,6 +263,30 @@ fn scan(
 mod tests {
     use super::*;
     use std::env;
+
+    #[test]
+    fn reports_preserve_managed_timestamp_precision_and_reject_invalid_event_dates() {
+        let id = "a".repeat(32);
+        let at = "2026-04-04T12:34:56.123456789Z";
+        let mut report = json!({"id":id,"firstSeen":at,"lastSeen":at,"occurrences":1,
+            "failure":{"at":at,"name":"stream_failed"},"history":[{"at":at}]});
+        let read = |r: &Value, full| {
+            row(
+                &serde_json::to_vec(r).unwrap(),
+                &id,
+                OffsetDateTime::UNIX_EPOCH,
+                full,
+                &|_| true,
+            )
+        };
+        let (_, detail) = read(&report, true).unwrap();
+        let expected = "2026-04-04T12:34:56.1234567+00:00";
+        assert_eq!(detail["firstSeen"], expected);
+        assert_eq!(detail["failure"]["at"], expected);
+        assert_eq!(detail["history"][0]["at"], expected);
+        report["history"][0]["at"] = json!("invalid");
+        assert!(read(&report, false).is_none());
+    }
 
     #[test]
     fn incident_summary_and_detail_are_read_only_typed_and_bounded_by_retention() -> io::Result<()>
