@@ -61,6 +61,7 @@ enum Event {
         u64,
         io::Result<(Vec<Peer>, Vec<rd_update_ui::DeviceUpdate>)>,
     ),
+    UpdateProgress(u64, io::Result<Vec<rd_update_ui::DeviceUpdate>>),
     LocalDiscovery(io::Result<Vec<Peer>>),
     Connected(io::Result<rd_controller::Session>),
     StreamIdle(u64, playback::Confirmation),
@@ -202,6 +203,31 @@ impl App {
             dirty: true,
         }
     }
+    fn list_visible(&self) -> bool {
+        !self.minimized
+            && !self.view.modal
+            && !self.closing
+            && self.local.hidden_since.is_none()
+            && self.view.page == Page::Connection
+            && !self.view.status.connected
+            && !self.view.status.connecting
+            && !self.view.status.ending
+            && !self.view.device_modal()
+            && !self.view.phone_modal()
+    }
+
+    fn update_reports(
+        client: &Controller,
+        peers: &mut [Peer],
+    ) -> io::Result<Vec<rd_update_ui::DeviceUpdate>> {
+        rd_update_ui::observe_updates(
+            client,
+            peers,
+            installed::product,
+            option_env!("RD_PUBLISHER_PIN"),
+        )
+    }
+
     fn refresh(&mut self) {
         if self.isolated
             || self.view.status.refreshing
@@ -217,6 +243,8 @@ impl App {
         if let Some(client) = self.controller.clone() {
             self.view.status.refreshing = true;
             self.next_refresh = Instant::now() + Duration::from_secs(300);
+            // A manual or scheduled discovery supersedes a pending progress read.
+            self.local.list_generation = self.local.list_generation.wrapping_add(1);
             let generation = self.local.list_generation;
             let tx = self.tx.clone();
             let read_only = self.view_only;
@@ -230,13 +258,7 @@ impl App {
                     let reports = if peers.iter().any(|p| {
                         p.platform == "windows" && (p.independent_updater || p.hidden_service)
                     }) {
-                        rd_update_ui::observe_updates(
-                            &client,
-                            &mut peers,
-                            installed::product,
-                            option_env!("RD_PUBLISHER_PIN"),
-                        )
-                        .unwrap_or_default()
+                        Self::update_reports(&client, &mut peers).unwrap_or_default()
                     } else {
                         Vec::new()
                     };
@@ -286,20 +308,25 @@ impl App {
                 Event::StreamIdle(epoch, notice) => self.unchanged_frame(epoch, notice),
                 Event::StreamStopped(epoch, result) => self.stream_stopped(epoch, result),
                 Event::LocalDiscovery(result) => self.after_discovery(result),
+                Event::UpdateProgress(generation, reports) => {
+                    if generation != self.local.list_generation {
+                        continue;
+                    }
+                    // A missed relay read is not a transition. Retry it without
+                    // waking the other devices or replacing their statuses.
+                    if let Ok(reports) = reports
+                        && self.list_visible()
+                    {
+                        if self.view.apply_updates(reports) {
+                            self.next_refresh = Instant::now();
+                        }
+                    } else {
+                        self.view.updates.schedule_poll();
+                    }
+                }
                 Event::Discovery(generation, result) => {
                     self.view.status.refreshing = false;
-                    if generation != self.local.list_generation
-                        || self.local.hidden_since.is_some()
-                        || self.minimized
-                        || self.view.page != Page::Connection
-                        || self.view.modal
-                        || self.view.phone_modal()
-                        || self.view.device_modal()
-                        || self.view.status.connected
-                        || self.view.status.connecting
-                        || self.view.status.ending
-                        || self.closing
-                    {
+                    if generation != self.local.list_generation || !self.list_visible() {
                         self.next_refresh = Instant::now();
                         self.dirty = true;
                         continue;
@@ -333,11 +360,11 @@ impl App {
                             self.view.pressed = None;
                             self.view.areas.clear();
                             self.view.apply_updates(reports);
-                            if self.view.updates.active() {
-                                self.next_refresh = Instant::now() + Duration::from_secs(3);
-                            }
                         }
-                        Err(e) => self.view.status.message = e.to_string(),
+                        Err(e) => {
+                            self.view.status.message = e.to_string();
+                            self.view.updates.schedule_poll();
+                        }
                     }
                 }
             }
@@ -363,21 +390,24 @@ impl App {
         {
             self.session_closed(Err(e));
         }
-        if !self.minimized
-            && !self.view.modal
-            && !self.closing
-            && self.local.hidden_since.is_none()
-            && self.view.page == Page::Connection
-            && !self.view.status.connected
-            && !self.view.status.connecting
-            && !self.view.device_modal()
-            && !self.view.phone_modal()
-            && Instant::now() >= self.next_refresh
-            && !self.isolated
-            && !self.view.status.refreshing
-        {
-            self.refresh();
-            self.dirty = true;
+        if self.list_visible() && !self.isolated && !self.view.status.refreshing {
+            let now = Instant::now();
+            if now >= self.next_refresh {
+                self.refresh();
+                self.dirty = true;
+            } else if self.view.updates.start_poll(now)
+                && let Some(client) = self.controller.clone()
+            {
+                // Only the signed roster reports. Never probe every receiver
+                // or replace the live device list for a progress repaint.
+                let generation = self.local.list_generation;
+                let tx = self.tx.clone();
+                let mut peers = self.peers.clone();
+                std::thread::spawn(move || {
+                    let reports = Self::update_reports(&client, &mut peers);
+                    let _ = tx.send(Event::UpdateProgress(generation, reports));
+                });
+            }
         }
         if Instant::now() >= self.next_presence {
             let presence = Presence::for_user(&self.view.root);

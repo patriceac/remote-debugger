@@ -9,6 +9,7 @@ use time::{Duration, OffsetDateTime};
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceUpdate {
     pub fingerprint: String,
+    pub updater: String,
     /// Latest actual receipt. During a download this can be the previous release.
     pub last_report: Receipt,
     pub activity: Option<Activity>,
@@ -182,6 +183,7 @@ fn snapshot(
     };
     Ok(DeviceUpdate {
         fingerprint: super::text(report.data, "fingerprint").to_owned(),
+        updater: report.updater.to_owned(),
         last_report,
         activity,
         timings: Timings::new(),

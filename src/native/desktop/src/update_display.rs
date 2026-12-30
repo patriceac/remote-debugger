@@ -20,9 +20,11 @@ pub struct Updates {
     rows: HashMap<String, Row>,
     pending: HashSet<String>,
     last_frame: Option<Instant>,
+    next_poll: Option<Instant>,
 }
 
 struct Row {
+    updater: String,
     activity: Activity,
     tracker: Tracker,
     candidate: Option<String>,
@@ -30,12 +32,13 @@ struct Row {
 }
 
 impl Row {
-    fn new(activity: Activity, timings: rd_update_ui::Timings) -> Self {
+    fn new(updater: String, activity: Activity, timings: rd_update_ui::Timings) -> Self {
         let mut tracker = Tracker::new(timings);
         // A confirmed download implies preparation, and an installation
         // receipt implies transfer and verification. Do not invent durations.
         tracker.report("checking", 0, 0);
         Self {
+            updater,
             activity,
             tracker,
             candidate: None,
@@ -47,7 +50,11 @@ impl Row {
         if let Activity::Downloading { bytes, .. } = activity
             && !matches!(self.activity, Activity::Downloading{bytes: old,..} if old <= bytes)
         {
-            *self = Self::new(activity, self.tracker.timings().clone());
+            *self = Self::new(
+                std::mem::take(&mut self.updater),
+                activity,
+                self.tracker.timings().clone(),
+            );
         }
         self.activity = activity;
         match activity {
@@ -109,6 +116,16 @@ impl Updates {
         !self.rows.is_empty()
     }
 
+    pub fn schedule_poll(&mut self) {
+        self.next_poll = self
+            .active()
+            .then(|| Instant::now() + Duration::from_secs(3));
+    }
+
+    pub fn start_poll(&mut self, now: Instant) -> bool {
+        self.next_poll.take_if(|due| now >= *due).is_some()
+    }
+
     /// Match the WinForms 50 ms activity repaint using the existing UI tick.
     pub fn animating(&mut self) -> bool {
         if !self.active()
@@ -122,7 +139,8 @@ impl Updates {
         true
     }
 
-    fn apply(&mut self, roster: &Roster, reports: Vec<DeviceUpdate>) {
+    // A finished, missing or replaced updater needs a fresh device snapshot.
+    fn apply(&mut self, roster: &Roster, reports: Vec<DeviceUpdate>) -> bool {
         let approved: HashSet<_> = roster
             .devices
             .iter()
@@ -130,6 +148,7 @@ impl Updates {
             .map(|d| d.fingerprint.as_str())
             .collect();
         let mut old = std::mem::take(&mut self.rows);
+        let mut unmatched = old.len();
         self.pending.retain(|id| approved.contains(id.as_str()));
         for report in reports {
             let id = report.fingerprint;
@@ -143,7 +162,13 @@ impl Updates {
                     self.pending.insert(id);
                 }
                 Some(activity) => {
-                    let mut row = previous.unwrap_or_else(|| Row::new(activity, report.timings));
+                    let mut row = match previous {
+                        Some(row) if row.updater == report.updater => {
+                            unmatched -= 1;
+                            row
+                        }
+                        _ => Row::new(report.updater, activity, report.timings),
+                    };
                     row.observe(activity, &report.last_report);
                     self.rows.insert(id, row);
                 }
@@ -153,6 +178,8 @@ impl Updates {
         // A failed read during an update must not claim success or failure.
         self.pending
             .extend(old.into_keys().filter(|id| approved.contains(id.as_str())));
+        self.schedule_poll();
+        unmatched != 0
     }
 }
 
@@ -221,12 +248,13 @@ fn summary(l: Language, sync: usize, online: usize, offline: usize) -> String {
 }
 
 impl View {
-    pub fn apply_updates(&mut self, reports: Vec<DeviceUpdate>) {
+    pub fn apply_updates(&mut self, reports: Vec<DeviceUpdate>) -> bool {
         let before = self.selected_updating();
-        self.updates.apply(&self.roster, reports);
+        let refresh = self.updates.apply(&self.roster, reports);
         if before != self.selected_updating() {
             self.right_scroll = 0;
         }
+        refresh
     }
 
     fn update_row(&self, d: &Device) -> Option<&Row> {
@@ -566,6 +594,7 @@ mod tests {
     fn sample(activity: Option<Activity>) -> DeviceUpdate {
         DeviceUpdate {
             fingerprint: "A".repeat(64),
+            updater: "B".repeat(64),
             timings: Default::default(),
             last_report: Receipt {
                 at: OffsetDateTime::UNIX_EPOCH,
@@ -608,10 +637,39 @@ mod tests {
         assert!(estimate.estimated && estimate.restart_remaining.is_some());
         assert_eq!(estimate.reconnect_remaining, Some(Duration::from_secs(7)));
         assert_eq!(estimate.percent, None);
-        updates.apply(&roster, vec![]);
+        assert!(updates.apply(&roster, vec![]));
         assert!(!updates.active() && updates.pending.contains(&id));
         updates.apply(&roster, vec![sample(None)]);
         assert!(updates.pending.is_empty());
+    }
+
+    #[test]
+    fn only_a_finished_or_changed_updater_needs_another_discovery() {
+        let mut updates = Updates::default();
+        let first = sample(Some(Activity::Installing));
+        let mut other = first.clone();
+        other.fingerprint = "D".repeat(64);
+        other.updater = "E".repeat(64);
+        let mut roster = Roster::default();
+        for item in [&first, &other] {
+            roster.devices.push(Device {
+                fingerprint: item.fingerprint.clone(),
+                ..Device::default()
+            });
+        }
+        assert!(!updates.apply(&roster, vec![first.clone(), other.clone()]));
+        let due = updates.next_poll.unwrap();
+        assert!(!updates.start_poll(due - Duration::from_millis(1)));
+        assert!(updates.start_poll(due));
+        assert!(!updates.start_poll(due + Duration::from_secs(30)));
+        assert!(!updates.apply(&roster, vec![first, other.clone()]));
+        assert!(updates.apply(&roster, vec![sample(None), other.clone()]));
+        assert!(updates.active());
+        other.updater = "F".repeat(64);
+        assert!(updates.apply(&roster, vec![other.clone()]));
+        other.activity = Some(Activity::Unconfirmed);
+        assert!(updates.apply(&roster, vec![other]));
+        assert!(updates.next_poll.is_none());
     }
 
     #[test]
@@ -625,7 +683,7 @@ mod tests {
             total,
         };
         let receipt = sample(None).last_report;
-        let mut row = Row::new(transfer(None), Default::default());
+        let mut row = Row::new("B".repeat(64), transfer(None), Default::default());
         row.observe(transfer(None), &receipt);
         assert_eq!(row.progress().percent, None);
         assert_eq!(row.explanation(Language::English), "16.0 MiB");
