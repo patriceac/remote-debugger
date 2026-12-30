@@ -15,7 +15,7 @@ pub const COUNT: usize = 7;
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
-fn color(rgb: u32) -> u32 {
+pub(super) fn color(rgb: u32) -> u32 {
     (rgb & 0x00ff00) | ((rgb & 0xff) << 16) | (rgb >> 16)
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub fn name(index: usize, style: Style) -> &'static str {
         _ => strings[index - 2],
     }
 }
-fn fill(dc: HDC, r: RECT, c: u32, frame: bool) -> bool {
+pub(super) fn fill(dc: HDC, r: RECT, c: u32, frame: bool) -> bool {
     if r.right <= r.left || r.bottom <= r.top {
         return true;
     }

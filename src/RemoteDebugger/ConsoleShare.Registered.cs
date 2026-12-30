@@ -125,7 +125,7 @@ internal static partial class ConsoleShare
                 notice.Show();
                 tray = Tray(icon, UiText.SupportActive);
                 tray.Click += ViewSession;
-                ShowActiveTray(tray);
+                ShowActiveTray(tray, EndSupport);
             }
             if (checking || now < nextCheck) return;
             checking = true;

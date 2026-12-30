@@ -2,7 +2,9 @@
 //! responsible for the session, the tray affordance and the action handlers.
 //! Nothing in this library can start, approve, control or end a session.
 mod ffi;
+mod maintenance;
 mod paint;
+mod share;
 mod window;
 
 use std::time::Duration;

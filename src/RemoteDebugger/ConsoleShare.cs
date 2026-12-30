@@ -29,7 +29,7 @@ internal static partial class ConsoleShare
     private static Forms.NotifyIcon Tray(Icon icon, string status) =>
         new() { Icon = icon, Text = "Remote Debugger — " + status };
 
-    private static void ShowActiveTray(Forms.NotifyIcon tray)
+    private static void ShowActiveTray(Forms.NotifyIcon tray, EventHandler end)
     {
         tray.Visible = true;
         if (!NativeStandby.Installed) return;
@@ -39,6 +39,9 @@ internal static partial class ConsoleShare
         {
             var marker = new Mutex(false, @"Local\RemoteDebugger.NativeTray.ActiveShare");
             tray.Disposed += (_, _) => marker.Dispose();
+#if RD_NATIVE_DESKTOP
+            SessionNotice.BindActiveTray(tray, end);
+#endif
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
         { Trace.WriteLine("Active tray signal: " + ex.GetType().Name); }
@@ -296,7 +299,7 @@ internal static partial class ConsoleShare
                     _ = closed.ContinueWith(_ => lifetime.Cancel(), ct, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
                     visible.SetResult();
-                    ShowActiveTray(tray);
+                    ShowActiveTray(tray, EndSupport);
                 }
                 catch (Exception) { CloseShare(); }
             };

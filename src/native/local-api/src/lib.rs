@@ -2,6 +2,7 @@
 //! thread owns the workspace mutex. Named-pipe I/O runs on a separate thread.
 mod cli;
 mod identity;
+pub mod incoming;
 mod protocol;
 
 pub use cli::{run_connected, run_connected_with_fallback, worker_local_read};

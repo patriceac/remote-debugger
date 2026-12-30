@@ -14,6 +14,8 @@ internal sealed class NativeSessionNotice(bool stayOpen = false) : IDisposable
     private delegate ulong ShowWindow(uint language, uint dark, uint details);
     private delegate ulong ShowPrompt(uint language, uint dark);
     private delegate uint WindowAction(ulong token);
+    private delegate ulong ShareStart();
+    private delegate void ShareClose(ulong token);
     private static class Window
     {
         private static readonly nint Module = SupportInstaller.UpdateGuard.LoadNotice();
@@ -25,6 +27,9 @@ internal sealed class NativeSessionNotice(bool stayOpen = false) : IDisposable
         internal static readonly WindowAction Close = Export<WindowAction>("rd_notice_close");
         internal static readonly ShowPrompt Ask = Export<ShowPrompt>("rd_invitation_show");
         internal static readonly WindowAction Answer = Export<WindowAction>("rd_invitation_poll");
+        internal static readonly ShareStart StartShare = Export<ShareStart>("rd_share_begin");
+        internal static readonly WindowAction PollStop = Export<WindowAction>("rd_share_poll");
+        internal static readonly ShareClose CloseShare = Export<ShareClose>("rd_share_close");
     }
 
     private readonly Forms.Timer timer = new() { Interval = 33 };
@@ -32,6 +37,15 @@ internal sealed class NativeSessionNotice(bool stayOpen = false) : IDisposable
     internal bool IsDisposed { get; private set; }
     internal event EventHandler? ViewSessionRequested, EndSupportRequested, Shown, FormClosed;
     internal static void Prepare() => _ = Window.Open;
+    internal static void BindActiveTray(Forms.NotifyIcon tray, EventHandler end)
+    {
+        ulong share = Window.StartShare();
+        if (share == 0) return; // The original notice still owns its End button.
+        var timer = new Forms.Timer { Interval = 100 };
+        timer.Tick += (_, _) => { if (Window.PollStop(share) == 1) end(tray, EventArgs.Empty); };
+        tray.Disposed += (_, _) => { timer.Dispose(); Window.CloseShare(share); };
+        timer.Start();
+    }
     internal void Activate() { if (token != 0 && stayOpen) Window.Activate(token); }
 
     private static uint Language => UiCulture.Resolve(UiCulture.ApplicationLanguage ??
