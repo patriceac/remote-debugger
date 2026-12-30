@@ -3,17 +3,15 @@ use rd_device_proof::Identity;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsString,
     fs::{self, File},
     io::{self, Read, Write},
     os::windows::{
-        ffi::{OsStrExt, OsStringExt},
+        ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    ptr::null_mut,
     time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -23,7 +21,6 @@ use windows_sys::Win32::{
         FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     },
     System::Threading::CREATE_NO_WINDOW,
-    UI::Shell::{CSIDL_PROGRAM_FILES, SHGetFolderPathW},
 };
 use zeroize::Zeroizing;
 
@@ -51,24 +48,7 @@ fn open(path: &Path, share: u32) -> io::Result<File> {
 
 impl Install {
     pub fn open() -> io::Result<Self> {
-        let mut path = [0u16; 260];
-        let result = unsafe {
-            SHGetFolderPathW(
-                null_mut(),
-                CSIDL_PROGRAM_FILES as i32,
-                null_mut(),
-                0,
-                path.as_mut_ptr(),
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
-        }
-        let end = path
-            .iter()
-            .position(|v| *v == 0)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        let program_files = PathBuf::from(OsString::from_wide(&path[..end]));
+        let program_files = crate::program_files::program_files()?;
         let install = Self(program_files.join(r"RemoteDebugger\Updater"));
         let expected = install.0.join("RemoteDebugger.Updater.exe");
         if !std::env::current_exe()?

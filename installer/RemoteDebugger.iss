@@ -22,6 +22,11 @@
 #define AppName "Remote Debugger"
 #define AppPublisher "Remote Debugger"
 #define AppExeName "RemoteDebugger.exe"
+#ifdef NativeDesktopDir
+  #define LaunchExeName "RemoteDebugger.Tray.exe"
+#else
+  #define LaunchExeName AppExeName
+#endif
 
 [Setup]
 AppId={{B12489BE-DF12-4DD2-AFD4-FB82B032BE05}
@@ -121,12 +126,15 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*.md"; DestDir: "{app}\docs"; Excludes: "VALIDATION*.md"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 
+; Only the guarded trial commits or rolls back its Start link with the tray.
+#ifndef NativeDesktopDir
 [Icons]
 Name: "{commonprograms}\Remote Debugger"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
+#endif
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunch
-Filename: "{app}\{#AppExeName}"; Parameters: "--startup"; Flags: nowait postinstall skipifnotsilent runasoriginaluser; Check: CanLaunch
+Filename: "{app}\{#LaunchExeName}"; Description: "{cm:LaunchProgram,Remote Debugger}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: CanLaunch
+Filename: "{app}\{#LaunchExeName}"; Parameters: "--startup"; Flags: nowait postinstall skipifnotsilent runasoriginaluser; Check: CanLaunch
 
 [CustomMessages]
 english.InstallerShutdownFailed=The running Remote Debugger application could not be closed before installation.

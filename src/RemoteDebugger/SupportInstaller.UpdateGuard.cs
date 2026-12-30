@@ -235,7 +235,11 @@ internal static partial class SupportInstaller
                         var installed = CheckCandidate(null);
                         if (record.Desktop != null) VerifyDesktopSlot(record);
                         if (record.PreviousUpdater != null) InstallStandby(record);
-                        if (record.Desktop != null) VerifyTrialRegistration(record);
+                        if (record.Desktop != null)
+                        {
+                            VerifyTrialRegistration(record);
+                            SwitchTrialStartLink(record, restore: false);
+                        }
                         Finish(record);
                         installed.Save(InstalledImages.RecordPath);
                     }
@@ -320,6 +324,7 @@ internal static partial class SupportInstaller
                         record.Application, record.Publisher,
                         Verify(ApplicationExecutable, record.Application, record.Publisher),
                         Verify(ServiceExecutable, record.Service, record.Publisher)).Save(InstalledImages.RecordPath);
+                    SwitchTrialStartLink(record, restore: true);
                     if (File.Exists(LastGood) && Read<GuardedRelease>(LastGood).Id == record.Id) DeleteIfExists(LastGood);
                 }
                 UpdateTrial.Replace(UpdateTrial.Marker, Path.Combine(InstallDirectory, "rolled-back.json"));

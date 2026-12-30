@@ -19,6 +19,25 @@ public sealed class InstallerDefinitionTests
     }
 
     [Fact]
+    public void GuardedDesktopOnlyReplacesItsOwnLaunchLinkAndRestoresTheSignedHost()
+    {
+        string host = SupportPlatformPaths.ApplicationExecutable, tray = NativeStandby.TrayPath;
+        string folder = SupportPlatformPaths.ProductDirectory;
+        Assert.True(SupportInstaller.UpdateGuard.CanRetargetStartLink(host, folder, "", restore: false));
+        Assert.True(SupportInstaller.UpdateGuard.CanRetargetStartLink(tray, folder, "", restore: true));
+        Assert.False(SupportInstaller.UpdateGuard.CanRetargetStartLink(host, folder, "", restore: true));
+        Assert.False(SupportInstaller.UpdateGuard.CanRetargetStartLink(tray, folder, "--startup", restore: true));
+        Assert.False(SupportInstaller.UpdateGuard.CanRetargetStartLink(host, Path.GetTempPath(), "", restore: false));
+        Assert.False(SupportInstaller.UpdateGuard.CanRetargetStartLink(@"C:\Other\RemoteDebugger.exe", folder, "", restore: false));
+
+        string setup = File.ReadAllText(ProjectFile("installer", "RemoteDebugger.iss"));
+        Assert.Contains("#ifdef NativeDesktopDir\n  #define LaunchExeName \"RemoteDebugger.Tray.exe\"", setup.ReplaceLineEndings("\n"));
+        Assert.Contains("#ifndef NativeDesktopDir\n[Icons]", setup.ReplaceLineEndings("\n"));
+        Assert.Contains("Filename: \"{app}\\{#LaunchExeName}\"; Description:", setup);
+        Assert.Contains("Filename: \"{app}\\{#LaunchExeName}\"; Parameters: \"--startup\"", setup);
+    }
+
+    [Fact]
     public void InstallerStartsInTrayAtSignInForTheCurrentUser()
     {
         string definition = File.ReadAllText(ProjectFile("installer", "RemoteDebugger.iss"));

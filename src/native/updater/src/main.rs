@@ -2,6 +2,7 @@
 
 mod feed;
 mod files;
+mod program_files;
 mod schedule;
 
 use files::Install;

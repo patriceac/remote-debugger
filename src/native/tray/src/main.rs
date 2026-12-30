@@ -264,6 +264,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
 }
 
+// Shell_NotifyIconW is synchronous. Explorer owns its copy of the icon
+// after NIM_ADD, so no shell module needs to stay loaded between updates.
+fn notify(command: u32, data: &NOTIFYICONDATAW) -> bool {
+    use windows_sys::Win32::System::LibraryLoader::*;
+    type Notify = unsafe extern "system" fn(u32, *const NOTIFYICONDATAW) -> i32;
+    unsafe {
+        let shell = LoadLibraryExW(w!("shell32.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if shell.is_null() {
+            return false;
+        }
+        let ok = GetProcAddress(shell, c"Shell_NotifyIconW".as_ptr().cast()).is_some_and(|proc| {
+            // The signature matches the Windows SDK's Shell_NotifyIconW.
+            // Neither the entry point nor any shell-owned data escapes.
+            let call: Notify = std::mem::transmute(proc);
+            let accepted = call(command, data) != 0;
+            if accepted && command == NIM_ADD {
+                call(NIM_SETVERSION, data);
+            }
+            accepted
+        });
+        FreeLibrary(shell);
+        ok
+    }
+}
+
 fn tray(quit: OwnedHandle, mutex: &[u16], mut child: Option<Child>) -> io::Result<()> {
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -323,12 +348,9 @@ fn tray(quit: OwnedHandle, mutex: &[u16], mut child: Option<Child>) -> io::Resul
         let result = 'pump: loop {
             let visible = child.is_none() && !managed_tray_present(mutex, &active_share);
             if visible && !shown {
-                shown = Shell_NotifyIconW(NIM_ADD, &data) != 0;
-                if shown {
-                    Shell_NotifyIconW(NIM_SETVERSION, &data);
-                }
+                shown = notify(NIM_ADD, &data);
             } else if !visible && shown {
-                Shell_NotifyIconW(NIM_DELETE, &data);
+                notify(NIM_DELETE, &data);
                 shown = false;
             }
             // Wake immediately on shutdown and when our child exits. A periodic
@@ -368,7 +390,7 @@ fn tray(quit: OwnedHandle, mutex: &[u16], mut child: Option<Child>) -> io::Resul
             }
         };
         if shown {
-            Shell_NotifyIconW(NIM_DELETE, &data);
+            notify(NIM_DELETE, &data);
         }
         DestroyWindow(hwnd);
         result

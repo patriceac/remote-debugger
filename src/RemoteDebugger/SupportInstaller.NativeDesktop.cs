@@ -267,6 +267,61 @@ internal static partial class SupportInstaller
             string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(account, "LocalSystem", StringComparison.OrdinalIgnoreCase);
 
+        internal static bool CanRetargetStartLink(string target, string working, string arguments, bool restore) =>
+            arguments.Length == 0 &&
+            string.Equals(working, ProductDirectory, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(target, restore ? NativeStandby.TrayPath : ApplicationExecutable, StringComparison.OrdinalIgnoreCase);
+
+        // The native desktop is an upgrade only. Only migrate the standard,
+        // argument-free machine Start entry. Never change a user's custom link.
+        private static void SwitchTrialStartLink(GuardedRelease record, bool restore)
+        {
+            if (record.Desktop == null || !Guid.TryParseExact(record.Id, "N", out _)) return;
+            string folder = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
+            if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder)) return;
+            string Safe(string leaf) => PrivilegedPathSafety.RequireUnderNonReparseRoot(Path.Combine(folder, leaf),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            string path = Safe("Remote Debugger.lnk");
+            string pending = Safe($"Remote Debugger.{record.Id}.part.lnk");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+            try
+            {
+                bool Matches(string file, bool tray)
+                {
+                    dynamic link = shell.CreateShortcut(file);
+                    try
+                    {
+                        return CanRetargetStartLink((string)link.TargetPath, (string)link.WorkingDirectory,
+                            (string)link.Arguments, restore: tray);
+                    }
+                    finally { Marshal.FinalReleaseComObject(link); }
+                }
+                if (!MachineMarkerAbsent(pending))
+                {
+                    if (!restore || !(Matches(pending, true) || Matches(pending, false))) return;
+                    File.Delete(pending);
+                }
+                bool missing = MachineMarkerAbsent(path);
+                if (!missing && !Matches(path, restore)) return;
+                // Publish atomically. An interrupted save cannot corrupt the
+                // previous shortcut or write through a hard link.
+                dynamic next = shell.CreateShortcut(pending);
+                try
+                {
+                    next.TargetPath = restore ? ApplicationExecutable : NativeStandby.TrayPath;
+                    next.WorkingDirectory = ProductDirectory;
+                    next.Arguments = "";
+                    next.Save();
+                }
+                finally { Marshal.FinalReleaseComObject(next); }
+                if (!Matches(pending, !restore)) throw new InvalidDataException("Unexpected staged Start menu entry.");
+                if (missing) File.Move(pending, path);
+                else if (Matches(path, restore)) UpdateTrial.Replace(pending, path);
+                else File.Delete(pending);
+            }
+            finally { Marshal.FinalReleaseComObject(shell); }
+        }
+
         private static void VerifyTrialRegistration(GuardedRelease record)
         {
             static void Registered(string name, string command, int start)

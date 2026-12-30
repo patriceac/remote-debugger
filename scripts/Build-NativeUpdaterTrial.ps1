@@ -111,7 +111,8 @@ fn main() -> io::Result<()> {
         if ($LASTEXITCODE) { throw 'Rust scheduler build failed.' }
         $scheduler = New-SignedSidecar 'updater' 'RemoteDebugger.Updater.exe'
         $image = Join-Path $pair $scheduler.name
-        if (!(Test-JobPin $image $job.sha256) -or (Test-JobPin $image $oldJob.sha256) -or
+        if (!(Test-JobPin $image $job.sha256) -or
+            ($job.sha256 -cne $oldJob.sha256 -and (Test-JobPin $image $oldJob.sha256)) -or
             (Get-FileHash -LiteralPath $env:RD_UPDATER_JOB).Hash -cne $job.sha256) {
             throw 'The staged scheduler must pin only the new signed job.'
         }
