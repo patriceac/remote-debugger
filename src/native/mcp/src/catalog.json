@@ -14,7 +14,7 @@
     "endSession": {"type":"string","pattern":"^[A-F0-9]{64}$","description":"Copy data.receiver.sessionId or data.controller.sessionId for the chosen role from a fresh local_status."},
     "reportId": {"type":"string","pattern":"^[a-f0-9]{32}$"},
     "remoteTarget": {"type":"string","pattern":"^[A-F0-9]{64}\\.[A-F0-9]{64}$","description":"Copy targetId from remote_status for the intended device and session."},
-    "pid": {"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},
+    "pid": {"type":"integer","exclusiveMinimum":0,"maximum":2147483647},
     "text": {"type":"string","minLength":1,"maxLength":32768},
     "monitor": {"default":0,"type":"integer","minimum":-1,"maximum":9007199254740991},
     "maxWidth": {"default":1920,"type":"integer","minimum":320,"maximum":3840},

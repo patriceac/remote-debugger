@@ -285,15 +285,25 @@ impl Controller {
     /// Select a handler before opening a socket. A legacy grant is tied to the
     /// signed managed client. A native grant must never be replayed by it.
     pub fn native_grant(root: &Path) -> io::Result<bool> {
+        Ok(Self::native_connection_id(root)?.is_some())
+    }
+
+    /// Snapshot the viewer identity before a potentially blocking request
+    /// read. Attachment still validates the live lease and target separately.
+    pub fn native_connection_id(root: &Path) -> io::Result<Option<String>> {
         match enrollment::read(&root.join(CONNECTION)) {
-            Ok(raw) => Ok(!Saved::parse(&raw)?.native_lease.is_empty()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Ok(raw) => {
+                let saved = Saved::parse(&raw)?;
+                Ok((!saved.native_lease.is_empty())
+                    .then(|| identifier(saved.fingerprint, saved.token)))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
     }
 
     pub fn attach(&self, peer: &Peer) -> io::Result<Session> {
-        self.borrow_session(Some(peer), "", Duration::from_secs(60))
+        self.borrow_session(Some(peer), None, "", Duration::from_secs(60))
     }
     pub fn attach_saved(&self) -> io::Result<Session> {
         self.attach_saved_for("")
@@ -306,11 +316,22 @@ impl Controller {
         expected_target: &str,
         budget: Duration,
     ) -> io::Result<Session> {
-        self.borrow_session(None, expected_target, budget)
+        self.borrow_session(None, None, expected_target, budget)
+    }
+    /// Do not contact a replacement viewer if the CLI has been waiting
+    /// for an operator to finish supplying a diagnostic request.
+    pub fn attach_native_diagnostic(
+        &self,
+        expected_connection: &str,
+        expected_target: &str,
+        budget: Duration,
+    ) -> io::Result<Session> {
+        self.borrow_session(None, Some(expected_connection), expected_target, budget)
     }
     fn borrow_session(
         &self,
         selected: Option<&Peer>,
+        expected_connection: Option<&str>,
         expected: &str,
         budget: Duration,
     ) -> io::Result<Session> {
@@ -324,6 +345,9 @@ impl Controller {
         let saved = Saved::parse(&data)?;
         let peer = saved.peer(&self.network.profile.origin)?;
         let id = identifier(saved.fingerprint, saved.token);
+        if expected_connection.is_some_and(|viewer| viewer != id) {
+            return Err(changed());
+        }
         if !expected.is_empty()
             && !expected
                 .split_once('.')
@@ -399,6 +423,10 @@ mod tests {
         let mut data=serde_json::to_vec(&json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease})).unwrap();
         enrollment::save_grant(&root, &mut data).unwrap();
         assert!(Controller::native_grant(&root).unwrap());
+        assert_eq!(
+            Controller::native_connection_id(&root).unwrap(),
+            Some(identifier(&fp, &token))
+        );
         assert_eq!(
             enrollment::save_grant(&root, &mut data).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists

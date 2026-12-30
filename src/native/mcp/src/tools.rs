@@ -183,17 +183,19 @@ pub fn result(request: &Value, mut reply: Value) -> Value {
         "reports" => target == "local-reports",
         _ => request["targetId"] == target,
     };
-    if !reply.is_object() {
-        reply = json!({});
-    }
     if reply["id"] != request["id"]
         || !reply["ok"].is_boolean()
         || (reply["ok"] == true
             && (reply["rpcOk"] != true
                 || !matching
-                || reply["machine"].as_str().is_none_or(str::is_empty)))
+                || reply["machine"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())))
     {
-        reply["id"] = request["id"].clone();
+        // Never put another request's device details or report data into
+        // either the structured result or the text version of this error.
+        reply = json!({"id":request["id"], "targetId":request["targetId"],
+            "machine":null, "data":null, "rpcOk":null, "exitCode":null});
         reject(
             &mut reply,
             "invalid_reply",
@@ -318,6 +320,30 @@ mod tests {
             result(&cmd, reply)["structuredContent"]["error"],
             "invalid_reply"
         );
+    }
+
+    #[test]
+    fn diagnostics_require_a_windows_pid_and_never_expose_crossed_replies() {
+        let mut args = json!({"targetId":remote(),"pid":2147483647});
+        let req = request("remote_process_info", args.clone(), ID).unwrap();
+        args["pid"] = json!(2147483648u64);
+        assert!(request("remote_process_info", args, ID).is_err());
+        let mut reply = json!({"id":ID,"ok":true,"rpcOk":true,"targetId":remote(),
+            "machine":"fixture","data":{"private":"other session"}});
+        assert_eq!(result(&req, reply.clone())["isError"], false);
+        for (field, invalid) in [
+            ("targetId", local()),
+            ("machine", "  ".to_owned()),
+            ("id", "another".to_owned()),
+        ] {
+            let previous = reply[field].take();
+            reply[field] = invalid.into();
+            let error = result(&req, reply.clone());
+            assert_eq!(error["structuredContent"]["error"], "invalid_reply");
+            assert_eq!(error["structuredContent"]["targetId"], remote());
+            assert!(!error.to_string().contains("other session"));
+            reply[field] = previous;
+        }
     }
 
     #[test]

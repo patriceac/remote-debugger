@@ -9,11 +9,24 @@ use std::{
 };
 
 mod attached;
+mod call;
 mod preferences;
 mod reports;
 mod worker;
 pub use reports::recent_errors;
 pub use worker::run_worker;
+
+fn request_id() -> io::Result<String> {
+    let id = rd_local_api::identifier()?;
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    ))
+}
 
 pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io::Result<Value>> {
     attached::connected(request, root, cancel)
@@ -105,6 +118,18 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     }
     let verb = args.get(1).map(String::as_str).unwrap_or("help");
     // Let the installed host handle named options such as --data-root.
+    if let [_, _, flag, path] = args
+        && verb == "call"
+        && flag == "--request"
+        && !path.starts_with("--")
+    {
+        let response = match Controller::native_connection_id(root) {
+            Ok(None) => return None,
+            Ok(Some(id)) => call::run(root, path, &id),
+            Err(error) => Err(error),
+        };
+        return Some(output(response));
+    }
     let plain = args.iter().skip(2).all(|s| !s.starts_with("--"));
     let option = args.get(2).map(String::as_str);
     match (verb, args.len()) {
@@ -140,7 +165,11 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
         ("device-id" | "admin-status" | "discover" | "updater-status", 2) => {}
         _ => return None,
     }
-    let (result, exit) = query(verb, root, option).unwrap_or_else(|e| {
+    Some(output(query(verb, root, option)))
+}
+
+fn output(response: io::Result<(Value, i32)>) -> (i32, String) {
+    let (result, exit) = response.unwrap_or_else(|e| {
         let error = match e.kind() {
             io::ErrorKind::PermissionDenied => "access_denied",
             io::ErrorKind::Interrupted => "cancelled",
@@ -148,7 +177,7 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
         };
         (json!({"ok":false,"error":error,"message":e.to_string()}), 2)
     });
-    Some((exit, format!("{result}\r\n")))
+    (exit, format!("{result}\r\n"))
 }
 
 #[cfg(test)]
@@ -290,7 +319,8 @@ mod tests {
             "cli version",
             "cli connected --request -",
             "cli platform-provision",
-            "cli call --request -",
+            "cli call --request - --connection X",
+            "cli call --request - --data-root X",
             "--receiver",
         ] {
             let args = line

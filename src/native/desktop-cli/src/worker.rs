@@ -45,16 +45,7 @@ fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
     }
     if request.get("cancel").is_none() {
         if request.get("id").is_none() {
-            let id = rd_local_api::identifier()?;
-            request["id"] = format!(
-                "{}-{}-{}-{}-{}",
-                &id[..8],
-                &id[8..12],
-                &id[12..16],
-                &id[16..20],
-                &id[20..]
-            )
-            .into();
+            request["id"] = crate::request_id()?.into();
         }
         if request.get("timeoutSeconds").is_none() {
             request["timeoutSeconds"] = 60.into();
