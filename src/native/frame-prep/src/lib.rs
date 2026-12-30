@@ -8,13 +8,23 @@
 mod avx2;
 mod capture;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
+mod cursor;
+#[cfg(windows)]
 mod dxgi;
 mod encoder;
+#[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
+mod file_drop;
 mod fingerprint;
 #[cfg(windows)]
 mod gdi;
 mod gpu;
 mod handoff;
+#[cfg(windows)]
+mod input;
 mod jpeg;
 #[cfg(windows)]
 mod monitors;
@@ -25,6 +35,7 @@ mod receiver;
 mod region;
 mod source;
 mod stream;
+mod transfer;
 #[cfg(windows)]
 mod wgc;
 #[cfg(windows)]

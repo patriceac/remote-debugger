@@ -12,6 +12,10 @@ internal static partial class ExplorerFiles
         return RunAsync<object>(() =>
         {
             DesktopCapture.RequireDesktop();
+#if RD_NATIVE_DESKTOP
+            NativeDrop.Position(paths, x, y, ct);
+            return new { positioned = true };
+#else
             if (!Forms.Screen.AllScreens.Any(screen => screen.Bounds.Contains(x, y))) throw new ArgumentException("Drop point is outside the desktop.");
             using var objects = new ComObjects();
             dynamic shell = objects.Own(Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application")!)!);
@@ -54,6 +58,7 @@ internal static partial class ExplorerFiles
                 return new { positioned = true };
             }
             finally { foreach (var pidl in pidls) Marshal.FreeCoTaskMem(pidl); }
+#endif
         }, ct);
     }
 
@@ -71,6 +76,7 @@ internal static partial class ExplorerFiles
         }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+#if !RD_NATIVE_DESKTOP
     [ComImport, Guid("6d5140c1-7436-11ce-8034-00aa006009fa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IShellServiceProvider
     {
@@ -100,4 +106,5 @@ internal static partial class ExplorerFiles
     }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHParseDisplayName(string name, IntPtr context, out IntPtr pidl, uint mask, out uint attributes);
     [DllImport("shell32.dll")] private static extern IntPtr ILFindLastID(IntPtr pidl);
+#endif
 }

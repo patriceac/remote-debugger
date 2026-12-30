@@ -1,7 +1,11 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using ClipboardWindow = RemoteDebugger.NativeClipboard.Window;
+#else
 using Forms = System.Windows.Forms;
+#endif
 
 namespace RemoteDebugger;
 
@@ -9,22 +13,31 @@ namespace RemoteDebugger;
 internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
 {
     private readonly object gate = new();
+#if RD_NATIVE_DESKTOP
+    private readonly NativeClipboard state = new();
+#else
     private readonly SessionClipboard state = new();
+    private long appliedVersion;
+#endif
     private Task<ClipboardWindow>? window;
     private TaskCompletionSource pulse = NewPulse();
     private string session = "";
-    private long appliedVersion;
     private bool disposed, applying;
     private static TaskCompletionSource NewPulse() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async Task<string> BeginAsync(CancellationToken ct)
     {
-        return await InvokeAsync(() =>
+        return await InvokeAsync(_ =>
         {
             lock (gate)
             {
                 if (!authorized()) throw new InvalidOperationException("Clipboard sharing requires a connected support session.");
+                ObjectDisposedException.ThrowIf(disposed, this);
+#if RD_NATIVE_DESKTOP
+                state.Begin();
+#else
                 state.Begin(GetClipboardSequenceNumber()); appliedVersion = 0;
+#endif
                 session = Guid.NewGuid().ToString("N"); Signal(); return session;
             }
         }, ct);
@@ -41,7 +54,7 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
         lock (gate)
         {
             RequireSession(id);
-            if (state.Latest is { } latest && latest.Version > after) return latest;
+            if (LatestAfter(after) is { } latest) return latest;
             changed = pulse.Task;
         }
         try { await changed.WaitAsync(TimeSpan.FromSeconds(20), ct); }
@@ -49,14 +62,40 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
         lock (gate)
         {
             RequireSession(id);
-            return state.Latest is { } latest && latest.Version > after ? latest : null;
+            return LatestAfter(after);
         }
     }
+
+    private ClipboardChange? LatestAfter(long after) =>
+#if RD_NATIVE_DESKTOP
+        state.LatestAfter(after);
+#else
+        state.Latest is { } latest && latest.Version > after ? latest : null;
+#endif
 
     public async Task ApplyAsync(string id, ClipboardChange change, CancellationToken ct)
     {
         if (change.Text.Length > SessionClipboard.MaximumTextLength) throw new ArgumentException("Clipboard text exceeds 1 MiB.");
-        await InvokeAsync(() =>
+#if RD_NATIVE_DESKTOP
+        // Match the Windows clipboard's busy retries, rechecking the grant
+        // before each attempt and never sleeping under the session lock.
+        for (int attempt = 0; ; attempt++)
+        {
+            if (await InvokeAsync(control =>
+            {
+                lock (gate)
+                {
+                    RequireSession(id);
+                    applying = true;
+                    try { return state.Apply(control.Handle, change); }
+                    finally { applying = false; }
+                }
+            }, ct)) return;
+            if (attempt == 10) throw new ExternalException("Clipboard is busy.");
+            await Task.Delay(100, ct);
+        }
+#else
+        await InvokeAsync(_ =>
         {
             lock (gate)
             {
@@ -74,14 +113,18 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
                 return true;
             }
         }, ct);
+#endif
     }
 
-    private void Changed()
+    private void Changed(nint hwnd)
     {
         lock (gate)
         {
             if (disposed || applying || !state.Connected) return;
             if (!authorized()) { Pause(); return; }
+#if RD_NATIVE_DESKTOP
+            if (state.Changed(hwnd)) Signal();
+#else
             uint sequence = GetClipboardSequenceNumber();
             if (!state.HasNewSequence(sequence)) return;
             try
@@ -94,6 +137,7 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
                 if (state.Capture(sequence, text) != null) Signal();
             }
             catch (ExternalException) { /* Busy clipboard: a later change is still independently eligible. */ }
+#endif
         }
     }
 
@@ -105,7 +149,7 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
     }
     private void Signal() { var previous = pulse; pulse = NewPulse(); previous.TrySetResult(); }
 
-    private async Task<T> InvokeAsync<T>(Func<T> action, CancellationToken ct)
+    private async Task<T> InvokeAsync<T>(Func<ClipboardWindow, T> action, CancellationToken ct)
     {
         Task<ClipboardWindow> ready;
         lock (gate)
@@ -117,7 +161,7 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         control.BeginInvoke(() =>
         {
-            try { ct.ThrowIfCancellationRequested(); result.TrySetResult(action()); }
+            try { ct.ThrowIfCancellationRequested(); result.TrySetResult(action(control)); }
             catch (Exception ex) { result.TrySetException(ex); }
         });
         return await result.Task.WaitAsync(ct);
@@ -131,9 +175,13 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
             try
             {
                 using var control = new ClipboardWindow(Changed);
-                _ = control.Handle;
+                if (control.Handle == 0) throw new InvalidOperationException("Clipboard listener unavailable.");
                 ready.TrySetResult(control);
+#if RD_NATIVE_DESKTOP
+                control.Run();
+#else
                 Forms.Application.Run();
+#endif
             }
             catch (Exception ex) { ready.TrySetException(ex); }
         }) { IsBackground = true, Name = "Session clipboard" };
@@ -149,11 +197,20 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
     }
     private static async Task CloseAsync(Task<ClipboardWindow> ready)
     {
-        try { var control = await ready; control.BeginInvoke(Forms.Application.ExitThread); }
+        try
+        {
+            var control = await ready;
+#if RD_NATIVE_DESKTOP
+            control.Close();
+#else
+            control.BeginInvoke(Forms.Application.ExitThread);
+#endif
+        }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
     }
 
-    private sealed class ClipboardWindow(Action changed) : Forms.Control
+#if !RD_NATIVE_DESKTOP
+    private sealed class ClipboardWindow(Action<nint> changed) : Forms.Control
     {
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -163,11 +220,12 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
         protected override void OnHandleDestroyed(EventArgs e) { RemoveClipboardFormatListener(Handle); base.OnHandleDestroyed(e); }
         protected override void WndProc(ref Forms.Message m)
         {
-            if (m.Msg == 0x031D) { changed(); return; }
+            if (m.Msg == 0x031D) { changed(Handle); return; }
             base.WndProc(ref m);
         }
     }
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AddClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+#endif
 }

@@ -84,6 +84,23 @@ internal sealed class SharedMouse
             if (kind is "down" or "click" && localButtons.Count > 0 && DesktopCapture.UserDesktopIsActive)
                 localButtons.RemoveWhere(b => (GetAsyncKeyState(b switch { "left" => 1, "right" => 2, _ => 4 }) & 0x8000) == 0);
             // A drag belongs to its starter until release. Contending presses are dropped, never queued for later.
+#if RD_NATIVE_DESKTOP
+            var plan = Native.PlanGesture(kind, button, localButtons.Count, remoteButtons.Count, remoteButtons.Contains(button));
+            applied = plan.HasFlag(Native.Gesture.Applied);
+            if (plan.HasFlag(Native.Gesture.Focus)) Native.RestoreDesktopFocusForClick(remote);
+            if (plan.HasFlag(Native.Gesture.Send))
+            {
+                if (kind == "move") showDragAt = 0;
+                Native.InjectPointer(remote, kind, button, kind == "wheel" ? args.Int("delta") : 0);
+                if (plan.HasFlag(Native.Gesture.Hold))
+                {
+                    if (remoteButtons.Count == 0) showDragAt = Environment.TickCount64 + 80;
+                    remoteButtons.Add(button);
+                }
+                if (plan.HasFlag(Native.Gesture.Release)) remoteButtons.Remove(button);
+                if (plan.HasFlag(Native.Gesture.Restore)) Native.InjectPointer(local, "move", "left", 0);
+            }
+#else
             if (localButtons.Count == 0 && (kind != "click" || remoteButtons.Count == 0))
             {
                 if (kind is "down" or "click" && button == "left" && remoteButtons.Count == 0)
@@ -113,6 +130,7 @@ internal sealed class SharedMouse
                 }
             }
             else if (kind is "down" or "up" or "click" or "wheel") applied = false;
+#endif
         }
         Volatile.Write(ref dragging, remoteButtons.Count);
         overlay.Pointer.Update(new(remote.X, remote.Y, name, visible, remoteActivity, remoteClick), contact);

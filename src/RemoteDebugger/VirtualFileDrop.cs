@@ -86,6 +86,9 @@ public sealed class VirtualFileDrop : System.Runtime.InteropServices.ComTypes.ID
 
     internal static byte[] DescriptorBytes(TransferEntry[] entries)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeDrop.DescriptorBytes(entries);
+#else
         using var memory = new MemoryStream(); using var writer = new BinaryWriter(memory, Encoding.Unicode, true);
         writer.Write(entries.Length);
         foreach (var entry in entries)
@@ -100,6 +103,7 @@ public sealed class VirtualFileDrop : System.Runtime.InteropServices.ComTypes.ID
             writer.Write(name); writer.Write(new byte[520 - name.Length]);
         }
         return memory.ToArray();
+#endif
     }
 
     public int QueryGetData(ref FORMATETC format)

@@ -94,14 +94,22 @@ public sealed partial class Operations
             case "upload.begin": case "upload.chunk": case "upload.commit": case "upload.status": case "upload.abort":
                 var transferLock = transferLocks[(int)((uint)StringComparer.Ordinal.GetHashCode(a.Str("transfer")) % 32)];
                 await transferLock.WaitAsync(ct); try { return await UploadAsync(op, a, ct); } finally { transferLock.Release(); }
-            case "file.info": return await FileInfoAsync(Resolve(a.Str("path")), ct);
+            case "file.info": return await TransferInfoAsync(Resolve(a.Str("path")), ct);
             case "file.read":
                 await using (var f = File.Open(Resolve(a.Str("path")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     long offset = a.Long("offset"); if (offset < 0 || offset > f.Length) throw new ArgumentException("Invalid offset."); f.Position = offset;
+#if RD_NATIVE_DESKTOP
+                    return new { offset, data = await NativeTransfer.ReadChunkAsync(f, ct) };
+#else
                     byte[] data = new byte[256 * 1024]; int n = await f.ReadAsync(data, ct); return new { offset, data = Convert.ToBase64String(data, 0, n) };
+#endif
                 }
+#if RD_NATIVE_DESKTOP
+            case "files": return NativeDrop.Listing(string.IsNullOrWhiteSpace(a.Str("path")) ? Workspace : Resolve(a.Str("path")), ct);
+#else
             case "files": return new DirectoryInfo(string.IsNullOrWhiteSpace(a.Str("path")) ? Workspace : Resolve(a.Str("path"))).EnumerateFileSystemInfos().Take(1000).Select(x => new { x.Name, path = x.FullName, directory = x.Attributes.HasFlag(FileAttributes.Directory), size = x is FileInfo file ? (long?)file.Length : null, modifiedUtc = x.LastWriteTimeUtc }).ToArray();
+#endif
             case "processes": return await Resources.ProcessesAsync(ct);
             case "process.info": return await ProcessInfoAsync(a.Int("pid"), ct);
             case "start":
@@ -197,7 +205,12 @@ public sealed partial class Operations
         {
             bool relative = !Path.IsPathFullyQualified(a.Str("path"));
             string path = relative ? Safety.UnderRoot(Workspace, a.Str("path")) : ResolveAbsoluteUpload(a.Str("path")); long size = a.Long("size"); string hash = a.Str("sha256");
-            if (size < 0 || size > 16L * 1024 * 1024 * 1024 || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid size or SHA-256.");
+#if RD_NATIVE_DESKTOP
+            bool validSize = NativeTransfer.ValidSize(size);
+#else
+            bool validSize = size is >= 0 and <= 16L * 1024 * 1024 * 1024;
+#endif
+            if (!validSize || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) throw new ArgumentException("Invalid size or SHA-256.");
             bool overwrite = !a.TryGetProperty("overwrite", out var replace) || replace.ValueKind != JsonValueKind.False;
             var proposed = new Upload(path, size, hash.ToUpperInvariant(), relative, overwrite);
             if (File.Exists(meta))
@@ -216,8 +229,12 @@ public sealed partial class Operations
         {
             var data = Convert.FromBase64String(a.Str("data")); if (data.Length > 256 * 1024) throw new ArgumentException("Chunk exceeds 256 KiB."); long offset = a.Long("offset");
             await using var f = File.Open(partial, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            if (offset < 0 || offset + data.Length > upload.Size) throw new ArgumentException("Chunk outside declared file size.");
+#if RD_NATIVE_DESKTOP
+            if (NativeTransfer.Retry(offset, data.Length, f.Length, upload.Size))
+#else
+            if (offset < 0 || offset > upload.Size - data.Length) throw new ArgumentException("Chunk outside declared file size.");
             if (offset < f.Length)
+#endif
             {
                 f.Position = offset; byte[] old = new byte[data.Length]; await f.ReadExactlyAsync(old, ct);
                 if (!old.SequenceEqual(data)) throw new IOException("Conflicting retry chunk.");
@@ -226,10 +243,11 @@ public sealed partial class Operations
             return new { offset = f.Length };
         }
         string validated = upload.WorkspaceRelative ? Safety.UnderRoot(Workspace, Path.GetRelativePath(Workspace, upload.Path)) : ResolveAbsoluteUpload(upload.Path);
-        var actual = await FileInfoAsync(partial, ct);
+        var actual = await TransferInfoAsync(partial, ct);
         if (actual.Size != upload.Size) throw new IOException("Incomplete transfer.");
         if (!Safety.Equal(actual.Sha256, upload.Sha256))
         { File.Delete(partial); File.Delete(meta); throw new IOException("Upload hash mismatch; retry to restart the transfer."); }
+        ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(Path.GetDirectoryName(validated)!); File.Move(partial, validated, upload.Overwrite); File.Delete(meta); return actual with { Path = validated };
     }
     public sealed record BinaryInfo(string Path, long Size, string Sha256, string? FileVersion);

@@ -13,7 +13,7 @@ namespace RemoteDebugger;
 
 internal sealed class InputBlockedException(string message) : UnauthorizedAccessException(message);
 
-public static class Native
+public static partial class Native
 {
     [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint processId);
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
@@ -141,7 +141,8 @@ public static class Native
     }
 
     internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
-    private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException("Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally."); }
+    private const string Blocked = "Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally.";
+    private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
     public static object Inspect(int pid)
     {
@@ -167,6 +168,9 @@ public static class Native
     {
         if (text.Length > 8192) throw new ArgumentException("Text exceeds 8192 characters.");
         if (text.Length == 0) return;
+#if RD_NATIVE_DESKTOP
+        SendText(text);
+#else
         var inputs = new INPUT[checked(text.Length * 2)];
         int index = 0;
         foreach (char c in text)
@@ -175,6 +179,7 @@ public static class Native
             inputs[index++] = new INPUT { type = 1, data = new UNION { key = new KEY { scan = c, flags = 6 } } };
         }
         Input(inputs);
+#endif
     }
     public static void Key(int pid, string chord)
     {
@@ -193,9 +198,14 @@ public static class Native
         SetCursorPos(x, y); Input(new INPUT { data = new UNION { mouse = new MOUSE { flags = 2 } } }, new INPUT { data = new UNION { mouse = new MOUSE { flags = 4 } } });
     }
     private static readonly object InputLock = new();
+#if !RD_NATIVE_DESKTOP
     private static readonly Dictionary<ushort, KEY> HeldKeys = new();
     private static readonly HashSet<string> HeldButtons = new();
-    private static DateTime lastInput = DateTime.UtcNow;
+    private static bool HasHeldInput => HeldKeys.Count > 0 || HeldButtons.Count > 0;
+#else
+    private static bool HasHeldInput => held.Count != 0;
+#endif
+    private static long lastInput = Environment.TickCount64;
     private static readonly System.Threading.Timer InputWatchdog = new(_ => CheckInputWatchdog(), null, 1000, 1000);
     private static void CheckInputWatchdog()
     {
@@ -206,7 +216,7 @@ public static class Native
             return;
         }
         lock (InputLock)
-            if ((HeldKeys.Count > 0 || HeldButtons.Count > 0 || SharedMouse.Dragging) && DateTime.UtcNow - lastInput > TimeSpan.FromSeconds(3)) ReleaseAllInput();
+            if ((HasHeldInput || SharedMouse.Dragging) && Environment.TickCount64 - lastInput > 3000) ReleaseAllInput();
     }
     internal static object HandleSharedInput(JsonElement a)
     {
@@ -228,7 +238,7 @@ public static class Native
                 if (kind is not ("pointer" or "pointerLeave"))
                 {
                     if (!System.Windows.Forms.Screen.AllScreens.Any(s => s.Bounds.Contains(a.Int("x"), a.Int("y")))) throw new ArgumentException("Pointer is outside all displays.");
-                    lastInput = DateTime.UtcNow;
+                    lastInput = Environment.TickCount64;
                 }
                 return SharedMouse.Apply(a);
             }
@@ -255,6 +265,9 @@ public static class Native
 
     internal static void InjectPointer(Point point, string kind, string button, int delta)
     {
+#if RD_NATIVE_DESKTOP
+        SendPointer(point, kind, button, delta, shared: true);
+#else
         var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
         var move = new INPUT { data = new UNION { mouse = new MOUSE { x = (int)((((long)point.X - bounds.Left) * 65536 + 32768) / bounds.Width), y = (int)((((long)point.Y - bounds.Top) * 65536 + 32768) / bounds.Height), flags = 0xC001 } } };
         if (kind == "move") { Input(move); return; }
@@ -265,6 +278,7 @@ public static class Native
         var up = action;
         up.data.mouse.flags = flags << 1;
         Input(move, action, up);
+#endif
     }
     public static void HandleInput(JsonElement a)
     {
@@ -272,7 +286,7 @@ public static class Native
         {
             try { DesktopCapture.RequireDesktop(); }
             catch (InvalidOperationException ex) { throw new InputBlockedException(ex.Message); }
-            lastInput = DateTime.UtcNow;
+            lastInput = Environment.TickCount64;
             string kind = a.Str("kind");
             if (kind == "release") { ReleaseAllInput(requireSuccess: true); return; }
             if (kind == "keepAlive") return;
@@ -299,18 +313,28 @@ public static class Native
                 if (!System.Windows.Forms.Screen.AllScreens.Any(s => s.Bounds.Contains(x, y))) throw new ArgumentException("Pointer is outside all displays.");
                 SetCursorPos(x, y);
                 if (kind == "move") return;
+#if RD_NATIVE_DESKTOP
+                SendPointer(new(x, y), kind, a.Str("button", "left"), kind == "wheel" ? a.Int("delta") : 0, shared: false);
+                return;
+#else
                 string button = a.Str("button", "left"); uint flags = (button, kind) switch { ("left", "down") => 2, ("left", "up") => 4, ("right", "down") => 8, ("right", "up") => 16, ("middle", "down") => 32, ("middle", "up") => 64, (_, "wheel") => 0x0800, _ => throw new ArgumentException("Invalid mouse button.") };
                 Input(new INPUT { data = new UNION { mouse = new MOUSE { flags = flags, data = kind == "wheel" ? unchecked((uint)Math.Clamp(a.Int("delta"), -1200, 1200)) : 0 } } });
                 if (kind == "down") HeldButtons.Add(button); if (kind == "up") HeldButtons.Remove(button); return;
+#endif
             }
             if (kind is "keyDown" or "keyUp")
             {
+#if RD_NATIVE_DESKTOP
+                SendKey(a, kind == "keyUp");
+                return;
+#else
                 int vk = a.Int("virtualKey"); if (vk is < 8 or > 254) throw new ArgumentException("Invalid virtual key.");
                 int scan = a.Int("scanCode"); if (scan is < 0 or > 255) throw new ArgumentException("Invalid scan code.");
                 bool extended = a.TryGetProperty("extended", out var ext) ? ext.GetBoolean() : IsExtendedKey(vk);
                 var key = new KEY { vk = (ushort)vk, scan = (ushort)scan, flags = KeyboardFlags(kind == "keyUp", scan, extended), extra = InputTag };
                 Input(new INPUT { type = 1, data = new UNION { key = key } });
                 if (kind == "keyDown") HeldKeys[(ushort)vk] = key; else HeldKeys.Remove((ushort)vk); return;
+#endif
             }
             throw new ArgumentException("Unknown input kind.");
         }
@@ -330,6 +354,9 @@ public static class Native
         lock (InputLock)
         {
             SharedMouse.Release();
+#if RD_NATIVE_DESKTOP
+            ReleasePending(requireSuccess);
+#else
             foreach (var entry in HeldKeys.ToArray())
             {
                 var key = entry.Value; key.flags |= 2;
@@ -338,6 +365,7 @@ public static class Native
             foreach (string button in HeldButtons.ToArray())
                 if (SendInput(1, [new INPUT { data = new UNION { mouse = new MOUSE { flags = button == "left" ? 4u : button == "right" ? 16u : 64u } } }], Marshal.SizeOf<INPUT>()) == 1) HeldButtons.Remove(button);
             if (requireSuccess && (HeldKeys.Count > 0 || HeldButtons.Count > 0)) throw new InputBlockedException("Windows has not released held input; return to the interactive desktop.");
+#endif
         }
     }
     internal static bool IsExtendedKey(int vk) => vk is >= 0x21 and <= 0x28 or 0x2C or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;

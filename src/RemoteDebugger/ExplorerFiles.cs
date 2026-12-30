@@ -12,7 +12,11 @@ internal static partial class ExplorerFiles
 {
     private static readonly SemaphoreSlim queries = new(2, 2);
     internal static async Task<ExplorerFileContext> QueryAsync(string operation, int x, int y, CancellationToken ct)
+#if RD_NATIVE_DESKTOP
+        => await RunAsync(() => NativeDrop.Query(operation, x, y, ct), ct);
+#else
         => await RunAsync(() => Query(operation, x, y), ct);
+#endif
 
     private static async Task<T> RunAsync<T>(Func<T> action, CancellationToken ct)
     {
@@ -28,6 +32,7 @@ internal static partial class ExplorerFiles
         return await completion.Task.WaitAsync(ct);
     }
 
+#if !RD_NATIVE_DESKTOP
     private static ExplorerFileContext Query(string operation, int x, int y)
     {
         DesktopCapture.RequireDesktop();
@@ -140,4 +145,5 @@ internal static partial class ExplorerFiles
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int capacity);
+#endif
 }

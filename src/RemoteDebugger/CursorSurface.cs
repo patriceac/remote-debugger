@@ -1,13 +1,44 @@
 using System.Drawing.Imaging;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+#else
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DirectComposition;
 using Vortice.DXGI;
+#endif
 
 namespace RemoteDebugger;
 
 // Keep the existing premultiplied cursor pixels, including fading labels, on a
 // composition surface: legacy UpdateLayeredWindow defeats capture exclusion on Windows 10.
+#if RD_NATIVE_DESKTOP
+internal sealed class CursorSurface : SafeHandle
+{
+    private delegate int Create(nint window, out nint cursor);
+    private delegate int Draw(CursorSurface cursor, nint bits, int pitch, int width, int height);
+    private delegate void Free(nint cursor);
+    private static readonly Create Open = NativeFrames.Export<Create>("rd_cursor_open");
+    private static readonly Draw Render = NativeFrames.Export<Draw>("rd_cursor_present");
+    private static readonly Free CloseSurface = NativeFrames.Export<Free>("rd_cursor_close");
+
+    internal CursorSurface(nint window) : base(0, true)
+    {
+        Marshal.ThrowExceptionForHR(Open(window, out var cursor));
+        SetHandle(cursor);
+    }
+
+    public override bool IsInvalid => handle == 0;
+    protected override bool ReleaseHandle() { CloseSurface(handle); return true; }
+
+    internal void Present(Bitmap bitmap)
+    {
+        var pixels = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try { Marshal.ThrowExceptionForHR(Render(this, pixels.Scan0, pixels.Stride, pixels.Width, pixels.Height)); }
+        finally { bitmap.UnlockBits(pixels); }
+    }
+}
+#else
 internal sealed class CursorSurface : IDisposable
 {
     private ID3D11Device? device;
@@ -69,3 +100,4 @@ internal sealed class CursorSurface : IDisposable
         context?.Dispose(); device?.Dispose();
     }
 }
+#endif
