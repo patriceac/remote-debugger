@@ -66,7 +66,9 @@ impl Installed {
 
 use crate::{
     App, Event,
+    draw::wide,
     model::{Action, Page},
+    preferences::Language,
 };
 use std::process::{Command, Stdio};
 use windows_sys::{
@@ -90,6 +92,14 @@ pub enum Dialog {
     Support,
     Maintenance(String),
 }
+impl Dialog {
+    fn failure(&self) -> &'static str {
+        match self {
+            Self::Support => "AdminMaintenanceChangeFailedPrefix",
+            Self::Maintenance(_) => "MaintUnavailable",
+        }
+    }
+}
 pub enum Transition {
     Workspace(io::Result<Installed>, Dialog),
     Refresh(io::Result<()>),
@@ -97,7 +107,23 @@ pub enum Transition {
 impl Installed {
     /// Only show the original locally installed, protected settings surface.
     /// No action, installer, account, permission, or connection is passed.
-    pub fn show(&self, dialog: Dialog) -> io::Result<()> {
+    pub fn show(&self, dialog: Dialog, language: Language) -> io::Result<()> {
+        if self.launch_panel(&dialog).is_ok() {
+            return Ok(());
+        }
+        // The signed host rechecks the account, install and GUI mutex.
+        // A failed recheck must not leave the operator with a vanished app.
+        // Reopen only the originating page. Never retry a settings action.
+        let page = if dialog == Dialog::Support {
+            "--give-control"
+        } else {
+            "--take-control"
+        };
+        let restored = Command::new(std::env::current_exe()?).arg(page).spawn();
+        warning(0, language.text(dialog.failure()));
+        restored.map(|_| ())
+    }
+    fn launch_panel(&self, dialog: &Dialog) -> io::Result<()> {
         let mut cmd = Command::new(&self.path);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -109,12 +135,38 @@ impl Installed {
             Dialog::Support => {
                 cmd.arg("--trial-support-settings");
             }
-            Dialog::Maintenance(id) if rd_update_job::digest_id(&id) => {
+            Dialog::Maintenance(id) if rd_update_job::digest_id(id) => {
                 cmd.arg("--trial-maintenance-dialog").arg(id);
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
-        cmd.spawn().map(|_| ())
+        let mut child = cmd.spawn()?;
+        // Wait just through the startup checks, not through the modal dialog.
+        for _ in 0..50 {
+            if let Some(code) = child.try_wait()? {
+                return if code.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("Panel startup failed."))
+                };
+            }
+            if rd_local_api::installed_panel_running(crate::model::VERSION) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(())
+    }
+}
+fn warning(owner: usize, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        MessageBoxW(
+            owner as HWND,
+            wide(message).as_ptr(),
+            w!("Remote Debugger"),
+            MB_OK | MB_ICONWARNING,
+        );
     }
 }
 impl App {
@@ -168,7 +220,7 @@ impl App {
     }
     pub fn installed_result(&mut self, change: Transition) {
         self.installed_busy = false;
-        let error = match change {
+        let message = match change {
             Transition::Workspace(Ok(image), dialog)
                 if self.approved_dialog(self.view.page).as_ref() == Some(&dialog) =>
             {
@@ -178,13 +230,18 @@ impl App {
                 return;
             }
             Transition::Workspace(Ok(_), _) => return,
-            Transition::Workspace(Err(e), _) | Transition::Refresh(Err(e)) => e,
+            Transition::Workspace(Err(_), dialog) => self.view.text(dialog.failure()),
+            Transition::Refresh(Err(_)) => self.view.text("WindowsSharingFailed"),
             Transition::Refresh(Ok(())) => {
                 self.next_presence = std::time::Instant::now();
                 return;
             }
         };
-        self.view.status.message = error.to_string();
+        self.next_presence = std::time::Instant::now();
+        if !self.closing && self.local.hidden_since.is_none() {
+            let owner = self.hwnd as usize;
+            std::thread::spawn(move || warning(owner, message));
+        }
     }
     pub fn permissions(&mut self, a: Action) {
         if self.installed_busy
@@ -203,7 +260,7 @@ impl App {
                     return;
                 };
                 let old = self.view.presence.sharing;
-                let language = self.view.language.code().unwrap_or("en");
+                let language = self.view.language.resolved().code().unwrap_or("en");
                 let hwnd = self.hwnd as usize;
                 self.installed_busy = true;
                 let tx = self.tx.clone();

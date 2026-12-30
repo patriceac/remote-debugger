@@ -330,6 +330,10 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
                 node.value.push_str(&item.version.split('.').take(3).collect::<Vec<_>>().join("."));
             }
             node.description = format!("{} / {}", i + 1, view.roster.devices.len());
+            if !item.fleet_state.is_empty() {
+                node.description.push_str(". ");
+                node.description.push_str(&view.device_hint(item));
+            }
             if !busy && !view.status.connected && !view.status.connecting {
                 node.shortcut = "Enter"
             }
@@ -350,6 +354,7 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             }
             view.connect_caption()
         }
+        Action::EndReceiving(_) => "EndSupport",
         Action::End => {
             if view.status.ending {
                 node.state |= STATE_SYSTEM_BUSY

@@ -18,6 +18,7 @@ pub struct Presence {
     pub support_enabled: bool,
     pub busy: bool,
     pub receiving: bool,
+    pub incoming: Option<rd_local_api::incoming::Share>,
 }
 fn standby_pid() -> Option<u32> {
     unsafe {
@@ -108,10 +109,14 @@ impl Presence {
         Self::verified().unwrap_or_default()
     }
     pub fn for_user(root: &std::path::Path) -> Self {
+        let receiving = crate::tray::incoming_share();
         Self {
             support_enabled: support_preference(root),
             busy: crate::installed::busy(),
-            receiving: crate::tray::incoming_share(),
+            receiving,
+            incoming: receiving
+                .then(rd_local_api::incoming::Share::current)
+                .flatten(),
             ..Self::read()
         }
     }

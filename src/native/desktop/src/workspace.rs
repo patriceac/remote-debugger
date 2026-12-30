@@ -50,10 +50,12 @@ impl View {
         };
         let hero = matches!(self.page, Give | Connection);
         let outgoing = self.showing_controller_session();
+        let incoming = self.page == Give && self.presence.receiving;
+        let ending = outgoing && self.status.ending;
         if !hero && outgoing {
             self.session_header(c, w, heading)
         } else {
-            let max = w - 218 - 2 * inset - if outgoing { 285 } else { 0 };
+            let max = w - 218 - 2 * inset - if outgoing || incoming { 285 } else { 0 };
             c.text(
                 Rect(218 + inset, if hero { 15 } else { 20 }, max, 55),
                 self.text(heading),
@@ -74,22 +76,27 @@ impl View {
                 p.muted,
                 DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            if outgoing {
+            if outgoing || incoming {
+                let end = if outgoing {
+                    Some(Action::End)
+                } else {
+                    self.presence.incoming.map(Action::EndReceiving)
+                };
                 self.button(
                     c,
                     Rect(w - inset - 128, 22, 128, 44),
-                    Action::End,
+                    end.unwrap_or(Action::End),
                     "EndSupport",
                     "",
                     false,
-                    !self.status.ending,
+                    end.is_some() && !ending,
                 );
                 let pill = Rect(w - inset - 274, 27, 134, 34);
                 c.round(pill, 17., if p.dark { p.input } else { 0xe3f3e9 }, None);
                 c.dot(Rect(pill.0 + 12, pill.1 + 12, 9, 9), TEAL);
                 c.text(
                     Rect(pill.0 + 30, pill.1, 100, 34),
-                    self.text(if self.status.ending {
+                    self.text(if ending {
                         "ConnectionPending"
                     } else {
                         "Connected"
@@ -391,7 +398,7 @@ impl View {
                 p.muted,
                 Some(p.border),
             )
-        } else if a == Action::End {
+        } else if matches!(a, Action::End | Action::EndReceiving(_)) {
             (
                 if p.dark { p.input } else { 0xfff0f1 },
                 p.danger,

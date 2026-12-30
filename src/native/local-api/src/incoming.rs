@@ -94,7 +94,8 @@ impl Notice {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// A default handle can be rendered offline. Zero is never issued or accepted.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Share(u64);
 impl Share {
     pub fn current() -> Option<Self> {

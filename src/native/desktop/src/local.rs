@@ -2,7 +2,9 @@
 //! checked both peers. IDs are per desktop and never grant lasting access.
 use crate::{App, Event, model::*};
 use rd_controller::Peer;
-use rd_local_api::{Event as LocalEvent, Instance, Request, controller_id, device_id};
+use rd_local_api::{
+    Event as LocalEvent, Instance, Request, controller_id, device_id, incoming::Share,
+};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -37,6 +39,7 @@ pub struct Local {
     discovering: bool,
     pub connect: Option<Request>,
     pub ending: Option<Request>,
+    ending_receiver: Option<(Request, Instant)>,
     pub generation: i64,
     pub list_generation: u64,
     pub hidden_since: Option<Instant>,
@@ -84,6 +87,12 @@ impl App {
     pub fn local_state(&self) -> Value {
         let s = &self.view.status;
         let presence = &self.view.presence;
+        let receiving = crate::tray::incoming_share();
+        let receiver_id = if receiving {
+            Share::current().map(|share| share.session_id(self.target()))
+        } else {
+            None
+        };
         let state = s.controller_state();
         let view = if self.local.hidden_since.is_some() {
             "tray"
@@ -108,7 +117,7 @@ impl App {
         });
         json!({
             "version":VERSION,"view":view,"viewOnly":self.view_only,
-            "receiver":{"state":if crate::tray::incoming_share(){"connected"}else if presence.ready{"ready"}else{"disabled"},"sessionId":Value::Null,
+            "receiver":{"state":if receiving{"connected"}else if presence.ready{"ready"}else{"disabled"},"sessionId":receiver_id,
                 "listening":presence.ready,"relayConnected":presence.relay,"mobileController":Value::Null,"startedUtc":Value::Null,"disconnectDeadlineUtc":Value::Null},
             "controller":{"state":state,"sessionId":self.session_id(),
                 "device":s.connected.then_some(&s.remote),"route":s.connected.then_some(&s.route),"video":video}
@@ -174,6 +183,21 @@ impl App {
             self.tray_update(true);
         }
         let now = Instant::now();
+        if let Some((request, by)) = self.local.ending_receiver.take()
+            && !request.cancelled()
+        {
+            if !crate::tray::incoming_share() && Share::current().is_none() {
+                self.next_presence = now;
+                request.ok(self.local_state());
+            } else if now >= by {
+                request.fail(
+                    "end_unconfirmed",
+                    "Could not confirm termination. Check local_status again.",
+                );
+            } else {
+                self.local.ending_receiver = Some((request, by));
+            }
+        }
         self.local
             .pending_discovery
             .retain(|(req, _)| !req.cancelled());
@@ -188,6 +212,7 @@ impl App {
             && !self.view.status.connecting
             && !self.view.status.refreshing
             && self.local.pending_discovery.is_empty()
+            && self.local.ending_receiver.is_none()
             && !self.view.modal
             && !self.closing
             && !self.installed_busy
@@ -214,6 +239,7 @@ impl App {
         let s = &self.view.status;
         if op != "local.status"
             && (self.installed_busy
+                || self.local.ending_receiver.is_some()
                 || self.closing
                 || self.view.modal
                 || self.view.device_modal()
@@ -308,6 +334,27 @@ impl App {
                                 });
                         let _ = tx.send(Event::LocalDiscovery(result));
                     });
+                }
+            }
+            "local.end_support" if request.command.role == "receiver" => {
+                // This targets only the tray instance named by local.status.
+                // Never fall through to the outgoing controller command.
+                let accepted = !self.isolated
+                    && !self.view_only
+                    && crate::tray::incoming_share()
+                    && Share::current().is_some_and(|share| {
+                        share.session_id(self.target()) == request.command.session_id
+                            && !request.cancelled()
+                            && share.request_end()
+                    });
+                if accepted {
+                    self.local.ending_receiver =
+                        Some((request, Instant::now() + Duration::from_secs(5)));
+                } else {
+                    request.fail(
+                        "session_changed",
+                        "Check the current receiving session with local_status.",
+                    );
                 }
             }
             "local.end_support" => {

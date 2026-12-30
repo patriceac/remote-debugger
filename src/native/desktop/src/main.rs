@@ -536,6 +536,15 @@ impl App {
                 }
             }
             Action::End => self.end_session(),
+            Action::EndReceiving(share) => {
+                if self.view.page == Page::Give
+                    && self.view.presence.incoming == Some(share)
+                    && !self.isolated
+                {
+                    share.request_end();
+                    self.next_presence = Instant::now();
+                }
+            }
             Action::Retry => self.start_video(),
             Action::Page(Page::Give) => self.view.show_give(&self.cancel_connect),
             Action::Page(p) => self.view.set_page(p),

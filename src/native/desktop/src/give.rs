@@ -368,6 +368,34 @@ impl View {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn incoming_control_never_targets_the_other_open_role() {
+        use crate::{
+            accessibility::tests::test_view,
+            charts::tests::raster,
+            model::{Action, Page},
+        };
+        let mut v = test_view();
+        v.page = Page::Give;
+        v.status.connected = true;
+        v.presence.receiving = true;
+        v.presence.incoming = Some(Default::default());
+        raster(1420, 920, 96, false, |c| v.draw(c, 1420, 920));
+        assert!(
+            v.areas
+                .iter()
+                .any(|(_, a)| matches!(a, Action::EndReceiving(_)))
+        );
+        assert!(!v.areas.iter().any(|(_, a)| *a == Action::End));
+        v.presence.receiving = false;
+        raster(1420, 920, 96, false, |c| v.draw(c, 1420, 920));
+        assert!(
+            !v.areas
+                .iter()
+                .any(|(_, a)| matches!(a, Action::End | Action::EndReceiving(_)))
+        );
+    }
+
+    #[test]
     fn receiving_support_and_sleep_follow_their_own_active_signals() {
         let mut v = crate::accessibility::tests::test_view();
         v.presence.support_enabled = true;

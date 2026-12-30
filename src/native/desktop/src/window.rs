@@ -100,12 +100,14 @@ pub fn run(mut app: App) -> io::Result<()> {
         }
         // Drop the mutex and pipe before activating the verified installed UI.
         let handoff = STATE.with(|slot| {
-            slot.borrow_mut()
-                .take()
-                .and_then(|mut app| app.handoff.take())
+            slot.borrow_mut().take().and_then(|mut app| {
+                app.handoff
+                    .take()
+                    .map(|(image, dialog)| (image, dialog, app.view.language))
+            })
         });
-        if let Some((image, dialog)) = handoff {
-            image.show(dialog)?;
+        if let Some((image, dialog, language)) = handoff {
+            image.show(dialog, language)?;
         }
     }
     Ok(())
@@ -202,6 +204,7 @@ impl App {
                 if self.view.modal {
                     self.view.settings(&canvas, units(w), units(h));
                 }
+                self.sync_device_hints();
                 crate::accessibility::update(self.hwnd, self.dpi, &self.view);
                 drop(canvas);
                 if buffered {

@@ -6,12 +6,17 @@ impl From<&Peer> for Device {
     fn from(p: &Peer) -> Self {
         let android = p.platform == "android";
         let name = if android {
-            p.name.strip_suffix(" (Android)").unwrap_or(&p.name)
+            p.name
+                .strip_suffix(" (Android)")
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&p.name)
         } else {
             &p.name
         };
         Self {
             name: name.to_string(),
+            reported_name: p.name.clone(),
+            fleet_state: rd_update_ui::state_key(&p.state),
             fingerprint: p.fingerprint.clone(),
             android,
             version: p.version.clone(),
@@ -26,6 +31,19 @@ impl From<&Peer> for Device {
     }
 }
 impl View {
+    pub(crate) fn device_hint(&self, device: &Device) -> String {
+        let mut tip = format!(
+            "{} · {}",
+            device.reported_name,
+            self.text(device.fleet_state)
+        );
+        if !device.version.is_empty() {
+            tip.push_str(" · ");
+            tip.push_str(&device.version);
+        }
+        tip
+    }
+
     pub(crate) fn history_time(&self, value: &str, relative: bool) -> String {
         let Ok(at) = OffsetDateTime::parse(value, &Rfc3339) else {
             return "—".into();
@@ -174,6 +192,7 @@ impl View {
             (33, 54, 32, 21)
         };
         let margin = if compact { 14 } else { 22 };
+        self.devices.hints.clear();
         for (i, d) in self
             .roster
             .devices
@@ -184,6 +203,7 @@ impl View {
         {
             let selected = i == self.roster.selected;
             let row = Rect(x, y, list_width, 49);
+            self.devices.hints.push((row, wide(&self.device_hint(d))));
             if self.status.can_choose_device() {
                 self.areas.push((row, Action::Row(i)));
             }

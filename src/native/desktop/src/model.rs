@@ -24,6 +24,7 @@ pub enum Action {
     UpdateAll,
     Connect,
     End,
+    EndReceiving(rd_local_api::incoming::Share),
     DeviceMenu,
     Errors,
     Routing,
@@ -53,6 +54,8 @@ pub enum Action {
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Device {
     pub name: String,
+    pub reported_name: String,
+    pub fleet_state: &'static str,
     pub fingerprint: String,
     pub android: bool,
     pub version: String,

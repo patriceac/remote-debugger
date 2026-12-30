@@ -129,15 +129,7 @@ impl Edit {
         self.value.replace_range(range, &part);
     }
     fn input(&mut self, field: Field, unit: u16) {
-        if (0xd800..=0xdbff).contains(&unit) {
-            self.high = Some(unit);
-            return;
-        }
-        let text = match self.high.take() {
-            Some(hi) if (0xdc00..=0xdfff).contains(&unit) => String::from_utf16(&[hi, unit]),
-            _ => String::from_utf16(&[unit]),
-        };
-        if let Ok(value) = text {
+        if let Some(value) = character(&mut self.high, unit) {
             self.insert(field, &value);
         }
     }
@@ -171,8 +163,70 @@ impl Edit {
     }
 }
 
+fn character(high: &mut Option<u16>, unit: u16) -> Option<String> {
+    if (0xd800..=0xdbff).contains(&unit) {
+        *high = Some(unit);
+        return None;
+    }
+    match high.take() {
+        Some(hi) if (0xdc00..=0xdfff).contains(&unit) => String::from_utf16(&[hi, unit]),
+        _ => String::from_utf16(&[unit]),
+    }
+    .ok()
+}
+
+#[derive(Default)]
+struct TypeSelect {
+    prefix: String,
+    selected: String,
+    until: Option<Instant>,
+    high: Option<u16>,
+}
+
+impl TypeSelect {
+    fn select(&mut self, roster: &mut Roster, unit: u16, now: Instant) -> bool {
+        let selected = roster.current().map_or("", |r| r.fingerprint.as_str());
+        if self.until.is_none_or(|t| t <= now) || selected != self.selected {
+            *self = Self::default();
+            selected.clone_into(&mut self.selected);
+        }
+        self.until = Some(now + Duration::from_secs(1));
+        let Some(ch) = character(&mut self.high, unit) else {
+            return false;
+        };
+        let ch = ch.to_uppercase();
+        // A repeated initial cycles through names. Further letters narrow
+        // the search from the selected identity, even after a roster reorder.
+        let extend = !self.prefix.is_empty() && ch != self.prefix;
+        let prefix = if extend {
+            format!("{}{ch}", self.prefix)
+        } else {
+            ch
+        };
+        let first = if roster.current().is_some() {
+            roster.selected + usize::from(!extend)
+        } else {
+            0
+        };
+        let count = roster.devices.len();
+        let Some(index) = (first..first + count)
+            .map(|i| i % count)
+            .find(|&i| roster.devices[i].name.to_uppercase().starts_with(&prefix))
+        else {
+            return false;
+        };
+        self.prefix = prefix;
+        self.selected = roster.devices[index].fingerprint.clone();
+        roster.select(index);
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct Devices {
+    search: TypeSelect,
+    pub(super) hints: Vec<(Rect, Vec<u16>)>,
+    tips: RowTips,
     fingerprint: String,
     approved: bool,
     loading: bool,
@@ -186,6 +240,93 @@ pub struct Devices {
     suggested_mac: String,
     errors: Vec<Value>,
     wake_error: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct RowTips {
+    window: HWND,
+    dpi: u32,
+    rows: Vec<(Rect, Vec<u16>)>,
+}
+
+impl App {
+    pub(super) fn sync_device_hints(&mut self) {
+        let view = &mut self.view;
+        if view.page != Page::Connection
+            || view.modal
+            || view.phone_modal()
+            || view.device_modal()
+            || self.minimized
+            || self.local.hidden_since.is_some()
+            || self.closing
+            || self.isolated
+        {
+            view.devices.hints.clear();
+        }
+        view.devices.set_tips(self.hwnd, self.dpi);
+    }
+}
+
+impl Devices {
+    fn set_tips(&mut self, owner: HWND, dpi: u32) {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Controls::*, WindowsAndMessaging::*};
+        let Devices { tips, hints, .. } = self;
+        if tips.dpi == dpi && tips.rows == *hints {
+            return;
+        }
+        // The workspace owns this native popup. Keep the UTF-16 buffers
+        // alive until the old tools are gone, including on scroll or resize.
+        unsafe {
+            if !tips.window.is_null() {
+                DestroyWindow(tips.window);
+            }
+            *tips = RowTips {
+                rows: std::mem::take(hints),
+                dpi,
+                ..Default::default()
+            };
+            if tips.rows.is_empty()
+                || InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                    dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                    dwICC: ICC_BAR_CLASSES,
+                }) == 0
+            {
+                return;
+            }
+            tips.window = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                TOOLTIPS_CLASSW,
+                null(),
+                WS_POPUP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                owner,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            if tips.window.is_null() {
+                return;
+            }
+            for (index, (bounds, text)) in tips.rows.iter_mut().enumerate() {
+                let tool = TTTOOLINFOW {
+                    // This desktop shares the original manifest. Comctl32 v5
+                    // rejects the v6-only lpReserved tail of TTTOOLINFOW.
+                    cbSize: std::mem::offset_of!(TTTOOLINFOW, lpReserved) as u32,
+                    hwnd: owner,
+                    uFlags: TTF_SUBCLASS | TTF_TRANSPARENT,
+                    uId: index + 1,
+                    rect: bounds.scaled(dpi),
+                    lpszText: text.as_mut_ptr(),
+                    ..Default::default()
+                };
+                SendMessageW(tips.window, TTM_ADDTOOLW, 0, (&raw const tool) as isize);
+            }
+        }
+    }
 }
 
 // A single replaceable pending selection and at most one write in flight.
@@ -351,6 +492,23 @@ impl App {
     }
 
     pub fn device_tick(&mut self) {
+        if self.view.page != Page::Connection
+            || self.view.modal
+            || self.view.device_modal()
+            || self.view.phone_modal()
+            || self.minimized
+            || self.local.hidden_since.is_some()
+            || !self.view.status.can_choose_device()
+            || !matches!(self.view.focus, None | Some(Action::Row(_)))
+            || self
+                .view
+                .devices
+                .search
+                .until
+                .is_some_and(|t| t <= Instant::now())
+        {
+            self.view.devices.search = TypeSelect::default();
+        }
         let editing = (self.view.page == Page::Connection && !self.view.modal && !self.closing)
             .then(|| focus_field(self.view.focus))
             .flatten();
@@ -379,6 +537,9 @@ impl App {
             let revision = d.revision.wrapping_add(1);
             let busy = d.wake_busy;
             *d = Devices {
+                search: std::mem::take(&mut d.search),
+                hints: std::mem::take(&mut d.hints),
+                tips: std::mem::take(&mut d.tips),
                 fingerprint: id,
                 approved,
                 revision,
@@ -846,6 +1007,20 @@ impl App {
         let focus = self.view.focus;
         let active = focus_field(focus);
         if overlay == Overlay::None && active.is_none() {
+            if matches!(
+                k,
+                VK_UP
+                    | VK_DOWN
+                    | VK_HOME
+                    | VK_END
+                    | VK_PRIOR
+                    | VK_NEXT
+                    | VK_TAB
+                    | VK_ESCAPE
+                    | VK_RETURN
+            ) {
+                self.view.devices.search = TypeSelect::default();
+            }
             return false;
         }
         self.dirty = true;
@@ -952,6 +1127,25 @@ impl App {
             return false;
         }
         let Some(field) = focus_field(self.view.focus) else {
+            if k >= 32
+                && k != 127
+                && self.view.status.can_choose_device()
+                && !self.view.device_modal()
+                && !self.view.phone_modal()
+                && matches!(self.view.focus, None | Some(Action::Row(_)))
+                && !crate::diagnostics::text_ctrl()
+            {
+                if self
+                    .view
+                    .devices
+                    .search
+                    .select(&mut self.view.roster, k, Instant::now())
+                {
+                    self.remember();
+                    self.dirty = true;
+                }
+                return true;
+            }
             return self.view.device_modal();
         };
         if k >= 32 && k != 127 {
@@ -1487,6 +1681,103 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_hints_follow_rows_on_a_never_shown_fixture() {
+        use std::ptr::{null, null_mut};
+        use windows_sys::{
+            Win32::UI::{Controls::TTM_GETTOOLCOUNT, WindowsAndMessaging::*},
+            core::w,
+        };
+        // A bare, hidden Win32 owner. No app, profile, cursor or input.
+        unsafe {
+            let owner = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                320,
+                180,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!owner.is_null());
+            let mut list = Devices::default();
+            let row = (Rect(0, 0, 320, 49), wide("Demo · offline"));
+            list.hints = vec![row.clone(), (Rect(0, 49, 320, 49), wide("Other · offline"))];
+            list.set_tips(owner, 96);
+            let count = SendMessageW(list.tips.window, TTM_GETTOOLCOUNT, 0, 0);
+            list.hints = vec![row];
+            list.set_tips(owner, 144);
+            let resized = SendMessageW(list.tips.window, TTM_GETTOOLCOUNT, 0, 0);
+            let tips = list.tips.window;
+            DestroyWindow(owner);
+            assert_eq!((count, resized), (2, 1));
+            assert_eq!(IsWindow(tips), 0);
+        }
+    }
+    #[test]
+    fn hints_keep_the_reported_name_localized_state_and_complete_version() {
+        let v = crate::accessibility::tests::test_view();
+        let mut p = Peer {
+            name: "Test (Android)".into(),
+            platform: "android".into(),
+            online: true,
+            state: "phone".into(),
+            ..Default::default()
+        };
+        let phone = Device::from(&p);
+        assert_eq!(phone.name, "Test");
+        assert_eq!(
+            v.device_hint(&phone),
+            format!("Test (Android) · {}", v.text("Available"))
+        );
+        p.name = "PC".into();
+        p.platform = "windows".into();
+        p.state = "current".into();
+        p.version = "0.12.7.0".into();
+        assert_eq!(
+            v.device_hint(&Device::from(&p)),
+            format!("PC · {} · 0.12.7.0", v.text("ClientUpToDate"))
+        );
+    }
+    #[test]
+    fn list_search_cycles_wraps_and_keeps_a_prefix_across_refresh() {
+        let mut r = Roster {
+            visible: 1,
+            ..Default::default()
+        };
+        let rows: Vec<_> = ["Alpha", "Alto", "Écran", "📱"]
+            .map(|name| Device {
+                name: name.into(),
+                fingerprint: name.into(),
+                ..Default::default()
+            })
+            .into();
+        let mut s = TypeSelect::default();
+        let now = Instant::now();
+        r.replace(rows.clone(), Some("Alpha"));
+        assert!(s.select(&mut r, b'a' as u16, now));
+        assert_eq!(r.current().unwrap().name, "Alto");
+        assert_eq!(r.first, 1);
+        assert!(s.select(&mut r, b'A' as u16, now));
+        assert_eq!(r.current().unwrap().name, "Alpha");
+        r.replace(rows.into_iter().rev().collect(), None);
+        for ch in "lt".encode_utf16() {
+            assert!(s.select(&mut r, ch, now));
+        }
+        assert_eq!(r.current().unwrap().name, "Alto");
+        let later = now + Duration::from_secs(2);
+        assert!(s.select(&mut r, 'é' as u16, later));
+        assert_eq!(r.current().unwrap().name, "Écran");
+        for ch in "📱".encode_utf16() {
+            s.select(&mut r, ch, later + Duration::from_secs(2));
+        }
+        assert_eq!(r.current().unwrap().name, "📱");
+    }
     #[test]
     fn closing_drains_only_the_latest_pending_selection_after_an_in_flight_save() {
         let mut writer = SelectionWriter::default();
