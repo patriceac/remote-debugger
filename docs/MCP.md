@@ -1,14 +1,14 @@
 # Local MCP tools
 
-The adapter runs on the controlling device over stdio and invokes the signed Release
-CLI's persistent `connected --worker` process. Local controls use the desktop's
+The Rust adapter runs on the controlling device over stdio. It starts the signed RD
+client for one request at a time and releases it after each reply. Local controls use the desktop's
 existing same-user activation pipe. Both ends check the Windows session and
 executable path. Remote operations use the existing authenticated client, verified
 transfers, and the signed-in Windows account's permissions.
 
-Remote tools require an enrolled controller and an active support session. Each worker request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
+Remote tools require an enrolled controller and an active support session. Each remote request rechecks local controller authority. Windows receivers need **Support enabled**. Android users approve [screen sharing](ANDROID.md#receive-support-on-a-phone) on the phone.
 
-Building the adapter requires Node 20+. Use the same signed Windows release for
+Building the adapter requires Rust for Windows MSVC and the Windows SDK. Use the same signed Windows release for
 the viewer and the CLI. Check `data.ready` for Windows support.
 Connect through Remote Debugger before using remote action tools.
 Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
@@ -20,13 +20,13 @@ Local `remote_reports` requires controller version 0.5.0+ and works without a co
 ./scripts/Build-Mcp.ps1
 ```
 
-`artifacts/mcp` contains a portable Node runtime and the adapter. Example Codex
+`artifacts/mcp` contains the signed Rust bridge and setup check. Example Codex
 configuration (use absolute paths):
 
 ```toml
 [mcp_servers.remote-debugger]
-command = 'D:\Disk\Dev\Remote Debugger\artifacts\mcp\node.exe'
-args = ['D:\Disk\Dev\Remote Debugger\artifacts\mcp\app\server.mjs']
+command = 'D:\Disk\Dev\Remote Debugger\artifacts\mcp\RemoteDebugger.Mcp.exe'
+args = []
 startup_timeout_sec = 20
 tool_timeout_sec = 330
 
@@ -44,13 +44,13 @@ Codex settings after configuration changes. See the
 ## Recover after reinstalling Windows
 
 Give Codex the current **RemoteDebugger-MCP-Install.md** from My Drive → Dev.
-It locates the matching ZIP, verifies its checksum and uses the bundled Node runtime
-to check the local client before registering it. Windows approval and RD passwords
+It locates the matching ZIP, verifies its checksum and runs the bundled PowerShell check
+to verify the local client before registering it. Windows approval and RD passwords
 stay with the user. The recovery ZIP contains no personal Codex configuration.
 
 After MCP changes, run `./scripts/Build-Mcp.ps1` in PowerShell 7. It creates
 `RemoteDebugger-MCP-Recovery.zip` and the matching prompt in `artifacts`.
-Use `-RecoveryDirectory` for the first copy to an existing private sync folder.
+Use `-LocalOnly` to keep trial builds local. Use `-RecoveryDirectory` for the first copy to an existing private sync folder.
 Subsequent builds refresh both files in `%USERPROFILE%\My Drive\Dev` when the
 prompt is present there. Verify the two Drive checksums after publishing.
 
@@ -161,13 +161,14 @@ explicitly. Keep commands within the authorized support task.
 plus `targetId` for every operation except `status`, `local.status` and `reports`. Use `--request -` for stdin.
 The local operations are `local.status`, `local.view`, `local.devices`,
 `local.connect` and `local.end_support`.
-The adapter sends one JSON line per request to `cli connected --worker`.
+The adapter sends one request to `cli connected --request - --cancel-on-stdin-close`.
+Closing stdin cancels the request. The adapter never replays an interrupted call.
 Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
 Text and key use `android.text` and `android.key`. Windows commands use `command`.
 The CLI maps the old `maintenance.session` name from running MCP adapters to
 `command` before validation and dispatch. Transfers take `localPath` and `remotePath`.
 
-The Node unit tests use the SDK's in-memory transport and fake CLI responses.
+Run `python mcp/test/native-parity.py` after building to exercise all 23 tools over stdio with a disposable CLI fixture.
 `ConnectedCliTests` test guards, arguments, cancellation and success rules without
 launching an application. `./scripts/Test-Mcp.ps1` uses the Hyper-V SYSTEM broker
 in a disconnected VM: real stdio handshake, no-session behavior, confirmed

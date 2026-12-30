@@ -1,0 +1,216 @@
+{
+  "types": {
+    "timeout": {"default":60,"type":"integer","minimum":1,"maximum":300},
+    "requestId": {"description":"Optional UUID for tracking this request. Android input is not deduplicated.","type":"string","format":"uuid","pattern":"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"},
+    "localTarget": {"type":"string","pattern":"^local-[a-f0-9]{32}$","description":"Copy targetId from local_status for this running Windows client."},
+    "view": {"type":"string","enum":["restore","tray","give_control","take_control"]},
+    "sessionId": {"type":"string","pattern":"^[A-F0-9]{64}$","description":"Copy data.controller.sessionId from a fresh local_status."},
+    "frameId": {"type":"string","pattern":"^[a-f0-9]{32}$","description":"Copy the single-use frameId from the latest local_viewer_frame in this session."},
+    "coordinate": {"type":"integer","minimum":0,"maximum":2147483647},
+    "viewerKey": {"type":"string","enum":["0","1","2","3","4","5","6","7","8","9","enter","escape","tab","space","backspace","left","right","up","down"]},
+    "connectTimeout": {"default":90,"type":"integer","minimum":1,"maximum":300},
+    "deviceId": {"type":"string","pattern":"^[A-F0-9]{64}$","description":"Copy the exact deviceId from local_devices for the requested Windows PC or Android phone."},
+    "role": {"type":"string","enum":["receiver","controller"]},
+    "endSession": {"type":"string","pattern":"^[A-F0-9]{64}$","description":"Copy data.receiver.sessionId or data.controller.sessionId for the chosen role from a fresh local_status."},
+    "reportId": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+    "remoteTarget": {"type":"string","pattern":"^[A-F0-9]{64}\\.[A-F0-9]{64}$","description":"Copy targetId from remote_status for the intended device and session."},
+    "pid": {"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991},
+    "text": {"type":"string","minLength":1,"maxLength":32768},
+    "monitor": {"default":0,"type":"integer","minimum":-1,"maximum":9007199254740991},
+    "maxWidth": {"default":1920,"type":"integer","minimum":320,"maximum":3840},
+    "quality": {"default":80,"type":"integer","minimum":1,"maximum":100},
+    "layoutId": {"type":"string","format":"uuid","pattern":"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$","description":"Copy geometry.layoutId from a fresh remote_screenshot. Use phone geometry pixels for all points."},
+    "tapDuration": {"default":80,"type":"integer","minimum":1,"maximum":1000},
+    "swipeDuration": {"default":300,"type":"integer","minimum":1,"maximum":1000},
+    "strokes": {"minItems":1,"maxItems":10,"type":"array","items":{"type":"object","properties":{"start":{"default":0,"type":"integer","minimum":0,"maximum":1000},"duration":{"type":"integer","minimum":1,"maximum":1000},"points":{"minItems":1,"maxItems":128,"type":"array","items":{"minItems":2,"maxItems":2,"type":"array","items":{"type":"integer","minimum":0,"maximum":2147483647}},"description":"Path of [x, y] pairs in phone geometry pixels."}},"required":["duration","points"],"additionalProperties":false}},
+    "androidText": {"type":"string","minLength":1,"maxLength":8192},
+    "androidKey": {"type":"string","enum":["back","home","overview","notifications","quick_settings","enter","backspace","tab","delete","left","right","up","down"]},
+    "arguments": {"maxItems":128,"type":"array","items":{"type":"string","maxLength":32768}},
+    "uploadSource": {"type":"string","minLength":1,"maxLength":32768,"description":"Absolute path on the controlling PC."},
+    "uploadDestination": {"type":"string","minLength":1,"maxLength":32768,"description":"Destination on the remote PC; relative paths are below its workspace."},
+    "downloadDestination": {"type":"string","minLength":1,"maxLength":32768,"description":"Absolute destination on the controlling PC; its parent directory must exist."}
+  },
+  "tools": [
+    {
+      "name": "local_status",
+      "operation": "local.status",
+      "description": "Inspect the running Remote Debugger client on this PC, including its current view and both receiver and controller sessions. Works without a remote connection.",
+      "readOnly": true,
+      "properties": {"timeoutSeconds":"timeout","requestId":"requestId"}
+    },
+    {
+      "name": "local_view",
+      "operation": "local.view",
+      "description": "Restore the local window, hide it in the tray, or show Give control or Take control. This does not pair or select a remote device.",
+      "readOnly": false,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId","view":"view"},
+      "required": ["targetId","view"]
+    },
+    {
+      "name": "local_viewer_frame",
+      "operation": "local.viewer_frame",
+      "description": "Read the active Windows viewer image and get a fresh frameId. Only with operator authorization. Confirm the intended Windows PC using local_status and remote_status. Observe local_viewer_frame before and after each action. Never retry automatically or act on unrelated prompts. Enter secrets only with explicit authorization for that device and account.",
+      "readOnly": true,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId","sessionId":"sessionId"},
+      "required": ["targetId","sessionId"]
+    },
+    {
+      "name": "local_viewer_click",
+      "operation": "local.viewer_click",
+      "description": "Click once at (x, y) in the encoded viewer image, in pixels. Only with operator authorization. Confirm the intended Windows PC using local_status and remote_status. Observe local_viewer_frame before and after each action. Never retry automatically or act on unrelated prompts. Enter secrets only with explicit authorization for that device and account.",
+      "readOnly": false,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId","sessionId":"sessionId","frameId":"frameId","x":"coordinate","y":"coordinate"},
+      "required": ["targetId","sessionId","frameId","x","y"]
+    },
+    {
+      "name": "local_viewer_key",
+      "operation": "local.viewer_key",
+      "description": "Send one listed key to the active Windows viewer. Only with operator authorization. Confirm the intended Windows PC using local_status and remote_status. Observe local_viewer_frame before and after each action. Never retry automatically or act on unrelated prompts. Enter secrets only with explicit authorization for that device and account.",
+      "readOnly": false,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId","sessionId":"sessionId","frameId":"frameId","key":"viewerKey"},
+      "required": ["targetId","sessionId","frameId","key"]
+    },
+    {
+      "name": "local_devices",
+      "operation": "local.devices",
+      "description": "List available Windows PCs and Android phones through the enrolled Windows client. Match the requested name and platform, then use the returned deviceId with local_connect.",
+      "readOnly": true,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId"},
+      "required": ["targetId"]
+    },
+    {
+      "name": "local_connect",
+      "operation": "local.connect",
+      "description": "Only on explicit user request, connect or reconnect to a listed Windows PC or Android phone. The client rechecks the device and refuses to replace an active controller session. Android requires screen-sharing approval. Check the returned local status, then verify the device with remote_status. Never retry automatically.",
+      "readOnly": false,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"connectTimeout","requestId":"requestId","deviceId":"deviceId"},
+      "required": ["targetId","deviceId"]
+    },
+    {
+      "name": "local_end_support",
+      "operation": "local.end_support",
+      "description": "End only the specified support session in the local client, including a disconnected session waiting to reconnect. Use receiver for Give control or controller for Take control. Check local_status again if the session changed.",
+      "readOnly": false,
+      "properties": {"targetId":"localTarget","timeoutSeconds":"timeout","requestId":"requestId","role":"role","sessionId":"endSession"},
+      "required": ["targetId","role","sessionId"]
+    },
+    {
+      "name": "remote_reports",
+      "operation": "reports",
+      "description": "Read automatically captured Remote Debugger incident reports stored on this controller for the last 30 days. Works after the remote PC disconnects; no remote connection or action. Omit reportId to list summaries, or provide an ID to read evidence. Investigate only when the user asks.",
+      "readOnly": true,
+      "properties": {"reportId":"reportId","timeoutSeconds":"timeout","requestId":"requestId"}
+    },
+    {
+      "name": "remote_status",
+      "operation": "status",
+      "description": "Identify the authenticated Windows PC or Android phone and return its targetId and session. Check data.inputAllowed on Android and data.ready on Windows. Does not connect or update software.",
+      "readOnly": true,
+      "properties": {"timeoutSeconds":"timeout","requestId":"requestId"}
+    },
+    {
+      "name": "remote_system",
+      "operation": "system",
+      "description": "Read CPU, memory, uptime and disks on the confirmed computer.",
+      "readOnly": true,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId"},
+      "required": ["targetId"]
+    },
+    {
+      "name": "remote_processes",
+      "operation": "processes",
+      "description": "List processes and measured resource use on the confirmed computer.",
+      "readOnly": true,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId"},
+      "required": ["targetId"]
+    },
+    {
+      "name": "remote_process_info",
+      "operation": "process.info",
+      "description": "Read the actual executable path, hash and version for a remote process.",
+      "readOnly": true,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","pid":"pid"},
+      "required": ["targetId","pid"]
+    },
+    {
+      "name": "remote_file_info",
+      "operation": "file.info",
+      "description": "Read size, SHA-256 and version of a file on the confirmed computer.",
+      "readOnly": true,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","path":"text"},
+      "required": ["targetId","path"]
+    },
+    {
+      "name": "remote_screenshot",
+      "operation": "screenshot",
+      "description": "Capture the Windows or Android screen. On Android, scale image coordinates from encodedWidth/encodedHeight to geometry.width/geometry.height and copy geometry.layoutId for touch. Monitor, maxWidth and quality apply only to Windows.",
+      "readOnly": true,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","monitor":"monitor","maxWidth":"maxWidth","quality":"quality"},
+      "required": ["targetId"]
+    },
+    {
+      "name": "remote_android_tap",
+      "operation": "android.touch",
+      "description": "Tap the confirmed Android phone at (x, y). For a long press, use durationMs of 600 or more.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","layoutId":"layoutId","x":"coordinate","y":"coordinate","durationMs":"tapDuration"},
+      "required": ["targetId","layoutId","x","y"]
+    },
+    {
+      "name": "remote_android_swipe",
+      "operation": "android.touch",
+      "description": "Swipe on the confirmed Android phone from (x, y) to (endX, endY). Edge swipes can trigger system navigation.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","layoutId":"layoutId","x":"coordinate","y":"coordinate","endX":"coordinate","endY":"coordinate","durationMs":"swipeDuration"},
+      "required": ["targetId","layoutId","x","y","endX","endY"]
+    },
+    {
+      "name": "remote_android_gesture",
+      "operation": "android.touch",
+      "description": "Send a multi-point or multi-finger gesture such as pinch to zoom. Each stroke represents one finger. Start offsets and durations are in milliseconds.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","layoutId":"layoutId","strokes":"strokes"},
+      "required": ["targetId","layoutId","strokes"]
+    },
+    {
+      "name": "remote_android_text",
+      "operation": "android.text",
+      "description": "Insert literal text into the focused Android editor. Confirm the focused field with remote_screenshot first.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","text":"androidText"},
+      "required": ["targetId","text"]
+    },
+    {
+      "name": "remote_android_key",
+      "operation": "android.key",
+      "description": "Perform an Android navigation action or send one key to the focused editor.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","key":"androidKey"},
+      "required": ["targetId","key"]
+    },
+    {
+      "name": "remote_run",
+      "operation": "command",
+      "description": "Run an explicitly named executable and argument array as the signed-in Windows user, including administrators. Uses the current desktop token without elevation or a broker fallback. May modify the computer. Shells must be named explicitly. Stay within the authorized task and check both RPC success and exit code.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","file":"text","arguments":"arguments"},
+      "required": ["targetId","file","arguments"]
+    },
+    {
+      "name": "remote_upload",
+      "operation": "upload",
+      "description": "Upload a local file to the confirmed computer, resuming interrupted transfers and verifying SHA-256. May overwrite the remote path. Use the approved destination, preferably a versioned directory.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","localPath":"uploadSource","remotePath":"uploadDestination"},
+      "required": ["targetId","localPath","remotePath"]
+    },
+    {
+      "name": "remote_download",
+      "operation": "download",
+      "description": "Download a remote file and verify SHA-256 before replacing the local destination. May overwrite the local path.",
+      "readOnly": false,
+      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","remotePath":"text","localPath":"downloadDestination"},
+      "required": ["targetId","remotePath","localPath"]
+    }
+  ]
+}

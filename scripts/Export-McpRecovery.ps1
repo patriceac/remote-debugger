@@ -1,14 +1,14 @@
 #Requires -Version 7.0
-param([string]$NodePath, [string[]]$Files, [string]$RecoveryDirectory)
+param([string]$Server, [string]$RecoveryDirectory, [switch]$LocalOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $source = Join-Path $root 'mcp'
 $artifacts = Join-Path $root 'artifacts'
 $archive = Join-Path $artifacts 'RemoteDebugger-MCP-Recovery.zip'
 $prompt = Join-Path $artifacts 'RemoteDebugger-MCP-Install.md'
-$version = (Get-Content -LiteralPath "$source\package.json" -Raw | ConvertFrom-Json).version
+$version = (Get-Item -LiteralPath $Server).VersionInfo.ProductVersion
 
-# Use the freshly installed dependencies and an explicit file list. Never archive a
+# Keep the recovery payload limited to the native server and setup check. Never archive a
 # developer's config, credentials, other build outputs or stale packaged modules.
 function Add-RecoveryEntry([string]$Path, [string]$Entry) {
     $item = $zip.CreateEntry($Entry)
@@ -22,15 +22,8 @@ function Add-RecoveryEntry([string]$Path, [string]$Entry) {
 $temp = "$archive.$PID.tmp"
 $zip = [IO.Compression.ZipFile]::Open($temp, 'Create')
 try {
-    Add-RecoveryEntry $NodePath 'mcp/node.exe'
-    foreach ($name in $Files) { Add-RecoveryEntry (Join-Path $source $name) "mcp/app/$name" }
-    foreach ($file in Get-ChildItem -LiteralPath "$source\node_modules" -File -Recurse -Force | Sort-Object FullName) {
-        $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\','/')
-        if ($file.LinkType -or $file.Name -match '^\.env($|\.)|^\.npmrc$|\.(dpapi|rdrelay|rdadmin|rdphone|pfx|p12|key)$') {
-            throw "Unexpected file in MCP dependencies: $relative"
-        }
-        Add-RecoveryEntry $file.FullName "mcp/app/$relative"
-    }
+    Add-RecoveryEntry $Server 'mcp/RemoteDebugger.Mcp.exe'
+    Add-RecoveryEntry (Join-Path $source 'Check-Local.ps1') 'mcp/Check-Local.ps1'
 } finally { $zip.Dispose() }
 [IO.File]::Move($temp, $archive, $true)
 $hash = (Get-FileHash -LiteralPath $archive).Hash
@@ -43,11 +36,11 @@ $text = $text.Replace('{{sha256}}', $hash).Replace('{{shortHash}}', $hash.Substr
 [IO.File]::WriteAllText($prompt, $text)
 
 # Only refresh Drive automatically on a PC that has already opted in.
-if (!$RecoveryDirectory) {
+if (!$LocalOnly -and !$RecoveryDirectory) {
     $dev = Join-Path $env:USERPROFILE 'My Drive\Dev'
     if (Test-Path -LiteralPath (Join-Path $dev (Split-Path $prompt -Leaf))) { $RecoveryDirectory = $dev }
 }
-if ($RecoveryDirectory) {
+if (!$LocalOnly -and $RecoveryDirectory) {
     foreach ($file in @($archive, $prompt)) {
         $target = Join-Path $RecoveryDirectory (Split-Path $file -Leaf)
         $expected = (Get-FileHash -LiteralPath $file).Hash
