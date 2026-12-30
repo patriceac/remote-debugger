@@ -20,6 +20,8 @@ $pin=$known.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgor
 $cert=(Get-FileHash -LiteralPath (Join-Path $base 'RemoteDebugger.publisher.cer')).Hash
 if ($pin -cne $cert) { throw 'Installed publisher differs from the enrolled certificate.' }
 $native=Join-Path $trial 'RemoteDebugger.Desktop.exe'
+$notice=Join-Path $trial 'RemoteDebugger.Notice.dll'
+$framePrep=Join-Path $trial 'RemoteDebugger.FramePrep.dll'
 $tray=Join-Path $trial 'RemoteDebugger.Tray.exe'
 $codecs=Join-Path $trial 'codecs'
 $ffmpeg=Join-Path $env:USERPROFILE '.nuget\packages\ffmpeg.gpl\20260918.1.0'
@@ -28,7 +30,8 @@ function Build-TrialComponent([string]$Name,[string]$Destination) {
     $manifest=Join-Path $root "src\native\$Name\Cargo.toml"
     & cargo.exe build --manifest-path $manifest --release --locked --offline
     if ($LASTEXITCODE) { throw "Cannot build $Name." }
-    Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\rd-$Name.exe" -Destination $Destination -Force
+    $image=if($Destination.EndsWith('.dll')){'rd_'+$Name.Replace('-','_')+'.dll'}else{"rd-$Name.exe"}
+    Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\$image" -Destination $Destination -Force
     $version=(Get-Item -LiteralPath $Destination).VersionInfo
     if ($version.FileVersionRaw -ne [version]'0.12.7.0' -or
         $version.OriginalFilename -cne [IO.Path]::GetFileName($Destination)) { throw "Invalid $Name version metadata." }
@@ -51,6 +54,8 @@ try {
     $env:RD_DESKTOP_SHA256=Build-TrialComponent 'desktop' $native
     $trayHash=Build-TrialComponent 'tray' $tray
     $hashes=[ordered]@{'RemoteDebugger.Desktop.exe'=$env:RD_DESKTOP_SHA256;'RemoteDebugger.Tray.exe'=$trayHash}
+    $hashes['RemoteDebugger.Notice.dll']=Build-TrialComponent 'notice' $notice
+    $hashes['RemoteDebugger.FramePrep.dll']=Build-TrialComponent 'frame-prep' $framePrep
     foreach($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt'){
         $source=if ($name -eq 'LICENSE.txt') { "$ffmpeg\build\native\$name" } else { "$ffmpeg\runtimes\win-x64\native\$name" }
         $dest=Join-Path $codecs $name

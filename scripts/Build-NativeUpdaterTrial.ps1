@@ -20,19 +20,13 @@ if ($pin -cne '772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC'
     throw 'The installed publisher, trial metadata or service registration has changed.'
 }
 
-function Get-VerifiedImage([string]$Path, [string]$Hash, [string]$Kind = 'sidecar') {
+function Get-VerifiedImage([string]$Path, [string]$Hash, [string]$Role) {
     $file = Get-Item -LiteralPath $Path
-    $version = $file.VersionInfo
-    if ($Kind -eq 'sidecar' -and ($version.ProductName -cne 'RemoteDebugger.Updater' -or
-        $version.OriginalFilename -cne 'RemoteDebugger.Updater.dll' -or
-        $version.FileVersionRaw -ne [version]'1.2.0.0' -or $version.FileVersion -cne '1.2.0.0')) {
-        throw "Unexpected updater identity in $Path"
-    }
-    $digest = & $probe $Path $pin $Kind
+    $digest = & $probe image $Role $Path
     if ($LASTEXITCODE -or $digest -cnotmatch '^[A-F0-9]{64}$' -or $Hash -cne $digest) {
         throw "Pinned verification failed for $Path"
     }
-    [ordered]@{ name = $file.Name; version = $version.FileVersion; bytes = $file.Length; sha256 = $digest }
+    [ordered]@{ name = $file.Name; version = $file.VersionInfo.FileVersion; bytes = $file.Length; sha256 = $digest }
 }
 
 function New-SignedSidecar([string]$Crate, [string]$Name) {
@@ -42,7 +36,8 @@ function New-SignedSidecar([string]$Crate, [string]$Name) {
     if ($signed.PublisherSha256 -cne $pin -or (Get-FileHash -LiteralPath $signed.PublicCertificate).Hash -cne $pin) {
         throw 'Staged sidecar publisher does not match the installed publisher.'
     }
-    Get-VerifiedImage $dest $signed.Sha256
+    $role = if ($Crate -eq 'update-job') { 'UpdateJob' } else { 'Updater' }
+    Get-VerifiedImage $dest $signed.Sha256 $role
 }
 
 function Test-JobPin([string]$Path, [string]$Hash) {
@@ -67,32 +62,12 @@ try {
     # Reuse the job's cache-only WinTrust/CMS and publisher checks without ever
     # executing a staged image or the installation. Keep the probe build-local.
     $release = "$env:CARGO_TARGET_DIR\release"
-    $probe = "$env:CARGO_TARGET_DIR\verify-trial.exe"
-    $source = @'
-use std::{io, path::Path};
-fn main() -> io::Result<()> {
-    let a: Vec<_> = std::env::args().skip(1).collect();
-    if a.len() != 3 { return Err(io::ErrorKind::InvalidInput.into()); }
-    let path = Path::new(&a[0]);
-    let held = rd_update_job::pin_file(path)?;
-    if a[2] == "app" {
-        let p = rd_update_job::Product::inspect(path, &a[1])?;
-        if !p.standby || p.version != "0.12.7.0" { return Err(io::ErrorKind::InvalidData.into()); }
-    } else {
-        rd_update_job::verify_pinned(path, &a[1])?;
-    }
-    println!("{}", rd_update_job::digest(held)?);
-    Ok(())
-}
-'@
-    $deps = Get-ChildItem -LiteralPath $release -Recurse -Include '*.rlib', '*.dll' | Select-Object -ExpandProperty DirectoryName -Unique | ForEach-Object { "-Ldependency=$_" }
-    $source | & "$env:CARGO_HOME\bin\rustc.exe" --edition=2024 - --crate-name rd_trial_check -Cpanic=abort -Copt-level=s @deps -Clto "--extern=rd_update_job=$release\librd_update_job.rlib" -o $probe
-    if ($LASTEXITCODE) { throw 'Offline signature verifier build failed.' }
-
-    $app = Get-VerifiedImage "$install\RemoteDebugger.exe" $info.executableSha256 app
-    $support = Get-VerifiedImage "$install\Support\RemoteDebugger.Support.exe" $app.sha256 app
-    $oldJob = Get-VerifiedImage "$install\Updater\RemoteDebugger.UpdateJob.exe" $info.payloadSha256.UpdateJob
-    $oldScheduler = Get-VerifiedImage "$install\Updater\RemoteDebugger.Updater.exe" $info.updaterSha256
+    $probe = & "$PSScriptRoot\Build-TrialVerifier.ps1"
+    $app = Get-VerifiedImage "$install\RemoteDebugger.exe" $info.executableSha256 Host
+    $support = Get-VerifiedImage "$install\Support\RemoteDebugger.Support.exe" $app.sha256 Host
+    $jobRole = if ($info.PSObject.Properties['desktopSha256']) { 'UpdateJob' } else { 'PreviousJob' }
+    $oldJob = Get-VerifiedImage "$install\Updater\RemoteDebugger.UpdateJob.exe" $info.payloadSha256.UpdateJob $jobRole
+    $oldScheduler = Get-VerifiedImage "$install\Updater\RemoteDebugger.Updater.exe" $info.updaterSha256 Updater
     if (!(Test-JobPin "$install\Updater\$($oldScheduler.name)" $oldJob.sha256)) {
         throw 'The installed scheduler and job do not form the expected pair.'
     }

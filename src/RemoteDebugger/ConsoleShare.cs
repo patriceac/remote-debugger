@@ -68,13 +68,18 @@ internal static partial class ConsoleShare
     internal static Task<ConsoleShareRequest> ReadRequestAsync(Stream stream, CancellationToken ct) =>
         Task.Run(() => Wire.ReadAsync<ConsoleShareRequest>(stream, ct), ct);
 
-    private static void PrepareNotice(SupportConnectionNotice notice)
+    private static void PrepareNotice(SessionNotice notice)
     {
+#if RD_NATIVE_DESKTOP
+        NativeSessionNotice.Prepare();
+#else
+        if (notice.IsHandleCreated) return;
         _ = notice.Handle;
         foreach (Forms.Control child in notice.Controls) _ = child.Handle;
+#endif
     }
 
-    internal static void WarmLockedNotice(SupportConnectionNotice notice, Task incoming)
+    internal static void WarmLockedNotice(SessionNotice notice, Task incoming)
     {
         // JIT the first stream path without invoking it. No pipe or desktop is opened here.
         try
@@ -109,9 +114,11 @@ internal static partial class ConsoleShare
         try
         {
             PrepareNotice(notice);
+#if !RD_NATIVE_DESKTOP
             // Paint only RD's controls. Shown and its countdown still wait for approval.
             using var surface = new Bitmap(notice.Width, notice.Height);
             notice.DrawToBitmap(surface, notice.ClientRectangle);
+#endif
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ArgumentException)
         { Trace.WriteLine("Notice preparation deferred: " + ex.GetType().Name); }
@@ -148,7 +155,7 @@ internal static partial class ConsoleShare
             lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
             Json.Options.MakeReadOnly(populateMissingResolver: true);
             var incoming = ReadRequestAsync(bootstrap, ct);
-            using var notice = new SupportConnectionNotice();
+            using var notice = new SessionNotice();
             using var context = new Forms.ApplicationContext();
             using var icon = MainForm.LoadApplicationIcon();
             using var tray = Tray(icon, UiText.SupportActive);
@@ -191,13 +198,16 @@ internal static partial class ConsoleShare
             if (prepareDuringUnlock)
             {
                 if (!prepared) PrepareStandby();
-                if (!notice.IsHandleCreated) PrepareNotice(notice);
+                PrepareNotice(notice);
             }
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
             {
+#if RD_NATIVE_DESKTOP
+                if (!NativeSessionNotice.AskToShare(Active, ct) || !Active()) return 0;
+#else
                 using var invitation = new SupportConnectionNotice(requestAccess: true);
                 void CheckInvitation(object? sender, EventArgs e) { if (ct.IsCancellationRequested || !Active()) invitation.Close(); }
                 timer.Tick += CheckInvitation;
@@ -206,6 +216,7 @@ internal static partial class ConsoleShare
                 timer.Stop();
                 timer.Tick -= CheckInvitation;
                 if (!invitation.AccessApproved || !Active()) return 0;
+#endif
             }
             using var control = AgentServer.CreateDesktopPipe(transport);
             var handshake = Task.Run(async () =>
@@ -222,13 +233,13 @@ internal static partial class ConsoleShare
                 try { control.WriteByte(WindowsShutdown.ShutdownSignal); } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
                 sender.NotifyShutdown();
             });
-            if (!notice.IsHandleCreated) PrepareNotice(notice);
+            PrepareNotice(notice);
             // An authenticated, machine-approved request can paint while the service attaches.
             // No data pipe is released until both the notice and controller proof are ready.
             if (request.MachineScope == null) handshake.GetAwaiter().GetResult();
             Task? closed = null;
             ct.ThrowIfCancellationRequested();
-            SupportConnectionNotice? details = null;
+            SessionNotice? details = null;
             void CloseShare() { lifetime.Cancel(); context.ExitThread(); }
             void EndSupport(object? sender, EventArgs e)
             {
@@ -240,7 +251,7 @@ internal static partial class ConsoleShare
             {
                 if (details is { IsDisposed: false }) { details.Activate(); return; }
                 if (!notice.IsDisposed) notice.Close();
-                details = new SupportConnectionNotice(stayOpen: true);
+                details = new SessionNotice(stayOpen: true);
                 details.EndSupportRequested += EndSupport;
                 details.Show();
             }
@@ -272,7 +283,9 @@ internal static partial class ConsoleShare
             });
             notice.Shown += async (_, _) =>
             {
+#if !RD_NATIVE_DESKTOP
                 notice.Refresh();
+#endif
                 try
                 {
                     await handshake;

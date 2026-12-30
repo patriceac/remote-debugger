@@ -111,9 +111,13 @@ internal sealed class DxgiCapture : IDisposable
                 var pixels = target.LockBits(new Rectangle(Point.Empty, target.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                 try
                 {
+#if RD_NATIVE_DESKTOP
+                    NativeFrames.Copy(mapped.DataPointer, checked((int)mapped.RowPitch), pixels, half: false);
+#else
                     for (int y = 0; y < pixels.Height; y++)
                         Buffer.MemoryCopy((byte*)mapped.DataPointer + y * mapped.RowPitch,
                             (byte*)pixels.Scan0 + y * pixels.Stride, Math.Abs(pixels.Stride), pixels.Width * 4);
+#endif
                 }
                 finally { target.UnlockBits(pixels); }
             }
@@ -125,9 +129,13 @@ internal sealed class DxgiCapture : IDisposable
 
     internal static unsafe bool IsEmptyFrame(IntPtr data, int rowPitch, int width, int height)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeFrames.Empty(data, rowPitch, width, height);
+#else
         for (int y = 0; y < height; y++)
             if (new ReadOnlySpan<byte>((byte*)data + y * rowPitch, width * 4).ContainsAnyExcept((byte)0)) return false;
         return true;
+#endif
     }
 
     public void Dispose()

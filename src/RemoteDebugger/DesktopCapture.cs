@@ -82,17 +82,22 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             var b = previous.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
+#if RD_NATIVE_DESKTOP
+                return NativeFrames.Same(a, b);
+#else
                 for (int y = 0; y < area.Height; y++)
                 {
                     var row = new ReadOnlySpan<uint>((void*)(a.Scan0 + y * a.Stride), area.Width);
                     if (!row.SequenceEqual(new ReadOnlySpan<uint>((void*)(b.Scan0 + y * b.Stride), area.Width))) return false;
                 }
                 return true;
+#endif
             }
             finally { previous.UnlockBits(b); }
         }
         finally { current.UnlockBits(a); }
     }
+#if !RD_NATIVE_DESKTOP
     // Sum adjacent BGRA pixels in 16-bit lanes. Round only once, after summing both rows.
     private static unsafe Vector256<short> PairSums(uint* pixels)
     {
@@ -100,11 +105,15 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
         var pairs = Avx2.Shuffle(Avx.LoadVector256((byte*)pixels), Vector256.Create(order, order));
         return Avx2.MultiplyAddAdjacent(pairs, Vector256.Create((sbyte)1));
     }
+#endif
     internal static unsafe void CopyHalf(IntPtr source, int stride, Bitmap half)
     {
         var dst = half.LockBits(new Rectangle(Point.Empty, half.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
         try
         {
+#if RD_NATIVE_DESKTOP
+            NativeFrames.Copy(source, stride, dst, half: true);
+#else
             for (int y = 0; y < dst.Height; y++)
             {
                 var top = (uint*)(source + 2 * y * stride);
@@ -131,6 +140,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
                     row[x] = 0xff000000 | (redBlue & rb) | (green & g);
                 }
             }
+#endif
         }
         finally { half.UnlockBits(dst); }
     }
@@ -308,6 +318,9 @@ public static class DesktopCapture
         var data = image.LockBits(area, ImageLockMode.ReadOnly, ReadFormat(image));
         try
         {
+#if RD_NATIVE_DESKTOP
+            return NativeFrames.Visible(data);
+#else
             for (int y = 0; y < area.Height; y++)
             {
                 var row = (uint*)((byte*)data.Scan0 + y * data.Stride);
@@ -327,6 +340,7 @@ public static class DesktopCapture
                 }
             }
             return false;
+#endif
         }
         finally { image.UnlockBits(data); }
     }

@@ -70,7 +70,7 @@ internal static partial class ConsoleShare
         using var shutdown = new WindowsShutdown(() => WindowsShutdown.Notify(agent));
         using var timer = new Forms.Timer { Interval = 200 };
         using var icon = MainForm.LoadApplicationIcon();
-        SupportConnectionNotice? notice = null, details = null;
+        SessionNotice? notice = null, details = null;
         Forms.NotifyIcon? tray = null;
         PowerHold? hold = null;
         DateTimeOffset? notified = null;
@@ -97,7 +97,7 @@ internal static partial class ConsoleShare
             if (ending || agent.Session.StartedUtc != notified) return;
             if (details is { IsDisposed: false }) { details.Activate(); return; }
             if (notice is { IsDisposed: false }) notice.Close();
-            details = new SupportConnectionNotice(stayOpen: true);
+            details = new SessionNotice(stayOpen: true);
             details.EndSupportRequested += EndSupport;
             details.Show();
         }
@@ -119,7 +119,7 @@ internal static partial class ConsoleShare
             if (MainForm.ShouldShowConnectionNotice(session, notified, updating))
             {
                 notified = session.StartedUtc;
-                notice = new SupportConnectionNotice();
+                notice = new SessionNotice();
                 notice.ViewSessionRequested += ViewSession;
                 notice.EndSupportRequested += EndSupport;
                 notice.Show();

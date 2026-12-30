@@ -31,25 +31,14 @@ if ($pin -cne '772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC'
     throw 'The installed trial, native desktop or staged updater pair does not match PC-PATRICE.'
 }
 $updater = Join-Path "$trial\native-updater" $pair.directory
-$probe = Join-Path $root 'artifacts\rust\native-updater-trial-target\verify-trial.exe'
-if (!(Test-Path -LiteralPath $probe -PathType Leaf)) { throw 'Stage the updater with Build-NativeUpdaterTrial.ps1 first.' }
+$probe = & "$PSScriptRoot\Build-TrialVerifier.ps1"
 
 function Assert-TrialImage([string]$Path, [string]$Hash, [string]$Role) {
     # Use the same offline Authenticode validation as the updater, including
     # CMS and PE hashing for the private publisher with no public trust root.
-    $kind = if ($Role -eq 'Host') { 'app' } else { 'sidecar' }
-    $digest = & $probe $Path $pin $kind
+    $digest = & $probe image $Role $Path
     if ($LASTEXITCODE -or $Hash -cnotmatch '^[0-9A-F]{64}$' -or $digest -cne $Hash) {
         throw "Signature or file digest mismatch for $Path"
-    }
-    if ($kind -eq 'app') { return }
-    $v = (Get-Item -LiteralPath $Path).VersionInfo
-    $isUpdater = $Role -in 'UpdateJob','Updater'
-    $expectedName = if ($isUpdater) { 'RemoteDebugger.Updater.dll' } else { "RemoteDebugger.$Role.exe" }
-    $product = if ($isUpdater) { 'RemoteDebugger.Updater' } elseif ($Role -eq 'Desktop') { 'RemoteDebugger' } else { 'Remote Debugger' }
-    $number = if ($isUpdater) { [version]'1.2.0.0' } else { [version]'0.12.7.0' }
-    if ($v.OriginalFilename -cne $expectedName -or $v.FileVersionRaw -ne $number -or $v.ProductName -cne $product) {
-        throw "Unexpected metadata for $Role"
     }
 }
 function Test-EmbeddedPin([string]$Path, [string]$Hash) {
@@ -60,6 +49,10 @@ Assert-TrialImage "$install\RemoteDebugger.exe" $info.executableSha256 Host
 Assert-TrialImage "$install\Support\RemoteDebugger.Support.exe" $info.executableSha256 Host
 $desktopHash = $desktop.files.'RemoteDebugger.Desktop.exe'
 Assert-TrialImage "$native\RemoteDebugger.Desktop.exe" $desktopHash Desktop
+$noticeHash = $desktop.files.'RemoteDebugger.Notice.dll'
+Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
+$frameHash = $desktop.files.'RemoteDebugger.FramePrep.dll'
+Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
 foreach ($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt') {
     $file = "codecs\$name"
     if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop codec mismatch for $name" }
@@ -79,7 +72,7 @@ $workload = $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE
 try {
     $locks.Add([IO.File]::OpenRead("$native\trial.json"))
     if ((Get-FileHash -LiteralPath "$native\trial.json").Hash -cne $manifestHash) { throw 'Desktop manifest changed.' }
-    foreach ($file in 'RemoteDebugger.Desktop.exe','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
+    foreach ($file in 'RemoteDebugger.Desktop.exe','RemoteDebugger.Notice.dll','RemoteDebugger.FramePrep.dll','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
         $locks.Add([IO.File]::OpenRead("$native\$file"))
         if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop stage changed for $file" }
     }
@@ -116,6 +109,8 @@ try {
     $check = Start-Process -FilePath $app -ArgumentList '--check-standby' -WindowStyle Hidden -PassThru -Wait
     if ($check.ExitCode) { throw "Guarded embedded payload preflight failed with code $($check.ExitCode)." }
     Assert-TrialImage "$native\RemoteDebugger.Desktop.exe" $desktopHash Desktop
+    Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
+    Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
     $commit = & git -C $root rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Cannot identify the local build commit.' }
     $changes = & git -C $root status --porcelain

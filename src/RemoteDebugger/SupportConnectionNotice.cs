@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Diagnostics;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
@@ -98,3 +99,4 @@ internal sealed class SupportConnectionNotice : Forms.Form
         return button;
     }
 }
+#endif

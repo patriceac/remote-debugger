@@ -24,11 +24,13 @@ internal static partial class SupportInstaller
         private static bool HasDesktopPayload => false;
 #endif
         private const string DesktopName = "RemoteDebugger.Desktop.exe";
+        private const string NoticeName = "RemoteDebugger.Notice.dll";
+        private const string FrameName = "RemoteDebugger.FramePrep.dll";
         private const string TrialVersion = "0.12.7";
         private static readonly string[] DesktopFiles =
         [
             @"codecs\avcodec-63.dll", @"codecs\avutil-61.dll", @"codecs\swscale-10.dll",
-            @"codecs\swresample-7.dll", @"codecs\LICENSE.txt", DesktopName
+            @"codecs\swresample-7.dll", @"codecs\LICENSE.txt", NoticeName, FrameName, DesktopName
         ];
         private static string DesktopPath(string relative) => PrivilegedPathSafety.RequireUnderNonReparseRoot(
             Path.Combine(ProductDirectory, relative), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
@@ -59,6 +61,36 @@ internal static partial class SupportInstaller
             return JsonSerializer.Deserialize<JsonElement>(stream);
         }
 
+#if RD_NATIVE_DESKTOP
+        // The user-facing module is only for the installed interactive host.
+        internal static nint LoadNotice()
+        {
+            if (!Environment.UserInteractive || !PathsEqual(Environment.ProcessPath!, ApplicationExecutable))
+                throw new InvalidOperationException("The notice needs the installed desktop host.");
+            return LoadInstalledModule(NoticeName);
+        }
+
+        internal static nint LoadFramePrep() => LoadInstalledModule(FrameName);
+
+        // No arbitrary path or environment-based lookup. Pin the exact signed bytes
+        // embedded by the host and disallow writes/deletes through LoadLibraryEx.
+        private static nint LoadInstalledModule(string name)
+        {
+            if (!NativeStandby.Installed || name is not (NoticeName or FrameName))
+                throw new InvalidOperationException("The installed trial host is required.");
+            string path = DesktopPath(name);
+            using var image = File.OpenRead(path);
+            Verify(path, ResourceDigest(name), DesktopManifest().Str("publisher"));
+            const uint SearchSystem32 = 0x800;
+            nint module = LoadLibraryExW(path, 0, SearchSystem32);
+            if (module == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return module;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern nint LoadLibraryExW(string path, nint file, uint flags);
+#endif
+
         private static Dictionary<string, string> DesktopPins(string publisher)
         {
             var manifest = DesktopManifest();
@@ -68,6 +100,8 @@ internal static partial class SupportInstaller
                 files.Count != DesktopFiles.Length + 1 ||
                 !DesktopFiles.Append("RemoteDebugger.Tray.exe").All(name => MaintenanceOrder.Hash(files.GetValueOrDefault(name))) ||
                 files[DesktopName] != ResourceDigest(DesktopName) ||
+                files[NoticeName] != ResourceDigest(NoticeName) ||
+                files[FrameName] != ResourceDigest(FrameName) ||
                 files["RemoteDebugger.Tray.exe"] != ResourceDigest("RemoteDebugger.Tray.exe"))
                 throw new InvalidDataException("The signed native trial package is inconsistent.");
             using var image = Resource("RemoteDebugger.Tray.exe");
@@ -87,13 +121,13 @@ internal static partial class SupportInstaller
                 string staged = PrivilegedPathSafety.RequireUnderNonReparseRoot(Path.Combine(staging, name), staging);
                 if (ResourceDigest(name) != pins[name] || Digest(staged) != pins[name])
                     throw new InvalidDataException("Embedded and staged desktop files differ.");
-                if (name == DesktopName) Verify(staged, pins[name], publisher);
+                if (name is DesktopName or NoticeName or FrameName) Verify(staged, pins[name], publisher);
             }
         }
 
         private static void RequireEmptyDesktopSlot()
         {
-            foreach (var name in new[] { DesktopName, "codecs" })
+            foreach (var name in new[] { DesktopName, NoticeName, FrameName, "codecs" })
                 if (Path.Exists(DesktopPath(name))) throw new IOException("An existing desktop path must be preserved.");
             _ = DesktopPath("build-info.json");
         }
@@ -102,7 +136,7 @@ internal static partial class SupportInstaller
         // preserves unknown files, so reject a dirty slot before starting recovery.
         internal static void VerifyCodecInventory(string folder, IReadOnlyDictionary<string, string> pins)
         {
-            var expected = DesktopFiles.Where(name => name != DesktopName).ToHashSet(StringComparer.Ordinal);
+            var expected = DesktopFiles.Where(name => name.StartsWith(@"codecs\", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
             if (File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint) ||
                 !expected.SetEquals(Directory.EnumerateFileSystemEntries(folder).Select(p => @"codecs\" + Path.GetFileName(p))))
                 throw new InvalidDataException("The installed codec inventory changed.");
@@ -193,6 +227,7 @@ internal static partial class SupportInstaller
                 }
                 if (Digest(part) != (build ? slot.Metadata : pins[name])) throw new InvalidDataException("Unexpected native file.");
                 if (name == DesktopName) Verify(part, slot.Image, record.Publisher);
+                if (name is NoticeName or FrameName) Verify(part, pins[name], record.Publisher);
                 var file = new FileInfo(part);
                 if (build)
                 {
@@ -219,6 +254,8 @@ internal static partial class SupportInstaller
                 throw new InvalidDataException("The native metadata changed.");
             var pins = DesktopPins(record.Publisher);
             Verify(DesktopPath(DesktopName), slot.Image, record.Publisher);
+            Verify(DesktopPath(NoticeName), pins[NoticeName], record.Publisher);
+            Verify(DesktopPath(FrameName), pins[FrameName], record.Publisher);
             foreach (string name in DesktopFiles)
                 if (Digest(DesktopPath(name)) != pins[name]) throw new InvalidDataException("A native trial file changed.");
         }

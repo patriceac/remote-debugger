@@ -108,6 +108,39 @@ pub fn verify_pinned(path: &Path, expected_sha256_pin: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Exact resource fields for local packaging tools. Read under the same lock as
+/// the signature check, requiring numeric and textual file versions to agree.
+pub struct SignedImageIdentity {
+    pub product: String,
+    pub original: String,
+    pub description: String,
+    pub file_version: String,
+    pub comments: Option<String>,
+}
+
+impl SignedImageIdentity {
+    pub fn inspect(path: &Path, publisher: &str) -> io::Result<Self> {
+        let _held = pin_file(path)?;
+        verify_pinned(path, publisher)?;
+        let info = VersionInfo::read(path)?;
+        let file_version = info.string("FileVersion")?;
+        // VS_FIXEDFILEINFO consists of little-endian DWORDs. The version is
+        // packed as major:minor and build:revision in the third and fourth.
+        let fixed = info.query(r"\", true)?;
+        require(fixed.len() >= 26 && fixed[..2] == [0x04bd, 0xfeef])?;
+        require(
+            version(&file_version)? == [fixed[5], fixed[4], fixed[7], fixed[6]].map(u32::from),
+        )?;
+        Ok(Self {
+            product: info.string("ProductName")?,
+            original: info.string("OriginalFilename")?,
+            description: info.string("FileDescription")?,
+            file_version,
+            comments: info.string("Comments").ok(),
+        })
+    }
+}
+
 /// Version resources read from a verified RD executable.
 #[derive(Debug)]
 pub struct Product {

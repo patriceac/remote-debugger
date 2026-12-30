@@ -175,7 +175,7 @@ public sealed partial class MainForm : Forms.Form
     private long nextPhoneInputKeepAlive, phoneInteractionUntil;
     private long? phoneKeepAliveBackoffUntil;
     private readonly Forms.NotifyIcon tray = new();
-    private SupportConnectionNotice? connectionNotice;
+    private SessionNotice? connectionNotice;
     private DateTimeOffset? notifiedAgentSession;
     private RemoteClient? client;
     private AgentServer? agent;
@@ -1479,7 +1479,7 @@ public sealed partial class MainForm : Forms.Form
         }
         if (!ShouldShowConnectionNotice(session, notifiedAgentSession, updateOngoing)) return;
         connectionNotice?.Close();
-        var notice = new SupportConnectionNotice();
+        var notice = new SessionNotice();
         notice.FormClosed += (_, _) => { if (ReferenceEquals(connectionNotice, notice)) connectionNotice = null; };
         notice.ViewSessionRequested += (_, _) => { if (trayVisible) RestoreFromTray(); SelectRole(0); Activate(); };
         notice.EndSupportRequested += async (_, _) => await TerminateAgentSessionAsync();
