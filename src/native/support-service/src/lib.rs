@@ -1,6 +1,7 @@
 //! Windows service lifetime for the installed, signed support host.
 //! No network endpoints, credentials or per-user tokens cross this boundary.
 mod broker;
+mod cache;
 mod console;
 mod dispatch;
 mod peer;

@@ -1,15 +1,22 @@
-using Microsoft.Win32;
-using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+#if RD_NATIVE_DESKTOP
+using System.Text;
+#else
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+#endif
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
 internal static class RuntimeCache
 {
+#if RD_NATIVE_DESKTOP
+    private delegate int Cleanup(int temp, byte[] name, int nameLength, byte[] hash, int hashLength);
+#else
     private const string Key = @"HKEY_LOCAL_MACHINE\SOFTWARE\RemoteDebugger";
     private const string Value = "RuntimeCache";
     internal sealed record Sweep(int Removed, long Bytes, int Remaining);
@@ -22,6 +29,14 @@ internal static class RuntimeCache
     };
     internal static readonly string[] Libraries = [.. CodecSizes.Keys, "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
         "PresentationNative_cor3.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"];
+#endif
+
+    // The single-file host lists its extraction directory both with and without a trailing slash.
+    internal static DirectoryInfo? FindActive(string paths, string cache) =>
+        paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => new DirectoryInfo(Path.TrimEndingDirectorySeparator(p)))
+            .DistinctBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
+            .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
 
     internal static void AfterCommit()
     {
@@ -34,22 +49,34 @@ internal static class RuntimeCache
                 AppContext.GetData("NATIVE_DLL_SEARCH_DIRECTORIES") is not string paths) return;
             string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             string[] temps = [Path.Combine(windows, "SystemTemp"), Path.Combine(windows, "Temp")];
-            var active = temps.Select(t => FindActive(paths, Path.Combine(t, ".net", "RemoteDebugger.Support"))).FirstOrDefault(d => d != null);
+            DirectoryInfo? active = null;
+            int temp = 0;
+            for (; temp < temps.Length; temp++)
+                if ((active = FindActive(paths, Path.Combine(temps[temp], ".net", "RemoteDebugger.Support"))) != null) break;
             if (active == null) return;
             PrivilegedPathSafety.RequireUnderNonReparseRoot(active.FullName, active.Root.FullName);
             // The installed application and service are byte-identical single-file bundles.
             string app = SupportPlatformPaths.ApplicationExecutable, hash = ExecutableIdentity.Sha256;
             if (InstalledImages.ConnectionHash(app, InstalledImages.RecordPath, app, SupportPlatformPaths.ServiceExecutable) != hash) return;
+#if RD_NATIVE_DESKTOP
+            // Only pass the verified host's extraction ID, never a caller-selected filesystem root.
+            var cleanup = Marshal.GetDelegateForFunctionPointer<Cleanup>(
+                NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_runtime_cache_after_commit"));
+            byte[] name = Encoding.UTF8.GetBytes(active.Name), digest = Encoding.UTF8.GetBytes(hash);
+            if (cleanup(temp, name, name.Length, digest, digest.Length) != 1) throw new IOException();
+#else
             var old = Registry.GetValue(Key, Value, null) is string json ? JsonSerializer.Deserialize<Bundle>(json, Json.Options) : null;
             string? previous = old?.Name == active.Name ? old.Previous : old?.Name;
             var system = SweepTemps(active, temps, previous);
             var users = SweepTemps(active, ProfileTemps(), previous);
             // Record only bundle IDs and aggregate counts, never account names or paths.
             Registry.SetValue(Key, Value, JsonSerializer.Serialize(new Bundle(hash, active.Name, previous, system, users), Json.Options));
+#endif
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Runtime cleanup deferred: " + ex.GetType().Name); }
     }
 
+#if !RD_NATIVE_DESKTOP
     private static IEnumerable<string> ProfileTemps()
     {
         // ProfileList includes signed-out users. Never accept a TEMP path from a user-controlled hive.
@@ -83,13 +110,6 @@ internal static class RuntimeCache
         }
         return new(removed, bytes, remaining);
     }
-
-    // The single-file host lists its extraction directory both with and without a trailing slash.
-    internal static DirectoryInfo? FindActive(string paths, string cache) =>
-        paths.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(p => new DirectoryInfo(Path.TrimEndingDirectorySeparator(p)))
-            .DistinctBy(d => d.FullName, StringComparer.OrdinalIgnoreCase)
-            .SingleOrDefault(d => string.Equals(d.Parent?.FullName, cache, StringComparison.OrdinalIgnoreCase));
 
     internal static Sweep Prune(DirectoryInfo active, DirectoryInfo cache, string? previous)
     {
@@ -173,4 +193,5 @@ internal static class RuntimeCache
 
         public void Dispose() { foreach (var handle in handles) handle.Dispose(); }
     }
+#endif
 }
