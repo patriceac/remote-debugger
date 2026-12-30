@@ -21,6 +21,7 @@ mod phone;
 mod playback;
 mod preferences;
 mod presence;
+mod role;
 mod scroller;
 mod settings;
 mod tray;
@@ -81,6 +82,7 @@ struct App {
     installed_busy: bool,
     hwnd: HWND,
     controller: Option<Controller>,
+    role: role::Observer,
     active_peer: Option<Peer>,
     playback: Option<Playback>,
     cancel_connect: Arc<AtomicBool>,
@@ -185,6 +187,7 @@ impl App {
             view,
             hwnd: std::ptr::null_mut(),
             controller,
+            role: Default::default(),
             peers,
             tx,
             rx,
@@ -269,6 +272,7 @@ impl App {
         }
     }
     fn tick(&mut self) {
+        self.refresh_role();
         self.file_drop_target();
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -297,7 +301,11 @@ impl App {
                 Event::Viewer(id, desktop, info) => self.viewer_reply(id, desktop, info),
                 Event::Connected(result) => {
                     self.local.generation = self.local.generation.wrapping_add(1);
-                    self.connected(result);
+                    self.connected(if self.view.can_control {
+                        result
+                    } else {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    });
                     self.completed_pair()
                 }
                 Event::Ended(result) => {

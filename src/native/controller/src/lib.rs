@@ -56,6 +56,12 @@ impl Controller {
         })
     }
 
+    /// Revalidate the current Windows user's original controller profile locally.
+    /// This does not discover devices, refresh access or open a session.
+    pub fn check_role(&self) -> io::Result<()> {
+        self.network.check()
+    }
+
     pub fn cached(&self) -> io::Result<Vec<Peer>> {
         discovery::cached(&self.network)
     }

@@ -36,7 +36,7 @@ pub struct Local {
     pub viewer_busy: bool,
     pub pending_discovery: Vec<(Request, u64)>,
     pub selection_revision: u64,
-    discovering: bool,
+    pub(super) discovering: bool,
     pub connect: Option<Request>,
     pub ending: Option<Request>,
     ending_receiver: Option<(Request, Instant)>,
