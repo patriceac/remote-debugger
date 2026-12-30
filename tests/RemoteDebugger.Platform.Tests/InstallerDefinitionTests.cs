@@ -103,6 +103,23 @@ public sealed class InstallerDefinitionTests
     }
 
     [Fact]
+    public async Task ReceiverSetupChecksServiceAsAdminAndDoesNotEnrollTheDesktopAccount()
+    {
+        var definition = File.ReadAllText(ProjectFile("installer", "RemoteDebugger.iss"));
+        int machine = definition.IndexOf("Exec(Probe, '--verify-machine ", StringComparison.Ordinal);
+        int desktop = definition.IndexOf("ExecAsOriginalUser(ExpandConstant('{app}\\RemoteDebugger-TrialDesktopCheck.exe'), '--verify-desktop'", StringComparison.Ordinal);
+        int commit = definition.IndexOf("RunInstallerHelper('--installer-commit-upgrade ", StringComparison.Ordinal);
+        Assert.True(machine > 0 && desktop > machine && commit > desktop);
+        var root = Directory.CreateTempSubdirectory("rd-secondary-");
+        try
+        {
+            Assert.Equal(0, await SupportInstaller.CheckDesktopUpgradeAsync(root.FullName, null, CancellationToken.None));
+            Assert.Empty(root.GetFiles());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task UpgradeCheckExercisesTheExistingTlsIdentityWithoutEnrollingOrPublishingIt()
     {
         var root = Directory.CreateTempSubdirectory("rd-upgrade-");

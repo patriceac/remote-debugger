@@ -45,7 +45,11 @@ OutputBaseFilename=RemoteDebugger-{#AppVersion}-Setup
 #endif
 SetupIconFile=..\src\RemoteDebugger\Assets\RemoteDebugger.ico
 UninstallDisplayIcon={app}\{#AppExeName}
+#ifdef TrialBootstrap
+Compression=lzma2/fast
+#else
 Compression=lzma2/ultra64
+#endif
 SolidCompression=yes
 WizardStyle=modern
 ; The rollback guard must be armed before the first process is stopped.
@@ -73,6 +77,7 @@ Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Inter
 #ifdef NativeStandby
 #ifdef TrialBootstrap
 Source: "{#TrialBootstrap}"; DestName: "RemoteDebugger-TrialBootstrap.exe"; Flags: dontcopy noencryption
+Source: "{#TrialBootstrap}"; DestDir: "{app}"; DestName: "RemoteDebugger-TrialDesktopCheck.exe"; Flags: ignoreversion deleteafterinstall; Permissions: users-readexec
 #endif
 Source: "{#ReleaseDir}\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "{#ReleaseDir}\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion
@@ -270,6 +275,17 @@ begin
         '--support-refresh', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
+#ifdef TrialBootstrap
+      { An alternate Windows user cannot read the registered owner's protected
+        service files. Verify them in Setup and check the desktop as that user. }
+      Probe := ExpandConstant('{tmp}\RemoteDebugger-TrialBootstrap.exe');
+      if not Exec(Probe, '--verify-machine ' + IntToStr(GetCurrentProcessId()),
+        ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+        RaiseException(CustomMessage('SupportSetupFailed') + ' (machine ' + IntToStr(ResultCode) + ')');
+      if not ExecAsOriginalUser(ExpandConstant('{app}\RemoteDebugger-TrialDesktopCheck.exe'), '--verify-desktop',
+        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+        RaiseException(CustomMessage('SupportSetupFailed') + ' (desktop ' + IntToStr(ResultCode) + ')');
+#else
       Probe := '--installer-check-upgrade';
 #ifdef RelayProfilePath
       Probe := Probe + ' "' + ExpandConstant('{app}\RemoteDebugger-Internet.rdrelay') + '"';
@@ -278,6 +294,7 @@ begin
         Probe, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
+#endif
       if not RunInstallerHelper('--installer-commit-upgrade ' + IntToStr(GetCurrentProcessId())) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       UpgradePending := False;

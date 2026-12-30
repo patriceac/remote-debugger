@@ -25,7 +25,17 @@ internal static partial class SupportInstaller
                     typeof(Program).Assembly.GetName().Version!.ToString()))
                 throw new InvalidOperationException("The candidate support service did not pass its readiness check.");
 
-            var root = Vault.DefaultRoot;
+            return await CheckDesktopUpgradeAsync(Vault.DefaultRoot, profilePath, timeout.Token);
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 2; }
+    }
+
+    // The interactive check only needs its own Windows profile. Machine checks
+    // can run separately under Setup when this account is not the broker owner.
+    internal static async Task<int> CheckDesktopUpgradeAsync(string root, string? profilePath, CancellationToken ct)
+    {
+        try
+        {
             if (profilePath != null)
             {
                 if (new FileInfo(profilePath).Length > 16384) throw new InvalidDataException("Invalid installer profile.");
@@ -43,7 +53,7 @@ internal static partial class SupportInstaller
             // A never-started LAN installation does not yet have an identity.
             if (settings == null && !File.Exists(Path.Combine(root, "identity.pfx.dpapi"))) return 0;
             using var identity = AgentServer.LoadIdentity(root, forTls: true);
-            await CheckUpgradeListenerAsync(identity, 45832, Discovery.Port, timeout.Token);
+            await CheckUpgradeListenerAsync(identity, 45832, Discovery.Port, ct);
             return 0;
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 2; }
