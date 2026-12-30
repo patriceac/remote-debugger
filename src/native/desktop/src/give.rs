@@ -21,6 +21,17 @@ impl View {
             "GiveSleepAllowed"
         }
     }
+    pub fn receiving_label(&self) -> Option<String> {
+        if !self.presence.receiving {
+            return None;
+        }
+        let duration = match self.presence.receiving_minutes.unwrap_or_default() {
+            0 => self.text("JustNow").to_owned(),
+            minutes @ 1..=59 => format!("{minutes} min"),
+            minutes => format!("{} h {:02}", minutes / 60, minutes % 60),
+        };
+        Some(self.text("ConnectedDuration").replace("{0}", &duration))
+    }
     pub fn maintenance_status(&self) -> &'static str {
         if !self.user_admin {
             "WindowsMaintenanceHelp"
@@ -74,10 +85,11 @@ impl View {
         );
         let top = y + (70 + name_height).max(134);
         let ready = self.presence.ready && !self.support_disabled();
+        let icon_ready = self.presence.receiving || ready;
         c.glyph(
             Rect(x, top, 40, 40),
-            if ready { "CheckCircle" } else { "Info" },
-            if ready { TEAL } else { p.muted },
+            if icon_ready { "CheckCircle" } else { "Info" },
+            if icon_ready { TEAL } else { p.muted },
         );
         let b = label(x + 62, top - 1, lw - 62, self.readiness(), 26, true, p.text);
         let b = label(
@@ -99,70 +111,79 @@ impl View {
         );
         let rule = (y + 222).max(b + 24);
         c.fill(Rect(x, rule, lw, 1), p.border);
-        let mut step = label(x, rule + 26, lw, "GiveConnectHeading", 25, true, p.text) + 24;
-        for i in [1, 2] {
-            c.dot(
-                Rect(x, step, 43, 43),
-                if p.dark { p.input } else { 0xe4eff5 },
-            );
-            c.text(
-                Rect(x, step, 44, 44),
-                &i.to_string(),
-                22,
-                true,
-                p.text,
-                CENTER,
-            );
-            let bottom = if i == 1 {
-                label(
-                    x + 72,
-                    step + 8,
-                    lw - 72,
-                    "GiveInstructionOne",
-                    18,
-                    false,
+        let note = if let Some(state) = self.receiving_label() {
+            // agentState inherits the form's 10.5 pt Segoe UI. When support
+            // is active this row replaces both numbered connection steps.
+            let top = rule + 26;
+            let height = c.measure(&state, 14, false, lw).1;
+            c.text(Rect(x, top, lw, height), &state, 14, false, p.text, WRAP);
+            top + height + 28
+        } else {
+            let mut step = label(x, rule + 26, lw, "GiveConnectHeading", 25, true, p.text) + 24;
+            for i in [1, 2] {
+                c.dot(
+                    Rect(x, step, 43, 43),
+                    if p.dark { p.input } else { 0xe4eff5 },
+                );
+                c.text(
+                    Rect(x, step, 44, 44),
+                    &i.to_string(),
+                    22,
+                    true,
                     p.text,
-                )
-            } else {
-                let text = self
-                    .text("GiveInstructionTwo")
-                    .replace("{0}", &self.machine);
-                let mut start = x + 72;
-                let mut row = step + 8;
-                // The original label lays out words and whitespace separately.
-                // Keep punctuation attached to the emphasized machine name.
-                let mut rest = text.as_str();
-                while let Some(first) = rest.chars().next() {
-                    let whitespace = first.is_whitespace();
-                    let split = rest
-                        .find(|ch: char| ch.is_whitespace() != whitespace)
-                        .unwrap_or(rest.len());
-                    let (word, tail) = rest.split_at(split);
-                    rest = tail;
-                    let bold = !self.machine.is_empty() && word.contains(&self.machine);
-                    let width = c.measure(word, 18, bold, 0).0;
-                    if start > x + 72 && start + width > x + lw {
-                        start = x + 72;
-                        row += 25;
-                    }
-                    if start == x + 72 && whitespace {
-                        continue;
-                    }
-                    c.text(
-                        Rect(start, row, width + 1, 25),
-                        word,
+                    CENTER,
+                );
+                let bottom = if i == 1 {
+                    label(
+                        x + 72,
+                        step + 8,
+                        lw - 72,
+                        "GiveInstructionOne",
                         18,
-                        bold,
+                        false,
                         p.text,
-                        LEFT,
-                    );
-                    start += width;
-                }
-                row + 25
-            };
-            step = (step + 44).max(bottom) + 16;
-        }
-        let note = step - 16 + 50;
+                    )
+                } else {
+                    let text = self
+                        .text("GiveInstructionTwo")
+                        .replace("{0}", &self.machine);
+                    let mut start = x + 72;
+                    let mut row = step + 8;
+                    // The original label lays out words and whitespace separately.
+                    // Keep punctuation attached to the emphasized machine name.
+                    let mut rest = text.as_str();
+                    while let Some(first) = rest.chars().next() {
+                        let whitespace = first.is_whitespace();
+                        let split = rest
+                            .find(|ch: char| ch.is_whitespace() != whitespace)
+                            .unwrap_or(rest.len());
+                        let (word, tail) = rest.split_at(split);
+                        rest = tail;
+                        let bold = !self.machine.is_empty() && word.contains(&self.machine);
+                        let width = c.measure(word, 18, bold, 0).0;
+                        if start > x + 72 && start + width > x + lw {
+                            start = x + 72;
+                            row += 25;
+                        }
+                        if start == x + 72 && whitespace {
+                            continue;
+                        }
+                        c.text(
+                            Rect(start, row, width + 1, 25),
+                            word,
+                            18,
+                            bold,
+                            p.text,
+                            LEFT,
+                        );
+                        start += width;
+                    }
+                    row + 25
+                };
+                step = (step + 44).max(bottom) + 16;
+            }
+            step - 16 + 50
+        };
         c.glyph(Rect(x + 4, note, 28, 28), "Shield", p.muted);
         let left_bottom = label(
             x + 54,
@@ -379,6 +400,11 @@ mod tests {
         v.status.connected = true;
         v.presence.receiving = true;
         v.presence.incoming = Some(Default::default());
+        v.presence.receiving_minutes = Some(63);
+        assert_eq!(
+            v.receiving_label().as_deref(),
+            Some("Connecté · assistance depuis 1 h 03")
+        );
         raster(1420, 920, 96, false, |c| v.draw(c, 1420, 920));
         assert!(
             v.areas
@@ -387,6 +413,7 @@ mod tests {
         );
         assert!(!v.areas.iter().any(|(_, a)| *a == Action::End));
         v.presence.receiving = false;
+        assert!(v.receiving_label().is_none());
         raster(1420, 920, 96, false, |c| v.draw(c, 1420, 920));
         assert!(
             !v.areas

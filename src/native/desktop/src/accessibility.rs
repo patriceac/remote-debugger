@@ -654,13 +654,24 @@ impl Tree {
             root.state |= STATE_SYSTEM_BUSY
         }
         if !overlay && view.page == Page::Give {
-            root.description = format!(
-                "{} — {}. {}. {}",
-                view.machine,
-                view.text(view.readiness()),
-                view.text("GiveInstructionOne"),
-                view.text("GiveInstructionTwo").replace("{0}", &view.machine)
-            );
+            root.description = if let Some(state) = view.receiving_label() {
+                format!(
+                    "{} — {}. {} {}. {}",
+                    view.machine,
+                    view.text(view.readiness()),
+                    view.text("ConnectionStaysVisible"),
+                    state,
+                    view.text("AuthenticatedControllerNote")
+                )
+            } else {
+                format!(
+                    "{} — {}. {}. {}",
+                    view.machine,
+                    view.text(view.readiness()),
+                    view.text("GiveInstructionOne"),
+                    view.text("GiveInstructionTwo").replace("{0}", &view.machine)
+                )
+            };
             root.value = format!(
                 "{} {}. {} {}.",
                 view.text(if view.can_control { "InternetLabel" } else { "PrivateNetwork" }),
@@ -1210,6 +1221,21 @@ pub(super) mod tests {
                 visible: 2,
                 first: 0,
             },
+        }
+    }
+
+    #[test]
+    fn incoming_support_announces_duration_instead_of_waiting_steps() {
+        let mut v = test_view();
+        v.page = Page::Give;
+        v.presence.receiving = true;
+        for (minutes, text) in [(0, "à l’instant"), (14, "14 min"), (63, "1 h 03")] {
+            v.presence.receiving_minutes = Some(minutes);
+            let tree = Tree::from_view(&v, Rect(0, 0, 1280, 800), 96, &[]);
+            let description = &tree.nodes[0].description;
+            assert!(description.contains(text));
+            assert!(description.contains(v.text("AuthenticatedControllerNote")));
+            assert!(!description.contains(v.text("GiveInstructionOne")));
         }
     }
 

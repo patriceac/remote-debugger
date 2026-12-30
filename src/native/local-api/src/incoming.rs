@@ -3,12 +3,21 @@
 //! request can never name a later share. No connection secrets are mapped.
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::{
     Foundation::*,
     System::{Memory::*, Threading::*},
 };
 
 const NAME: &str = r"Local\RemoteDebugger.NativeTray.Share.v1";
+fn now_ms() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
+}
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
@@ -23,6 +32,14 @@ impl Handle {
         if raw.is_null() { None } else { Some(Self(raw)) }
     }
     fn value(&self, write: Option<u64>) -> Option<u64> {
+        self.word(0, write)
+    }
+    // The original first word remains the entire Stop identity. A reader
+    // can still use it when the optional, display-only second word is absent.
+    fn word(&self, index: usize, write: Option<u64>) -> Option<u64> {
+        if index > 1 {
+            return None;
+        }
         let flags = if write.is_some() {
             FILE_MAP_WRITE
         } else {
@@ -31,8 +48,9 @@ impl Handle {
         // SAFETY: offset zero is page-aligned. View access is limited to one
         // atomic, unconditionally unmapped while the mapping is still held.
         unsafe {
-            let view = MapViewOfFile(self.0, flags, 0, 0, 8);
-            let word = view.Value.cast::<AtomicU64>().as_ref()?;
+            let view = MapViewOfFile(self.0, flags, 0, 0, (index + 1) * size_of::<AtomicU64>());
+            let base = std::ptr::NonNull::new(view.Value.cast::<AtomicU64>())?;
+            let word = base.add(index).as_ref();
             if let Some(id) = write {
                 word.store(id, Ordering::Release);
             }
@@ -73,10 +91,18 @@ impl Notice {
                 std::ptr::null(),
                 PAGE_READWRITE,
                 0,
-                8,
+                size_of::<[AtomicU64; 2]>() as u32,
                 wide(name).as_ptr(),
             ))?;
-            if GetLastError() == ERROR_ALREADY_EXISTS || mapping.value(Some(id))? != id {
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                return None;
+            }
+            // This notice begins only once the visible local tray opens.
+            // No session identifier, file name or transfer payload is added.
+            if let Some(started) = now_ms() {
+                let _ = mapping.word(1, Some(started));
+            }
+            if mapping.value(Some(id))? != id {
                 return None;
             }
             Some(Self {
@@ -100,6 +126,17 @@ pub struct Share(u64);
 impl Share {
     pub fn current() -> Option<Self> {
         Self::read(NAME)
+    }
+    pub fn current_with_minutes() -> Option<(Self, Option<u64>)> {
+        Self::read_with_minutes(NAME, now_ms())
+    }
+    fn read_with_minutes(name: &str, now: Option<u64>) -> Option<(Self, Option<u64>)> {
+        let map = Handle::new(unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide(name).as_ptr()) })?;
+        let share = Self(map.value(None)?);
+        let minutes = now
+            .and_then(|now| now.checked_sub(map.word(1, None)?))
+            .map(|ms| ms / 60_000);
+        Some((share, minutes))
     }
     fn read(name: &str) -> Option<Self> {
         let map = Handle::new(unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide(name).as_ptr()) })?;
@@ -136,6 +173,15 @@ mod tests {
         assert_eq!(Share::read(&name), None);
         let first = Notice::create(&name).unwrap();
         let button = Share::read(&name).unwrap();
+        let started = first._mapping.word(1, None).unwrap();
+        assert_eq!(
+            Share::read_with_minutes(&name, Some(started + 119_999)),
+            Some((button, Some(1)))
+        );
+        assert_eq!(
+            Share::read_with_minutes(&name, Some(started - 1)),
+            Some((button, None))
+        );
         assert!(Notice::create(&name).is_none());
         assert_ne!(button.session_id("a"), button.session_id("b"));
         assert!(!first.requested());
