@@ -4,6 +4,8 @@ mod authenticode;
 pub mod durable;
 pub mod mailbox;
 mod order;
+pub mod selection;
+pub mod user_package;
 mod version_info;
 
 use sha2::{Digest, Sha256};

@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     Security::{Cryptography::*, WinTrust::*},
 };
 
-/// A publisher obtained from the embedded signer of a validated image.
+/// A publisher obtained from a validated image or a pinned DER certificate.
 pub struct Publisher {
     fingerprint: String,
     key: BCRYPT_KEY_HANDLE,
@@ -77,19 +77,42 @@ impl Publisher {
                 require(!context.pbCertEncoded.is_null() && context.cbCertEncoded > 0)?;
                 let der =
                     slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize);
-                let fingerprint = format!("{:X}", Sha256::digest(der));
-                let mut key = null_mut();
-                checked(CryptImportPublicKeyInfoEx2(
-                    X509_ASN_ENCODING,
-                    &cert.SubjectPublicKeyInfo,
-                    0,
-                    null(),
-                    &mut key,
-                ))?;
-                Ok(Self { fingerprint, key })
+                Self::import(cert, format!("{:X}", Sha256::digest(der)))
             })();
             state.dwStateAction = WTD_STATEACTION_CLOSE;
             WinVerifyTrust(null_mut(), &mut policy, (&raw mut state).cast());
+            result
+        }
+    }
+
+    fn import(cert: &CERT_INFO, fingerprint: String) -> io::Result<Self> {
+        let mut key = null_mut();
+        unsafe {
+            checked(CryptImportPublicKeyInfoEx2(
+                X509_ASN_ENCODING,
+                &cert.SubjectPublicKeyInfo,
+                0,
+                null(),
+                &mut key,
+            ))?;
+        }
+        Ok(Self { fingerprint, key })
+    }
+
+    pub(crate) fn from_pinned_der(der: &[u8], pin: &str) -> io::Result<Self> {
+        let fingerprint = format!("{:X}", Sha256::digest(der));
+        require(fingerprint == pin)?;
+        // The imported key is independent of the temporary certificate context.
+        unsafe {
+            let context =
+                CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), der.len() as u32);
+            require(!context.is_null())?;
+            let result = (*context)
+                .pCertInfo
+                .as_ref()
+                .ok_or_else(|| io::ErrorKind::InvalidData.into())
+                .and_then(|cert| Self::import(cert, fingerprint));
+            CertFreeCertificateContext(context);
             result
         }
     }

@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -112,3 +113,4 @@ internal sealed record UserPackage(string Product, string Version, string Sha256
         return selection.Confirmed ? SoftwareExit.Installed : SoftwareExit.PendingActivation;
     }
 }
+#endif

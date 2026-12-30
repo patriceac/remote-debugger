@@ -52,6 +52,8 @@ mod stream;
 mod transfer;
 #[cfg(windows)]
 mod update_client;
+#[cfg(windows)]
+mod user_package;
 mod viewer;
 #[cfg(windows)]
 mod wgc;

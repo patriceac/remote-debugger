@@ -29,7 +29,7 @@ pub struct MaintenanceOrder {
     pub signature: String,
 }
 
-fn numbered(value: &str) -> bool {
+pub(crate) fn numbered(value: &str) -> bool {
     version(value).is_ok_and(|v| {
         v.iter().all(|n| *n <= 99999) && value == format!("{}.{}.{}", v[0], v[1], v[2])
     })
