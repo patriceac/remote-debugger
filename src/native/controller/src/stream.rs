@@ -688,12 +688,14 @@ async fn run(
                 ack(&mut client, -1).await?;
                 if let Some(mut frame) = notice {
                     if frame.control == "stream_idle" {
-                        // A stationary sign-in surface has no input capability. The
-                        // service still sends a capture notice every two seconds.
-                        // Validate it against the current heartbeat, separately from
-                        // input, so it can confirm only an existing matching image.
+                        // Idle notices can renew a matching view, never grant
+                        // fresh control or turn a transition into a live frame.
                         let current = if frame.signed_out {
-                            confirms_sign_in(&frame, &state.desktop.borrow())
+                            let verified = confirms_sign_in(&frame, &state.desktop.borrow());
+                            if verified {
+                                viewing.idle(&mut frame);
+                            }
+                            verified
                         } else {
                             viewing.idle(&mut frame)
                         };

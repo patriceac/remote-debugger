@@ -426,7 +426,7 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             ""
         }
         Action::Input => {
-            node.checked(view.viewer.prefs.control);
+            node.checked(view.viewer.input_allowed && view.viewer.prefs.control);
             "MouseKeyboardControl"
         }
         Action::Clipboard => {

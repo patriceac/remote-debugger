@@ -238,6 +238,7 @@ impl Playback {
     fn clear(&mut self) {
         self.preview = None;
         self.picture = None;
+        self.last_drawn = None;
         self.cursor = Cursor::default();
         self.last_seen = None;
         self.meter.refreshed = None;
@@ -656,6 +657,7 @@ impl App {
                 && self.view.page == Page::Screen
                 && !self.minimized
                 && self.local.hidden_since.is_none()
+                && p.session.video_retry_ready()
             {
                 self.start_video_socket(true);
             }

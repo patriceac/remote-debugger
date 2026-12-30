@@ -187,6 +187,23 @@ fn transient(e: &io::Error) -> bool {
         )
 }
 
+// MainForm.HeartbeatLoopAsync uses Android's shorter grace or the Windows
+// receiver's HeartbeatTimeout plus DisconnectGrace. Only a good beat renews it.
+fn heartbeat_deadline(last_good: Instant, android: bool) -> Instant {
+    last_good + Duration::from_secs(if android { 30 } else { 15 + 10 * 60 })
+}
+
+fn heartbeat_delay(desktop: &Desktop, interrupted: bool) -> Duration {
+    // A silent peer is not a desktop transition. Don't poll it at capture speed.
+    match desktop {
+        Desktop { generation: 0, .. } if interrupted => Duration::from_secs(5),
+        _ if interrupted => Duration::from_secs(1),
+        Desktop { ready: false, .. } => Duration::from_millis(80),
+        Desktop { follows: true, .. } => Duration::from_secs(1),
+        _ => Duration::from_secs(5),
+    }
+}
+
 impl Controller {
     pub fn connect(&self, peer: &Peer) -> io::Result<Session> {
         self.connect_cancelable(peer, &AtomicBool::new(false))
@@ -471,23 +488,27 @@ impl State {
     }
 
     async fn maintain(&self) -> io::Error {
+        let android = self.route.peer.platform == "android";
         let mut last_good = Instant::now();
         let mut last_saved = last_good;
         let mut interrupted = None;
         loop {
-            let delay = match &*self.desktop.borrow() {
-                Desktop { ready: false, .. } => Duration::from_millis(80),
-                Desktop { follows: true, .. } => Duration::from_secs(1),
-                _ => Duration::from_secs(5),
+            let delay = heartbeat_delay(&self.desktop.borrow(), interrupted.is_some());
+            // Bound both the wait and any outstanding 20-second heartbeat.
+            // The independent authorization watcher remains terminal.
+            let result = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(heartbeat_deadline(last_good, android)) =>
+                    return io::ErrorKind::TimedOut.into(),
+                result = async {
+                    tokio::select! {
+                        _ = sleep(delay) => (),
+                        _ = self.poll.notified(), if interrupted.is_none() => (),
+                    }
+                    self.beat().await
+                } => result,
             };
-            tokio::select! {
-                _=sleep(delay)=>(),
-                _=self.poll.notified()=>(),
-            }
-            if let Err(e) = self.check() {
-                return e;
-            }
-            match self.beat().await {
+            match result {
                 Ok(_) => {
                     last_good = Instant::now();
                     if let Some(before) = interrupted.take() {
@@ -501,7 +522,7 @@ impl State {
                         tokio::task::block_in_place(|| self.record_contact(false));
                     }
                 }
-                Err(e) if transient(&e) && last_good.elapsed() < Duration::from_secs(15) => {
+                Err(e) if transient(&e) => {
                     self.reconnecting.store(true, Ordering::Release);
                     interrupted.get_or_insert_with(|| self.desktop.borrow().clone());
                     self.viewer.reset(None, false);
@@ -510,7 +531,6 @@ impl State {
                         current.report["desktopReady"] = json!(false);
                         current.report["inputAllowed"] = json!(false);
                     });
-                    sleep(Duration::from_millis(250)).await;
                 }
                 Err(e) => return e,
             }
@@ -675,6 +695,14 @@ impl Session {
         self.state().reconnecting.load(Ordering::Acquire)
     }
 
+    /// Do not reopen an interrupted video socket until the owner's existing
+    /// heartbeat confirms a ready desktop. This never initiates a heartbeat.
+    pub fn video_retry_ready(&self) -> bool {
+        self.state().require_owner().is_ok()
+            && !self.reconnecting()
+            && self.state().desktop.borrow().ready
+    }
+
     pub fn latest_heartbeat(&self) -> io::Result<Value> {
         self.state().check()?;
         Ok(self.state().desktop.borrow().report.clone())
@@ -798,6 +826,46 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn heartbeat_recovery_uses_the_receivers_deadline_and_not_a_capture_loop() {
+        let last = Instant::now();
+        for (android, seconds, retry) in [(false, 615, 1), (true, 30, 5)] {
+            let deadline = heartbeat_deadline(last, android);
+            assert_eq!(deadline - last, Duration::from_secs(seconds));
+            let recovered = deadline - Duration::from_millis(1);
+            assert_eq!(
+                heartbeat_deadline(recovered, android) - recovered,
+                deadline - last
+            );
+            let desktop = Desktop::parse(
+                json!({
+                    "platform": if android { "android" } else { "windows" },
+                    "session": {"connected": true, "ready": true},
+                    "desktopReady": false, "desktopGeneration": if android { 0 } else { 4 },
+                }),
+                android,
+                "",
+            )
+            .unwrap();
+            assert_eq!(heartbeat_delay(&desktop, true), Duration::from_secs(retry));
+            assert_eq!(heartbeat_delay(&desktop, false), Duration::from_millis(80));
+        }
+    }
+
+    #[test]
+    fn heartbeat_recovery_excludes_shutdown_end_and_revocation() {
+        assert!(transient(&io::ErrorKind::TimedOut.into()));
+        for e in [
+            wire::shutdown(),
+            wire::ended(),
+            wire::remote_error(&json!({"error":"access_denied"})),
+            denied(),
+            invalid("Bad heartbeat"),
+        ] {
+            assert!(!transient(&e));
+        }
+    }
+
     #[test]
     fn recovery_refresh_requires_the_same_previously_displayed_windows_desktop() {
         let old = Desktop::parse(

@@ -28,6 +28,7 @@ pub struct Viewer {
     pub phone: bool,
     pub clipboard: bool,
     pub input_allowed: bool,
+    sign_in: bool,
     pub monitors: Vec<(i32, bool)>,
     pub monitor: i32,
     pub monitor_focus: usize,
@@ -153,14 +154,20 @@ impl App {
         if self.view.status.ending {
             return;
         }
-        let Ok(current) = p.session.latest_heartbeat() else { return };
+        let Ok((current, permitted)) = p.session.viewer_heartbeat() else { return };
         let generation = current["desktopGeneration"].as_i64().unwrap_or_default();
         let ready = current["desktopReady"].as_bool().unwrap_or(generation == 0);
         let tools =
             ready && current["signedOut"] != true && current["screenShareOnly"] != true && !self.view.viewer.phone;
         let v = &mut self.view.viewer;
         v.clipboard = tools && current["clipboardAvailable"] == true;
-        v.input_allowed = !self.view_only && ready && current["inputAllowed"] != false;
+        let allowed = !self.view_only && permitted;
+        let sign_in = current["signedOut"] == true;
+        if (v.sign_in, v.input_allowed) != (sign_in, allowed) {
+            v.sign_in = sign_in;
+            v.input_allowed = allowed;
+            self.dirty = true;
+        }
         if v.retry != p.retry {
             v.retry = p.retry;
             self.dirty = true
@@ -169,6 +176,7 @@ impl App {
         if v.desktop != generation || v.tools != tools {
             if v.desktop != generation {
                 v.warning.recover();
+                v.notice.clear();
             }
             self.view.files.reset();
             self.view.diagnostics = Default::default();
@@ -276,6 +284,7 @@ impl App {
                     self.start_video();
                 }
             }
+            Action::Input if !v.input_allowed => {}
             Action::Input | Action::Clipboard if self.view_only => {}
             Action::Input | Action::Clipboard | Action::Economy => {
                 match action {
@@ -636,22 +645,29 @@ impl View {
             route => format!("{route} · {metrics}"),
         }
     }
-    fn input_label(&self) -> &str {
-        if !self.status.connected {
+    fn input_label(&self) -> std::borrow::Cow<'_, str> {
+        if self.status.connected && self.viewer.sign_in
+            && (!self.viewer.input_allowed || self.viewer.view_only || !self.viewer.prefs.control || self.status.preview) {
+            return format!("{} · {}", self.text("ViewOnly"), self.text("WindowsSignIn")).into();
+        }
+        let message = if !self.status.connected {
             self.text("ConnectToControl")
         } else if self.status.preview || !self.viewer.prefs.control || self.viewer.view_only {
             self.text("ViewOnly")
         } else if self.status.connecting || self.status.reconnecting {
             self.text("ControlAwaitingConnection")
+        } else if self.status.streaming && !self.viewer.input_allowed {
+            self.text("ViewOnly")
         } else if !self.viewer.notice.is_empty() {
             &self.viewer.notice
         } else if !self.status.streaming {
             self.text("WaitingFreshFrame")
-        } else if !self.viewer.input_allowed || !self.viewer.phone && !self.viewer.tools {
-            self.text("ViewOnly")
+        } else if self.viewer.sign_in {
+            self.text("WindowsSignIn")
         } else {
             ""
-        }
+        };
+        message.into()
     }
     // Both the windowed footer and full-screen toolbar embed the route
     // indicator between the device prefix and the live stream statistics.
@@ -664,7 +680,11 @@ impl View {
         let saved = d.clip(r);
         let align = DT_SINGLELINE | DT_VCENTER;
         if full {
-            let prefix = format!("{} · ", self.status.remote);
+            let prefix = if self.viewer.sign_in {
+                format!("{} · {} · ", self.input_label(), self.status.remote)
+            } else {
+                format!("{} · ", self.status.remote)
+            };
             d.text(r, &prefix, px, false, color, align);
             let delta = d.measure(&prefix, px, false, 0).0;
             r.0 += delta;
@@ -699,13 +719,13 @@ impl View {
         let line = d.measure("CPU", px, false, 0).1;
         let label = self.input_label();
         let mut b = Rect(left + stream + (line + 5) / 6, y, width - stream - (line + 3) / 4 - (line + 5) / 6, height);
-        let wrapped = d.measure(label, px, false, b.2).1;
+        let wrapped = d.measure(&label, px, false, b.2).1;
         b.1 += b.3 / 2 - wrapped / 2;
         b.3 = wrapped;
         // The label reserves side bearings but clips only at the column edge,
         // so an italic or antialiased glyph can occupy the overhang.
         let clip = d.clip(Rect(left + stream, y, width - stream, height));
-        d.text(b, label, px, false, c.colors.muted, DT_RIGHT | DT_WORDBREAK | DT_NOCLIP);
+        d.text(b, &label, px, false, c.colors.muted, DT_RIGHT | DT_WORDBREAK | DT_NOCLIP);
         d.unclip(clip);
     }
     pub fn live_badge(&self, c: &Canvas, b: Rect) {
@@ -832,7 +852,12 @@ impl View {
         let monitor = self.text("Monitor");
         let secure = if self.viewer.phone { "Phone controls" } else { "Ctrl+Alt+Del" };
         let keys = [
-            ("MouseKeyboardControl", Action::Input, self.viewer.prefs.control, !self.viewer.view_only),
+            (
+                "MouseKeyboardControl",
+                Action::Input,
+                self.viewer.input_allowed && self.viewer.prefs.control,
+                self.viewer.input_allowed && !self.viewer.view_only,
+            ),
             (
                 "ShareClipboard",
                 Action::Clipboard,
@@ -1100,6 +1125,43 @@ mod tests {
         v.monitor_highlight(v.selected_monitor());
         assert_eq!(v.monitor_focus, 5);
     }
+    #[test]
+    fn sign_in_control_requires_permission_and_respects_the_view_only_preference() {
+        let _drawing = Drawing::start().unwrap();
+        let mut v = test_view();
+        v.page = Page::Screen;
+        v.status.connected = true;
+        v.status.streaming = true;
+        v.viewer.prefs.control = true;
+        v.viewer.tools = false;
+        for language in [Language::English, Language::French, Language::Spanish] {
+            v.language = language;
+            v.viewer.sign_in = true;
+            v.viewer.input_allowed = false;
+            v.viewer.notice = v.text("RestoringControl").into();
+            assert_eq!(v.input_label(), format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn")));
+            v.areas.clear();
+            raster(1280, 130, 96, false, |c| v.screen(c, 1280, 860));
+            assert!(!v.areas.iter().any(|a| a.1 == Action::Input));
+            assert!(v.viewer.prefs.control);
+            v.viewer.input_allowed = true;
+            v.viewer.notice.clear();
+            assert_eq!(v.input_label(), v.text("WindowsSignIn"));
+            v.viewer.view_only = true;
+            assert_eq!(v.input_label(), format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn")));
+            v.viewer.view_only = false;
+            v.viewer.input_allowed = false;
+            v.viewer.sign_in = false;
+            v.viewer.notice.clear();
+            assert_eq!(v.input_label(), v.text("ViewOnly"));
+            v.viewer.input_allowed = true;
+            assert_eq!(v.input_label(), "");
+            v.areas.clear();
+            raster(1280, 130, 96, false, |c| v.screen(c, 1280, 860));
+            assert!(v.areas.iter().any(|a| a.1 == Action::Input));
+        }
+    }
+
     #[test]
     fn original_viewer_layout_scales_without_clipping_or_covering_the_chat_edge() {
         let _drawing = Drawing::start().unwrap();

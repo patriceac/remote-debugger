@@ -65,6 +65,7 @@ pub enum InputEvent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct View {
     stream: Uuid,
+    sign_in: bool,
     revision: u64,
     live: bool,
     release: FocusRelease,
@@ -89,6 +90,10 @@ pub struct InputTarget {
 }
 
 impl InputTarget {
+    pub fn is_sign_in(&self) -> bool {
+        self.view.sign_in
+    }
+
     // An authenticated unchanged-desktop notice can keep an already valid
     // picture current. It cannot create an input grant or restore one that
     // was lost on focus, desktop, layout, permission or stream changes.
@@ -101,13 +106,13 @@ impl InputTarget {
         if (self.view != view && !video_only)
             || view.stream.is_nil()
             || d.android
-            || d.sign_in
+            || d.sign_in != self.view.sign_in
             || !d.ready
             || d.permits_input() != self.view.live
             || self.desktop != d.generation
             || self.desktop != frame.desktop_generation
             || self.layout != frame.geometry
-            || frame.signed_out
+            || frame.signed_out != d.sign_in
             || frame.transition
             || frame.control != "stream_idle"
             || self.displayed.elapsed() >= Duration::from_secs(3)
@@ -186,7 +191,12 @@ impl InputTarget {
 impl Desktop {
     fn permits_input(&self) -> bool {
         self.ready
-            && !self.sign_in
+            // Only the Windows service can attest a live sign-in surface.
+            // Windows RD 0.12.7 omits inputAllowed. An explicit denial wins.
+            && (!self.sign_in || (!self.android && self.follows && self.generation > 0
+                && self.restricted && self.report["desktopReady"] == true
+                && self.report["controllerBinarySha256"].as_str().is_some_and(|id|
+                    id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))))
             && match self.report.get("inputAllowed") {
                 Some(v) => v == true,
                 None => !self.android,
@@ -216,6 +226,10 @@ impl Default for Viewer {
 }
 
 impl Viewer {
+    fn owns_input(&self, target: &InputTarget) -> bool {
+        target.view.live && target.view == *self.active.borrow()
+    }
+
     pub(super) fn reset(&self, stream: Option<Uuid>, close: bool) {
         self.invalidate(stream, close, false);
     }
@@ -259,7 +273,7 @@ impl Viewer {
 
     pub(super) fn stream_id(&self) -> io::Result<Uuid> {
         let view = *self.active.borrow();
-        if view.stream.is_nil() || !view.live {
+        if view.stream.is_nil() || !view.live || view.sign_in {
             return Err(denied());
         }
         Ok(view.stream)
@@ -347,10 +361,10 @@ impl<'a> Viewing<'a> {
             return Err(io::ErrorKind::Interrupted.into());
         }
         if frame.transition
-            || frame.signed_out
+            || frame.signed_out != d.sign_in
             || frame.desktop_generation != d.generation
             || !d.ready
-            || d.sign_in
+            || (d.sign_in && (frame.received_at.is_none() || frame.windows_progress.is_some()))
         {
             if viewer.active.borrow().live {
                 self.clear();
@@ -359,9 +373,10 @@ impl<'a> Viewing<'a> {
         }
         let permitted = d.permits_input();
         viewer.active.send_if_modified(|v| {
-            if v.stream != self.id || v.live == permitted {
+            if v.stream != self.id || (v.live == permitted && v.sign_in == d.sign_in) {
                 return false;
             }
+            v.sign_in = d.sign_in;
             v.live = permitted;
             v.release = FocusRelease::None;
             true
@@ -397,6 +412,7 @@ impl State {
             return Err(denied());
         }
         if !target.view.live
+            || target.view.sign_in != desktop.sign_in
             || target.view != *self.viewer.active.borrow()
             || desktop.generation != target.desktop
             || target.displayed.elapsed() >= Duration::from_secs(3)
@@ -447,6 +463,7 @@ impl State {
             self.input_ready(target, desktop)?;
             let mut request = self.request("ui.input", payload, 5)?;
             request.desktop_generation = desktop.generation;
+            request.sign_in_desktop = target.view.sign_in;
             wire::send(&mut link.channel, &request).await?;
             let result = wire::reply(&mut link.channel, &request.id).await?;
             if result["sent"] != true || result["applied"] == false {
@@ -462,11 +479,43 @@ impl State {
 }
 
 impl Session {
-    pub fn send_input(&self, target: &InputTarget, event: InputEvent) -> io::Result<Value> {
-        self.send_inputs(target, &[event])
+    /// One local snapshot for the toolbar. Tools and interactive input are
+    /// separate permissions. This never grants input or refreshes a picture.
+    pub fn viewer_heartbeat(&self) -> io::Result<(Value, bool)> {
+        let state = self.state();
+        state.check()?;
+        let desktop = state.desktop.borrow();
+        Ok((desktop.report.clone(), desktop.permits_input()))
+    }
+
+    /// Late input replies belong to their original stream and desktop epoch.
+    /// A target from a replaced view must not release the current viewer.
+    pub fn current_input_view(&self, target: &InputTarget) -> bool {
+        self.state().viewer.owns_input(target)
+    }
+
+    /// Single event from the focused user-facing viewer. The automation
+    /// interface below never accepts a sign-in target, even for one key.
+    pub fn send_viewer_event(&self, target: &InputTarget, event: InputEvent) -> io::Result<Value> {
+        if target.is_sign_in()
+            && matches!(
+                event,
+                InputEvent::Phone(_) | InputEvent::Pointer | InputEvent::PointerLeave
+            )
+        {
+            return Err(denied());
+        }
+        self.submit_inputs(target, &[event])
     }
 
     pub fn send_inputs(&self, target: &InputTarget, events: &[InputEvent]) -> io::Result<Value> {
+        if target.is_sign_in() {
+            return Err(denied());
+        }
+        self.submit_inputs(target, events)
+    }
+
+    fn submit_inputs(&self, target: &InputTarget, events: &[InputEvent]) -> io::Result<Value> {
         if !(1..=16).contains(&events.len()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -504,7 +553,7 @@ impl Session {
             return false;
         }
         let desktop = state.desktop.borrow().clone();
-        if desktop.require_tools().is_err() || !desktop.permits_input() {
+        if !desktop.permits_input() || (!desktop.sign_in && desktop.require_tools().is_err()) {
             return false;
         }
         let mut view = state.viewer.active.subscribe();
@@ -521,7 +570,7 @@ impl Session {
                 tokio::select! {
                     biased;
                     _ = view.changed() => (),
-                    _ = state.on_desktop(&desktop, "screen.refresh", json!({}), 5) => (),
+                    _ = state.request_sample(&desktop) => (),
                 }
             });
         }
@@ -532,6 +581,54 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_sign_in_is_limited_to_the_current_viewer_and_matching_desktop() {
+        let binary = "A".repeat(64);
+        let mut d = Desktop::parse(
+            json!({"session":{"connected":true,"ready":true},
+                   "desktopGeneration":4,"desktopReady":true,"signedOut":true,
+                   "followDesktop":true,"screenShareOnly":true,"controllerBinarySha256":binary}),
+            false,
+            &binary,
+        )
+        .unwrap();
+        assert!(d.permits_input() && d.require_tools().is_err());
+        let view = View {
+            stream: Uuid::new_v4(),
+            sign_in: true,
+            live: true,
+            ..Default::default()
+        };
+        let viewer = Viewer::default();
+        viewer.active.send_replace(view);
+        assert!(viewer.stream_id().is_err());
+        let mut target = InputTarget {
+            view,
+            desktop: 4,
+            layout: Geometry::default(),
+            displayed: Instant::now(),
+        };
+        let mut frame = Frame {
+            control: "stream_idle".into(),
+            desktop_generation: 4,
+            signed_out: true,
+            ..Default::default()
+        };
+        assert!(target.renew(&mut frame, view, &d));
+        frame.signed_out = false;
+        assert!(!target.renew(&mut frame, view, &d));
+        frame.signed_out = true;
+        frame.transition = true;
+        assert!(!target.renew(&mut frame, view, &d));
+        let prior = d.clone();
+        d.report["inputAllowed"] = false.into();
+        viewer.observe(&prior, &d);
+        assert!(!d.permits_input() && !viewer.owns_input(&target));
+        d = prior;
+        d.follows = false;
+        assert!(!d.permits_input());
+    }
+
     #[test]
     fn idle_preserves_only_the_current_live_capability() {
         let mut d = Desktop::parse(
@@ -688,6 +785,52 @@ mod tests {
         d.sign_in = true;
         assert!(!d.permits_input());
     }
+    #[test]
+    fn only_a_current_signed_in_input_view_survives_the_handoff() {
+        let desktop = |generation, signed_out, allowed| {
+            Desktop::parse(
+                json!({"session":{"connected":true,"ready":true},"desktopReady":true,
+                       "desktopGeneration":generation,"screenShareOnly":true,
+                       "signedOut":signed_out,"inputAllowed":allowed}),
+                false,
+                "",
+            )
+            .unwrap()
+        };
+        let first = desktop(1, false, true);
+        let locked = desktop(2, true, true);
+        let shared = desktop(3, false, true);
+        assert!(!locked.permits_input());
+        assert!(shared.permits_input() && shared.require_tools().is_err());
+        assert!(!desktop(3, false, false).permits_input());
+
+        let viewer = Viewer::default();
+        let before = InputTarget {
+            view: View {
+                stream: Uuid::new_v4(),
+                live: true,
+                ..Default::default()
+            },
+            desktop: first.generation,
+            layout: Geometry::default(),
+            displayed: Instant::now(),
+        };
+        viewer.active.send_replace(before.view);
+        assert!(viewer.owns_input(&before));
+        viewer.observe(&first, &locked);
+        viewer.observe(&locked, &shared);
+        viewer
+            .active
+            .send_modify(|v| v.live = shared.permits_input());
+        assert!(!viewer.owns_input(&before));
+        let current = InputTarget {
+            view: *viewer.active.borrow(),
+            desktop: shared.generation,
+            ..before
+        };
+        assert!(viewer.owns_input(&current));
+    }
+
     #[test]
     fn focus_and_viewer_changes_revoke_queued_inputs() {
         let viewer = Viewer::default();

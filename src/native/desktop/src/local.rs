@@ -107,6 +107,8 @@ impl App {
             "framesPresented":p.drawn,"framesReceived":p.frame_count,"unchangedConfirmations":p.confirmations,
             "blackouts":gaps,"maxBlackMs":longest,"videoRestarts":p.socket_recoveries,
             "maxNonLiveMs":non_live,"previewFrames":previews,
+            "manualInputReady":self.active_picture().is_some(),
+            "controlEnabled":self.view.viewer.prefs.control && !self.view_only,
             "live":!s.reconnecting&&p.fresh()&&p.picture.as_ref().is_some_and(|f|p.last_drawn==Some((p.epoch,f.sequence))),
             "width":p.picture.as_ref().map(|v|v.frame.width),"height":p.picture.as_ref().map(|v|v.frame.height),
             "sequence":p.picture.as_ref().map(|v|v.sequence),"route":p.session.route(),

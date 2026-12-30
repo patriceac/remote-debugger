@@ -117,7 +117,7 @@ impl Handoff {
             || packet.windows_progress.is_some()
             || packet.signed_out
                 && (packet.desktop_generation <= 0
-                    || packet.input_target.is_some()
+                    || packet.input_target.as_ref().is_some_and(|target| !target.is_sign_in())
                     || packet.received_at.is_none())
         {
             *self = Self::default();

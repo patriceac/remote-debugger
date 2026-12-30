@@ -19,6 +19,8 @@ pub struct Request<'a> {
     timeout_seconds: u32,
     binary_sha256: &'a str,
     pub desktop_generation: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_desktop: bool,
 }
 
 impl<'a> Request<'a> {
@@ -37,6 +39,7 @@ impl<'a> Request<'a> {
             timeout_seconds: seconds,
             binary_sha256: binary,
             desktop_generation: 0,
+            sign_in_desktop: false,
         }
     }
 }

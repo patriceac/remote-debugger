@@ -90,6 +90,7 @@ impl InputState {
 struct Queue {
     tx: mpsc::SyncSender<(InputTarget, Input)>,
     stop: Arc<AtomicBool>,
+    owner: InputTarget,
 }
 impl Drop for Queue {
     fn drop(&mut self) {
@@ -128,6 +129,7 @@ impl App {
     // Called before TranslateMessage, exclusively for this foreground
     // viewer. Each key gets a single translation, including dead keys.
     pub fn viewer_text(&mut self, msg: &MSG) -> bool {
+        self.discard_replaced_input();
         let vk = msg.wParam as u16;
         if msg.hwnd != self.hwnd
             || !self.input.focused
@@ -191,12 +193,28 @@ impl App {
     }
 
     pub fn release_keys(&mut self) {
-        self.local.viewer_frame = None;
         if let Some(p) = &self.playback
             && (self.input.queue.is_some() || self.local.viewer_busy)
         {
             p.session.release_input()
         }
+        self.clear_local_input();
+    }
+
+    // The transport already closed the old input channel on a desktop or
+    // stream change. Do not let its delayed reply close the replacement.
+    fn discard_replaced_input(&mut self) {
+        if let Some(queue) = &self.input.queue
+            && self
+                .playback
+                .as_ref()
+                .is_none_or(|p| !p.session.current_input_view(&queue.owner))
+        {
+            self.clear_local_input();
+        }
+    }
+    fn clear_local_input(&mut self) {
+        self.local.viewer_frame = None;
         if self.input.buttons != 0 {
             unsafe {
                 ReleaseCapture();
@@ -208,13 +226,14 @@ impl App {
             ..Default::default()
         };
     }
-    fn active_picture(&self) -> Option<&crate::playback::Picture> {
+    pub(super) fn active_picture(&self) -> Option<&crate::playback::Picture> {
         let v = &self.view;
         if self.view_only
             || v.page != Page::Screen
             || !v.status.connected
             || v.status.ending
             || !v.viewer.prefs.control
+            || !v.viewer.input_allowed
             || v.modal
             || v.chat.open
             || self.local.hidden_since.is_some()
@@ -225,13 +244,18 @@ impl App {
             return None;
         }
         let p = self.playback.as_ref()?;
-        if !p.fresh() {
+        if !p.fresh() || p.session.reconnecting() {
             return None;
         }
         p.picture.as_ref().filter(|pic| {
-            !pic.signed_out
-                && !pic.transition
-                && pic.input_target.is_some()
+            !pic.transition
+                // Wait for this desktop and layout to paint once. A new
+                // frame in the same view must not interrupt a held key.
+                && (!pic.signed_out || p.last_drawn.is_some_and(|(epoch, _)| epoch == p.epoch))
+                && pic
+                    .input_target
+                    .as_ref()
+                    .is_some_and(|target| target.is_sign_in() == pic.signed_out && p.session.current_input_view(target))
                 && pic.generation == v.viewer.desktop
         })
     }
@@ -249,6 +273,7 @@ impl App {
             self.input.queue = Some(Queue {
                 tx,
                 stop: stop.clone(),
+                owner: target.clone(),
             });
             let sender = self.tx.clone();
             let epoch = self.input.id;
@@ -274,7 +299,7 @@ impl App {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = session.send_input(&target, event).map(|data| {
+                    let result = session.send_viewer_event(&target, event).map(|data| {
                         data.get("cursor")
                             .and_then(|v| serde_json::from_value(v.clone()).ok())
                     });
@@ -307,6 +332,7 @@ impl App {
         queued
     }
     pub fn input_reply(&mut self, reply: ResultEvent) {
+        self.discard_replaced_input();
         if reply.epoch != self.input.id {
             return;
         }
@@ -386,13 +412,15 @@ impl App {
         }
     }
     pub fn pointer_tick(&mut self) {
+        self.discard_replaced_input();
         if self.active_picture().is_none() {
             if self.input.queue.is_some() {
                 self.release_keys()
             }
             return;
         }
-        if self.view.viewer.phone || self.input.pending || !self.input.focused {
+        if self.view.viewer.phone || self.input.pending || !self.input.focused
+            || self.active_picture().is_some_and(|p| p.signed_out) {
             return;
         }
         let now = Instant::now();
@@ -412,6 +440,7 @@ impl App {
         if self.view.page != Page::Screen || self.view.modal || self.view.chat.open {
             return false;
         }
+        self.discard_replaced_input();
         if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
             let vk = wp as u16;
             if vk == VK_F12
@@ -476,7 +505,7 @@ impl App {
         let Some((x, y)) = coords else {
             if msg == WM_MOUSEMOVE && self.input.inside {
                 self.input.last_move = None;
-                if !self.view.viewer.phone && self.input.buttons == 0 {
+                if !self.view.viewer.phone && self.input.buttons == 0 && !self.active_picture().is_some_and(|p| p.signed_out) {
                     self.send_user_input(Input::PointerLeave);
                 }
                 self.input.inside = false;
