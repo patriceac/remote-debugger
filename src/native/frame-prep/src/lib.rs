@@ -1,10 +1,12 @@
-//! Synchronous transforms over caller-owned BGRA rows. No capture, allocation
-//! or retained pointers. Scan0 addresses the first logical row, even when the
+//! Synchronous transforms over caller-owned BGRA rows. No capture or
+//! retained input pointers. Scan0 addresses the first logical row, even when the
 //! byte stride is negative. The predicates return 1 for true, 0 for false.
 //! Invalid layouts return -1 without touching the destination.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+mod encoder;
+mod pacing;
 mod region;
 pub use region::rd_frame_jpeg_region;
 #[cfg(test)]

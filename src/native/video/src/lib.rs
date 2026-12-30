@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-pub use encode::{EncodeSettings, Encoded, Encoder};
+pub use encode::{BitmapEncoder, EncodeSettings, Encoded, Encoder};
 pub use present::{Cursor, CursorPosition, paint};
 
 const MAX_PACKET: usize = 4 * 1024 * 1024 - 25;

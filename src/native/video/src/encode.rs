@@ -135,6 +135,84 @@ fn half(frame: &Frame) -> io::Result<Frame> {
     Ok(out)
 }
 
+/// The service already owns negotiation, JPEG patches and pacing. Reuse
+/// the same H.264 implementation without running a second stream policy.
+pub struct BitmapEncoder {
+    frame: Frame,
+    writer: Option<Writer>,
+    settings: EncodeSettings,
+    target: [u32; 2],
+}
+
+impl BitmapEncoder {
+    pub fn new(source: [u32; 2], target: [u32; 2], settings: EncodeSettings) -> io::Result<Self> {
+        if !(1..=60).contains(&settings.fps)
+            || target.iter().any(|d| *d == 0 || !d.is_multiple_of(2))
+        {
+            return Err(invalid("Invalid H.264 dimensions or frame rate"));
+        }
+        let frame = Frame::allocate(source[0], source[1], &Pool::default())?;
+        let writer = Writer::new(
+            target,
+            settings.fps,
+            settings.quality,
+            settings.prefer_hardware,
+        )?;
+        Ok(Self {
+            frame,
+            writer: Some(writer),
+            settings,
+            target,
+        })
+    }
+
+    /// FFmpeg may require padding beyond the last visible scanline. A
+    /// locked Windows bitmap does not promise that padding or a flat stride.
+    pub fn pixels(&mut self) -> &mut [u8] {
+        let len = self.frame.pixels().len();
+        &mut self.frame.unique_pixels()[..len]
+    }
+
+    pub fn name(&self) -> Option<&'static str> {
+        self.writer.as_ref().map(|w| w.name)
+    }
+
+    pub fn encode(&mut self, sequence: i64) -> io::Result<Vec<u8>> {
+        video_packet(
+            &mut self.writer,
+            &self.frame,
+            sequence,
+            self.target,
+            self.settings,
+            &mut None,
+        )
+    }
+}
+
+fn video_packet(
+    writer: &mut Option<Writer>,
+    frame: &Frame,
+    sequence: i64,
+    target: [u32; 2],
+    settings: EncodeSettings,
+    reason: &mut Option<String>,
+) -> io::Result<Vec<u8>> {
+    let active = writer
+        .as_mut()
+        .ok_or_else(|| invalid("Closed H.264 encoder"))?;
+    match active.encode(frame, sequence) {
+        Err(error) if active.hardware_failed() => {
+            *reason = Some(format!("{}: {error}", active.name));
+            *writer = None;
+            let mut software = Writer::new(target, settings.fps, settings.quality, false)?;
+            let data = software.encode(frame, sequence)?;
+            *writer = Some(software);
+            Ok(data)
+        }
+        other => other,
+    }
+}
+
 pub struct Encoder {
     settings: EncodeSettings,
     _runtime: Arc<gdi::Runtime>,
@@ -182,20 +260,15 @@ impl Encoder {
     }
 
     fn try_video(&mut self, frame: &Frame, sequence: i64, target: [u32; 2]) -> io::Result<Vec<u8>> {
-        let writer = self.writer.as_mut().unwrap();
         let started = Instant::now();
-        let data = match writer.encode(frame, sequence) {
-            Err(error) if writer.hardware_failed() => {
-                self.reason = Some(format!("{}: {error}", writer.name));
-                self.writer = None;
-                let mut software =
-                    Writer::new(target, self.settings.fps, self.settings.quality, false)?;
-                let data = software.encode(frame, sequence)?;
-                self.writer = Some(software);
-                data
-            }
-            other => other?,
-        };
+        let data = video_packet(
+            &mut self.writer,
+            frame,
+            sequence,
+            target,
+            self.settings,
+            &mut self.reason,
+        )?;
         let budget = (750.0 / self.settings.fps as f64).max(50.0);
         if started.elapsed().as_secs_f64() * 1000.0 > budget {
             self.slow += 1;

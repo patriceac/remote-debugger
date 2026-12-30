@@ -13,7 +13,7 @@ internal static class NativeFrames
     private delegate int Scan(nint a, int pitch, int width, int height);
     private delegate int Delta(nint src, int pitch, int width, int height, nint baseline, int count, int compare, nint bounds);
     private static readonly nint Module = SupportInstaller.UpdateGuard.LoadFramePrep();
-    private static T Export<T>(string name) where T : Delegate =>
+    internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Rows Match = Export<Rows>("rd_frame_same");
     private static readonly Rows CopyRows = Export<Rows>("rd_frame_copy");

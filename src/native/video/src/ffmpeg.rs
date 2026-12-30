@@ -166,7 +166,23 @@ api! {
 
 impl Runtime {
     fn load() -> io::Result<Self> {
-        let dir = std::env::current_exe()?.with_file_name("codecs");
+        let exe = std::env::current_exe()?;
+        // The signed service is installed one directory below the desktop.
+        // Both roles use only the immutable, digest-checked codec set.
+        let dir = if exe.file_name().is_some_and(|s| {
+            s.eq_ignore_ascii_case(std::ffi::OsStr::new("RemoteDebugger.Support.exe"))
+        }) && exe
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case(std::ffi::OsStr::new("Support")))
+        {
+            exe.parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| invalid("Invalid service path"))?
+                .join("codecs")
+        } else {
+            exe.with_file_name("codecs")
+        };
         let folder = File::options()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)

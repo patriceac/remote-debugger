@@ -2,12 +2,15 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+#if !RD_NATIVE_DESKTOP
 using FFmpeg.AutoGen.Abstractions;
 using FFmpeg.AutoGen.Bindings.DynamicallyLoaded;
+#endif
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
+#if !RD_NATIVE_DESKTOP
 internal static unsafe class FfmpegRuntime
 {
     private static readonly object Sync = new();
@@ -312,6 +315,7 @@ internal sealed unsafe class H264Decoder : IDisposable
     }
 }
 
+#endif
 internal sealed record EncodedVideoFrame(byte[] Data, double EncodeMs);
 
 internal sealed class DecodedStreamFrame : IDisposable

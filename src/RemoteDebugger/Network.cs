@@ -11,6 +11,12 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using AdaptiveFrameRate = RemoteDebugger.NativePacing;
+using IdlePolicy = RemoteDebugger.NativePacing;
+#else
+using IdlePolicy = RemoteDebugger.Core.StreamPolicy;
+#endif
 
 namespace RemoteDebugger;
 
@@ -1465,9 +1471,9 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
 
     private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
-        int fps = StreamPolicy.ClampFps(request.Args.Int("fps", StreamPolicy.MaximumFps));
+        var pacing = new AdaptiveFrameRate(request.Args.Int("fps", StreamPolicy.MaximumFps));
+        int fps = pacing.FramesPerSecond;
         int monitor = request.Args.Int("monitor"); int maxWidth = request.Args.Int("maxWidth", 1920); int quality = request.Args.Int("quality", 65);
-        var pacing = new AdaptiveFrameRate(fps);
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
         bool liveDesktop = idleNotices && !mobileWan && !SignedOut;
@@ -1749,7 +1755,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     }
                     else
                     {
-                        unchanged = await StreamPolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
+                        unchanged = await IdlePolicy.WaitForChangeAsync(captureWake, unchanged, fps, pacing.FramesPerSecond, ct);
                         if (unchanged == 0) ResumeOnInput();
                     }
                     continue;
@@ -1869,8 +1875,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             try
             {
                 var encoded = state.Encoder.Encode(capture.Bitmap, sequence); encodeMs = capture.TotalCaptureMs + encoded.EncodeMs;
+#if RD_NATIVE_DESKTOP
+                if (NativePacing.ShouldFallbackToJpeg(encoded.EncodeMs, fps, ref state.SlowFrames))
+#else
                 if (StreamPolicy.IsH264EncodeSlow(encoded.EncodeMs, fps)) state.SlowFrames++; else state.SlowFrames = 0;
                 if (StreamPolicy.ShouldFallbackToJpeg(state.SlowFrames))
+#endif
                 {
                     state.FallbackReason = $"H.264 encode exceeded {StreamPolicy.H264EncodeBudgetMs(fps):F0} ms for {StreamPolicy.H264SlowFrameCount} frames";
                     state.Encoder.Dispose(); state.Encoder = null; state.Codec = "jpeg"; state.SlowFrames = 0;
