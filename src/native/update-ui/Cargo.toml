@@ -1,0 +1,11 @@
+[package]
+name = "rd-update-ui"
+version = "0.12.7"
+edition = "2024"
+publish = false
+
+[dependencies]
+rd-controller = { path = "../controller" }
+rd-update-job = { path = "../update-job" }
+serde_json = "1"
+time = { version = "0.3", features = ["parsing", "formatting"] }

@@ -45,15 +45,19 @@ internal static partial class SupportInstaller
             Verify(ApplicationExecutable, old.Candidate, old.Publisher);
             Verify(ServiceExecutable, old.Candidate, old.Publisher);
             AuthenticodeVerifier.VerifyPinnedTrusted(Environment.ProcessPath!, old.Publisher);
+            RequireDesktopIdle(old);
             return old;
         }
 
         private static void RestoreBeforeTrialRefresh()
         {
             var prior = PreviousTrial(Read<SupportConfiguration>(ConfigurationPath));
+            if (HasDesktopPayload && prior.Desktop == null) RequireEmptyDesktopSlot();
             using var restore = Process.Start(new ProcessStartInfo(ApplicationExecutable, "--restore-standby")
                 { UseShellExecute = false, WorkingDirectory = ProductDirectory }) ?? throw new IOException("Recovery did not start.");
-            if (!restore.WaitForExit(60000) || restore.ExitCode != 0) throw new IOException("The installed trial declined recovery.");
+            if (!restore.WaitForExit(60000)) throw new IOException("The installed trial did not finish recovery.");
+            if (restore.ExitCode == 9) throw new DesktopBusyException();
+            if (restore.ExitCode != 0) throw new IOException("The installed trial declined recovery.");
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
             while (UpdateTrial.IsPending)
             {
@@ -81,6 +85,7 @@ internal static partial class SupportInstaller
                     !IsRegisteredUpdater(Updater) || File.Exists(CommonStartup)) return 4;
                 string publisher = config.PublisherThumbprint;
                 AuthenticodeVerifier.VerifyPinnedTrusted(Environment.ProcessPath!, publisher);
+                if (HasDesktopPayload) PreflightDesktopSlot(publisher);
                 Verify(ServiceExecutable, Digest(ApplicationExecutable), publisher);
                 if (VerifyUpdater(Updater, config) != (repeat ? new Version(1, 2, 0, 0) : new Version(1, 1, 1, 0))) return 5;
                 foreach (string target in Sidecars.Append(Updater))
@@ -95,6 +100,7 @@ internal static partial class SupportInstaller
                 }
                 return 0;
             }
+            catch (DesktopBusyException ex) { Trace.WriteLine(ex.Message); return 9; }
             catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); return 2; }
         }
 
@@ -266,10 +272,12 @@ internal static partial class SupportInstaller
                 Verify(Backup(record.Id, "app"), record.Application, record.Publisher);
                 Verify(Backup(record.Id, "service"), record.Service, record.Publisher);
                 Verify(Backup(record.Id, "updater"), record.PreviousUpdater, record.Publisher);
+                RequireDesktopIdle(record);
                 RegisterRecovery();
                 Abort(record);
                 return 0;
             }
+            catch (DesktopBusyException ex) { TryWriteMaintenanceError("restore-standby-error.txt", ex); return 9; }
             catch (Exception ex) { TryWriteMaintenanceError("restore-standby-error.txt", ex); return 2; }
         }
     }

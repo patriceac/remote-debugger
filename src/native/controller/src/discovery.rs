@@ -1,0 +1,1135 @@
+//! Device identity comes from the authenticated roster. Discovery contributes
+//! only endpoint information. Last-known routes cannot authorize a session.
+use super::transport::Route;
+use super::{
+    denied, digest,
+    enrollment::{self, binary},
+    invalid, is_hex,
+    relay::Network,
+};
+use futures_util::{StreamExt, stream};
+use if_addrs::{IfAddr, Ifv4Addr};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    path::Path,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::{
+    net::UdpSocket,
+    time::{Instant, timeout, timeout_at},
+};
+
+const QUERY: &[u8] = b"REMOTEDEBUGGER_DISCOVER_V2";
+const DISCOVERY_PORT: u16 = 45833;
+const DEADLINE: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug, Default)]
+pub struct Peer {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+    pub support_id: String,
+    pub platform: String,
+    pub version: String,
+    pub state: String,
+    pub detail: String,
+    pub route: String,
+    pub direct_host: String,
+    pub direct_port: u16,
+    pub last_seen_utc: String,
+    pub last_connection_utc: String,
+    pub online: bool,
+    pub percent: u8,
+    pub signed_in_user: String,
+    pub sign_in_ready: bool,
+    pub independent_updater: bool,
+    pub suggested_wake_mac: String,
+    pub hidden_service: bool,
+    pub sha256: String,
+}
+
+pub(super) fn session_id(text: &str) -> io::Result<String> {
+    let value = text.trim().replace('-', "").to_ascii_uppercase();
+    let value = value.strip_prefix("RD").unwrap_or(&value);
+    if !is_hex(value, 16) {
+        return Err(invalid("Invalid support ID."));
+    }
+    Ok(value.into())
+}
+
+fn display_id(value: &str) -> io::Result<String> {
+    let id = session_id(value)?;
+    Ok(format!(
+        "RD-{}-{}-{}-{}",
+        &id[0..4],
+        &id[4..8],
+        &id[8..12],
+        &id[12..16]
+    ))
+}
+
+fn name(raw: &str) -> Option<String> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    let mut value = raw.trim();
+    while let Some(label) = value.strip_suffix(" (Android)") {
+        value = label.trim_end();
+    }
+    (1..=128)
+        .contains(&value.encode_utf16().count())
+        .then(|| value.to_owned())
+}
+
+pub(super) fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("current time in RFC3339 range")
+}
+
+fn string(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or("").into()
+}
+
+fn parse_peer(peer: &Value) -> Option<Peer> {
+    let fingerprint = peer["fingerprint"].as_str()?.to_ascii_uppercase();
+    let raw_name = peer["name"].as_str()?;
+    let name = name(raw_name)?;
+    if !is_hex(&fingerprint, 64) {
+        return None;
+    }
+    let host = string(peer, "host");
+    let port = peer["port"].as_u64().unwrap_or_default().try_into().ok()?;
+    let platform = match peer["platform"].as_str().unwrap_or("") {
+        "android" => "android",
+        "" if raw_name.ends_with(" (Android)") => "android",
+        "" | "windows" => "windows",
+        _ => return None,
+    };
+    let support_id = match peer["supportId"].as_str().unwrap_or("") {
+        "" => String::new(),
+        id => display_id(id).ok()?,
+    };
+    Some(Peer {
+        name,
+        host,
+        port,
+        fingerprint,
+        support_id,
+        platform: platform.into(),
+        state: "offline".into(),
+        ..Peer::default()
+    })
+}
+
+fn cache_data(root: &Path) -> io::Result<Vec<Value>> {
+    match enrollment::read(&root.join("devices.dpapi")) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn from_cache(data: &[Value], local: &str) -> Vec<Peer> {
+    let mut seen = HashSet::from([local.to_ascii_uppercase()]);
+    for record in data.iter().filter(|v| v["removed"] == true) {
+        seen.insert(string(&record["peer"], "fingerprint").to_ascii_uppercase());
+    }
+    data.iter()
+        .filter_map(|row| {
+            let mut peer = parse_peer(&row["peer"])?;
+            if !seen.insert(peer.fingerprint.clone()) {
+                return None;
+            }
+            peer.version = string(row, "version");
+            peer.sha256 = string(row, "sha256");
+            peer.last_seen_utc = string(row, "lastSeenUtc");
+            peer.last_connection_utc = string(row, "lastConnectionUtc");
+            peer.route = string(row, "lastRoute");
+            peer.independent_updater = row["independentUpdater"] == true;
+            peer.direct_host = string(&row["directAddress"], "host");
+            peer.direct_port = row["directAddress"]["port"]
+                .as_u64()
+                .unwrap_or_default()
+                .try_into()
+                .unwrap_or_default();
+            if peer.direct_host.is_empty() && peer.host.parse::<Ipv4Addr>().is_ok() {
+                peer.direct_host.clone_from(&peer.host);
+                peer.direct_port = peer.port;
+            }
+            Some(peer)
+        })
+        .collect()
+}
+
+pub(super) fn cached(network: &Network) -> io::Result<Vec<Peer>> {
+    network.check()?;
+    let profile = &network.profile;
+    Ok(from_cache(
+        &cache_data(&profile.root)?,
+        profile.identity.fingerprint(),
+    ))
+}
+
+fn edit_cache(network: &Network, apply: impl FnOnce(&mut Vec<Value>) -> bool) -> io::Result<()> {
+    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = STORE.lock().map_err(|_| denied())?;
+    network.check()?;
+    let profile = &network.profile;
+    let mut saved = cache_data(&profile.root)?;
+    if !apply(&mut saved) {
+        return Ok(());
+    }
+    enrollment::save(
+        &profile.root,
+        "devices.dpapi",
+        &mut serde_json::to_vec(&saved)?,
+    )
+}
+
+fn matches_device(row: &Value, id: &str) -> bool {
+    row["peer"]["fingerprint"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case(id))
+}
+
+pub(super) fn contact(
+    network: &Network,
+    peer: &Peer,
+    route: &str,
+    started: &str,
+    first: bool,
+) -> io::Result<()> {
+    edit_cache(network, |saved| {
+        network.approved.read().is_ok_and(|approved| {
+            approved.get(&peer.fingerprint) == Some(&peer.platform)
+                && note_contact(saved, peer, route, started, first)
+        })
+    })
+}
+
+fn note_contact(
+    saved: &mut Vec<Value>,
+    peer: &Peer,
+    route: &str,
+    started: &str,
+    first: bool,
+) -> bool {
+    if saved
+        .iter()
+        .any(|r| r["removed"] == true && matches_device(r, &peer.fingerprint))
+    {
+        return false;
+    }
+    let value = match saved
+        .iter_mut()
+        .find(|r| matches_device(r, &peer.fingerprint))
+    {
+        // A late stream or session-end callback cannot revive a removed PC
+        // or rewrite another session's newer entry.
+        Some(value) if !first => {
+            if value["lastConnectionUtc"] != started {
+                return false;
+            }
+            value["lastSeenUtc"] = json!(now());
+            if !route.is_empty() {
+                value["lastRoute"] = json!(route);
+            }
+            return true;
+        }
+        None if !first => return false,
+        Some(value) => value,
+        None => {
+            saved.push(json!({"peer":{"fingerprint":peer.fingerprint},
+                "version":peer.version,"sha256":peer.sha256,
+                "independentUpdater":peer.independent_updater,
+                "state":if peer.platform == "android" {"phone"} else {"current"}}));
+            saved.last_mut().unwrap()
+        }
+    };
+    // Keep extensions (including nested properties) from newer desktop builds.
+    let identity = &mut value["peer"];
+    identity["name"] = json!(peer.name);
+    identity["host"] = json!(peer.host);
+    identity["port"] = json!(peer.port);
+    identity["platform"] = json!(peer.platform);
+    identity["supportId"] = json!(peer.support_id);
+    if !peer.direct_host.is_empty()
+        && peer.direct_port != 0
+        && (value["directAddress"].is_object() || value["directAddress"].is_null())
+    {
+        value["directAddress"]["host"] = json!(peer.direct_host);
+        value["directAddress"]["port"] = json!(peer.direct_port);
+    }
+    value["lastConnectionUtc"] = json!(started);
+    value["lastSeenUtc"] = json!(started);
+    if !route.is_empty() {
+        value["lastRoute"] = json!(route);
+    }
+    value["online"] = json!(true);
+    true
+}
+
+fn roster(reply: &Value, local: &str) -> io::Result<Vec<Peer>> {
+    let rows = reply["devices"]
+        .as_array()
+        .filter(|v| v.len() <= 128)
+        .ok_or_else(|| invalid("Invalid device roster."))?;
+    let mut seen = HashSet::new();
+    let mut peers = Vec::new();
+    for row in rows {
+        if !matches!(row["platform"].as_str(), Some("android") | Some("windows")) {
+            return Err(invalid("Invalid device type."));
+        }
+        let peer = parse_peer(&json!({"platform":row["platform"],"fingerprint":row["fingerprint"],"name":row["name"]}))
+            .ok_or_else(||invalid("Invalid device identity."))?;
+        if !seen.insert(peer.fingerprint.clone()) {
+            return Err(invalid("Duplicate device in roster."));
+        }
+        if peer.fingerprint != local {
+            peers.push(peer);
+        }
+    }
+    Ok(peers)
+}
+
+fn reconcile(saved: Vec<Peer>, members: Vec<Peer>) -> Vec<Peer> {
+    let mut lookup: HashMap<_, _> = saved
+        .into_iter()
+        .map(|p| (p.fingerprint.clone(), p))
+        .collect();
+    members
+        .into_iter()
+        .map(|member| {
+            if let Some(mut found) = lookup.remove(&member.fingerprint) {
+                found.name = member.name;
+                found.platform = member.platform;
+                found
+            } else {
+                member
+            }
+        })
+        .collect()
+}
+
+fn accept_members(network: &Network, revision: u64, members: &[Peer]) -> io::Result<()> {
+    let mut approved = network.approved.write().map_err(|_| denied())?;
+    // A canceled/late UI scan must not overwrite a newer CLI or pairing scan.
+    if revision != network.roster_revision.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    *approved = members
+        .iter()
+        .map(|p| (p.fingerprint.clone(), p.platform.clone()))
+        .collect();
+    Ok(())
+}
+
+fn confirmed_removal(reply: &Value, local: &str, target: &str) -> io::Result<Vec<Peer>> {
+    let members = roster(reply, local)?;
+    if members
+        .iter()
+        .any(|p| p.fingerprint.eq_ignore_ascii_case(target))
+    {
+        return Err(invalid("The device is still paired."));
+    }
+    Ok(members)
+}
+
+fn forget_contact(rows: &mut Vec<Value>, id: &str) -> bool {
+    let before = rows.len();
+    rows.retain(|row| !matches_device(row, id));
+    rows.len() != before
+}
+
+pub struct RosterChange {
+    pub devices: Vec<Peer>,
+    /// The relay can confirm removal even when a local cache is unavailable.
+    pub cache: io::Result<()>,
+}
+
+impl super::Controller {
+    /// Managed profiles only. Called exclusively after the local desktop's
+    /// default-No unpair warning for this exact, still-selected identity.
+    pub fn remove_confirmed(&self, peer: &Peer, displayed: Vec<Peer>) -> io::Result<RosterChange> {
+        let network = &self.network;
+        let _exclusive = network
+            .roster_gate
+            .try_write()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        network.check()?;
+        if !self.may_manage(peer)
+            || !displayed.iter().any(|p| {
+                p.fingerprint == peer.fingerprint
+                    && p.platform == peer.platform
+                    && p.name == peer.name
+            })
+        {
+            return Err(denied());
+        }
+        let id = &peer.fingerprint;
+        let reply = self.runtime.block_on(async {
+            timeout(DEADLINE, network.exchange_roster(Some(id)))
+                .await
+                .map_err(super::relay::expired)?
+        })?;
+        let members = confirmed_removal(&reply, network.profile.identity.fingerprint(), id)?;
+        network.check()?;
+        accept_members(
+            network,
+            network.roster_revision.load(Ordering::Acquire),
+            &members,
+        )?;
+        let cache = edit_cache(network, |rows| forget_contact(rows, id));
+        Ok(RosterChange {
+            devices: reconcile(displayed, members),
+            cache,
+        })
+    }
+}
+
+pub(super) async fn reports(network: &Network) -> io::Result<Value> {
+    network.check()?;
+    let (members, mut reports) = tokio::try_join!(network.roster(), network.update_reports())?;
+    let allowed: HashSet<_> = roster(&members, network.profile.identity.fingerprint())?
+        .into_iter()
+        .filter(|p| p.platform == "windows")
+        .map(|p| p.fingerprint)
+        .collect();
+    let rows = reports
+        .as_array_mut()
+        .ok_or_else(|| invalid("Invalid Windows update reports."))?;
+    let mut seen = HashSet::new();
+    rows.retain(|r| {
+        r["fingerprint"]
+            .as_str()
+            .is_some_and(|s| allowed.contains(s) && seen.insert(s.to_owned()))
+    });
+    network.check()?;
+    Ok(reports)
+}
+
+pub(super) fn interfaces() -> io::Result<Vec<Ifv4Addr>> {
+    Ok(if_addrs::get_if_addrs()?
+        .into_iter()
+        .filter(|i| i.is_oper_up())
+        .filter_map(|i| match i.addr {
+            IfAddr::V4(v) => Some(v),
+            _ => None,
+        })
+        .collect())
+}
+
+pub(super) fn lan_address(ip: Ipv4Addr, list: &[Ifv4Addr]) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+        return false;
+    }
+    !list.iter().any(|i| i.ip == ip)
+        && list
+            .iter()
+            .any(|i| i.prefixlen > 0 && (ip & i.netmask) == (i.ip & i.netmask))
+}
+
+async fn local(
+    network: &Network,
+    window: Duration,
+    peers: &mut Vec<Peer>,
+    permitted: impl Fn() -> bool,
+) -> io::Result<()> {
+    if !permitted() {
+        return Ok(());
+    }
+    let ticket = network.ticket(None).await?;
+    let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    udp.set_broadcast(true)?;
+    let addresses = interfaces()?;
+    let mut targets = HashSet::from([Ipv4Addr::BROADCAST]);
+    for a in &addresses {
+        if !a.ip.is_loopback() && a.prefixlen > 0 && a.prefixlen < 31 {
+            targets.insert(a.ip | !a.netmask);
+        }
+    }
+    for endpoint in targets {
+        if !permitted() {
+            return Ok(());
+        }
+        let _ = udp.send_to(QUERY, (endpoint, DISCOVERY_PORT)).await;
+    }
+    let deadline = Instant::now() + window;
+    let mut buffer = [0; 2049];
+    let mut seen = HashSet::new();
+    // An adapter may answer both limited and subnet broadcasts before
+    // either proof returns. Keep both outstanding nonces bound to its socket.
+    let mut pending = HashMap::<String, SocketAddr>::new();
+    discovery_log!("LAN waiting, {} active IPv4 interfaces", addresses.len());
+    while Instant::now() < deadline {
+        let (size, from) = match timeout_at(deadline, udp.recv_from(&mut buffer)).await {
+            Err(_) => break,
+            Ok(Ok((n, _))) if n > 2048 => continue,
+            Ok(Ok(packet)) => packet,
+            Ok(Err(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused
+                ) || e.raw_os_error() == Some(10040) =>
+            {
+                continue;
+            }
+            Ok(Err(e)) => return Err(e),
+        };
+        let SocketAddr::V4(addr) = from else { continue };
+        if addr.port() != DISCOVERY_PORT || !lan_address(*addr.ip(), &addresses) {
+            continue;
+        }
+        let Ok(payload) = serde_json::from_slice::<Value>(&buffer[..size]) else {
+            continue;
+        };
+        let Some(nonce) = payload["nonce"].as_str().filter(|s| is_hex(s, 64)) else {
+            continue;
+        };
+        if let Some(row) = payload.get("peer") {
+            if pending.get(nonce) != Some(&from) {
+                continue;
+            }
+            pending.remove(nonce);
+            if let Some(mut peer) = parse_peer(row).filter(|p| p.port != 0) {
+                peer.host = addr.ip().to_string();
+                peers.push(peer);
+            }
+        } else if seen.len() < 128 && seen.insert(nonce.to_owned()) {
+            let hash = binary()?;
+            let proof = network
+                .profile
+                .sign(nonce, &digest(QUERY), "support.discover", hash)?;
+            let response = serde_json::to_vec(
+                &json!({"nonce":nonce,"binary":hash,"proof":proof,"mobile":null,"discovery":&*ticket}),
+            )?;
+            pending.insert(nonce.to_owned(), from);
+            if !permitted() {
+                return Ok(());
+            }
+            let _ = udp.send_to(&response, from).await;
+        }
+    }
+    discovery_log!(
+        "LAN challenges={} pending={} accepted={}",
+        seen.len(),
+        pending.len(),
+        peers.len()
+    );
+    Ok(())
+}
+
+fn same_lan_peer(selected: &Peer, replies: Vec<Peer>) -> Option<(String, u16)> {
+    replies
+        .into_iter()
+        .find(|peer| {
+            selected.platform == "windows"
+                && !selected.support_id.is_empty()
+                && peer.platform == selected.platform
+                && peer.fingerprint == selected.fingerprint
+                && peer.support_id == selected.support_id
+                && peer.port != 0
+        })
+        .map(|peer| (peer.host, peer.port))
+}
+
+pub(super) async fn active_lan(
+    network: &Network,
+    selected: &Peer,
+    permitted: impl Fn() -> bool,
+) -> Option<(String, u16)> {
+    let mut replies = Vec::new();
+    let _ = timeout(
+        DEADLINE,
+        local(network, Duration::from_secs(1), &mut replies, &permitted),
+    )
+    .await;
+    if !permitted() {
+        return None;
+    }
+    // Only the UDP source address is considered. Route::open still verifies
+    // membership, the network prefix and the exact TLS certificate.
+    same_lan_peer(selected, replies)
+}
+
+async fn remote(network: &Network) -> io::Result<Vec<Peer>> {
+    let response = network.clients().await?;
+    let entries = response
+        .as_array()
+        .filter(|v| v.len() <= 32)
+        .ok_or_else(|| invalid("Invalid online devices."))?;
+    let mut rows = Vec::new();
+    for item in entries {
+        let id = display_id(item["id"].as_str().unwrap_or_default())?;
+        if let Some(mut peer) = parse_peer(item) {
+            peer.host = id.clone();
+            peer.support_id = id;
+            peer.port = 443;
+            rows.push(peer);
+        }
+    }
+    discovery_log!(
+        "relay raw={} accepted={} self={}",
+        entries.len(),
+        rows.len(),
+        rows.iter()
+            .filter(|p| p.fingerprint == network.profile.identity.fingerprint())
+            .count()
+    );
+    Ok(rows)
+}
+
+fn route_merge(known: &mut [Peer], routes: impl IntoIterator<Item = Peer>) {
+    let mut invitations: HashMap<_, _> = known
+        .iter()
+        .filter(|p| p.online && !p.support_id.is_empty())
+        .map(|p| (p.support_id.clone(), p.fingerprint.clone()))
+        .collect();
+    for route in routes {
+        let Some(peer) = known
+            .iter_mut()
+            .find(|p| p.fingerprint == route.fingerprint)
+        else {
+            continue;
+        };
+        if peer.online && (!peer.support_id.is_empty() || route.support_id.is_empty()) {
+            continue;
+        }
+        if !route.support_id.is_empty() {
+            let owner = invitations
+                .entry(route.support_id.clone())
+                .or_insert_with(|| peer.fingerprint.clone());
+            if *owner != peer.fingerprint {
+                continue;
+            }
+        }
+        // Prefer a present LAN route. Only a response for that same identity
+        // can supply its missing invitation. Never resurrect a cached one.
+        if peer.online {
+            peer.support_id = route.support_id;
+            continue;
+        }
+        peer.host = route.host;
+        peer.port = route.port;
+        peer.support_id = route.support_id;
+        if peer.host.parse::<Ipv4Addr>().is_ok() {
+            peer.direct_host.clone_from(&peer.host);
+            peer.direct_port = peer.port;
+        }
+        peer.online = true;
+        peer.last_seen_utc = now();
+        peer.state = if peer.platform == "android" {
+            "phone"
+        } else {
+            "unknown"
+        }
+        .into();
+    }
+}
+
+pub(super) async fn presence(network: &Arc<Network>) -> io::Result<(Vec<Peer>, bool)> {
+    presence_for(network, Duration::from_millis(1500)).await
+}
+
+async fn presence_for(network: &Arc<Network>, window: Duration) -> io::Result<(Vec<Peer>, bool)> {
+    let _snapshot = network.roster_gate.read().await;
+    network.check()?;
+    let revision = network
+        .roster_revision
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let profile = &network.profile;
+    let old = cache_data(&profile.root)?;
+    let mut known = from_cache(&old, profile.identity.fingerprint());
+    for peer in &mut known {
+        peer.support_id.clear();
+    }
+    discovery_log!("saved={}", known.len());
+    // Bound the entire search. A rejected or malformed roster is never an empty roster.
+    let mut nearby = Vec::new();
+    let (roster_reply, lan, relay) = tokio::join!(
+        timeout(DEADLINE, network.roster()),
+        timeout(DEADLINE, local(network, window, &mut nearby, || true)),
+        timeout(DEADLINE, remote(network))
+    );
+    match roster_reply
+        .map_err(super::relay::expired)
+        .and_then(|r| r)
+        .and_then(|value| roster(&value, profile.identity.fingerprint()))
+    {
+        Ok(members) => {
+            discovery_log!("roster={}", members.len());
+            accept_members(network, revision, &members)?;
+            known = reconcile(known, members);
+        }
+        Err(e) => {
+            accept_members(network, revision, &[])?;
+            discovery_log!("roster failed {:?}", e.kind());
+        }
+    };
+    network.check()?;
+    let responses = |source: &str, v: Result<io::Result<Vec<Peer>>, _>| match v
+        .map_err(super::relay::expired)
+        .and_then(|r| r)
+    {
+        Ok(rows) => {
+            discovery_log!("{} routes={}", source, rows.len());
+            rows
+        }
+        Err(e) => {
+            discovery_log!("{} failed {:?}", source, e.kind());
+            Vec::new()
+        }
+    };
+    let used_lan_fallback = !matches!(&relay, Ok(Ok(_)));
+    if let Ok(Ok(rows)) = &relay {
+        for (i, p) in known.iter().enumerate() {
+            if rows.iter().any(|r| r.fingerprint == p.fingerprint) {
+                discovery_log!("row={} relay presence", i);
+            }
+        }
+    }
+    // Preserve completed nonce-bound responses if obtaining the ticket
+    // consumed part of the shared three-second budget.
+    if let Err(e) = lan.map_err(super::relay::expired).and_then(|v| v) {
+        discovery_log!("LAN failed {:?}, retained={}", e.kind(), nearby.len());
+    }
+    discovery_log!("LAN routes={}", nearby.len());
+    route_merge(
+        &mut known,
+        nearby.into_iter().chain(responses("relay", relay)),
+    );
+    network.check()?;
+    Ok((known, used_lan_fallback))
+}
+
+pub(super) async fn discover(
+    network: &Arc<Network>,
+    version: &str,
+) -> io::Result<(Vec<Peer>, bool)> {
+    let started = Instant::now();
+    let (known, mut used_lan_fallback) = presence_for(network, Duration::from_millis(2500)).await?;
+    let mut peers = stream::iter(known.into_iter().enumerate())
+        .map(|(i, mut p)| async move {
+            discovery_log!(
+                "row={} live={} direct={} invitation={}",
+                i,
+                p.online,
+                !p.direct_host.is_empty(),
+                !p.support_id.is_empty()
+            );
+            if p.online
+                || !p.direct_host.is_empty()
+                || wan(&network.profile.root, &p.fingerprint).is_some()
+            {
+                let mut route = Route::new(network.clone(), p.clone());
+                route.row = Some(i);
+                let inspect = async {
+                    if p.platform == "android" {
+                        if !p.online {
+                            route.open(true).await?;
+                        }
+                        p.online = true;
+                        p.state = "phone".into();
+                    } else {
+                        let info = route.inspect(!p.online).await?;
+                        p.note_snapshot(&info, version)?;
+                    }
+                    Ok::<_, io::Error>(())
+                };
+                // A stale saved LAN endpoint can take two seconds to time
+                // out. Leave time for the signed relay fallback on live peers.
+                let checked = timeout(
+                    Duration::from_secs(if route.peer.online { 8 } else { 5 }),
+                    inspect,
+                )
+                .await
+                .map_err(super::relay::expired)
+                .and_then(|r| r);
+                match checked {
+                    Ok(()) => discovery_log!("row={} metadata received", i),
+                    Err(e) => discovery_log!("row={} metadata failed {:?}", i, e.kind()),
+                };
+            }
+            (i, p)
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    peers.sort_by_key(|(i, _)| *i);
+    let mut rows: Vec<_> = peers.into_iter().map(|(_, p)| p).collect();
+    // The relay's live directory is cached for five seconds. A slow probe of
+    // saved addresses can outlive that snapshot. Recover newly advertised
+    // routes without relabelling a known live LAN route or reviving a stale ID.
+    if started.elapsed() >= Duration::from_secs(5)
+        && rows.iter().any(|p| !p.online)
+        && let Ok(Ok(live)) = timeout(DEADLINE, remote(network)).await
+    {
+        used_lan_fallback = false;
+        merge_missing(&mut rows, live);
+    }
+    network.check()?;
+    Ok((rows, used_lan_fallback))
+}
+
+fn merge_missing(rows: &mut [Peer], mut live: Vec<Peer>) {
+    live.retain(|route| {
+        rows.iter()
+            .any(|p| (!p.online || p.support_id.is_empty()) && p.fingerprint == route.fingerprint)
+    });
+    route_merge(rows, live);
+}
+
+pub(super) fn rebind(peer: &Peer, fresh: Vec<Peer>) -> io::Result<Peer> {
+    fresh
+        .into_iter()
+        .find(|p| {
+            p.online
+                && p.fingerprint == peer.fingerprint
+                && p.platform == peer.platform
+                && session_id(&p.support_id).is_ok()
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotConnected,
+                "The selected device is no longer available.",
+            )
+        })
+}
+
+fn release(v: &str) -> Option<[u32; 4]> {
+    let mut version = [0; 4];
+    let parts: Vec<_> = v.split('.').collect();
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    for (n, item) in parts.iter().enumerate() {
+        version[n] = item.parse().ok()?;
+    }
+    Some(version)
+}
+
+impl Peer {
+    fn note_snapshot(&mut self, data: &Value, version: &str) -> io::Result<()> {
+        if data["fingerprint"] != self.fingerprint {
+            return Err(denied());
+        }
+        let snapshot = &data["snapshot"];
+        let app = &snapshot["agent"];
+        let hash = app["sha256"]
+            .as_str()
+            .filter(|s| is_hex(s, 64))
+            .ok_or_else(denied)?;
+        let file_version = app["fileVersion"].as_str().ok_or_else(denied)?;
+        let remote = release(file_version).ok_or_else(denied)?;
+        let current = release(version).ok_or_else(denied)?;
+        let same = hash == binary()?;
+        self.sign_in_ready = data["receiverMode"] == "signedOut"
+            && data["busy"] == false
+            && data["updating"] == false;
+        self.independent_updater = snapshot["independentUpdater"] == true;
+        if let Some(mac) = snapshot["wakeAdapters"]
+            .as_array()
+            .and_then(|v| v.first())
+            .and_then(|a| a["macAddress"].as_str())
+            && let Ok(parsed) = super::preferences::normalize_mac(mac)
+        {
+            self.suggested_wake_mac = parsed;
+        }
+        self.hidden_service = self.independent_updater
+            && same
+            && remote == current
+            && snapshot.get("serviceVersion").is_some_and(Value::is_null)
+            && data["busy"] != true
+            && data["updating"] != true
+            && data["reclaimable"] != true;
+        self.state = if remote > current {
+            "newer"
+        } else if data["reclaimable"] == true {
+            if same { "failed" } else { "available" }
+        } else if data["busy"] == true || data["updating"] == true {
+            "busy"
+        } else if same {
+            if snapshot.get("serviceVersion").is_none()
+                || snapshot["serviceVersion"].as_str().and_then(release) == Some(remote)
+            {
+                "current"
+            } else {
+                "failed"
+            }
+        } else if remote < current {
+            if self.independent_updater && data["canCheckNow"] != true {
+                "scheduled"
+            } else {
+                "available"
+            }
+        } else {
+            "conflict"
+        }
+        .into();
+        self.version = file_version.into();
+        self.sha256 = hash.into();
+        self.online = true;
+        self.last_seen_utc = now();
+        self.signed_in_user = string(&data["console"], "user");
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Endpoint {
+    pub host: String,
+    pub port: u16,
+}
+
+pub(super) fn wan(root: &Path, id: &str) -> Option<Endpoint> {
+    let data = enrollment::read(&root.join("device-wan-addresses.dpapi")).ok()?;
+    saved_wan(&data, id)
+}
+
+fn saved_wan(data: &[u8], id: &str) -> Option<Endpoint> {
+    if !is_hex(id, 64) {
+        return None;
+    }
+    let mut entries: HashMap<String, Value> = serde_json::from_slice(data).ok()?;
+    let mut endpoint: Endpoint =
+        serde_json::from_value(entries.remove(&id.to_ascii_uppercase())?).ok()?;
+    endpoint.host = super::preferences::host(&endpoint.host).ok()?;
+    (endpoint.port != 0).then_some(endpoint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn active_lan_requires_the_approved_windows_id_and_invitation() {
+        let current = Peer {
+            host: "192.0.2.3".into(),
+            port: 45832,
+            platform: "windows".into(),
+            fingerprint: "A".repeat(64),
+            support_id: "RD-1234-1234-1234-1234".into(),
+            ..Peer::default()
+        };
+        let mut replies = vec![
+            Peer {
+                fingerprint: "B".repeat(64),
+                ..current.clone()
+            },
+            Peer {
+                support_id: "RD-4321-4321-4321-4321".into(),
+                ..current.clone()
+            },
+            Peer {
+                platform: "android".into(),
+                ..current.clone()
+            },
+        ];
+        assert!(same_lan_peer(&current, replies.clone()).is_none());
+        replies.push(current.clone());
+        assert_eq!(
+            same_lan_peer(&current, replies),
+            Some((current.host, current.port))
+        );
+    }
+    #[test]
+    fn stored_routes_never_bleed_into_another_devices_settings() {
+        let a = "A".repeat(64);
+        let b = "B".repeat(64);
+        let data = serde_json::to_vec(&json!({
+            a.clone(): {"host":"HOST.example.test","port":55999,"extension":42},
+            b.clone(): {"host":"bad..example.test","port":45832},
+            "unknown-format":{"old":true}
+        }))
+        .unwrap();
+        let endpoint = saved_wan(&data, &a.to_ascii_lowercase()).unwrap();
+        assert_eq!(
+            (endpoint.host.as_str(), endpoint.port),
+            ("host.example.test", 55999)
+        );
+        assert!(saved_wan(&data, &b).is_none());
+        assert!(saved_wan(&data, &"D".repeat(64)).is_none());
+    }
+
+    #[test]
+    fn late_appearances_and_rotated_invitations_cannot_change_target_or_clobber_lan() {
+        let mut local = Peer {
+            fingerprint: "A".repeat(64),
+            platform: "windows".into(),
+            host: "192.0.2.1".into(),
+            online: true,
+            state: "current".into(),
+            support_id: "RD-1234-1234-1234-1234".into(),
+            ..Peer::default()
+        };
+        let mut other = local.clone();
+        other.fingerprint = "B".repeat(64);
+        other.online = false;
+        let mut known = vec![local.clone(), other.clone()];
+        let relay = Peer {
+            host: "RD-4321-4321-4321-4321".into(),
+            support_id: "RD-4321-4321-4321-4321".into(),
+            port: 443,
+            ..local.clone()
+        };
+        let mut freshly_seen = relay.clone();
+        freshly_seen.fingerprint = other.fingerprint.clone();
+        merge_missing(&mut known, vec![relay.clone(), freshly_seen.clone()]);
+        assert_eq!(known[0].host, local.host);
+        assert_eq!(known[0].state, "current");
+        assert!(known[1].online);
+        assert_eq!(known[1].support_id, relay.support_id);
+        assert!(rebind(&local, vec![freshly_seen]).is_err());
+        assert_eq!(
+            rebind(&local, vec![relay.clone()]).unwrap().support_id,
+            relay.support_id
+        );
+        local.platform = "android".into();
+        assert!(rebind(&local, vec![relay]).is_err());
+    }
+    #[test]
+    fn membership_owns_names_and_routes_are_direct_first() {
+        let fp = "A".repeat(64);
+        let row = json!({"name":"  Approved  ","fingerprint":fp,"platform":"windows"});
+        let mut known = roster(&json!({"devices":[row]}), "self").unwrap();
+        known[0].support_id = "RD-1111-1111-1111-1111".into();
+        let direct = Peer {
+            fingerprint: fp.clone(),
+            name: "untrusted".into(),
+            host: "192.0.2.1".into(),
+            port: 45832,
+            ..Peer::default()
+        };
+        let relay = Peer {
+            fingerprint: fp.clone(),
+            host: "RD-1234-1234-1234-1234".into(),
+            support_id: "RD-1234-1234-1234-1234".into(),
+            port: 443,
+            ..Peer::default()
+        };
+        route_merge(
+            &mut known,
+            [
+                direct,
+                relay,
+                Peer {
+                    fingerprint: "B".repeat(64),
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].name, "Approved");
+        assert_eq!(known[0].host, "192.0.2.1");
+        assert_eq!(known[0].support_id, "RD-1234-1234-1234-1234");
+        let mut second = known[0].clone();
+        second.fingerprint = "B".repeat(64);
+        second.online = false;
+        let duplicate = second.clone();
+        known.push(second);
+        route_merge(&mut known, [duplicate]);
+        assert!(!known[1].online);
+        assert!(roster(&json!({"devices":[row,row]}), "self").is_err());
+        assert!(roster(&json!({"devices":[{"name":"untrusted\u{202e}","fingerprint":fp,"platform":"windows"}]}),"self").is_err());
+    }
+    #[test]
+    fn cached_device_is_offline_and_removed_identity_stays_removed() {
+        let id = "A".repeat(64);
+        let mut devices = vec![
+            json!({"online":true,"peer":{"name":"PC","fingerprint":id,"host":"192.0.2.1","port":45832,"extension":{"nested":42}},"extension":42}),
+        ];
+        let p = &from_cache(&devices, "self")[0];
+        assert!(!p.online);
+        assert!(note_contact(&mut devices, p, "Direct LAN", &now(), true));
+        let device = devices.remove(0);
+        assert_eq!(device["lastRoute"], "Direct LAN");
+        assert_eq!(device["extension"], 42);
+        assert_eq!(device["peer"]["extension"]["nested"], 42);
+        let mut rows = vec![
+            device.clone(),
+            json!({"removed":true,"peer":{"fingerprint":id.to_lowercase()}}),
+        ];
+        assert!(!note_contact(&mut rows, p, "Relay", &now(), true));
+        assert_eq!(rows[0], device);
+        assert!(
+            from_cache(
+                &[device, json!({"removed":true,"peer":{"fingerprint":id}})],
+                "self"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn first_contact_preserves_other_history_and_roundtrips_in_the_fleet_schema() {
+        let old = json!({"peer":{"fingerprint":"B".repeat(64),"extension":42},"removed":true});
+        let mut saved = vec![old.clone()];
+        let peer = Peer {
+            name: "New PC".into(),
+            fingerprint: "A".repeat(64),
+            platform: "windows".into(),
+            host: "192.0.2.7".into(),
+            port: 45832,
+            direct_host: "192.0.2.7".into(),
+            direct_port: 45832,
+            ..Default::default()
+        };
+        let started = "2026-01-02T03:04:05Z";
+        assert!(note_contact(&mut saved, &peer, "Direct LAN", started, true));
+        assert_eq!(saved[0], old);
+        assert_eq!(saved.len(), 2);
+        let p = &from_cache(&saved, "self")[0];
+        assert_eq!(p.direct_port, 45832);
+        assert_eq!(p.route, "Direct LAN");
+        assert_eq!(p.last_seen_utc, p.last_connection_utc);
+        assert!(OffsetDateTime::parse(&p.last_seen_utc, &Rfc3339).is_ok());
+        assert!(!note_contact(&mut saved, &peer, "Relay", "stale", false));
+        assert_eq!(saved[1]["lastRoute"], "Direct LAN");
+        assert!(note_contact(&mut saved, &peer, "Relay", started, false));
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[1]["lastRoute"], "Relay");
+        assert_eq!(saved[1]["lastConnectionUtc"], started);
+        assert_ne!(saved[1]["lastSeenUtc"], started);
+        assert!(forget_contact(&mut saved, &peer.fingerprint.to_lowercase()));
+        assert!(!note_contact(&mut saved, &peer, "Relay", started, false));
+        assert_eq!(saved, [old]);
+    }
+
+    #[test]
+    fn unpair_pins_one_identity_and_requires_a_complete_snapshot_without_it() {
+        use crate::relay::roster_body;
+        let local = "A".repeat(64);
+        let remove = "B".repeat(64);
+        let body = roster_body(&local, Some(&remove.to_lowercase())).unwrap();
+        assert_eq!(
+            body,
+            format!(r#"{{"controllerFingerprint":"{local}","remove":"{remove}"}}"#).as_bytes()
+        );
+        assert!(roster_body(&local, Some(&local.to_lowercase())).is_err());
+        assert!(roster_body(&local, Some("non-id")).is_err());
+        let other = json!({"fingerprint":"C".repeat(64),"name":"Other","platform":"windows"});
+        let target = json!({"fingerprint":remove.to_lowercase(),"name":"PC","platform":"windows"});
+        for bad in [
+            json!({}),
+            json!({"devices":[target]}),
+            json!({"devices":[other,other]}),
+            json!({"devices":[{"name":"PC"}]}),
+        ] {
+            assert!(confirmed_removal(&bad, &local, &remove).is_err());
+        }
+        let fresh = confirmed_removal(&json!({"devices":[other]}), &local, &remove).unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].name, "Other");
+    }
+}

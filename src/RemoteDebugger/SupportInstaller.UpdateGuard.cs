@@ -11,7 +11,9 @@ namespace RemoteDebugger;
 // are SYSTEM/admin-only. The desktop can read the marker but cannot change it.
 internal sealed record GuardedRelease(string Id, string? TransactionId, int Owner, long OwnerStart,
     DateTimeOffset Deadline, string Candidate, string Application, string Service, string Publisher,
-    bool Relaunch, bool Abort = false, string? PreviousUpdater = null)
+    bool Relaunch, bool Abort = false, string? PreviousUpdater = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    NativeDesktopSlot? Desktop = null)
 {
     internal bool RollBack(bool ownerAlive, DateTimeOffset now) =>
         Abort || !ownerAlive || now >= Deadline;
@@ -93,7 +95,7 @@ internal static partial class SupportInstaller
             catch (Exception ex) { Trace.WriteLine("Recovery task cleanup: " + ex.GetType().Name); }
         }
 
-        private static void Arm(int ownerId, PrivilegedUpdateTransaction? remote)
+        private static void Arm(int ownerId, PrivilegedUpdateTransaction? remote, byte[]? nativeBuild = null)
         {
             if (Current != null) throw new InvalidOperationException("Another upgrade is in progress.");
             if (remote == null) RequireNoActiveUpdate();
@@ -130,6 +132,7 @@ internal static partial class SupportInstaller
             Directory.CreateDirectory(TransactionsDirectory);
             string id = Guid.NewGuid().ToString("N");
             string previous = remote?.Previous.Sha256 ?? Digest(app), service = Digest(ServiceExecutable);
+            if (nativeBuild != null) RequireEmptyDesktopSlot();
             string? updater = NativeStandby.Trial ? SnapshotStandby(id, config, remote != null, previous, service) : null;
             CopyDurable(app, Backup(id, "app"));
             CopyDurable(ServiceExecutable, Backup(id, "service"));
@@ -142,9 +145,12 @@ internal static partial class SupportInstaller
             Verify(Worker + ".new", candidate, publisher);
             UpdateTrial.Replace(Worker + ".new", Worker);
             RegisterRecovery();
+            var desktop = nativeBuild == null ? null : new NativeDesktopSlot(
+                ResourceDigest(DesktopName), Convert.ToHexString(SHA256.HashData(nativeBuild)),
+                File.Exists(Backup(id, "build")) ? Digest(Backup(id, "build")) : null);
             var record = new GuardedRelease(id, remote?.TransactionId, ownerId, owner.StartTicks,
                 remote?.ReconnectExpiresUtc ?? DateTimeOffset.UtcNow.AddMinutes(15), candidate, previous, service, publisher,
-                remote != null || IsApplicationRunning(), PreviousUpdater: updater);
+                remote != null || IsApplicationRunning(), PreviousUpdater: updater, Desktop: desktop);
             UpdateTrial.Write(UpdateTrial.Marker, record);
         }
 
@@ -197,12 +203,13 @@ internal static partial class SupportInstaller
             if (!Native.IsElevated() || pid <= 0) return 3;
             try
             {
+                byte[]? nativeBuild = operation == "--installer-begin-upgrade" && HasDesktopPayload ? ReadInstallerBuild() : null;
                 if (operation == "--installer-begin-upgrade" && NativeStandby.Trial && SupportServiceRegistration.HasStandby)
                     RestoreBeforeTrialRefresh();
                 using var held = AcquireUpdateLock(TimeSpan.FromSeconds(30));
                 if (operation == "--installer-begin-upgrade")
                 {
-                    Arm(pid, null);
+                    Arm(pid, null, nativeBuild);
                     try
                     {
                         // The independent task can now restore both slots. Setup
@@ -214,6 +221,7 @@ internal static partial class SupportInstaller
                         StopKnownApplicationProcesses();
                         StopExistingService();
                         UpdateTrial.Replace(next, ApplicationExecutable);
+                        if (nativeBuild != null) InstallDesktopSlot(pending, nativeBuild);
                     }
                     catch { Abort(Current!); throw; }
                 }
@@ -225,7 +233,9 @@ internal static partial class SupportInstaller
                     if (operation == "--installer-commit-upgrade")
                     {
                         var installed = CheckCandidate(null);
+                        if (record.Desktop != null) VerifyDesktopSlot(record);
                         if (record.PreviousUpdater != null) InstallStandby(record);
+                        if (record.Desktop != null) VerifyTrialRegistration(record);
                         Finish(record);
                         installed.Save(InstalledImages.RecordPath);
                     }
@@ -233,6 +243,7 @@ internal static partial class SupportInstaller
                 }
                 return 0;
             }
+            catch (DesktopBusyException ex) { TryWriteMaintenanceError("upgrade-guard-error.txt", ex); return 9; }
             catch (Exception ex) { TryWriteMaintenanceError("upgrade-guard-error.txt", ex); return 2; }
         }
 
@@ -285,6 +296,7 @@ internal static partial class SupportInstaller
                 var config = Read<SupportConfiguration>(Backup(record.Id, "config"));
                 if (config.PublisherThumbprint != record.Publisher || !PathsEqual(config.RegisteredApplicationPath, ApplicationExecutable))
                     throw new InvalidDataException("Rollback configuration has changed.");
+                if (record.Desktop != null) RemoveDesktopSlot(record);
                 if (record.PreviousUpdater != null)
                 {
                     Verify(Backup(record.Id, "updater"), record.PreviousUpdater, record.Publisher);

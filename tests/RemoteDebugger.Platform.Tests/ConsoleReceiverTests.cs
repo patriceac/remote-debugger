@@ -7,6 +7,33 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConsoleReceiverTests
 {
     [Fact]
+    public void RegisteredHelperRecognizesOnlyTheExactBrokerLaunch()
+    {
+        const string root = @"C:\Users\alice\AppData\Local\RemoteDebugger";
+        string[] exact = ["--startup", "--data-root", root, "--local-request"];
+        Assert.True(ConsoleShare.RegisteredLaunch(exact, root));
+        Assert.False(ConsoleShare.RegisteredLaunch(exact, root + "2"));
+        Assert.False(ConsoleShare.RegisteredLaunch([.. exact, "--enable-support"], root));
+        Assert.False(ConsoleShare.RegisteredLaunch(["--machine-startup", "--local-request"], root));
+        Assert.False(ConsoleShare.RegisteredLaunch(["--startup"], root));
+    }
+
+    [Fact]
+    public void RegisteredHelperAcceptsOnlyItsOwnOrdinaryServiceDesktop()
+    {
+        var caller = new VerifiedProcessIdentity(19, 100, 8, "S-1-5-21-555", "RemoteDebugger.exe");
+        var pipe = new DesktopTransport("user", "proof", 7, caller, ServiceOwned: true);
+        Assert.True(ConsoleShare.RegisteredTransport(pipe, caller));
+        Assert.False(ConsoleShare.RegisteredTransport(null, caller));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe with { ServiceOwned = false }, caller));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe with { PendingRestartBinding = "pending" }, caller));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe with { UserTools = true }, caller));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe, caller with { StartTicks = 101 }));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe, caller with { SessionId = 9 }));
+        Assert.False(ConsoleShare.RegisteredTransport(pipe, caller with { UserSid = "S-1-5-21-666" }));
+    }
+
+    [Fact]
     public void LockedStandbyPumpsMessagesWithoutShowingOrApprovingTheNotice()
     {
         using var notice = new SupportConnectionNotice();

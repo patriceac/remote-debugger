@@ -11,7 +11,7 @@ namespace RemoteDebugger;
 
 // Runs as the person at the keyboard. It gets neither the machine's enrollment
 // nor a controller token. Only an approved administrator can use the existing broker pipe.
-internal static class ConsoleShare
+internal static partial class ConsoleShare
 {
     internal static bool IsDesktopOperation(string operation) =>
         operation is "screen.stream" or "screen.refresh" or "screenshot" or "monitors" or "ui.input";

@@ -1,0 +1,707 @@
+#![windows_subsystem = "windows"]
+mod accessibility;
+mod activity;
+mod charts;
+mod chat;
+#[path = "../../mcp/src/client.rs"]
+mod client;
+mod clipboard;
+mod connection;
+mod devices;
+mod diagnostics;
+mod draw;
+mod file_browser;
+mod give;
+mod icons;
+mod input;
+mod installed;
+mod local;
+mod model;
+mod phone;
+mod playback;
+mod preferences;
+mod presence;
+mod scroller;
+mod settings;
+mod tray;
+mod update_display;
+mod viewer;
+mod viewer_commands;
+mod window;
+use playback::Playback;
+use std::sync::{Arc, atomic::AtomicBool};
+mod workspace;
+
+use crate::{model::*, preferences::Placement, presence::Presence};
+use rd_controller::{Controller, Peer};
+use std::{
+    io,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+enum Event {
+    Local(rd_local_api::Event),
+    Chat(i64, chat::Reply),
+    Phone(phone::PhoneResult),
+    Device(devices::DeviceResult),
+    Installed(installed::Transition),
+    Diagnostic(i64, diagnostics::ToolResult),
+    File(i64, file_browser::FileResult),
+    Input(input::ResultEvent),
+    ViewerCommand(viewer_commands::Reply),
+    Clipboard(u64, clipboard::Reply),
+    Viewer(i64, i64, viewer::Info),
+    Discovery(
+        u64,
+        io::Result<(Vec<Peer>, Vec<rd_update_ui::DeviceUpdate>)>,
+    ),
+    LocalDiscovery(io::Result<Vec<Peer>>),
+    Connected(io::Result<rd_controller::Session>),
+    StreamIdle(u64, playback::Confirmation),
+    StreamStopped(u64, io::Result<()>),
+    Ended(io::Result<()>),
+}
+
+struct App {
+    selection_writer: devices::SelectionWriter,
+    local: local::Local,
+    tray: tray::Tray,
+    full: viewer::Full,
+    input: input::InputState,
+    sharing: clipboard::Sharing,
+    view: View,
+    handoff: Option<(installed::Installed, installed::Dialog)>,
+    installed_busy: bool,
+    hwnd: HWND,
+    controller: Option<Controller>,
+    active_peer: Option<Peer>,
+    playback: Option<Playback>,
+    cancel_connect: Arc<AtomicBool>,
+    closing: bool,
+    minimized: bool,
+    peers: Vec<Peer>,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    next_refresh: Instant,
+    next_presence: Instant,
+    drag_scroll: Option<scroller::Drag>,
+    isolated: bool,
+    view_only: bool,
+    dpi: u32,
+    maximized: bool,
+    placement: Placement,
+    dark: bool,
+    dirty: bool,
+}
+impl App {
+    fn new(root: PathBuf, args: &[String]) -> Self {
+        let view_only = args.iter().any(|a| a == "--view-only");
+        let isolated = cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview");
+        let (tx, rx) = mpsc::channel();
+        let placement = Placement::load(&root);
+        #[cfg(feature = "lab")]
+        let placement = if isolated && args.iter().any(|a| a == "--compact") {
+            Placement {
+                width: 1060,
+                height: 720,
+                maximized: false,
+                ..placement
+            }
+        } else {
+            placement
+        };
+        let mut view = View::new(root);
+        let controller = Controller::open(&view.root).ok();
+        view.can_control = controller.is_some();
+        let mut peers = vec![];
+        if let Some(client) = &controller {
+            peers = client.cached().unwrap_or_default();
+            peers.sort_by_cached_key(|p| p.name.to_uppercase());
+            view.roster.replace(
+                peers.iter().map(Device::from).collect(),
+                client.selected().as_deref(),
+            );
+            if !args.iter().any(|a| a == "--give-control")
+                && (!isolated || args.iter().any(|a| a == "--take-control"))
+            {
+                view.set_page(Page::Connection)
+            }
+        }
+        #[cfg(feature = "lab")]
+        if isolated {
+            if args.iter().any(|a| a == "--fr") {
+                view.language = preferences::Language::French;
+            }
+            if args.iter().any(|a| a == "--es") {
+                view.language = preferences::Language::Spanish;
+            }
+            if args.iter().any(|a| a == "--light") {
+                view.prefs.theme = preferences::Theme::Light;
+            }
+            if args.iter().any(|a| a == "--reference-online") {
+                let selected = view.roster.selected;
+                for (i, d) in view.roster.devices.iter_mut().enumerate() {
+                    if i == 0 || i == selected {
+                        d.online = true;
+                        d.state = "ConnectionOnline";
+                        d.last_seen = time::OffsetDateTime::now_utc()
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .unwrap_or_default();
+                    }
+                }
+            }
+            if args.iter().any(|a| a == "--settings") {
+                view.modal = true;
+            }
+            if args.iter().any(|a| a == "--viewer") {
+                view.page = Page::Screen;
+                view.status.connected = true;
+                view.status.remote = "RD Test Fixture".into();
+                view.status.route = "Direct LAN".into();
+                view.viewer.tools = true;
+                view.viewer.clipboard = true;
+                view.viewer.input_allowed = true;
+            }
+        }
+        let dark = view.prefs.theme.dark();
+        Self {
+            drag_scroll: None,
+            view_only,
+            handoff: None,
+            installed_busy: false,
+            selection_writer: Default::default(),
+            local: local::Local::default(),
+            tray: tray::Tray::default(),
+            full: viewer::Full::default(),
+            input: Default::default(),
+            sharing: Default::default(),
+            view,
+            hwnd: std::ptr::null_mut(),
+            controller,
+            peers,
+            tx,
+            rx,
+            active_peer: None,
+            playback: None,
+            cancel_connect: Arc::default(),
+            closing: false,
+            minimized: false,
+            next_refresh: Instant::now(),
+            next_presence: Instant::now() + Duration::from_secs(2),
+            isolated,
+            dpi: 96,
+            maximized: placement.maximized,
+            placement,
+            dark,
+            dirty: true,
+        }
+    }
+    fn refresh(&mut self) {
+        if self.isolated
+            || self.view.status.refreshing
+            || self.view.status.connecting
+            || self.view.status.connected
+            || self.view.status.ending
+            || self.minimized
+            || self.local.hidden_since.is_some()
+            || self.view.page != Page::Connection
+        {
+            return;
+        }
+        if let Some(client) = self.controller.clone() {
+            self.view.status.refreshing = true;
+            self.next_refresh = Instant::now() + Duration::from_secs(300);
+            let generation = self.local.list_generation;
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let result = client.discover().map(|mut peers| {
+                    let reports = if peers.iter().any(|p| {
+                        p.platform == "windows" && (p.independent_updater || p.hidden_service)
+                    }) {
+                        rd_update_ui::observe_updates(&client, &mut peers, None).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    (peers, reports)
+                });
+                let _ = tx.send(Event::Discovery(generation, result));
+            });
+        }
+    }
+    fn tick(&mut self) {
+        self.file_drop_target();
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Local(event) => self.dispatch(event),
+                Event::Chat(id, r) => {
+                    if self.local.generation == id {
+                        self.chat_reply(r)
+                    }
+                }
+                Event::Device(d) => self.device_reply(d),
+                Event::Phone(r) => self.phone_reply(r),
+                Event::Installed(change) => self.installed_result(change),
+                Event::Diagnostic(id, result) => {
+                    if self.local.generation == id {
+                        self.tool_reply(result)
+                    }
+                }
+                Event::File(id, result) => {
+                    if self.local.generation == id {
+                        self.file_reply(result)
+                    }
+                }
+                Event::Input(input) => self.input_reply(input),
+                Event::ViewerCommand(reply) => self.viewer_command_reply(reply),
+                Event::Clipboard(e, r) => self.clipboard_reply(e, r),
+                Event::Viewer(id, desktop, info) => self.viewer_reply(id, desktop, info),
+                Event::Connected(result) => {
+                    self.local.generation = self.local.generation.wrapping_add(1);
+                    self.connected(result);
+                    self.completed_pair()
+                }
+                Event::Ended(result) => {
+                    let ok = result.is_ok();
+                    self.session_closed(result);
+                    self.completed_end(ok)
+                }
+                Event::StreamIdle(epoch, notice) => self.unchanged_frame(epoch, notice),
+                Event::StreamStopped(epoch, result) => self.stream_stopped(epoch, result),
+                Event::LocalDiscovery(result) => self.after_discovery(result),
+                Event::Discovery(generation, result) => {
+                    self.view.status.refreshing = false;
+                    if generation != self.local.list_generation
+                        || self.local.hidden_since.is_some()
+                        || self.minimized
+                        || self.view.page != Page::Connection
+                        || self.view.modal
+                        || self.view.phone_modal()
+                        || self.view.device_modal()
+                        || self.view.status.connected
+                        || self.view.status.connecting
+                        || self.view.status.ending
+                        || self.closing
+                    {
+                        self.next_refresh = Instant::now();
+                        self.dirty = true;
+                        continue;
+                    }
+                    match result {
+                        Ok((mut rows, reports)) => {
+                            rows.sort_by_cached_key(|p| p.name.to_uppercase());
+                            let refreshed = rows.iter().map(Device::from).collect::<Vec<_>>();
+                            if self.view.roster.devices.iter().any(|d| {
+                                d.online
+                                    && !d.android
+                                    && !refreshed.iter().any(|peer| {
+                                        peer.online && peer.fingerprint == d.fingerprint
+                                    })
+                            }) {
+                                self.next_refresh = self
+                                    .next_refresh
+                                    .min(Instant::now() + Duration::from_secs(20));
+                            }
+                            let row_focused = matches!(self.view.focus, Some(Action::Row(_)));
+                            self.view.roster.replace(refreshed, None);
+                            self.peers = rows;
+                            if row_focused {
+                                self.view.focus = self
+                                    .view
+                                    .roster
+                                    .current()
+                                    .map(|_| Action::Row(self.view.roster.selected));
+                            }
+                            self.view.pointer = None;
+                            self.view.pressed = None;
+                            self.view.areas.clear();
+                            self.view.apply_updates(reports);
+                            if self.view.updates.active() {
+                                self.next_refresh = Instant::now() + Duration::from_secs(3);
+                            }
+                        }
+                        Err(e) => self.view.status.message = e.to_string(),
+                    }
+                }
+            }
+            self.dirty = true;
+        }
+        self.local_tick();
+        self.viewer_tick();
+        self.chat_tick();
+        self.pointer_tick();
+        self.device_tick();
+        self.phone_tick();
+        if self.view.page == Page::Connection && self.view.updates.animating() {
+            self.dirty = true
+        }
+        self.sharing_tick();
+        if self.view.page == Page::Files && self.view.files.transferring() {
+            self.dirty = true
+        }
+        self.update_picture();
+        if let Some(p) = &self.playback
+            && !self.view.status.ending
+            && let Err(e) = p.session.latest_heartbeat()
+        {
+            self.session_closed(Err(e));
+        }
+        if !self.minimized
+            && !self.view.modal
+            && !self.closing
+            && self.local.hidden_since.is_none()
+            && self.view.page == Page::Connection
+            && !self.view.status.connected
+            && !self.view.status.connecting
+            && !self.view.device_modal()
+            && !self.view.phone_modal()
+            && Instant::now() >= self.next_refresh
+            && !self.isolated
+            && !self.view.status.refreshing
+        {
+            self.refresh();
+            self.dirty = true;
+        }
+        if Instant::now() >= self.next_presence {
+            let presence = Presence::for_user(&self.view.root);
+            if presence != self.view.presence {
+                self.view.presence = presence;
+                self.dirty = true;
+            }
+            self.next_presence = Instant::now() + Duration::from_secs(2);
+        }
+    }
+    fn remember(&mut self) {
+        self.local.selection_revision = self.local.selection_revision.wrapping_add(1);
+        if !self.isolated
+            && !self.view_only
+            && let Some(client) = self.controller.as_ref()
+            && let Some(peer) = self.peers.get(self.view.roster.selected)
+        {
+            let (client, peer, tx) = (client.clone(), peer.clone(), self.tx.clone());
+            let revision = self.local.selection_revision;
+            if let Err(e) = self.selection_writer.queue(move || {
+                if let Err(e) = client.remember(&peer) {
+                    let _ = tx.send(Event::Device(devices::DeviceResult::SelectionFailed(
+                        revision, e,
+                    )));
+                }
+            }) {
+                self.view.status.message = e.to_string()
+            }
+        }
+        self.view.right_scroll = 0;
+        self.view.focus = None;
+    }
+    fn key(&mut self, key: u16) {
+        if self.view.phone_modal() {
+            self.phone_key(key);
+            return;
+        }
+        if self.view.page == Page::Connection && !self.view.modal && self.device_key(key) {
+            return;
+        }
+        if !self.view.modal {
+            if self.view.page == Page::Files && self.file_key(key) {
+                return;
+            }
+            if matches!(self.view.page, Page::Diagnostics | Page::Processes) && self.tools_key(key)
+            {
+                return;
+            }
+        }
+        if key == VK_ESCAPE && self.view.dropdown.take().is_some() {
+            self.dirty = true;
+            return;
+        }
+        if key == VK_F12
+            && self.view.page == Page::Screen
+            && unsafe {
+                GetKeyState(VK_CONTROL as _) < 0
+                    && (GetKeyState(VK_MENU as _) < 0 || GetKeyState(VK_SHIFT as _) < 0)
+            }
+        {
+            self.set_fullscreen(!self.view.full);
+            return;
+        }
+        if self.chat_key(key) {
+            return;
+        }
+        if key == VK_TAB {
+            self.view
+                .focus_step(unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+        } else if key == VK_ESCAPE && self.view.modal {
+            if self.view.dropdown.take().is_none() {
+                self.action(Action::CloseSettings)
+            }
+        } else if self.view.page == Page::Connection
+            && !self.view.modal
+            && matches!(self.view.focus, None | Some(Action::Row(_)))
+            && self.view.roster.navigate(key)
+        {
+            self.remember()
+        } else if key == VK_RETURN || key == VK_SPACE {
+            if let Some(action) = self.view.focus {
+                if let Action::Row(i) = action {
+                    self.view.roster.select(i);
+                    self.remember();
+                    self.action(Action::Connect)
+                } else {
+                    self.action(action)
+                }
+            } else if self.view.modal {
+                self.action(Action::CloseSettings)
+            } else if self.view.page == Page::Connection && key == VK_RETURN {
+                self.action(Action::Connect)
+            }
+        } else if key == VK_F5 && !self.view.modal && self.view.page == Page::Connection {
+            self.action(Action::Refresh)
+        }
+        self.dirty = true
+    }
+    fn action(&mut self, action: Action) {
+        if self.view_only
+            && matches!(
+                action,
+                Action::Support
+                    | Action::Sharing
+                    | Action::Wake
+                    | Action::WakeSettings
+                    | Action::AddPhone
+                    | Action::Phone(_)
+                    | Action::Attention
+                    | Action::Chat
+                    | Action::ChatPanel(_)
+            )
+        {
+            return;
+        }
+        if self.view.phone_modal() && !matches!(action, Action::Phone(_)) {
+            return;
+        }
+        if self.view.modal
+            && !matches!(
+                action,
+                Action::CloseSettings | Action::SetChoice(_) | Action::Theme | Action::Language
+            )
+        {
+            return;
+        }
+        self.view.focus = None;
+        let previous = self.view.page;
+        if previous == Page::Screen {
+            self.release_keys()
+        }
+        match action {
+            Action::FullScreen
+            | Action::Input
+            | Action::Clipboard
+            | Action::Economy
+            | Action::Monitor
+            | Action::MonitorAt(_) => self.viewer_action(action),
+            Action::Attention => self.phone_controls(),
+            Action::Chat => self.toggle_chat(),
+            Action::ChatPanel(a) => self.chat_action(a),
+            Action::Diagnostic(a) => self.tool_action(a),
+            Action::File(a) => self.file_action(a),
+            Action::Support | Action::Sharing => self.permissions(action),
+            Action::AddPhone | Action::Phone(_) => self.phone_action(action),
+            Action::Connect => {
+                if self.device_before_connect() {
+                    self.connect_selected()
+                }
+            }
+            Action::End => self.end_session(),
+            Action::Retry => self.start_video(),
+            Action::Page(p) => self.view.set_page(p),
+            Action::Take => self.view.set_page(if self.view.status.connected {
+                Page::Screen
+            } else {
+                Page::Connection
+            }),
+            Action::Advanced => self.view.advanced = !self.view.advanced,
+            Action::Row(i) => {
+                self.view.roster.select(i);
+                self.remember();
+            }
+            Action::Refresh => self.refresh(),
+            a @ (Action::Settings
+            | Action::CloseSettings
+            | Action::Theme
+            | Action::Language
+            | Action::SetChoice(_)) => self.settings_action(a),
+            a @ (Action::DeviceMenu
+            | Action::Wake
+            | Action::WakeSettings
+            | Action::Errors
+            | Action::Routing
+            | Action::Device(_)) => self.device_action(a),
+            Action::UpdateAll => {} // Publishing stays disabled in the local trial.
+        }
+        if previous == Page::Screen && self.view.page != Page::Screen {
+            self.set_fullscreen(false);
+            self.pause_video()
+        }
+        if previous != Page::Screen && self.view.page == Page::Screen {
+            self.start_video()
+        }
+        if previous != self.view.page {
+            if previous == Page::Connection || self.view.page == Page::Connection {
+                self.invalidate_discovery()
+            }
+            if self.view.page == Page::Files {
+                self.file_open()
+            } else if matches!(self.view.page, Page::Diagnostics | Page::Processes) {
+                self.tools_open()
+            }
+        }
+        self.dirty = true;
+    }
+    fn finish_close(&mut self) {
+        self.close_phone();
+        unsafe {
+            PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+    fn scroll(&mut self, delta: i32, x: i32, y: i32) {
+        if self.view.modal || self.view.device_modal() || self.view.phone_modal() {
+            return;
+        }
+        if self.view.chat.open && matches!(self.view.hit(x, y), Some(Action::ChatPanel(_))) {
+            self.chat_scroll(delta);
+            return;
+        }
+        if self.view.page == Page::Files {
+            self.file_scroll(delta)
+        } else if matches!(self.view.page, Page::Diagnostics | Page::Processes) {
+            self.tools_scroll(delta)
+        } else if self.view.page == Page::Connection && self.view.list_area.contains(x, y) {
+            let rows = &mut self.view.roster;
+            rows.first = (rows.first as i32 - delta * 3)
+                .clamp(0, rows.devices.len().saturating_sub(rows.visible) as i32)
+                as usize;
+        } else if self.view.page == Page::Connection {
+            self.view.right_scroll =
+                (self.view.right_scroll - delta * 72).clamp(0, self.view.body_height);
+        } else if self.view.page == Page::Give {
+            self.view.give_scroll =
+                (self.view.give_scroll - delta * 72).clamp(0, self.view.body_height);
+        }
+        self.dirty = true;
+    }
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let Some(appdata) = std::env::var_os("LOCALAPPDATA") else {
+        std::process::exit(1)
+    };
+    let root = PathBuf::from(appdata).join("RemoteDebugger");
+    if !cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview") {
+        std::process::exit(2)
+    }
+    if args.first().is_some_and(|s| s == "cli") {
+        use windows_sys::Win32::System::Console::*;
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+        if args.len() == 2
+            && matches!(
+                args[1].as_str(),
+                "verify-native-trial" | "verify-desktop-candidate"
+            )
+        {
+            let proof = installed::verify_build(args[1] == "verify-desktop-candidate");
+            if let Err(err) = proof {
+                eprintln!("{err}");
+                std::process::exit(1)
+            }
+            return;
+        }
+        if args.get(1).is_some_and(|a| a == "connected") {
+            if rd_local_api::installed_panel_running(VERSION) {
+                // The original UI and its CLI mutually require the same image.
+                // Choose one owner before reading or sending the request.
+                std::process::exit(installed::forward_cli(&args));
+            }
+            let connection = args
+                .windows(2)
+                .find(|pair| pair[0] == "--connection")
+                .map(|pair| std::path::Path::new(&pair[1]));
+            let status = rd_local_api::run_connected_with_fallback(
+                &args,
+                rd_local_api::wake_self,
+                |request, cancel| {
+                    if connection.is_none()
+                        && let Some(result) = rd_desktop_cli::connected(&request, &root, &cancel)
+                    {
+                        return result;
+                    }
+                    let official = installed::Installed::open()?;
+                    Ok(client::call(&official.path, connection, &request, &cancel))
+                },
+            );
+            std::process::exit(status);
+        }
+        if let Some(status) = rd_desktop_cli::run(&args, &root) {
+            std::process::exit(status)
+        }
+        std::process::exit(installed::forward_cli(&args))
+    }
+    let silent = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--machine-startup" | "--local-request"));
+    let preview = cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview");
+    if !preview {
+        let Ok(product) = installed::product() else {
+            std::process::exit(1)
+        };
+        if args.iter().any(|a| a == "--update-transaction") {
+            std::process::exit(2)
+        }
+        if presence::setup_pending(&root, &product) {
+            if args.is_empty()
+                && presence::active_user()
+                && installed::Installed::open()
+                    .and_then(|image| {
+                        std::process::Command::new(&image.path)
+                            .arg("--local-request")
+                            .spawn()
+                    })
+                    .is_ok()
+            {
+                return;
+            }
+            std::process::exit(2)
+        }
+        if !silent && !presence::ready_for_trial() {
+            std::process::exit(2)
+        }
+    }
+    if args.is_empty() && rd_local_api::installed_panel_running(VERSION) {
+        let activation = installed::Installed::open().and_then(|image| {
+            std::process::Command::new(&image.path)
+                .arg("--local-request")
+                .spawn()
+        });
+        if activation.is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
+    let mut app = App::new(root, &args);
+    let result = app
+        .claim(silent)
+        .and_then(|owner| if owner { window::run(app) } else { Ok(()) });
+    if let Err(e) = result {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}

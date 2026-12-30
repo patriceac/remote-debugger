@@ -1,0 +1,317 @@
+//! MobileEnrollment.v1 and MobileController.v2 interop. Only public profile
+//! fields cross the wire. The optional credential signs one phone-provided key
+//! for support-only use on the same relay for 90 days.
+use super::{Candidate, Controller, LIFETIME, denied, invalid_phone, is_hex, public_key};
+use crate::{discovery, preferences};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use p256::{
+    SecretKey,
+    ecdh::diffie_hellman,
+    ecdsa::{Signature, SigningKey, signature::Signer},
+    pkcs8::{
+        EncodePrivateKey, EncodePublicKey,
+        der::{Encode, asn1::OctetStringRef},
+    },
+};
+use rcgen::{
+    CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PublicKeyData, SignatureAlgorithm,
+};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io;
+use time::OffsetDateTime;
+use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
+use zeroize::Zeroizing;
+
+const FORMAT: &str = "RemoteDebugger.MobileEnrollment.v1";
+const CREDENTIAL: &str = "RemoteDebugger.MobileController.v2";
+const EXTENSION: &[u64] = &[1, 3, 6, 1, 4, 1, 57264, 45832, 1];
+const MAX_BYTES: usize = 8192;
+
+pub(super) fn create(
+    owner: &Controller,
+    phone: &Candidate,
+    at: i64,
+    control: bool,
+) -> io::Result<Value> {
+    owner.network.check()?;
+    phone.check(control, at)?;
+    let profile = &owner.network.profile;
+    let computers = if control { computers(owner).ok() } else { None };
+    let authority = profile.key()?;
+    seal(
+        &authority,
+        phone,
+        &profile.relay_url,
+        &profile.group_id,
+        at,
+        control,
+        computers,
+    )
+}
+
+fn computers(owner: &Controller) -> io::Result<Vec<Value>> {
+    let root = &owner.network.profile.root;
+    let mut list = Vec::new();
+    for peer in owner
+        .cached()?
+        .into_iter()
+        .filter(|d| d.platform == "windows" && owner.may_manage(d))
+    {
+        let id = &peer.fingerprint;
+        let wan = discovery::wan(root, id);
+        let wake=preferences::get_wake(root,id).ok().flatten().map(|settings|
+          json!({"macAddress":settings.mac_address,"destination":settings.destination,"port":settings.port}));
+        let invitation = discovery::session_id(&peer.support_id).unwrap_or_default();
+        let port = if peer.direct_port == 0 {
+            45832
+        } else {
+            peer.direct_port
+        };
+        list.push(json!({"name":peer.name,"fingerprint":id,"host":peer.direct_host,
+            "port":port,"invitation":invitation,"wanHost":wan.as_ref().map(|v|v.host.as_str()).unwrap_or(""),
+            "wanPort":wan.as_ref().map_or(45832,|v|v.port),"wake":wake}));
+    }
+    Ok(list)
+}
+
+fn sign(key: &SecretKey, bytes: &[u8]) -> String {
+    let signature: Signature = SigningKey::from(key).sign(bytes);
+    STANDARD.encode(signature.to_bytes())
+}
+struct PhoneKey(Box<[u8]>);
+impl PublicKeyData for PhoneKey {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        &PKCS_ECDSA_P256_SHA256
+    }
+}
+
+fn certificate(
+    authority: &SecretKey,
+    phone: &Candidate,
+    credential: &Value,
+    at: i64,
+) -> io::Result<String> {
+    let der = authority.to_pkcs8_der().map_err(|_| denied())?;
+    let private = PrivatePkcs8KeyDer::from(der.as_bytes());
+    let keys = KeyPair::from_pkcs8_der_and_sign_algo(&private, &PKCS_ECDSA_P256_SHA256)
+        .map_err(|_| denied())?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "RemoteDebugger Controller");
+    let issuer = Issuer::new(params, keys);
+    let mut params = CertificateParams::default();
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "RemoteDebugger Mobile Controller");
+    params.serial_number = Some(rand::random::<[u8; 16]>().to_vec().into());
+    params.not_before =
+        OffsetDateTime::from_unix_timestamp(at - 300).map_err(|_| invalid_phone())?;
+    params.not_after =
+        OffsetDateTime::from_unix_timestamp(at + LIFETIME).map_err(|_| invalid_phone())?;
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    // Match X509EnhancedKeyUsageExtension(clientAuth, critical: true).
+    // rcgen's built-in EKU extension is noncritical.
+    let mut eku = CustomExtension::from_oid_content(
+        &[2, 5, 29, 37],
+        vec![
+            0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02,
+        ],
+    );
+    eku.set_criticality(true);
+    let json = serde_json::to_vec(credential)?;
+    let ext = OctetStringRef::new(&json)
+        .and_then(|v| v.to_der())
+        .map_err(|_| invalid_phone())?;
+    params.custom_extensions = vec![eku, CustomExtension::from_oid_content(EXTENSION, ext)];
+    let subject = PhoneKey(public_key(&phone.public_key)?.to_sec1_bytes());
+    let cert = params.signed_by(&subject, &issuer).map_err(|_| denied())?;
+    Ok(STANDARD.encode(cert.der()))
+}
+
+fn ephemeral() -> SecretKey {
+    loop {
+        let r = Zeroizing::new(rand::random::<[u8; 32]>());
+        if let Ok(key) = SecretKey::from_slice(&*r) {
+            return key;
+        }
+    }
+}
+
+fn seal(
+    authority: &SecretKey,
+    phone: &Candidate,
+    url: &str,
+    group: &str,
+    at: i64,
+    control: bool,
+    computers: Option<Vec<Value>>,
+) -> io::Result<Value> {
+    phone.check(control, at)?;
+    let receiver = public_key(&phone.encryption_key)?;
+    if receiver == public_key(&phone.public_key)? || !is_hex(group, 64) {
+        return Err(denied());
+    }
+    let internet = json!({"relayUrl":url,"groupId":group});
+    let expires = at + LIFETIME;
+    let mut contents = if control {
+        let message = format!("{CREDENTIAL}|{}|{expires}|{group}", phone.public_key);
+        let credential = json!({"publicKey":phone.public_key,"expiresUnix":expires,"relayBinding":group,
+            "signature":sign(authority,message.as_bytes())});
+        let certificate = certificate(authority, phone, &credential, at)?;
+        json!({"role":"controller","credential":credential,"certificate":certificate,"internet":internet,
+            "computers":computers})
+    } else {
+        json!({"role":"receiver","expiresUnix":expires,"relayBinding":group,"internet":internet})
+    };
+    let context = format!("{FORMAT}|{}|{}", phone.public_key, phone.encryption_key);
+    loop {
+        let mut data = Zeroizing::new(serde_json::to_vec(&contents)?);
+        if data.len() < MAX_BYTES {
+            let ephemeral = ephemeral();
+            let public = STANDARD.encode(
+                ephemeral
+                    .public_key()
+                    .to_public_key_der()
+                    .map_err(|_| denied())?,
+            );
+            let shared = diffie_hellman(ephemeral.to_nonzero_scalar(), receiver.as_affine());
+            // .NET DeriveKeyFromHash(SHA256, null, context).
+            let key = Zeroizing::new(<[u8; 32]>::from(
+                Sha256::new()
+                    .chain_update(shared.raw_secret_bytes())
+                    .chain_update(context.as_bytes())
+                    .finalize(),
+            ));
+            let aes = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &*key).map_err(|_| denied())?);
+            let nonce = rand::random::<[u8; 12]>();
+            aes.seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(context.as_bytes()),
+                &mut *data,
+            )
+            .map_err(|_| denied())?;
+            let iv = STANDARD.encode(nonce);
+            let ciphertext = STANDARD.encode(&*data);
+            let message = format!("{FORMAT}|{public}|{iv}|{ciphertext}");
+            let envelope = json!({"format":FORMAT,"ephemeralKey":public,"nonce":iv,"ciphertext":ciphertext,
+                "signature":sign(authority,message.as_bytes())});
+            if serde_json::to_vec(&envelope)?.len() <= MAX_BYTES {
+                return Ok(envelope);
+            }
+        }
+        // Like Windows setup, omit optional addresses for large fleets. Phones
+        // synchronise the authoritative roster again after confirmed enrollment.
+        if !control || contents["computers"].is_null() {
+            return Err(invalid_phone());
+        }
+        contents["computers"] = Value::Null;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PhoneQr;
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        process::Command,
+    };
+
+    fn public(key: &SecretKey) -> String {
+        STANDARD.encode(key.public_key().to_public_key_der().unwrap().as_bytes())
+    }
+    fn matched() -> Value {
+        json!({"state":"matched","name":"Test phone","publicKey":public(&ephemeral()),"encryptionKey":public(&ephemeral()),
+            "challenge":"F".repeat(64),"expiresUnix":super::super::now()+60})
+    }
+    #[test]
+    fn matched_challenge_binds_two_canonical_keys_and_the_requested_role() {
+        let mut value = matched();
+        let receiver = Candidate::parse(value.clone()).unwrap().unwrap();
+        assert_eq!(receiver.digits().len(), 4);
+        assert!(receiver.check(false, receiver.expires_unix - 1).is_ok());
+        assert!(receiver.check(true, receiver.expires_unix - 1).is_err());
+        assert!(receiver.check(false, receiver.expires_unix).is_err());
+        value["controllerPairing"] = json!(true);
+        assert!(
+            Candidate::parse(value.clone())
+                .unwrap()
+                .unwrap()
+                .check(true, receiver.expires_unix - 1)
+                .is_ok()
+        );
+        for (key, bad) in [
+            ("encryptionKey", value["publicKey"].clone()),
+            ("publicKey", json!("A".repeat(124))),
+            ("name", json!("Test\u{202e}phone")),
+            ("challenge", json!("F".repeat(63))),
+            ("state", json!("approved")),
+        ] {
+            let mut corrupted = value.clone();
+            corrupted[key] = bad;
+            assert!(Candidate::parse(corrupted).is_err());
+        }
+    }
+
+    #[test]
+    fn qr_quiet_zone_and_copy_limit() {
+        let mut data = json!({"token":"1".repeat(64),"expiresUnix":super::super::now()+120});
+        let scan = PhoneQr::parse(&data, None).unwrap();
+        assert_eq!(scan.installer_link(), None);
+        for i in 0..scan.side() {
+            for j in 0..4 {
+                assert!(
+                    !scan.dark(i, j)
+                        && !scan.dark(j, i)
+                        && !scan.dark(i, scan.side() - 1 - j)
+                        && !scan.dark(scan.side() - 1 - j, i)
+                );
+            }
+        }
+        let download = PhoneQr::parse(&data, Some("https://example.test/")).unwrap();
+        assert_eq!(
+            download.installer_link().unwrap(),
+            format!("https://example.test/install#{}", "1".repeat(64))
+        );
+        data["expiresUnix"] = json!(super::super::now() - 1);
+        assert!(PhoneQr::parse(&data, None).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local RemoteDebugger.Core release assembly and PowerShell 7"]
+    async fn envelope_is_accepted_by_the_shipped_managed_verifier() {
+        tokio::time::timeout(std::time::Duration::from_secs(20),async{
+            let mut child=Command::new("pwsh")
+                .args(["-NoProfile","-NonInteractive","-File","tests/phone-peer.ps1"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+            let text=BufReader::new(child.stdout.take().unwrap()).lines().next_line().await.unwrap().unwrap();
+            let keys:Value=serde_json::from_str(&text).unwrap();
+            let now=super::super::now();
+            let mut request=matched();
+            request["publicKey"]=keys["publicKey"].clone();
+            request["encryptionKey"]=keys["encryptionKey"].clone();
+            request["controllerPairing"]=json!(true);
+            let phone=Candidate::parse(request).unwrap().unwrap();
+            let authority=ephemeral();
+            let envelope=|control,list|seal(&authority,&phone,"https://example.test",&"A".repeat(64),now,control,list).unwrap();
+            let test=json!({"authority":public(&authority),"expires":now+LIFETIME,"receiver":envelope(false,None),
+                "controller":envelope(true,Some(vec![json!({"name":"Test PC"})])),
+                "large":envelope(true,Some(vec![json!({"name":"Test PC".repeat(1200)})]))});
+            let mut stdin=child.stdin.take().unwrap();
+            stdin.write_all(format!("{test}\n").as_bytes()).await.unwrap();
+            drop(stdin);
+            assert!(child.wait().await.unwrap().success());
+        }).await.unwrap()
+    }
+}

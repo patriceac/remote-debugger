@@ -1,0 +1,464 @@
+//! Only ordinary input delivered to the foreground viewer. No global
+//! keyboard hook. A signed-in, current frame supplies the destination.
+use crate::{App, Event, draw::Rect, model::*};
+use rd_controller::{Geometry, InputEvent as Input, InputTarget, MouseButton};
+use rd_video::CursorPosition;
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::ClientToScreen,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+#[derive(Default)]
+pub struct InputState {
+    pub focused: bool,
+    queue: Option<Queue>,
+    id: u64,
+    buttons: u8,
+    inside: bool,
+    last_move: Option<(i32, i32, Instant)>,
+    next_pointer: Option<Instant>,
+    pending: bool,
+}
+impl InputState {
+    // Match RemoteScreenView. Repeated WM_MOUSEMOVE from repaints must
+    // not displace a key or button event from the bounded input queue.
+    fn should_move(&mut self, x: i32, y: i32, now: Instant) -> bool {
+        if self.last_move.is_some_and(|(last_x, last_y, at)| {
+            (x, y) == (last_x, last_y)
+                || now.saturating_duration_since(at) < Duration::from_millis(33)
+        }) {
+            return false;
+        }
+        self.last_move = Some((x, y, now));
+        true
+    }
+}
+struct Queue {
+    tx: mpsc::SyncSender<(InputTarget, Input)>,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release)
+    }
+}
+pub struct ResultEvent {
+    epoch: u64,
+    pointer: bool,
+    result: io::Result<Option<CursorPosition>>,
+}
+pub(crate) fn map_pixel(
+    rect: Rect,
+    encoded: (i32, i32),
+    g: &Geometry,
+    x: i32,
+    y: i32,
+) -> Option<(i32, i32)> {
+    let (iw, ih) = encoded;
+    if rect.2 <= 0 || rect.3 <= 0 || iw <= 0 || ih <= 0 || g.width <= 0 || g.height <= 0 {
+        return None;
+    }
+    let zoom = (rect.2 as f32 / iw as f32).min(rect.3 as f32 / ih as f32);
+    let (width, height) = ((iw as f32 * zoom) as i32, (ih as f32 * zoom) as i32);
+    let left = rect.0 + (rect.2 - width) / 2;
+    let top = rect.1 + (rect.3 - height) / 2;
+    if x < left || y < top || x >= left + width || y >= top + height {
+        return None;
+    }
+    Some((
+        g.x + (((x - left) as i64 * g.width as i64) / width as i64) as i32,
+        g.y + (((y - top) as i64 * g.height as i64) / height as i64) as i32,
+    ))
+}
+impl App {
+    pub fn release_keys(&mut self) {
+        self.local.viewer_frame = None;
+        if let Some(p) = &self.playback
+            && (self.input.queue.is_some() || self.local.viewer_busy)
+        {
+            p.session.release_input()
+        }
+        if self.input.buttons != 0 {
+            unsafe {
+                ReleaseCapture();
+            }
+        }
+        let id = self.input.id.wrapping_add(1);
+        self.input = InputState {
+            id,
+            ..Default::default()
+        };
+    }
+    fn active_picture(&self) -> Option<&crate::playback::Picture> {
+        let v = &self.view;
+        if self.view_only
+            || v.page != Page::Screen
+            || !v.status.connected
+            || v.status.ending
+            || !v.viewer.prefs.control
+            || v.modal
+            || v.chat.open
+            || self.local.hidden_since.is_some()
+            || self.minimized
+            || v.dropdown.is_some()
+            || unsafe { GetForegroundWindow() } != self.hwnd
+        {
+            return None;
+        }
+        let p = self.playback.as_ref()?;
+        if !p.fresh() {
+            return None;
+        }
+        p.picture.as_ref().filter(|pic| {
+            !pic.signed_out
+                && !pic.transition
+                && pic.input_target.is_some()
+                && pic.generation == v.viewer.desktop
+        })
+    }
+    fn send_user_input(&mut self, event: Input) -> bool {
+        let Some(target) = self.active_picture().and_then(|f| f.input_target.clone()) else {
+            return false;
+        };
+        if self.input.queue.is_none() {
+            let Some(p) = &self.playback else {
+                return false;
+            };
+            let session = p.session.clone();
+            let (tx, rx) = mpsc::sync_channel::<(InputTarget, Input)>(96);
+            let stop = Arc::new(AtomicBool::new(false));
+            self.input.queue = Some(Queue {
+                tx,
+                stop: stop.clone(),
+            });
+            let sender = self.tx.clone();
+            let epoch = self.input.id;
+            thread::spawn(move || {
+                let mut held = None;
+                while let Some((mut target, mut event)) = held.take().or_else(|| rx.recv().ok()) {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    while matches!(event, Input::Move { .. }) {
+                        match rx.try_recv() {
+                            Ok((next, e @ Input::Move { .. })) => {
+                                target = next;
+                                event = e
+                            }
+                            Ok(other) => {
+                                held = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let result = session.send_input(&target, event).map(|data| {
+                        data.get("cursor")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    });
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let failed = result.is_err();
+                    if sender
+                        .send(Event::Input(ResultEvent {
+                            epoch,
+                            pointer: event == Input::Pointer,
+                            result,
+                        }))
+                        .is_err()
+                        || failed
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        let queued = self
+            .input
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.tx.try_send((target, event)).is_ok());
+        if !queued {
+            self.release_keys();
+        }
+        queued
+    }
+    pub fn input_reply(&mut self, reply: ResultEvent) {
+        if reply.epoch != self.input.id {
+            return;
+        }
+        if reply.pointer {
+            self.input.pending = false;
+        }
+        match reply.result {
+            Ok(mut cursor) => {
+                if let Some(pos) = &mut cursor
+                    && let Some(peer) = &self.active_peer
+                    && let Some(name) = self.view.device_cursor_name(&peer.fingerprint)
+                {
+                    pos.name = name.to_owned();
+                }
+                if let Some(p) = &mut self.playback
+                    && (reply.pointer || cursor.is_some())
+                {
+                    p.cursor.update(cursor);
+                }
+                self.view.viewer.notice.clear();
+            }
+            Err(_) => {
+                self.release_keys();
+                self.view.viewer.notice = self.view.text("RestoringControl").into();
+            }
+        }
+    }
+    pub fn phone_controls(&mut self) {
+        use rd_controller::PhoneAction::*;
+        if !self.view.viewer.phone
+            || !self.view.viewer.input_allowed
+            || self.active_picture().is_none()
+        {
+            return;
+        }
+        let options = [
+            ("Back", Back),
+            ("Home", Home),
+            ("Overview", Overview),
+            ("Notifications", Notifications),
+            ("Quick settings", QuickSettings),
+        ];
+        let b = self.view.viewer.attention.scaled(self.dpi);
+        let mut pos = POINT {
+            x: b.left,
+            y: b.bottom,
+        };
+        let choice = unsafe {
+            if ClientToScreen(self.hwnd, &mut pos) == 0 {
+                return;
+            }
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
+            for (i, (caption, _)) in options.iter().enumerate() {
+                AppendMenuW(menu, MF_STRING, i + 1, crate::draw::wide(caption).as_ptr());
+            }
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pos.x,
+                pos.y,
+                0,
+                self.hwnd,
+                std::ptr::null(),
+            );
+            DestroyMenu(menu);
+            chosen
+        };
+        // A popup can stay open across a session change. Recheck the live frame.
+        self.update_picture();
+        if choice > 0
+            && let Some(&(_, action)) = options.get((choice - 1) as usize)
+        {
+            self.send_user_input(Input::Phone(action));
+        }
+    }
+    pub fn pointer_tick(&mut self) {
+        if self.active_picture().is_none() {
+            if self.input.queue.is_some() {
+                self.release_keys()
+            }
+            return;
+        }
+        if self.view.viewer.phone || self.input.pending || !self.input.focused {
+            return;
+        }
+        let now = Instant::now();
+        if self.input.next_pointer.is_some_and(|t| t > now) {
+            return;
+        }
+        self.input.next_pointer = Some(
+            now + Duration::from_millis(if self.view.status.route == "Relay" {
+                350
+            } else {
+                100
+            }),
+        );
+        self.input.pending = self.send_user_input(Input::Pointer);
+    }
+    pub fn viewer_input(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, point: POINT) -> bool {
+        if self.view.page != Page::Screen || self.view.modal || self.view.chat.open {
+            return false;
+        }
+        if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
+            let vk = wp as u16;
+            if vk == VK_F12
+                && unsafe {
+                    GetKeyState(VK_CONTROL as _) < 0
+                        && (GetKeyState(VK_MENU as _) < 0 || GetKeyState(VK_SHIFT as _) < 0)
+                }
+            {
+                if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && lp & (1 << 30) == 0 {
+                    self.release_keys();
+                    self.set_fullscreen(!self.view.full)
+                }
+                return true;
+            }
+            if !self.input.focused
+                || self.view.focus.is_some()
+                || matches!(vk, VK_LWIN | VK_RWIN)
+                || vk == VK_F4 && msg == WM_SYSKEYDOWN
+            {
+                return false;
+            }
+            return self.send_user_input(Input::Key {
+                virtual_key: vk,
+                down: matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
+                extended: lp & (1 << 24) != 0,
+            });
+        }
+        if !matches!(
+            msg,
+            WM_MOUSEMOVE
+                | WM_MOUSEWHEEL
+                | WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_RBUTTONUP
+                | WM_MBUTTONUP
+                | WM_LBUTTONDBLCLK
+                | WM_MBUTTONDBLCLK
+                | WM_RBUTTONDBLCLK
+        ) {
+            return false;
+        }
+        let x = point.x * 96 / self.dpi as i32;
+        let y = point.y * 96 / self.dpi as i32;
+        let movable =
+            (!self.view.full || y >= self.view.viewer.bar) && self.view.hit(x, y).is_none();
+        let coords = if movable {
+            self.active_picture().and_then(|pic| {
+                let b = self.view.viewer_area.scaled(self.dpi);
+                map_pixel(
+                    Rect(b.left, b.top, b.right - b.left, b.bottom - b.top),
+                    (pic.frame.width as i32, pic.frame.height as i32),
+                    &pic.geometry,
+                    point.x,
+                    point.y,
+                )
+            })
+        } else {
+            None
+        };
+        let Some((x, y)) = coords else {
+            if msg == WM_MOUSEMOVE && self.input.inside {
+                self.input.last_move = None;
+                if !self.view.viewer.phone && self.input.buttons == 0 {
+                    self.send_user_input(Input::PointerLeave);
+                }
+                self.input.inside = false;
+            }
+            if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
+                || (self.input.buttons != 0
+                    && matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP))
+            {
+                self.release_keys();
+            }
+            return false;
+        };
+        if self.view.pressed.is_some() {
+            return false;
+        }
+        self.input.inside = true;
+        let (button, mask) = match msg {
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => (MouseButton::Left, 1),
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK => (MouseButton::Right, 2),
+            _ => (MouseButton::Middle, 4),
+        };
+        let input = match msg {
+            WM_MOUSEMOVE => {
+                if self.view.pointer.take().is_some() {
+                    self.dirty = true;
+                }
+                if self.view.viewer.phone && self.input.buttons == 0 {
+                    return false;
+                }
+                if !self.input.should_move(x, y, Instant::now()) {
+                    return true;
+                }
+                Input::Move { x, y }
+            }
+            WM_MOUSEWHEEL => Input::Wheel {
+                x,
+                y,
+                delta: (wp >> 16) as i16 as i32,
+            },
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+                if self.input.buttons & mask == 0 {
+                    return false;
+                }
+                self.input.buttons &= !mask;
+                if self.input.buttons == 0 {
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                }
+                Input::Up { x, y, button }
+            }
+            _ => {
+                self.view.focus = None;
+                self.input.focused = true;
+                self.input.buttons |= mask;
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                Input::Down { x, y, button }
+            }
+        };
+        self.send_user_input(input)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn moving_pointer_ignores_repaints_and_leaves_room_for_buttons() {
+        let mut input = InputState::default();
+        let now = Instant::now();
+        assert!(input.should_move(20, 25, now));
+        assert!(!input.should_move(21, 25, now + Duration::from_millis(32)));
+        assert!(input.should_move(21, 25, now + Duration::from_millis(33)));
+        assert!(!input.should_move(21, 25, now + Duration::from_secs(3)));
+        input.last_move = None;
+        assert!(input.should_move(21, 25, now + Duration::from_secs(3)));
+    }
+    #[test]
+    fn scaled_content_excludes_letterbox_and_preserves_monitor_origin() {
+        let g = Geometry {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            layout_id: "primary".into(),
+        };
+        let map = |x, y| map_pixel(Rect(20, 25, 960, 640), (1280, 720), &g, x, y);
+        assert!(map(30, 74).is_none());
+        assert_eq!(map(20, 75), Some((-1920, 0)));
+        assert_eq!(map(500, 345), Some((-960, 540)));
+        assert!(map(980, 75).is_none());
+    }
+}

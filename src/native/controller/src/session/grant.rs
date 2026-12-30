@@ -1,0 +1,401 @@
+//! Same-user CLI access to a grant owned by the active viewer. A CLI process
+//! cannot pair, publish, keep a session alive in the background, or end a viewer.
+use super::{AtomicBool, Controller, Duration, Instant, Peer, Route, Session, State};
+use crate::{denied, digest, discovery::session_id, enrollment, invalid, is_hex};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    path::{Path, PathBuf},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FileDispositionInfo, SetFileInformationByHandle,
+};
+use zeroize::Zeroizing;
+
+const CONNECTION: &str = "controller.connection";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Saved<'a> {
+    host: &'a str,
+    port: u16,
+    fingerprint: &'a str,
+    token: &'a str,
+    #[serde(default)]
+    relay_url: &'a str,
+    #[serde(default)]
+    direct_host: &'a str,
+    #[serde(default)]
+    direct_port: u16,
+    #[serde(default)]
+    platform: &'a str,
+    #[serde(default)]
+    native_lease: &'a str,
+}
+
+fn lease_path(root: &Path, lease: &str) -> io::Result<PathBuf> {
+    if !is_hex(lease, 32) {
+        return Err(denied());
+    }
+    Ok(root.join(format!("controller-{lease}.active")))
+}
+
+fn identifier(fingerprint: &str, token: &str) -> String {
+    format!(
+        "{:X}",
+        Sha256::new()
+            .chain_update(fingerprint)
+            .chain_update("|")
+            .chain_update(token)
+            .finalize()
+    )
+}
+
+fn changed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        "The selected device or support session changed. Call remote_status again.",
+    )
+}
+
+fn target(id: &str, phone: bool, report: &Value) -> io::Result<String> {
+    let detail = if phone {
+        let name = report["machine"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(denied)?;
+        format!("android|{name}")
+    } else {
+        let pid = report["processId"]
+            .as_u64()
+            .filter(|p| *p > 0 && *p <= i32::MAX as u64)
+            .ok_or_else(denied)?;
+        let started = report["session"]["startedUtc"]
+            .as_str()
+            .ok_or_else(denied)?;
+        OffsetDateTime::parse(started, &Rfc3339)
+            .map_err(|_| invalid("Missing support session start."))?;
+        let generation = report["desktopGeneration"].as_i64().unwrap_or_default();
+        if generation > 0 {
+            format!("{pid}|{started}|{generation}")
+        } else {
+            format!("{pid}|{started}")
+        }
+    };
+    Ok(format!("{id}.{}", digest(detail)))
+}
+
+impl<'a> Saved<'a> {
+    fn parse(data: &'a [u8]) -> io::Result<Self> {
+        let grant: Self =
+            serde_json::from_slice(data).map_err(|_| invalid("Invalid local session grant."))?;
+        if !is_hex(grant.fingerprint, 64)
+            || !is_hex(grant.token, 64)
+            || !matches!(grant.platform, "" | "windows" | "android")
+            || !(grant.native_lease.is_empty() || is_hex(grant.native_lease, 32))
+        {
+            return Err(denied());
+        }
+        Ok(grant)
+    }
+
+    fn peer(&self, origin: &hyper::Uri) -> io::Result<Peer> {
+        let (host, port, support_id) = if self.relay_url.is_empty() {
+            (self.host, self.port, String::new())
+        } else {
+            if self.relay_url.parse::<hyper::Uri>().ok().as_ref() != Some(origin)
+                || self.port != 443
+            {
+                return Err(denied());
+            }
+            session_id(self.host)?;
+            (self.direct_host, self.direct_port, self.host.to_owned())
+        };
+        if support_id.is_empty() && (host.parse::<std::net::Ipv4Addr>().is_err() || port == 0) {
+            return Err(denied());
+        }
+        Ok(Peer {
+            host: host.into(),
+            port,
+            support_id,
+            online: true,
+            fingerprint: self.fingerprint.to_owned(),
+            platform: if self.platform == "android" {
+                "android"
+            } else {
+                "windows"
+            }
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    fn matches(&self, id: &str) -> bool {
+        identifier(self.fingerprint, self.token) == id
+    }
+}
+
+// Read, compare and mark the *same handle* for deletion. A switch of viewers
+// can never cause a prior owner to remove another session's file by name.
+fn forget_matching(root: &Path, lease: &str, id: &str) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(root.join(CONNECTION))?;
+    let data = enrollment::unprotect(&file)?;
+    let saved = Saved::parse(&data)?;
+    if saved.native_lease != lease || !saved.matches(id) {
+        return Err(changed());
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the handle and FILE_DISPOSITION_INFO remain valid through this synchronous call.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::addr_of!(disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) struct Published {
+    root: PathBuf,
+    lease: String,
+    id: String,
+    _active: File,
+}
+impl Drop for Published {
+    fn drop(&mut self) {
+        let _ = forget_matching(&self.root, &self.lease, &self.id);
+    }
+}
+
+impl State {
+    pub(super) fn forget(&self) {
+        if let Ok(mut saved) = self.publication.lock() {
+            saved.take();
+        }
+    }
+}
+
+impl Session {
+    pub fn connection_id(&self) -> String {
+        let state = self.state();
+        identifier(&state.route.peer.fingerprint, &state.token)
+    }
+    pub fn is_android(&self) -> bool {
+        self.state().route.peer.platform == "android"
+    }
+    pub fn target_id(&self) -> io::Result<String> {
+        target(
+            &self.connection_id(),
+            self.is_android(),
+            &self.latest_heartbeat()?,
+        )
+    }
+
+    /// The caller must be the authenticated, visible owner. The active marker
+    /// disappears if the process exits, including an unclean shutdown.
+    pub fn save_connection(&self) -> io::Result<()> {
+        let state = self.state();
+        state.require_owner()?;
+        state.route.network.check()?;
+        let mut slot = state.publication.lock().map_err(|_| denied())?;
+        state.require_owner()?;
+        let profile = &state.route.network.profile;
+        let peer = &state.route.peer;
+        let id = self.connection_id();
+        if slot.is_some() {
+            let data = enrollment::read(&profile.root.join(CONNECTION))?;
+            return if Saved::parse(&data)?.matches(&id) {
+                Ok(())
+            } else {
+                Err(changed())
+            };
+        }
+        let lease = uuid::Uuid::new_v4().simple().to_string();
+        let marker = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(lease_path(&profile.root, &lease)?)?;
+        let origin = profile.origin.to_string();
+        let relay = !peer.support_id.is_empty();
+        let (direct, port) = if !peer.direct_host.is_empty() {
+            (&peer.direct_host, peer.direct_port)
+        } else {
+            (&peer.host, peer.port)
+        };
+        let saved = Saved {
+            fingerprint: &peer.fingerprint,
+            token: &state.token,
+            platform: &peer.platform,
+            host: if relay { &peer.support_id } else { direct },
+            port: if relay { 443 } else { port },
+            relay_url: if relay { &origin } else { "" },
+            direct_host: if relay { direct } else { "" },
+            direct_port: if relay { port } else { 0 },
+            native_lease: &lease,
+        };
+        saved.peer(&profile.origin)?;
+        let mut contents = Zeroizing::new(serde_json::to_vec(&saved)?);
+        if let Err(e) = enrollment::save_grant(&profile.root, &mut contents) {
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            let data = enrollment::read(&profile.root.join(CONNECTION))?;
+            let old = Saved::parse(&data)?;
+            // Only a dead native owner can be swept. Never replace a live
+            // viewer's grant or infer liveness for a managed client's file.
+            if old.native_lease.is_empty()
+                || lease_path(&profile.root, old.native_lease)?.try_exists()?
+            {
+                return Err(e);
+            }
+            forget_matching(
+                &profile.root,
+                old.native_lease,
+                &identifier(old.fingerprint, old.token),
+            )?;
+            enrollment::save_grant(&profile.root, &mut contents)?;
+        }
+        *slot = Some(Published {
+            root: profile.root.clone(),
+            lease,
+            id,
+            _active: marker,
+        });
+        state.check()
+    }
+}
+
+impl Controller {
+    pub fn attach(&self, peer: &Peer) -> io::Result<Session> {
+        self.borrow_session(Some(peer), "", Duration::from_secs(60))
+    }
+    pub fn attach_saved(&self) -> io::Result<Session> {
+        self.attach_saved_for("")
+    }
+    pub fn attach_saved_for(&self, expected_target: &str) -> io::Result<Session> {
+        self.attach_saved_for_timeout(expected_target, Duration::from_secs(60))
+    }
+    pub fn attach_saved_for_timeout(
+        &self,
+        expected_target: &str,
+        budget: Duration,
+    ) -> io::Result<Session> {
+        self.borrow_session(None, expected_target, budget)
+    }
+    fn borrow_session(
+        &self,
+        selected: Option<&Peer>,
+        expected: &str,
+        budget: Duration,
+    ) -> io::Result<Session> {
+        if budget.is_zero() || budget > Duration::from_secs(300) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + budget;
+        self.network.check()?;
+        let root = &self.network.profile.root;
+        let data = enrollment::read(&root.join(CONNECTION))?;
+        let saved = Saved::parse(&data)?;
+        let peer = saved.peer(&self.network.profile.origin)?;
+        let id = identifier(saved.fingerprint, saved.token);
+        if !expected.is_empty()
+            && !expected
+                .split_once('.')
+                .is_some_and(|(prefix, suffix)| prefix == id && is_hex(suffix, 64))
+        {
+            return Err(changed());
+        }
+        if selected.is_some_and(|p| {
+            p.fingerprint != peer.fingerprint
+                || p.platform != peer.platform
+                || (p.platform == "android" && p.support_id != peer.support_id)
+        }) {
+            return Err(changed());
+        }
+        if !saved.native_lease.is_empty() && !lease_path(root, saved.native_lease)?.try_exists()? {
+            return Err(super::active_session());
+        }
+        let route = Route::new(self.network.clone(), peer);
+        let session = self.activate(
+            route,
+            Zeroizing::new(saved.token.to_owned()),
+            "",
+            Some(deadline),
+            &AtomicBool::new(false),
+        )?;
+        let target = session.target_id()?;
+        if !expected.is_empty() && expected != target {
+            return Err(changed());
+        }
+        let current = enrollment::read(&root.join(CONNECTION))?;
+        if !Saved::parse(&current)?.matches(&id) {
+            return Err(changed());
+        }
+        Ok(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn target_is_bound_to_login_and_process_even_when_the_grant_survives() {
+        let mut data = json!({"processId":12,"session":{"startedUtc":"2026-01-02T03:04:05.1234567+00:00"},"desktopGeneration":4,"machine":"phone"});
+        let first = target("id", false, &data).unwrap();
+        assert_eq!(
+            first,
+            format!("id.{}", digest("12|2026-01-02T03:04:05.1234567+00:00|4"))
+        );
+        data["desktopGeneration"] = 5.into();
+        assert_ne!(target("id", false, &data).unwrap(), first);
+        assert_eq!(
+            target("id", true, &data).unwrap(),
+            format!("id.{}", digest("android|phone"))
+        );
+    }
+    #[test]
+    fn grant_publication_cannot_replace_or_delete_another_viewer() {
+        let root = std::env::temp_dir().join(format!("rd-controller-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let fp = "A".repeat(64);
+        let token = "B".repeat(64);
+        let lease = "C".repeat(32);
+        let marker_path = lease_path(&root, &lease).unwrap();
+        let marker = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&marker_path)
+            .unwrap();
+        assert!(marker_path.try_exists().unwrap());
+        let mut data=serde_json::to_vec(&json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease})).unwrap();
+        enrollment::save_grant(&root, &mut data).unwrap();
+        assert_eq!(
+            enrollment::save_grant(&root, &mut data).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(forget_matching(&root, &lease, "not-this-grant").is_err());
+        assert_eq!(*enrollment::read(&root.join(CONNECTION)).unwrap(), data);
+        forget_matching(&root, &lease, &identifier(&fp, &token)).unwrap();
+        drop(marker);
+        assert!(!marker_path.try_exists().unwrap());
+        std::fs::remove_dir(&root).unwrap();
+    }
+}

@@ -1,0 +1,67 @@
+[package]
+name = "rd-desktop"
+version = "0.12.7"
+edition = "2024"
+publish = false
+
+[features]
+lab = []
+
+[dependencies]
+rd-chat-provider = { path = "../chat-provider" }
+uuid = { version = "1", features = ["v4"] }
+rd-update-job = { path = "../update-job" }
+rd-update-ui = { path = "../update-ui" }
+rd-desktop-cli = { path = "../desktop-cli" }
+rd-local-api = { path = "../local-api" }
+base64 = "0.22"
+rd-controller = { path = "../controller" }
+rd-video = { path = "../video" }
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["parsing", "formatting", "local-offset"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_System_Services",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell_Common",
+    "Win32_System_DataExchange",
+    "Win32_System_Ole",
+    "Win32_System_Memory",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+roxmltree = "0.21"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+panic = "abort"

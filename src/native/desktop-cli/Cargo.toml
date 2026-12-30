@@ -1,0 +1,15 @@
+[package]
+name = "rd-desktop-cli"
+version = "0.12.7"
+edition = "2024"
+publish = false
+
+[dependencies]
+rd-controller = { path = "../controller" }
+rd-local-api = { path = "../local-api" }
+rd-update-ui = { path = "../update-ui" }
+rd-video = { path = "../video" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["parsing", "formatting"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

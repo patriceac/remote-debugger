@@ -10,6 +10,15 @@
   #endif
 #endif
 
+#ifdef NativeDesktopDir
+  #ifndef NativeStandby
+    #error The native desktop requires the signed machine-local Windows trial
+  #endif
+  #ifdef TrialBootstrap
+    #error The desktop dogfood build must not be used by the remote setup
+  #endif
+#endif
+
 #define AppName "Remote Debugger"
 #define AppPublisher "Remote Debugger"
 #define AppExeName "RemoteDebugger.exe"
@@ -29,7 +38,11 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #ifdef NativeStandby
+#ifdef NativeDesktopDir
+OutputDir=..\artifacts\dogfood\0127\guarded\installer
+#else
 OutputDir=..\artifacts\dogfood\0127\installer
+#endif
 #ifdef TrialBootstrap
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-PC-YOLANDE2-Trial-Setup
 #else
@@ -45,7 +58,7 @@ OutputBaseFilename=RemoteDebugger-{#AppVersion}-Setup
 #endif
 SetupIconFile=..\src\RemoteDebugger\Assets\RemoteDebugger.ico
 UninstallDisplayIcon={app}\{#AppExeName}
-#ifdef TrialBootstrap
+#if defined(TrialBootstrap) || defined(NativeDesktopDir)
 Compression=lzma2/fast
 #else
 Compression=lzma2/ultra64
@@ -94,7 +107,11 @@ Source: "{#TrialBootstrap}"; DestDir: "{app}"; DestName: "RemoteDebugger-TrialDe
 #endif
 Source: "{#ReleaseDir}\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "{#ReleaseDir}\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef NativeDesktopDir
+Source: "{#ReleaseDir}\build-info.json"; DestName: "RemoteDebugger-InstallerBuild.json"; Flags: dontcopy noencryption
+#else
 Source: "{#ReleaseDir}\build-info.json"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 #else
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: FreshInstall
 Source: "..\artifacts\release\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
@@ -121,6 +138,11 @@ spanish.LegacyUninstallFailed=No se pudo eliminar la instalación de usuario ant
 english.SupportSetupFailed=The protected Remote Debugger support service could not be installed or refreshed.
 french.SupportSetupFailed=Le service d’assistance protégé de Remote Debugger n’a pas pu être installé ou actualisé.
 spanish.SupportSetupFailed=No se pudo instalar o actualizar el servicio de asistencia protegido de Remote Debugger.
+#ifdef NativeDesktopDir
+english.TrialDesktopOpen=Close Remote Debugger on PC-PATRICE before refreshing or restoring the trial.
+french.TrialDesktopOpen=Fermez Remote Debugger sur PC-PATRICE avant de mettre à jour ou de restaurer la version d’essai.
+spanish.TrialDesktopOpen=Cierra Remote Debugger en PC-PATRICE antes de actualizar o restaurar la versión de prueba.
+#endif
 #ifdef RelayProfilePath
 english.InternetSetupFailed=Internet setup could not be saved. Run this installer again before using internet support.
 french.InternetSetupFailed=La configuration Internet n'a pas pu être enregistrée. Relancez l'installation avant d'utiliser l'assistance Internet.
@@ -131,6 +153,9 @@ spanish.InternetSetupFailed=No se pudo guardar la configuración de Internet. Ej
 var
   PostInstallIncomplete: Boolean;
   UpgradePending: Boolean;
+#ifdef NativeDesktopDir
+  TrialDesktopOpen: Boolean;
+#endif
 
 function GetCurrentProcessId(): Cardinal;
   external 'GetCurrentProcessId@kernel32.dll stdcall';
@@ -151,6 +176,10 @@ function InstallerHelperPath(): String;
 begin
   Result := ExpandConstant('{tmp}\RemoteDebugger-InstallerHelper.exe');
   if not FileExists(Result) then ExtractTemporaryFile('RemoteDebugger-InstallerHelper.exe');
+#ifdef NativeDesktopDir
+  if not FileExists(ExpandConstant('{tmp}\RemoteDebugger-InstallerBuild.json')) then
+    ExtractTemporaryFile('RemoteDebugger-InstallerBuild.json');
+#endif
 end;
 
 function RunInstallerHelper(Arguments: String): Boolean;
@@ -167,6 +196,9 @@ begin
   end;
 #endif
   Result := Exec(Helper, Arguments, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+#ifdef NativeDesktopDir
+  TrialDesktopOpen := Result and (ResultCode = 9) and (Pos('--installer-begin-upgrade ', Arguments) = 1);
+#endif
   if Result then Result := ResultCode = 0;
 end;
 
@@ -255,6 +287,9 @@ begin
     if UpgradePending or not RunInstallerHelper('--installer-begin-upgrade ' + IntToStr(GetCurrentProcessId())) then
     begin
       Result := CustomMessage('SupportSetupFailed');
+#ifdef NativeDesktopDir
+      if TrialDesktopOpen then Result := CustomMessage('TrialDesktopOpen');
+#endif
       Exit;
     end;
     UpgradePending := True;
@@ -307,6 +342,13 @@ begin
         Probe, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
+#endif
+#ifdef NativeDesktopDir
+      { Check the new app, desktop, and codecs under the actual Windows user.
+        An error here still belongs to the installer's rollback transaction. }
+      if not ExecAsOriginalUser(ExpandConstant('{app}\RemoteDebugger.Desktop.exe'),
+        'cli verify-desktop-candidate', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+        RaiseException(CustomMessage('SupportSetupFailed') + ' (native desktop)');
 #endif
       if not RunInstallerHelper('--installer-commit-upgrade ' + IntToStr(GetCurrentProcessId())) then
         RaiseException(CustomMessage('SupportSetupFailed'));

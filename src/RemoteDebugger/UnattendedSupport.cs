@@ -110,6 +110,8 @@ internal static class UnattendedSupport
 
     internal static DesktopTransport? TakeDesktopTransport() => Interlocked.Exchange(ref pendingTransport, null);
     internal static bool HasDesktopTransport => Volatile.Read(ref pendingTransport) != null;
+    internal static bool HasRegisteredTransport(VerifiedProcessIdentity self) =>
+        PendingHandoff == null && ConsoleShare.RegisteredTransport(Volatile.Read(ref pendingTransport), self);
 
     internal static async Task ReleaseDesktopAsync(CancellationToken ct = default, bool end = false) =>
         await SupportPlatform.BrokerCallAsync("unattended.releaseDesktop", new { end }, ct);

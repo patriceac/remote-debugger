@@ -1,0 +1,708 @@
+//! Bound viewer lease. The initiating application owns the explicit session end.
+//! No permission, update or maintenance action is implied by connecting.
+use super::{
+    Controller, Peer, denied,
+    enrollment::binary,
+    invalid, is_hex, pairing,
+    relay::expired,
+    transport::{Channel, Route},
+    wire,
+};
+use serde_json::{Value, json};
+use std::{
+    io,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    runtime::Runtime,
+    sync::{Mutex, Notify, watch},
+    task::AbortHandle,
+    time::{Instant, sleep, timeout},
+};
+use zeroize::Zeroizing;
+
+pub(super) mod clipboard;
+pub(super) mod files;
+mod grant;
+pub(super) mod input;
+
+#[derive(Clone, Debug)]
+pub(super) struct Desktop {
+    pub generation: i64,
+    pub ready: bool,
+    pub sign_in: bool,
+    pub follows: bool,
+    pub restricted: bool,
+    pub android: bool,
+    pub report: Value,
+}
+
+impl Desktop {
+    fn same_session(&self, next: &Self) -> bool {
+        self.android == next.android
+            && self.report["session"]["startedUtc"] == next.report["session"]["startedUtc"]
+    }
+
+    pub fn require_tools(&self) -> io::Result<()> {
+        if !self.ready {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Windows is switching desktops.",
+            ));
+        }
+        if self.android || self.sign_in || self.restricted {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub fn same(&self, next: &Self) -> bool {
+        self.ready
+            && next.ready
+            && self.generation == next.generation
+            && self.sign_in == next.sign_in
+            && self.same_session(next)
+            && self.restricted == next.restricted
+            && self.report["processId"] == next.report["processId"]
+    }
+
+    fn parse(data: Value, android: bool, binary: &str) -> io::Result<Self> {
+        if !matches!(
+            (data.get("platform").and_then(Value::as_str), android),
+            (Some("android"), true) | (Some("windows") | None, false)
+        ) {
+            return Err(denied());
+        }
+        let session = &data["session"];
+        if session["connected"] != true {
+            return Err(wire::ended());
+        }
+        let ready = match session.get("ready") {
+            Some(value) => *value == true,
+            None => !android && session["state"].as_str().unwrap_or("connected") == "connected",
+        };
+        if !ready {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                if session["state"] == "synchronizing" && data["binaryMatched"] == false {
+                    "This device requires an update. The private trial cannot synchronize other PCs."
+                } else {
+                    "The remote support session is not ready."
+                },
+            ));
+        }
+        if let Some(sent) = data.get("controllerBinarySha256")
+            && sent != binary
+        {
+            return Err(denied());
+        }
+        let generation = data["desktopGeneration"].as_i64().unwrap_or_default();
+        if generation < 0 {
+            return Err(invalid("Invalid desktop generation."));
+        }
+        Ok(Self {
+            generation,
+            ready: data["desktopReady"].as_bool().unwrap_or(generation == 0),
+            sign_in: data["signedOut"] == true,
+            follows: generation > 0 && data["followDesktop"] == true && !android,
+            restricted: android || data["screenShareOnly"] == true,
+            android,
+            report: data,
+        })
+    }
+}
+
+struct Link {
+    tls: Option<Channel>,
+    label: String,
+}
+
+pub(super) struct State {
+    pub route: Route,
+    contact_start: String,
+    token: Zeroizing<String>,
+    heartbeat: Mutex<Link>,
+    pub desktop: watch::Sender<Desktop>,
+    viewer: input::Viewer,
+    pub label: RwLock<String>,
+    pub poll: Notify,
+    pub ending: AtomicBool,
+    reason: std::sync::OnceLock<io::Error>,
+    // Only the visible owner can publish this grant or close the session.
+    deadline: Option<Instant>,
+    publication: std::sync::Mutex<Option<grant::Published>>,
+}
+
+struct Lease {
+    state: Arc<State>,
+    worker: AbortHandle,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.state.forget();
+        self.worker.abort();
+    }
+}
+
+#[derive(Clone)]
+pub struct Session {
+    lease: Arc<Lease>,
+    file_scope: Option<Arc<Desktop>>,
+    pub(super) runtime: Arc<Runtime>,
+}
+
+fn active_session() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "The support session has ended.",
+    )
+}
+
+fn transient(e: &io::Error) -> bool {
+    wire::remote_error_code(e).is_none()
+        && matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::TimedOut
+        )
+}
+
+impl Controller {
+    pub fn connect(&self, peer: &Peer) -> io::Result<Session> {
+        self.connect_cancelable(peer, &AtomicBool::new(false))
+    }
+
+    pub fn connect_cancelable(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
+        self.network.check()?;
+        if !peer.online
+            || !is_hex(&peer.fingerprint, 64)
+            || !matches!(peer.platform.as_str(), "android" | "windows")
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Select an online approved device.",
+            ));
+        }
+        let binary = binary()?;
+        // Ending a session rotates its invitation, even for a LAN peer. Match
+        // only the same approved identity and platform, never a reused address.
+        let fresh = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _=cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
+                reply=super::discovery::presence(&self.network) =>
+                    super::discovery::rebind(peer,reply?.0),
+            }
+        })?;
+        let route = Route::new(self.network.clone(), fresh);
+        let android = peer.platform == "android";
+        let machine =
+            std::env::var("COMPUTERNAME").map_err(|_| invalid("Missing Windows computer name."))?;
+        let limit = Duration::from_secs(if android { 60 } else { 30 });
+        let (token, label) = self.runtime.block_on(async {
+            let begin = async {
+                let (mut client, label) = route.open(false).await?;
+                let ticket = self.network.ticket(Some(&peer.fingerprint)).await?;
+                let token =
+                    pairing::pair(&mut client, &ticket, &peer.fingerprint, binary, &machine)
+                        .await?;
+                Ok((token, label))
+            };
+            tokio::select! {
+                biased;
+                _=cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
+                e=route.watch() => Err(e),
+                pair=timeout(limit,begin) => pair.map_err(expired)?,
+            }
+        })?;
+        let session = self.activate(route, token, label, None, cancel)?;
+        session.state().record_contact(true);
+        Ok(session)
+    }
+
+    fn activate(
+        &self,
+        route: Route,
+        token: Zeroizing<String>,
+        label: &str,
+        deadline: Option<Instant>,
+        cancel: &AtomicBool,
+    ) -> io::Result<Session> {
+        let android = route.peer.platform == "android";
+        let initial = Desktop {
+            generation: 0,
+            ready: false,
+            sign_in: false,
+            follows: false,
+            restricted: true,
+            android,
+            report: Value::Null,
+        };
+        let state = Arc::new(State {
+            route,
+            contact_start: super::discovery::now(),
+            token,
+            heartbeat: Mutex::new(Link {
+                tls: None,
+                label: label.to_owned(),
+            }),
+            desktop: watch::channel(initial).0,
+            viewer: input::Viewer::default(),
+            label: RwLock::new(label.into()),
+            poll: Notify::new(),
+            ending: AtomicBool::new(false),
+            reason: std::sync::OnceLock::new(),
+            deadline,
+            publication: std::sync::Mutex::new(None),
+        });
+        // Only a fully confirmed new grant can be ended on a failed readiness check.
+        let result = self.runtime.block_on(state.beat());
+        if result.is_err() || cancel.load(Ordering::Acquire) {
+            if deadline.is_none() {
+                let _ = self.runtime.block_on(state.close());
+            }
+            result?;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let owner = state.clone();
+        let task = self.runtime.spawn(async move {
+            let error = if let Some(expires) = deadline {
+                // Attached CLI readers must not prolong the owner's session.
+                tokio::time::sleep_until(expires).await;
+                io::ErrorKind::TimedOut.into()
+            } else {
+                tokio::select! {
+                    e=owner.route.watch()=>e,
+                    e=owner.maintain()=>e,
+                }
+            };
+            let _ = owner.reason.set(error);
+            owner.viewer.stop();
+            owner.forget();
+            owner.heartbeat.lock().await.tls.take();
+        });
+        Ok(Session {
+            lease: Arc::new(Lease {
+                state,
+                worker: task.abort_handle(),
+            }),
+            runtime: self.runtime.clone(),
+            file_scope: None,
+        })
+    }
+}
+
+pub(super) async fn cancelled(flag: &AtomicBool) {
+    while !flag.load(Ordering::Acquire) {
+        sleep(Duration::from_millis(40)).await;
+    }
+}
+
+impl State {
+    fn record_contact(&self, first: bool) {
+        if self.deadline.is_some() {
+            return;
+        }
+        let route = self
+            .label
+            .read()
+            .map(|name| name.clone())
+            .unwrap_or_default();
+        let _ = super::discovery::contact(
+            &self.route.network,
+            &self.route.peer,
+            &route,
+            &self.contact_start,
+            first,
+        );
+    }
+
+    pub fn require_owner(&self) -> io::Result<()> {
+        self.check()?;
+        if self.deadline.is_some() {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub fn budget(&self, duration: Duration) -> Duration {
+        self.deadline.map_or(duration, |d| {
+            duration.min(d.saturating_duration_since(Instant::now()))
+        })
+    }
+
+    pub fn current(&self, expected: &Desktop) -> io::Result<()> {
+        self.check()?;
+        if !expected.same(&self.desktop.borrow()) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+
+    pub async fn lost(&self, desktop: &Desktop) -> io::Error {
+        let mut status = self.desktop.subscribe();
+        loop {
+            if let Err(e) = self.current(desktop) {
+                return e;
+            }
+            tokio::select! {
+                _=sleep(Duration::from_millis(100)) => (),
+                _=status.changed() => (),
+            }
+        }
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        if self.deadline.is_some_and(|d| d <= Instant::now()) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if self.ending.load(Ordering::Acquire) {
+            return Err(active_session());
+        }
+        if let Some(reason) = self.reason.get() {
+            return Err(wire::repeat_error(reason));
+        }
+        Ok(())
+    }
+
+    pub fn request(
+        &self,
+        operation: &'static str,
+        args: Value,
+        seconds: u32,
+    ) -> io::Result<wire::Request<'_>> {
+        Ok(wire::Request::new(
+            operation,
+            &self.token,
+            binary()?,
+            args,
+            seconds,
+        ))
+    }
+
+    pub fn set_route(&self, value: &str) {
+        if let Ok(mut route) = self.label.write() {
+            value.clone_into(&mut route);
+        }
+    }
+
+    async fn beat(&self) -> io::Result<Value> {
+        self.check()?;
+        timeout(self.budget(Duration::from_secs(20)), async {
+            self.route.require().await?;
+            let mut link = self.heartbeat.lock().await;
+            self.check()?;
+            let (mut client, open) = if let Some(channel) = link.tls.take() {
+                (channel, false)
+            } else {
+                let (tls, label) = self.route.open(false).await?;
+                link.label = label.into();
+                if self.deadline.is_some() {
+                    self.set_route(label);
+                }
+                (tls, true)
+            };
+            let args = if open && self.deadline.is_none() {
+                json!({"keepAlive":true})
+            } else {
+                json!({})
+            };
+            let request = self.request("session.heartbeat", args, 5)?;
+            wire::send(&mut client, &request).await?;
+            let data = wire::reply(&mut client, &request.id).await?;
+            let next = Desktop::parse(
+                data.clone(),
+                self.route.peer.platform == "android",
+                binary()?,
+            )?;
+            self.check()?;
+            if data["persistent"] == true && self.deadline.is_none() {
+                link.tls = Some(client);
+            }
+            {
+                let previous = self.desktop.borrow();
+                if !previous.report.is_null() && !previous.same_session(&next) {
+                    return Err(wire::ended());
+                }
+                self.viewer.observe(&previous, &next);
+            }
+            self.desktop.send_replace(next);
+            Ok(data)
+        })
+        .await
+        .map_err(expired)?
+    }
+
+    async fn maintain(&self) -> io::Error {
+        let mut last_good = Instant::now();
+        let mut last_saved = last_good;
+        loop {
+            let delay = match &*self.desktop.borrow() {
+                Desktop { ready: false, .. } => Duration::from_millis(80),
+                Desktop { follows: true, .. } => Duration::from_secs(1),
+                _ => Duration::from_secs(5),
+            };
+            tokio::select! {
+                _=sleep(delay)=>(),
+                _=self.poll.notified()=>(),
+            }
+            if let Err(e) = self.check() {
+                return e;
+            }
+            match self.beat().await {
+                Ok(_) => {
+                    last_good = Instant::now();
+                    if last_saved.elapsed() >= Duration::from_secs(300) {
+                        last_saved = last_good;
+                        tokio::task::block_in_place(|| self.record_contact(false));
+                    }
+                }
+                Err(e) if transient(&e) && last_good.elapsed() < Duration::from_secs(15) => {
+                    self.viewer.reset(None, false);
+                    self.desktop.send_modify(|current| {
+                        current.ready = false;
+                        current.report["desktopReady"] = json!(false);
+                        current.report["inputAllowed"] = json!(false);
+                    });
+                    sleep(Duration::from_millis(250)).await;
+                }
+                Err(e) => return e,
+            }
+        }
+    }
+
+    async fn read(&self, operation: &'static str, args: Value, seconds: u32) -> io::Result<Value> {
+        self.check()?;
+        let desktop = self.desktop.borrow().clone();
+        self.on_desktop(&desktop, operation, args, seconds).await
+    }
+
+    async fn on_desktop(
+        &self,
+        desktop: &Desktop,
+        operation: &'static str,
+        args: Value,
+        seconds: u32,
+    ) -> io::Result<Value> {
+        self.current(desktop)?;
+        if !desktop.ready {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Windows is switching desktops.",
+            ));
+        }
+        if desktop.android {
+            return Err(denied());
+        }
+        if !matches!(operation, "status" | "monitors") {
+            desktop.require_tools()?;
+        }
+        timeout(
+            self.budget(Duration::from_secs(u64::from(seconds) + 15)),
+            async {
+                let (mut tls, label) = self.route.open(false).await?;
+                if self.deadline.is_some() {
+                    self.set_route(label);
+                }
+                self.current(desktop)?;
+                let mut request = self.request(operation, args, seconds)?;
+                request.desktop_generation = desktop.generation;
+                wire::send(&mut tls, &request).await?;
+                let data = wire::reply(&mut tls, &request.id).await?;
+                self.current(desktop)?;
+                Ok(data)
+            },
+        )
+        .await
+        .map_err(expired)?
+    }
+
+    async fn close(&self) -> io::Result<()> {
+        if self.ending.swap(true, Ordering::AcqRel) {
+            return Err(active_session());
+        }
+        self.forget();
+        self.viewer.stop();
+        self.heartbeat.lock().await.tls.take();
+        timeout(Duration::from_secs(50), async {
+            // End is idempotent and bound to this token and request ID only.
+            // A receiver can be between listeners during a desktop handoff.
+            let request = self.request("session.end", json!({}), 35)?;
+            let data = loop {
+                let result = async {
+                    let (mut stream, _) = self.route.open(false).await?;
+                    wire::send(&mut stream, &request).await?;
+                    wire::reply(&mut stream, &request.id).await
+                }
+                .await;
+                match result {
+                    Err(e) if transient(&e) => sleep(Duration::from_millis(500)).await,
+                    other => break other?,
+                }
+            };
+            if data["ended"] != true && !self.desktop.borrow().android {
+                return Err(invalid("Remote session end was not confirmed."));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(expired)?
+    }
+}
+
+impl Session {
+    pub(super) fn state(&self) -> &State {
+        &self.lease.state
+    }
+
+    pub fn route(&self) -> String {
+        self.state()
+            .label
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn heartbeat(&self) -> io::Result<Value> {
+        self.runtime.block_on(self.state().beat())
+    }
+
+    pub fn latest_heartbeat(&self) -> io::Result<Value> {
+        self.state().check()?;
+        Ok(self.state().desktop.borrow().report.clone())
+    }
+
+    pub fn status(&self) -> io::Result<Value> {
+        if let Some(scope) = self.file_scope.as_deref() {
+            return self
+                .runtime
+                .block_on(self.state().on_desktop(scope, "status", json!({}), 15));
+        }
+        if self.state().route.peer.platform == "android" {
+            self.heartbeat()
+        } else {
+            self.runtime
+                .block_on(self.state().read("status", json!({}), 15))
+        }
+    }
+
+    pub fn monitors(&self) -> io::Result<Value> {
+        self.runtime
+            .block_on(self.state().read("monitors", json!({}), 15))
+    }
+
+    pub fn system(&self) -> io::Result<Value> {
+        self.runtime
+            .block_on(self.state().read("system", json!({}), 30))
+    }
+
+    pub fn processes(&self) -> io::Result<Value> {
+        self.runtime
+            .block_on(self.state().read("processes", json!({}), 30))
+    }
+
+    pub fn process_info(&self, pid: u32) -> io::Result<Value> {
+        if !(1..=i32::MAX as u32).contains(&pid) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.runtime
+            .block_on(self.state().read("process.info", json!({"pid":pid}), 30))
+    }
+
+    fn diagnostic(&self, operation: &'static str, data: Value) -> io::Result<Value> {
+        // These are viewer diagnostics. The attached CLI has a shorter allowlist.
+        self.state().require_owner()?;
+        self.runtime
+            .block_on(self.state().read(operation, data, 60))
+    }
+
+    pub fn network(&self) -> io::Result<Value> {
+        self.diagnostic("network", json!({}))
+    }
+    pub fn services(&self) -> io::Result<Value> {
+        self.diagnostic("services", json!({}))
+    }
+    pub fn history(&self) -> io::Result<Value> {
+        self.diagnostic("history", json!({}))
+    }
+    pub fn events(&self, log: &str, count: u32) -> io::Result<Value> {
+        if !matches!(log, "Application" | "System") || !(1..=100).contains(&count) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.diagnostic("events", json!({"log":log,"count":count}))
+    }
+    pub fn windows(&self, pid: u32) -> io::Result<Value> {
+        if pid > i32::MAX as u32 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.diagnostic("windows", json!({"pid":pid}))
+    }
+
+    pub fn end(&self) -> io::Result<()> {
+        if self.state().deadline.is_some() {
+            return Err(denied());
+        }
+        self.lease.worker.abort();
+        self.runtime.block_on(self.state().close())?;
+        self.state().record_contact(false);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn android_requires_ready_and_cannot_access_windows_tools() {
+        let mut data = json!({"platform":"android","session":{"connected":true,"ready":true,"state":"connected"},
+            "persistent":true,"inputAllowed":true,"maintenance":{"active":false}});
+        let phone = Desktop::parse(data.clone(), true, "").unwrap();
+        assert!(phone.ready && !phone.follows && phone.require_tools().is_err());
+        assert!(Desktop::parse(data.clone(), false, "").is_err());
+        data["session"].as_object_mut().unwrap().remove("ready");
+        assert!(Desktop::parse(data, true, "").is_err());
+    }
+
+    #[test]
+    fn sign_in_and_switches_invalidate_previous_desktop_permissions() {
+        let mut data = json!({"session":{"connected":true,"ready":true},"followDesktop":true,
+            "desktopGeneration":4,"desktopReady":true,"signedOut":true,"screenShareOnly":true});
+        let sign_in = Desktop::parse(data.clone(), false, "").unwrap();
+        assert!(sign_in.ready && sign_in.follows && sign_in.require_tools().is_err());
+        data["signedOut"] = false.into();
+        data["desktopGeneration"] = 5.into();
+        let limited = Desktop::parse(data.clone(), false, "").unwrap();
+        assert!(limited.require_tools().is_err() && !sign_in.same(&limited));
+        data["screenShareOnly"] = false.into();
+        let active = Desktop::parse(data.clone(), false, "").unwrap();
+        assert!(active.require_tools().is_ok() && !active.same(&limited));
+        assert!(active.same_session(&sign_in));
+        let mut replacement = active.clone();
+        replacement.report["session"]["startedUtc"] = json!("2026-01-02T03:04:05Z");
+        assert!(!active.same_session(&replacement));
+        data["desktopReady"] = false.into();
+        let pending = Desktop::parse(data, false, "").unwrap();
+        assert!(pending.require_tools().is_err() && !active.same(&pending));
+    }
+    #[test]
+    fn readiness_and_binary_equality_are_independent_but_pairing_identity_must_match() {
+        let binary = "D".repeat(64);
+        let mut report = json!({"session":{"connected":true,"ready":true},"binaryMatched":false,"controllerBinarySha256":binary});
+        assert!(Desktop::parse(report.clone(), false, &binary).is_ok());
+        assert!(Desktop::parse(report.clone(), false, &"E".repeat(64)).is_err());
+        assert!(Desktop::parse(report.clone(), true, &binary).is_err());
+        report["session"]["ready"] = false.into();
+        report["session"]["state"] = "synchronizing".into();
+        assert_eq!(
+            Desktop::parse(report, false, &binary).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}

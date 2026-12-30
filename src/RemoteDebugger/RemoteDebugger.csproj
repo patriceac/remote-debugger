@@ -9,6 +9,15 @@
 <PropertyGroup Condition="'$(NativeStandby)' == 'true'">
   <DefineConstants>$(DefineConstants);RD_NATIVE_STANDBY</DefineConstants>
 </PropertyGroup>
+<PropertyGroup Condition="'$(NativeStandby)' == 'true' and '$(NativeDesktopDir)' != '' and '$(TrialReceiverUpdater)' == ''">
+  <DefineConstants>$(DefineConstants);RD_NATIVE_DESKTOP</DefineConstants>
+</PropertyGroup>
+<ItemGroup Condition="'$(NativeStandby)' == 'true' and '$(NativeDesktopDir)' != '' and '$(TrialReceiverUpdater)' == ''">
+  <EmbeddedResource Include="$(NativeDesktopDir)\RemoteDebugger.Desktop.exe" LogicalName="RemoteDebugger.Desktop.exe" />
+  <EmbeddedResource Include="$(NativeDesktopDir)\trial.json" LogicalName="RemoteDebugger.Desktop.trial.json" />
+  <!-- The signed single-file host already embeds these exact DLLs in RemoteDebugger.Codecs. -->
+  <EmbeddedResource Include="$(NativeDesktopDir)\codecs\LICENSE.txt" LogicalName="RemoteDebugger.Desktop.LICENSE.txt" />
+</ItemGroup>
 <PropertyGroup Condition="'$(TrialReceiverUpdater)' != '' and '$(NativeStandby)' == 'true'">
   <DefineConstants>$(DefineConstants);RD_TRIAL_BOOTSTRAP</DefineConstants>
   <StartupObject>RemoteDebugger.TrialBootstrap</StartupObject>

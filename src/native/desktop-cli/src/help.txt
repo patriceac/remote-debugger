@@ -1,0 +1,5 @@
+RemoteDebugger cli auto-wan on|off|status [--data-root DIRECTORY] (receiving PC)
+RemoteDebugger cli connected --request FILE_OR_- [--connection FILE] [--cancel-on-stdin-close]
+Guarded current-session operations for MCP; see docs/MCP.md.
+RemoteDebugger cli wake --mac MAC [--address HOST] [--port PORT] | discover | internet-import --file SETUP.rdrelay | pair --host IP_OR_SUPPORT_ID [--fingerprint SHA256] (code on stdin) | sync | platform-status | platform-provision | call --request FILE | upload --file FILE --path RELATIVE | download --path REMOTE --file LOCAL | screenshot --file IMAGE | stream --seconds 10 --fps 5
+Optional: --connection FILE; --data-root DIRECTORY for internet-import and pair. Request JSON: {"operation":"status","args":{},"timeoutSeconds":60,"id":"UUID"}. Exit 0=success, 1=operation failure, 2=transport/input failure. See docs/CLI.md.

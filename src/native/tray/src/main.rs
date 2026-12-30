@@ -117,12 +117,67 @@ fn managed_tray_present(desktop: &[u16], active_share: &[u16]) -> bool {
     })
 }
 
+// A failed or stopped standby belongs to the installer's repair-capable host.
+// Check only on an explicit Open, never from the idle message pump.
+fn standby_running() -> bool {
+    use windows_sys::Win32::System::Services::*;
+    unsafe {
+        let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return false;
+        }
+        let service = OpenServiceW(manager, w!("RemoteDebuggerStandby"), SERVICE_QUERY_STATUS);
+        CloseServiceHandle(manager);
+        if service.is_null() {
+            return false;
+        }
+        let mut status = SERVICE_STATUS::default();
+        let queried = QueryServiceStatus(service, &mut status);
+        CloseServiceHandle(service);
+        queried != 0 && status.dwCurrentState == SERVICE_RUNNING
+    }
+}
+
+// Only the dogfood tray is built with a signed desktop digest. If the
+// protected pair has changed or the trial was removed, use the standard app.
+fn native_image(directory: &std::path::Path) -> Option<(PathBuf, std::fs::File)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let pin = option_env!("RD_DESKTOP_SHA256")?;
+    if pin.len() != 64 || !standby_running() {
+        return None;
+    }
+    // Pending setup must stay with the signed installer-aware host. The
+    // desktop independently checks its session, role and pending state.
+    let profile = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("RemoteDebugger");
+    if [
+        profile.join("admin.pending.rdadmin"),
+        profile.join("internet.pending.rdrelay"),
+        directory.join(r"Support\pending-update.json"),
+        directory.join(r"Updater\applying.json"),
+    ]
+    .iter()
+    .any(|path| path.try_exists().unwrap_or(true))
+    {
+        return None;
+    }
+    let path = directory.join("RemoteDebugger.Desktop.exe");
+    let file = std::fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .ok()?;
+    let mut sha = Sha256::new();
+    io::copy(&mut &file, &mut sha).ok()?;
+    (format!("{:X}", sha.finalize()) == pin).then_some((path, file))
+}
+
 fn open_ui() -> Option<Child> {
     let launch = || {
         let exe = std::env::current_exe()?.with_file_name("RemoteDebugger.exe");
-        Command::new(&exe)
-            .current_dir(exe.parent().unwrap())
-            .spawn()
+        let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+        let trial = native_image(dir);
+        let target = trial.as_ref().map(|(p, _)| p).unwrap_or(&exe);
+        Command::new(target).current_dir(dir).spawn()
     };
     match launch() {
         Ok(child) => Some(child),

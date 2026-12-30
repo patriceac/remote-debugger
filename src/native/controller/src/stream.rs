@@ -1,0 +1,777 @@
+//! Adaptive screen stream receiver. A callback owns each encoded packet until
+//! its return. Never discard an H.264 dependency before decoding, or show a
+//! desktop on a different generation's heartbeat.
+use super::{
+    Session, invalid,
+    relay::expired,
+    session::{Desktop, State, cancelled},
+    wire,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    time::{Instant, sleep, timeout},
+};
+
+#[derive(Clone, Debug)]
+pub struct StreamOptions {
+    pub h264: bool,
+    pub monitor: i32,
+    pub fps: u32,
+    pub relay_economy: bool,
+    pub seconds: u32,
+    /// Renew only the video socket. A positive heartbeat from this very
+    /// session is mandatory before a replacement request is sent.
+    pub recovering: bool,
+    /// Only the visible desktop viewer opts in. Dropping its stream also
+    /// cancels any in-flight LAN discovery, including the challenge socket.
+    pub discover_routes: bool,
+}
+
+impl Default for StreamOptions {
+    fn default() -> Self {
+        Self {
+            h264: false,
+            monitor: 0,
+            fps: 30,
+            relay_economy: false,
+            seconds: 12 * 3600,
+            recovering: false,
+            discover_routes: false,
+        }
+    }
+}
+
+/// Retry transport interruptions, never policy, identity or codec errors.
+/// A session end or shutdown notice is terminal even on a broken socket.
+pub fn recoverable_stream_error(error: &io::Error) -> bool {
+    if let Some(code) = wire::remote_error_code(error) {
+        return matches!(code, "stream_failed" | "session_changed" | "desktop_ending");
+    }
+    use io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        TimedOut
+            | UnexpectedEof
+            | BrokenPipe
+            | ConnectionReset
+            | ConnectionRefused
+            | ConnectionAborted
+            | NetworkUnreachable
+            | HostUnreachable
+            | NetworkDown
+    )
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Geometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub layout_id: String,
+}
+
+impl Geometry {
+    fn read(value: &Value) -> io::Result<Self> {
+        let g: Self = serde_json::from_value(value.clone())
+            .map_err(|_| invalid("Missing desktop geometry."))?;
+        if !(1..=65536).contains(&g.width)
+            || !(1..=65536).contains(&g.height)
+            || g.x.checked_add(g.width).is_none()
+            || g.y.checked_add(g.height).is_none()
+            || g.layout_id.is_empty()
+            || g.layout_id.len() > 1024
+        {
+            return Err(invalid("Invalid desktop geometry."));
+        }
+        Ok(g)
+    }
+}
+
+/// Kinds 1, 2, 4 are JPEG, H.264 and JPEG region packets. Kind 3 is a
+/// control, never a live picture. Its payload is empty and control is set.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    pub input_target: Option<super::InputTarget>,
+    pub kind: u8,
+    pub payload: Vec<u8>,
+    pub sequence: i64,
+    pub captured_ms: i64,
+    pub encode_ms: f64,
+    pub geometry: Geometry,
+    pub desktop_generation: i64,
+    pub signed_out: bool,
+    pub transition: bool,
+    pub h264: bool,
+    pub jpeg_fallback: bool,
+    pub jpeg_regions: bool,
+    pub reset_decoder: bool,
+    pub control: String,
+    pub windows_progress: String,
+}
+
+struct Packet {
+    kind: u8,
+    sequence: i64,
+    captured: i64,
+    encode_ms: f64,
+    data: Vec<u8>,
+}
+
+impl Packet {
+    async fn read(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Self> {
+        let len = input.read_u32().await? as usize;
+        if !(26..=4 * 1024 * 1024).contains(&len) {
+            return Err(invalid("Invalid screen packet length."));
+        }
+        let kind = input.read_u8().await?;
+        let sequence = input.read_i64().await?;
+        let captured = input.read_i64().await?;
+        let encode_ms = input.read_f64().await?;
+        if !(1..=4).contains(&kind)
+            || (kind == 3 && sequence != -1)
+            || (kind != 3 && sequence < 0)
+            || !encode_ms.is_finite()
+            || !(-62135596800000..=253402300799999).contains(&captured)
+        {
+            return Err(invalid("Invalid screen packet header."));
+        }
+        let mut data = vec![0u8; len - 25];
+        input.read_exact(&mut data).await?;
+        Ok(Self {
+            kind,
+            sequence,
+            captured,
+            encode_ms,
+            data,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Video {
+    metadata: Frame,
+    service: bool,
+    idle_notices: bool,
+    switching: bool,
+    last_sequence: i64,
+    h264_allowed: bool,
+    regions_allowed: bool,
+}
+
+impl Video {
+    fn start(
+        data: &Value,
+        generation: i64,
+        follow: bool,
+        windows: bool,
+        options: &StreamOptions,
+        interactive: bool,
+    ) -> io::Result<Self> {
+        if data["type"] != "stream_started" {
+            return Err(invalid("Missing screen negotiation."));
+        }
+        let service = follow && data["serviceVideo"] == true;
+        let mut video = Self {
+            metadata: Frame {
+                desktop_generation: generation,
+                ..Default::default()
+            },
+            service,
+            idle_notices: windows && data["streamIdle"] == true,
+            switching: false,
+            last_sequence: -1,
+            h264_allowed: options.h264,
+            regions_allowed: windows && interactive,
+        };
+        video.configure(data, false)?;
+        Ok(video)
+    }
+
+    fn configure(&mut self, data: &Value, codec_only: bool) -> io::Result<()> {
+        if !codec_only {
+            self.metadata.geometry = Geometry::read(&data["geometry"])?;
+            self.metadata.signed_out = data["signedOut"] == true;
+            self.metadata.jpeg_regions = self.regions_allowed && data["jpegRegions"] == true;
+            if self.service && data["serviceVideo"] == true {
+                self.metadata.desktop_generation = data["desktopGeneration"]
+                    .as_i64()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| invalid("Invalid service desktop generation."))?;
+                self.switching = false;
+            }
+        }
+        self.metadata.h264 = match data["codec"].as_str().unwrap_or("jpeg") {
+            "h264" if self.h264_allowed => true,
+            "jpeg" => false,
+            _ => return Err(invalid("Unrequested video codec.")),
+        };
+        self.metadata.jpeg_fallback = !self.metadata.h264
+            && data["reason"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty());
+        self.metadata.windows_progress.clear();
+        self.metadata.transition = false;
+        Ok(())
+    }
+
+    fn notice(&self, kind: &str, reset: bool) -> Frame {
+        Frame {
+            kind: 3,
+            control: kind.to_owned(),
+            reset_decoder: reset,
+            sequence: -1,
+            ..self.metadata.clone()
+        }
+    }
+
+    fn control(&mut self, c: &Value) -> io::Result<Option<Frame>> {
+        let kind = c["type"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing stream control."))?;
+        match kind {
+            "session_ended" => {
+                if c["shuttingDown"] == true || c["error"] == "device_shutting_down" {
+                    return Err(wire::shutdown());
+                }
+                return Err(wire::ended());
+            }
+            "stream_error" if c["shuttingDown"] == true => return Err(wire::shutdown()),
+            "stream_error" => return Err(wire::remote_error(c)),
+            "stream_idle" if self.idle_notices => {
+                if self.switching || self.metadata.transition {
+                    return Ok(None);
+                }
+                if c["desktopUnavailable"] == true {
+                    return Ok(Some(self.notice("desktop_unavailable", false)));
+                }
+                if self.metadata.signed_out
+                    || c.get("repaint").is_some()
+                    || c.get("desktopUnavailable").is_some_and(|v| v != false)
+                    || c.get("desktopGeneration")
+                        .is_some_and(|v| v.as_i64() != Some(self.metadata.desktop_generation))
+                    || c.get("geometry").is_some_and(|g| {
+                        Geometry::read(g).ok().as_ref() != Some(&self.metadata.geometry)
+                    })
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(self.notice("stream_idle", false)));
+            }
+            "desktop_switching" => {
+                self.switching = self.service;
+                self.metadata.transition = false;
+                self.metadata.windows_progress.clear();
+                return Ok(Some(self.notice(kind, false)));
+            }
+            "transition_video" if self.service && self.switching && !self.metadata.transition => {
+                self.metadata.geometry = Geometry::read(&c["geometry"])?;
+                self.metadata.transition = true;
+                self.metadata.signed_out = true;
+                self.metadata.h264 = false;
+                self.metadata.jpeg_fallback = false;
+                self.metadata.jpeg_regions = false;
+                self.metadata.windows_progress = match c["windowsProgress"].as_str() {
+                    Some("welcome") => "welcome",
+                    Some("signing_out") => "signing_out",
+                    _ => "",
+                }
+                .into();
+            }
+            "codec_changed" | "stream_geometry" => {
+                if self.switching && (kind != "stream_geometry" || c["serviceVideo"] != true) {
+                    return Err(invalid("Missing replacement desktop source."));
+                }
+                self.configure(c, kind == "codec_changed")?;
+            }
+            _ => return Err(invalid("Unexpected screen stream control.")),
+        }
+        Ok(Some(self.notice(kind, true)))
+    }
+
+    fn image(&mut self, p: Packet) -> io::Result<Frame> {
+        if self.switching
+            && (!self.metadata.transition || p.kind != 1 || p.sequence <= self.last_sequence)
+            || (p.kind == 2 && !self.metadata.h264)
+            || (p.kind == 4 && !self.metadata.jpeg_regions)
+            || !matches!(p.kind, 1 | 2 | 4)
+        {
+            return Err(invalid("Unnegotiated screen packet."));
+        }
+        self.last_sequence = p.sequence;
+        Ok(Frame {
+            kind: p.kind,
+            sequence: p.sequence,
+            payload: p.data,
+            captured_ms: p.captured,
+            encode_ms: p.encode_ms,
+            ..self.metadata.clone()
+        })
+    }
+}
+
+async fn ack(stream: &mut (impl AsyncWrite + Unpin), sequence: i64) -> io::Result<()> {
+    wire::send(stream, &json!({"sequence":sequence})).await
+}
+
+fn ack_before_decode(windows: bool, label: &str, kind: u8) -> bool {
+    if windows {
+        matches!(kind, 1 | 2)
+    } else {
+        label == "Direct WAN" && kind == 2
+    }
+}
+
+async fn confirmed(state: &State, frame: &Frame) -> io::Result<bool> {
+    let mut status = state.desktop.subscribe();
+    loop {
+        state.check()?;
+        {
+            let desktop = status.borrow_and_update();
+            if desktop.generation > frame.desktop_generation {
+                return Ok(false);
+            }
+            if desktop.generation == frame.desktop_generation && desktop.ready {
+                return Ok(desktop.sign_in == frame.signed_out);
+            }
+        }
+        state.poll.notify_one();
+        tokio::select! {
+            result=status.changed()=>result.map_err(|_|io::ErrorKind::ConnectionAborted)?,
+            _=sleep(Duration::from_millis(100))=>(),
+        }
+    }
+}
+
+async fn ready(state: &State, force_fresh: bool) -> io::Result<Desktop> {
+    let mut status = state.desktop.subscribe();
+    if force_fresh {
+        state.poll.notify_one();
+        status
+            .changed()
+            .await
+            .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+    }
+    loop {
+        state.check()?;
+        let current = status.borrow_and_update().clone();
+        if current.ready {
+            return Ok(current);
+        }
+        status
+            .changed()
+            .await
+            .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+    }
+}
+
+async fn monitor_lan(state: &State, cancel: &AtomicBool, live: &Cell<Option<(i64, Instant)>>) {
+    loop {
+        sleep(Duration::from_secs(5)).await;
+        let desktop = state.desktop.borrow().clone();
+        let permitted = || {
+            !cancel.load(Ordering::Acquire)
+                && live.get().is_some_and(|(generation, time)| {
+                    generation == desktop.generation && time.elapsed() < Duration::from_secs(3)
+                })
+                && state.current(&desktop).is_ok()
+        };
+        if desktop.require_tools().is_err() || !permitted() {
+            continue;
+        }
+        let using_lan = state
+            .label
+            .read()
+            .is_ok_and(|label| label.as_str() == "Direct LAN");
+        if state.route.should_probe_lan(using_lan)
+            && state.route.require().await.is_ok()
+            && let Some(candidate) =
+                super::discovery::active_lan(&state.route.network, &state.route.peer, permitted)
+                    .await
+            && permitted()
+        {
+            state.route.note_lan(candidate);
+        }
+    }
+}
+
+impl Session {
+    /// Transfer encoded packets in wire order. The caller must decode in order
+    /// and discard replaced display frames rather than queuing screenshots.
+    pub fn stream(
+        &self,
+        options: &StreamOptions,
+        cancel: &AtomicBool,
+        mut receive: impl FnMut(Frame) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let state = self.state();
+        state.require_owner()?;
+        self.runtime.block_on(async {
+            let live = Cell::new(None);
+            let mut display = |frame: Frame| {
+                let active = !frame.signed_out
+                    && !frame.transition
+                    && (frame.kind != 3 || frame.control == "stream_idle");
+                let generation = frame.desktop_generation;
+                receive(frame)?;
+                live.set(active.then(|| (generation, Instant::now())));
+                Ok(())
+            };
+            let guard = async {
+                loop {
+                    state.check()?;
+                    sleep(Duration::from_millis(100)).await;
+                }
+            };
+            tokio::select! {
+                biased;
+                _=cancelled(cancel)=>Ok(()),
+                loss=guard=>loss,
+                _=monitor_lan(state, cancel, &live), if options.discover_routes
+                    && state.route.peer.platform == "windows"
+                    && !state.route.peer.support_id.is_empty() => Ok(()),
+                result=run(state,options,cancel,&mut display)=>result,
+            }
+        })
+    }
+}
+
+async fn run(
+    state: &State,
+    options: &StreamOptions,
+    cancel: &AtomicBool,
+    receive: &mut impl FnMut(Frame) -> io::Result<()>,
+) -> io::Result<()> {
+    if options.recovering {
+        // State::beat verifies that this is the same authenticated session
+        // even across a change in desktop generation or capture process.
+        ready(state, true).await?;
+        state.require_owner()?;
+    }
+    let (mut client, label) = timeout(Duration::from_secs(30), state.route.open(false))
+        .await
+        .map_err(expired)??;
+    state.set_route(label);
+    let mut viewing = crate::session::input::Viewing::begin(state);
+    let economy = options.relay_economy && label == "Relay";
+    let fps = options.fps.clamp(1, if economy { 3 } else { 30 });
+    let mut monitor = options.monitor;
+    let mut fresh = false;
+    let transport_id = uuid::Uuid::new_v4().simple().to_string();
+    loop {
+        let desktop = ready(state, fresh).await?;
+        let windows = !desktop.android;
+        let follow = windows && desktop.follows;
+        let interactive = fps >= 30 && (windows || label == "Direct WAN");
+        let mut request=state.request("screen.stream",json!({
+            "codec":"auto","h264":options.h264,"fps":fps,"monitor":monitor,
+            "followDesktop":follow, "retryDesktopStart":follow, "serviceVideo":follow,
+            "transitionVideo":follow, "desktopPause":windows, "interactiveFps":if interactive {60}else{0},
+            "maxWidth":if economy {1280}else{1920}, "quality":if economy {55}else{65},
+            "relayEconomy":economy, "streamIdle":windows, "jpegRegions":windows && interactive,
+        }),options.seconds.clamp(1,if windows {12*3600}else{300}))?;
+        request.id.clone_from(&transport_id);
+        request.desktop_generation = desktop.generation;
+        let mut reply = timeout(Duration::from_secs(30), async {
+            wire::send(&mut client, &request).await?;
+            wire::read(&mut client).await
+        })
+        .await
+        .map_err(expired)??;
+        if reply["id"] != transport_id {
+            return Err(invalid("Unexpected stream reply."));
+        }
+        if reply["ok"] != true {
+            if follow && reply["error"] == "session_changed" && reply["keepAlive"] == true {
+                viewing.clear();
+                receive(Frame {
+                    kind: 3,
+                    control: "desktop_switching".into(),
+                    ..Default::default()
+                })?;
+                fresh = true;
+                monitor = 0;
+                continue;
+            }
+            return Err(wire::remote_error(&reply));
+        }
+        let init = reply["data"].take();
+        if init["shuttingDown"] == true || init["error"] == "device_shutting_down" {
+            return Err(wire::shutdown());
+        }
+        let mut video = Video::start(
+            &init,
+            desktop.generation,
+            follow,
+            windows,
+            options,
+            interactive,
+        )?;
+        receive(video.notice("stream_started", true))?;
+        loop {
+            let packet = if video.idle_notices && !video.metadata.signed_out {
+                timeout(Duration::from_secs(8), Packet::read(&mut client))
+                    .await
+                    .map_err(expired)??
+            } else {
+                Packet::read(&mut client).await?
+            };
+            state.check()?;
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let received = Instant::now();
+            if packet.kind == 3 {
+                let info: Value = serde_json::from_slice(&packet.data)?;
+                let notice = video.control(&info)?;
+                ack(&mut client, -1).await?;
+                if let Some(mut frame) = notice {
+                    if frame.control == "stream_idle" {
+                        if viewing.idle(&mut frame) {
+                            receive(frame)?;
+                        }
+                        continue;
+                    }
+                    viewing.clear();
+                    if matches!(
+                        frame.control.as_str(),
+                        "desktop_switching" | "stream_geometry" | "desktop_unavailable"
+                    ) {
+                        state.poll.notify_one();
+                    }
+                    receive(frame)?;
+                }
+                if follow && info["type"] == "desktop_switching" && info["followDesktop"] == true {
+                    fresh = true;
+                    monitor = 0;
+                    break;
+                }
+                continue;
+            }
+            let mut frame = video.image(packet)?;
+            let sequence = frame.sequence;
+            let immediate = ack_before_decode(windows, label, frame.kind);
+            if immediate {
+                ack(&mut client, sequence).await?;
+            }
+            let allowed = if frame.transition {
+                received.elapsed() < Duration::from_millis(500)
+            } else if video.service {
+                confirmed(state, &frame).await?
+            } else {
+                true
+            };
+            if allowed && !cancel.load(Ordering::Acquire) {
+                state.check()?;
+                viewing.observe(&mut frame)?;
+                receive(frame)?;
+            }
+            if !immediate {
+                ack(&mut client, sequence).await?;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_video_transport_drop_can_retry_but_end_shutdown_or_denial_never_do() {
+        let mut video = Video::start(
+            &config(),
+            4,
+            true,
+            true,
+            &StreamOptions {
+                h264: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        for (notice, code, again) in [
+            (
+                json!({"type":"stream_error","error":"stream_failed"}),
+                "stream_failed",
+                true,
+            ),
+            (
+                json!({"type":"stream_error","error":"session_changed"}),
+                "session_changed",
+                true,
+            ),
+            (
+                json!({"type":"stream_error","error":"desktop_ending"}),
+                "desktop_ending",
+                true,
+            ),
+            (json!({"type":"session_ended"}), "session_ended", false),
+            (
+                json!({"type":"session_ended","shuttingDown":true}),
+                "device_shutting_down",
+                false,
+            ),
+            (
+                json!({"type":"stream_error","error":"access_denied"}),
+                "access_denied",
+                false,
+            ),
+            (
+                json!({"type":"stream_error","error":"cancelled_or_timeout"}),
+                "cancelled_or_timeout",
+                false,
+            ),
+            (
+                json!({"type":"stream_error","error":"consent_required"}),
+                "consent_required",
+                false,
+            ),
+        ] {
+            let e = video.control(&notice).unwrap_err();
+            assert_eq!(wire::remote_error_code(&e), Some(code));
+            assert_eq!(recoverable_stream_error(&e), again);
+        }
+        assert!(recoverable_stream_error(
+            &io::ErrorKind::UnexpectedEof.into()
+        ));
+        assert!(recoverable_stream_error(
+            &io::ErrorKind::ConnectionReset.into()
+        ));
+        assert!(!recoverable_stream_error(&invalid("malformed image")));
+        assert!(!recoverable_stream_error(
+            &io::ErrorKind::PermissionDenied.into()
+        ));
+    }
+
+    #[test]
+    fn android_rotation_and_ack_timing_follow_capabilities() {
+        let mut data = json!({"type":"stream_started","codec":"jpeg","signedOut":false,
+            "geometry":{"x":0,"y":0,"width":1080,"height":1920,"layoutId":"portrait"}});
+        let options = StreamOptions {
+            h264: true,
+            ..Default::default()
+        };
+        let mut v = Video::start(&data, 0, false, false, &options, false).unwrap();
+        assert!(!v.service && !v.metadata.h264 && !v.metadata.jpeg_regions);
+        data["geometry"] = json!({"x":0,"y":0,"width":1920,"height":1080,"layoutId":"landscape"});
+        data["codec"] = "h264".into();
+        data["type"] = "stream_geometry".into();
+        let changed = v.control(&data).unwrap().unwrap();
+        assert!(changed.reset_decoder && changed.h264 && changed.geometry.layout_id == "landscape");
+        let fallback = v
+            .control(&json!({"type":"codec_changed","codec":"jpeg","reason":"encoder unavailable"}))
+            .unwrap()
+            .unwrap();
+        assert!(fallback.jpeg_fallback && !fallback.h264);
+        assert!(
+            !v.control(&json!({"type":"codec_changed","codec":"jpeg","reason":" "}))
+                .unwrap()
+                .unwrap()
+                .jpeg_fallback
+        );
+        for label in ["Direct LAN", "Relay", "Direct WAN"] {
+            assert!(ack_before_decode(true, label, 1) && ack_before_decode(true, label, 2));
+            assert!(!ack_before_decode(true, label, 4) && !ack_before_decode(false, label, 1));
+            assert_eq!(ack_before_decode(false, label, 2), label == "Direct WAN");
+        }
+        let end = v
+            .control(&json!({"type":"session_ended","error":"device_shutting_down"}))
+            .unwrap_err();
+        assert_eq!(end.kind(), io::ErrorKind::ConnectionAborted);
+    }
+    fn config() -> Value {
+        json!({"type":"stream_started","geometry":{"x":0,"y":0,"width":1920,"height":1080,"layoutId":"A"},
+            "codec":"h264","signedOut":false,"jpegRegions":true,"serviceVideo":true,"streamIdle":true,"desktopGeneration":4})
+    }
+    #[test]
+    fn switching_retires_old_h264_and_region_canvas() {
+        let mut start = config();
+        let options = StreamOptions {
+            h264: true,
+            ..Default::default()
+        };
+        let mut video = Video::start(&start, 4, true, true, &options, true).unwrap();
+        assert!(video.metadata.h264 && video.metadata.jpeg_regions);
+        let idle = json!({"type":"stream_idle"});
+        let status = video.control(&idle).unwrap().unwrap();
+        assert_eq!(status.control, "stream_idle");
+        assert_eq!(status.desktop_generation, 4);
+        assert!(
+            !status.reset_decoder && status.payload.is_empty() && status.input_target.is_none()
+        );
+        assert!(
+            video
+                .control(&json!({"type":"stream_idle","desktopGeneration":3}))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            video
+                .control(&json!({"type":"stream_idle","desktopUnavailable":true}))
+                .unwrap()
+                .unwrap()
+                .control,
+            "desktop_unavailable"
+        );
+        video.control(&json!({"type":"desktop_switching"})).unwrap();
+        assert!(video.control(&idle).unwrap().is_none());
+        let notice=video.control(&json!({"type":"transition_video","geometry":start["geometry"],"windowsProgress":"welcome"}))
+            .unwrap().unwrap();
+        assert!(
+            notice.transition
+                && notice.signed_out
+                && notice.reset_decoder
+                && !notice.h264
+                && !notice.jpeg_regions
+        );
+        assert!(
+            video
+                .image(Packet {
+                    kind: 2,
+                    sequence: 1,
+                    captured: 1,
+                    encode_ms: 1.0,
+                    data: vec![0]
+                })
+                .is_err()
+        );
+        start["type"] = "stream_geometry".into();
+        start["desktopGeneration"] = 5.into();
+        let notice = video.control(&start).unwrap().unwrap();
+        assert!(notice.h264 && !notice.transition && !notice.signed_out && notice.reset_decoder);
+        assert_eq!(notice.desktop_generation, 5);
+    }
+    #[tokio::test]
+    async fn parses_big_endian_packed_header_and_acks_sequence() {
+        use tokio::io::AsyncWriteExt;
+        let mut packet = Vec::new();
+        packet.write_u32(27).await.unwrap();
+        packet.write_u8(1).await.unwrap();
+        packet.write_i64(42).await.unwrap();
+        packet.write_i64(1000).await.unwrap();
+        packet.write_f64(3.5).await.unwrap();
+        packet.write_all(&[1, 2]).await.unwrap();
+        let image = Packet::read(&mut packet.as_slice()).await.unwrap();
+        assert_eq!(image.data, [1, 2]);
+        assert_eq!(image.encode_ms, 3.5);
+        let mut out = Vec::new();
+        ack(&mut out, image.sequence).await.unwrap();
+        assert_eq!(
+            wire::read(&mut out.as_slice()).await.unwrap(),
+            json!({"sequence":42})
+        );
+    }
+}

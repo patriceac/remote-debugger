@@ -1,0 +1,393 @@
+//! Device-scoped preferences in the existing user's DPAPI stores. Reading or
+//! editing these never changes roster membership or contacts a receiver.
+use super::{Controller, Peer, denied, enrollment, invalid, is_hex, relay::expired};
+use if_addrs::IfAddr;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{collections::HashSet, io, net::Ipv4Addr, path::Path, sync::Mutex, time::Duration};
+use tokio::{
+    net::{UdpSocket, lookup_host},
+    time::timeout,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetIfEntry2, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IF_ROW2,
+};
+
+const NICK: &str = "device-cursor-names.dpapi";
+const DIRECT: &str = "device-wan-addresses.dpapi";
+const WAKE: &str = "device-wake-settings.dpapi";
+static STORE: Mutex<()> = Mutex::new(());
+
+#[derive(Default, Clone, Debug, Eq, PartialEq)]
+pub struct DeviceOptions {
+    pub nickname: String,
+    pub direct: String,
+    pub wake: Option<WakeSettings>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeSettings {
+    pub mac_address: String,
+    #[serde(default)]
+    pub destination: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub helper_fingerprint: String,
+}
+
+fn default_port() -> u16 {
+    9
+}
+
+pub(super) fn normalize_mac(value: &str) -> io::Result<String> {
+    let compact = value.trim().replace([':', '-'], "");
+    if !is_hex(&compact, 12) {
+        return Err(invalid("Invalid unicast MAC address."));
+    }
+    let mut bytes = [0u8; 6];
+    hex::decode_to_slice(compact, &mut bytes).map_err(|_| denied())?;
+    if bytes == [0; 6] || (bytes[0] & 1) != 0 {
+        return Err(invalid("Invalid unicast MAC address."));
+    }
+    Ok(bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":"))
+}
+
+pub(super) fn host(value: &str) -> io::Result<String> {
+    if value.is_empty() || value.len() > 253 {
+        return Err(invalid("Invalid host name."));
+    }
+    if value.parse::<Ipv4Addr>().is_err() {
+        let value = value.strip_suffix('.').unwrap_or(value);
+        if value.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+            || value.split('.').any(|p| {
+                p.is_empty()
+                    || p.len() > 63
+                    || p.starts_with('-')
+                    || p.ends_with('-')
+                    || !p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+        {
+            return Err(invalid("Invalid IPv4 address or host name."));
+        }
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+fn direct(value: &str) -> io::Result<Option<Value>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let (name, port) = if let Some((name, port)) = value.split_once(':') {
+        if !port.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(invalid("Invalid direct port."));
+        }
+        (
+            name,
+            port.parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .ok_or_else(|| invalid("Invalid direct port."))?,
+        )
+    } else {
+        (value, 45832)
+    };
+    Ok(Some(json!({"host":host(name)?,"port":port})))
+}
+
+impl WakeSettings {
+    pub fn new(mac_address: &str, destination: &str, port: u16) -> io::Result<Self> {
+        Self {
+            mac_address: mac_address.into(),
+            destination: destination.into(),
+            port,
+            helper_fingerprint: String::new(),
+        }
+        .validated()
+    }
+
+    fn validated(mut self) -> io::Result<Self> {
+        self.mac_address = normalize_mac(&self.mac_address)?;
+        self.destination = self.destination.trim().to_owned();
+        if !self.destination.is_empty() {
+            self.destination = host(&self.destination)?;
+        }
+        if self.port == 0
+            || (!self.helper_fingerprint.is_empty() && !is_hex(&self.helper_fingerprint, 64))
+        {
+            return Err(invalid("Invalid Wake destination or helper."));
+        }
+        self.helper_fingerprint.make_ascii_uppercase();
+        Ok(self)
+    }
+}
+
+fn read(root: &Path, file: &str) -> io::Result<Map<String, Value>> {
+    match enrollment::read(&root.join(file)) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn get_wake(root: &Path, id: &str) -> io::Result<Option<WakeSettings>> {
+    read(root, WAKE)?
+        .remove(id)
+        .map(|row| {
+            let value: WakeSettings = serde_json::from_value(row)?;
+            value.validated()
+        })
+        .transpose()
+}
+
+fn merge(rows: &mut Map<String, Value>, id: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        if let (Some(Value::Object(existing)), Value::Object(delta)) = (rows.get_mut(id), &value) {
+            existing.extend(delta.clone());
+        } else {
+            rows.insert(id.to_owned(), value);
+        }
+    } else {
+        rows.remove(id);
+    }
+}
+
+fn update(root: &Path, file: &str, id: &str, value: Option<Value>) -> io::Result<()> {
+    let mut rows = read(root, file)?;
+    merge(&mut rows, id, value);
+    enrollment::save(root, file, &mut serde_json::to_vec(&rows)?)
+}
+
+impl Controller {
+    /// This is a local view of the last authenticated roster. Unknown or
+    /// cached-only identities cannot change settings or receive wake requests.
+    pub fn may_manage(&self, peer: &Peer) -> bool {
+        self.network
+            .approved
+            .read()
+            .is_ok_and(|set| set.get(&peer.fingerprint) == Some(&peer.platform))
+    }
+
+    fn device_root(&self, peer: &Peer) -> io::Result<&Path> {
+        self.network.check()?;
+        if !self.may_manage(peer) {
+            return Err(denied());
+        }
+        Ok(&self.network.profile.root)
+    }
+
+    pub fn device_options(&self, peer: &Peer) -> io::Result<DeviceOptions> {
+        let root = self.device_root(peer)?;
+        let _guard = STORE.lock().map_err(|_| denied())?;
+        let id = &peer.fingerprint;
+        let nickname = read(root, NICK)?
+            .get(id)
+            .and_then(|v| v.as_str())
+            .filter(|s| s.encode_utf16().count() <= 28 && !s.chars().any(char::is_control))
+            .unwrap_or_default()
+            .to_owned();
+        let direct = super::discovery::wan(root, id)
+            .map(|a| format!("{}:{}", a.host, a.port))
+            .unwrap_or_default();
+        let wake = if peer.platform == "windows" {
+            get_wake(root, id)?
+        } else {
+            None
+        };
+        Ok(DeviceOptions {
+            nickname,
+            direct,
+            wake,
+        })
+    }
+
+    pub fn save_cursor_name(&self, peer: &Peer, value: &str) -> io::Result<()> {
+        let value = value.trim();
+        if value.encode_utf16().count() > 28 || value.chars().any(char::is_control) {
+            return Err(invalid("Invalid cursor nickname."));
+        }
+        let root = self.device_root(peer)?;
+        let _guard = STORE.lock().map_err(|_| denied())?;
+        update(
+            root,
+            NICK,
+            &peer.fingerprint,
+            (!value.is_empty()).then(|| json!(value)),
+        )
+    }
+
+    pub fn save_direct_address(&self, peer: &Peer, value: &str) -> io::Result<()> {
+        let address = direct(value)?;
+        let root = self.device_root(peer)?;
+        let _guard = STORE.lock().map_err(|_| denied())?;
+        update(root, DIRECT, &peer.fingerprint, address)
+    }
+
+    pub fn save_wake_settings(&self, peer: &Peer, settings: &WakeSettings) -> io::Result<()> {
+        if peer.platform != "windows" || !settings.helper_fingerprint.is_empty() {
+            return Err(denied());
+        }
+        let settings = settings.clone().validated()?;
+        let root = self.device_root(peer)?;
+        let _guard = STORE.lock().map_err(|_| denied())?;
+        let id = &peer.fingerprint;
+        if get_wake(root, id)?.is_some_and(|s| !s.helper_fingerprint.is_empty()) {
+            return Err(denied());
+        }
+        update(root, WAKE, id, Some(serde_json::to_value(settings)?))
+    }
+
+    /// Called only on an explicit Wake action. Saves and discovery cannot
+    /// dispatch a packet. The displayed address must still match storage.
+    pub fn send_saved_wake(&self, peer: &Peer, shown: &WakeSettings) -> io::Result<()> {
+        if peer.platform != "windows" || !shown.helper_fingerprint.is_empty() {
+            return Err(denied());
+        }
+        let same = || {
+            let root = self.device_root(peer)?;
+            let _guard = STORE.lock().map_err(|_| denied())?;
+            if get_wake(root, &peer.fingerprint)?.as_ref() != Some(shown) {
+                return Err(denied());
+            }
+            Ok(())
+        };
+        same()?;
+        self.runtime.block_on(async {
+            timeout(Duration::from_secs(20), async {
+                let packet = packet(&shown.mac_address)?;
+                let destinations = destinations(shown).await?;
+                same()?;
+                if destinations.is_empty() {
+                    return Err(io::ErrorKind::NetworkUnreachable.into());
+                }
+                let mut sent = false;
+                for (source, address) in destinations {
+                    let Ok(socket) = UdpSocket::bind((source, 0)).await else {
+                        continue;
+                    };
+                    if socket.set_broadcast(true).is_err() {
+                        continue;
+                    }
+                    for _ in 0..3 {
+                        if socket
+                            .send_to(&packet, (address, shown.port))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        sent = true;
+                    }
+                }
+                if !sent {
+                    return Err(io::ErrorKind::NotConnected.into());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(expired)?
+        })
+    }
+}
+
+fn packet(value: &str) -> io::Result<[u8; 102]> {
+    let mac = hex::decode(normalize_mac(value)?.replace(':', "")).map_err(|_| denied())?;
+    let mut packet = [0xff; 102];
+    for copy in packet[6..].as_chunks_mut::<6>().0 {
+        copy.copy_from_slice(&mac);
+    }
+    Ok(packet)
+}
+
+async fn destinations(settings: &WakeSettings) -> io::Result<HashSet<(Ipv4Addr, Ipv4Addr)>> {
+    let mut endpoints = HashSet::new();
+    if !settings.destination.is_empty() {
+        for address in lookup_host((settings.destination.as_str(), settings.port)).await? {
+            if let std::net::IpAddr::V4(ip) = address.ip() {
+                endpoints.insert((Ipv4Addr::UNSPECIFIED, ip));
+            }
+            if endpoints.len() == 8 {
+                break;
+            }
+        }
+        return Ok(endpoints);
+    }
+    for adapter in if_addrs::get_if_addrs()? {
+        if !adapter.is_oper_up() || adapter.is_loopback() {
+            continue;
+        }
+        let (Some(index), IfAddr::V4(addr)) = (adapter.index, adapter.addr) else {
+            continue;
+        };
+        if !(1..31).contains(&addr.prefixlen) {
+            continue;
+        }
+        let mut row = MIB_IF_ROW2 {
+            InterfaceIndex: index,
+            ..Default::default()
+        };
+        // SAFETY: GetIfEntry2 fills the local, initialized interface structure.
+        if unsafe { GetIfEntry2(&mut row) } != 0
+            || !matches!(row.Type, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
+            || row.PhysicalAddressLength != 6
+            || row.PhysicalAddress[0] & 1 != 0
+            || row.PhysicalAddress[..6] == [0; 6]
+        {
+            continue;
+        }
+        endpoints.insert((addr.ip, addr.ip | !addr.netmask));
+        if endpoints.len() == 32 {
+            break;
+        }
+    }
+    Ok(endpoints)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wake_packet_and_routes_are_validated_offline() {
+        let bytes = packet("02-01-02-03-04-FE").unwrap();
+        assert_eq!(&bytes[..6], &[0xff; 6]);
+        assert!(
+            bytes[6..]
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .all(|s| *s == [2, 1, 2, 3, 4, 0xfe])
+        );
+        assert!(packet("01:00:00:00:00:01").is_err() && packet("000000000000").is_err());
+        assert_eq!(
+            direct(" Example.test ").unwrap().unwrap(),
+            json!({"host":"example.test","port":45832})
+        );
+        for value in [
+            "peer:0",
+            "a:65536",
+            "[::1]:3",
+            "https://example.test",
+            "user@peer",
+            "..host",
+        ] {
+            assert!(direct(value).is_err());
+        }
+    }
+    #[test]
+    fn changing_a_single_address_preserves_other_records_and_newer_metadata() {
+        let mut rows: Map<String, Value> =
+            serde_json::from_value(json!({"a":{"port":4,"other":"keep"},"b":{"port":7}})).unwrap();
+        merge(&mut rows, "a", direct("example.test:20").unwrap());
+        assert_eq!(rows["a"]["other"], "keep");
+        assert_eq!(rows["b"]["port"], 7);
+        merge(&mut rows, "a", None);
+        assert!(rows.get("a").is_none());
+        assert_eq!(rows["b"]["port"], 7);
+    }
+}

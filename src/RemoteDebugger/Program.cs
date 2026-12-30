@@ -9,6 +9,8 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (TrialPanel.Requested(args)) return TrialPanel.Open(args);
+        if (args.Length == 0 && SupportInstaller.UpdateGuard.TryOpenTrialDesktop()) return 0;
         if (args is ["--startup"] && NativeStandby.StartTray()) return 0;
         if (args is ["--restore-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.RestoreStandby();
         if (args is ["--check-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.Preflight();
@@ -93,6 +95,12 @@ public static class Program
         using var instance = SingleInstance.ForCurrentSession(loopbackOnly, dataRoot);
         if (!instance.TryAcquire())
         {
+#if RD_NATIVE_DESKTOP
+            // The native workspace owns only the GUI. A broker-launched,
+            // registered receiver must still be able to attach its user pipe.
+            if (silentStartup && startupPreparationError == null && ConsoleShare.RegisteredLaunch(args, Vault.DefaultRoot))
+                return ConsoleShare.RunRegisteredReceiver();
+#endif
             // Windows startup must not surface an already-running workspace.
             if (silentStartup) return 0;
             if (instance.ActivateExistingAsync().GetAwaiter().GetResult()) return 0;

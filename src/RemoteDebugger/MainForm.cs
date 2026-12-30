@@ -230,7 +230,7 @@ public sealed partial class MainForm : Forms.Form
     private readonly MaintenanceSession agentMaintenance;
     private readonly SettingsDialog settingsDialog;
 
-    public MainForm(bool startAgent = true, string? dataRoot = null, bool loopbackOnly = false, string? startupPreparationError = null, string? languageOverride = null, bool enableSupport = false, bool startInTray = false, bool presenceView = false)
+    public MainForm(bool startAgent = true, string? dataRoot = null, bool loopbackOnly = false, string? startupPreparationError = null, string? languageOverride = null, bool enableSupport = false, bool startInTray = false, bool presenceView = false, bool loadSavedConnection = true)
     {
         // Build the entire 96-DPI layout before WinForms applies startup DPI.
         // Otherwise early layout can consume the scale factor while later
@@ -276,7 +276,7 @@ public sealed partial class MainForm : Forms.Form
         InitializeViewer();
         InitializeFileDrop();
         InitializeWorkspaceState();
-        if (!presenceView) LoadSavedConnection();
+        if (!presenceView && loadSavedConnection) LoadSavedConnection();
         InitializeTheme();
         SupportPlatform.ManagedRelaunchRequested += OnManagedRelaunchRequested;
 
@@ -816,6 +816,11 @@ public sealed partial class MainForm : Forms.Form
         }
         renderTimer.Start();
         _ = PumpInputAsync();
+        if (RequestedPanel is { } panel)
+        {
+            await ShowTrialPanelAsync(panel);
+            return;
+        }
         if (AttendedRestartTarget is { } machine)
         {
             shown = true; Opacity = 1; await OpenAttendedRestartAsync(machine); return;
@@ -1447,7 +1452,7 @@ public sealed partial class MainForm : Forms.Form
         rolePages.SelectedIndex = index;
         controllerNavCaption.Visible = index == 1; navConnection.Visible = index == 1; navScreen.Visible = index == 1; navFiles.Visible = index == 1;
         RefreshAdvancedTools(index == 1);
-        if (index == 0 && agent == null && !quitting && !agentIdle && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
+        if (index == 0 && RequestedPanel == null && agent == null && !quitting && !agentIdle && (!PrivateInternet || privateSupportEnabled)) { StartAgent(); _ = PrepareAgentAsync(); }
         if (index == 1 && !supportSession)
         {
             SetFooterMessage(() => UiText.ChoosePc);

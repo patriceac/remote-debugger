@@ -1,0 +1,303 @@
+//! Read the same payload-free incident records as IncidentLog. This command
+//! never creates the directory or prunes the user's saved diagnostic files.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read},
+    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+
+const LIMIT: u64 = 8 * 1024 * 1024;
+
+// Keep the report schema explicit. Unknown fields in a file (for example
+// credentials or payload data accidentally logged by a newer build) must
+// never appear in the CLI's read-only diagnostics.
+macro_rules! record {
+    ($name:ident { $($key:ident:$ty:ty),* $(,)? }) => {
+        #[derive(Default,Serialize,Deserialize)]
+        #[serde(rename_all="camelCase",default)]
+        struct $name { $( $key:$ty, )* }
+    };
+}
+record!(Report {
+    id:String, first_seen:String, last_seen:String, occurrences:i32, failure:Event, history:Vec<Event>
+});
+record!(Event {
+    at:String, name:String, context:Context, error_code:Option<String>,
+    exception_type:Option<String>, h_result:Option<i32>, stack_trace:Option<String>
+});
+record!(Context {
+    machine:String, role:String, version:String, session:String, route:String, connected:bool,
+    fresh_frame:bool, input_enabled:bool, input_suspended:bool, focused:bool, frame_age_ms:Option<f64>,
+    screen_route:String, screen_transport:String, heartbeat_transport:String, peer_fingerprint:String,
+    signing_in:bool,desktop_timing:Option<DesktopTiming>,viewer_timing:Option<ViewerTiming>
+});
+record!(DesktopTiming {
+    generation:i64, lost_to_observed_ms:Option<i64>, observed_to_ready_ms:i64, ready_to_capture_ms:i64,
+    geometry_to_display_ms:Option<i64>, user_desktop_wait_ms:i64, transition:Option<Transition>,
+    setup:Option<Setup>, repaint:Option<Repaint>, packet_ms:Option<i64>, decoded_ms:Option<i64>,
+    released_ms:Option<i64>, first_bytes:Option<i32>
+});
+record!(ViewerTiming {
+    generation:i64,transition_frames:i32,first_transition_ms:Option<i64>,first_desktop_ms:i64,
+    elapsed_ms:i64,max_gap_ms:i64,max_visible_gap_ms:i64,max_black_ms:i64
+});
+record!(Transition {
+    state:String,event_ms:Option<i64>,first_ms:Option<i64>,last_ms:Option<i64>,frames:i32,
+    max_gap_ms:i64,wait_ms:Option<BTreeMap<String,i64>>,busy_replies:i32,max_pull_ms:i64,
+    max_between_pulls_ms:i64,new_console_ms:Option<i64>,new_pipe_ms:Option<i64>
+});
+record!(Setup {
+    wait_ms: i64,
+    pipe_ms: i64,
+    confirm_ms: i64
+});
+record!(Repaint {
+    elapsed_ms:i64,polls:i32,busy:i32,off_desktop:i32,max_capture_ms:i64,max_wait_ms:i64,
+    clock_ms:Option<i64>,first_switch_ms:Option<i64>,last_black_ms:Option<i64>
+});
+
+pub fn valid_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn row(
+    bytes: &[u8],
+    id: &str,
+    cutoff: OffsetDateTime,
+    detailed: bool,
+    matches: &impl Fn(&Event) -> bool,
+) -> Option<(OffsetDateTime, Value)> {
+    let report: Report =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)).ok()?;
+    let seen = OffsetDateTime::parse(&report.last_seen, &Rfc3339).ok()?;
+    let first = OffsetDateTime::parse(&report.first_seen, &Rfc3339).ok()?;
+    if report.id != id
+        || first.date() <= cutoff.date()
+        || seen < cutoff
+        || first > seen
+        || report.occurrences < 1
+        || report.history.len() > 256
+        || report.failure.name.is_empty()
+        || !matches(&report.failure)
+    {
+        return None;
+    }
+    let result = if detailed {
+        serde_json::to_value(report).ok()?
+    } else {
+        let frame = &report.failure;
+        if [
+            frame.name.len(),
+            frame.context.machine.len(),
+            frame.context.version.len(),
+        ]
+        .into_iter()
+        .any(|n| n > 4096)
+        {
+            return None;
+        }
+        json!({"id":report.id,"firstSeen":report.first_seen,"lastSeen":report.last_seen,
+            "occurrences":report.occurrences,"name":frame.name,"machine":frame.context.machine,"version":frame.context.version})
+    };
+    Some((seen, result))
+}
+
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file()
+        || info.len() > LIMIT
+        || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
+pub fn read(root: &Path, filter: &str, cancel: &AtomicBool) -> io::Result<Value> {
+    let reports = scan(
+        root,
+        filter,
+        cancel,
+        !filter.is_empty(),
+        if filter.is_empty() { 100 } else { 1 },
+        |_| true,
+    )?;
+    Ok(json!({"reports":reports,"directory":root.join("support-reports")}))
+}
+
+/// Return the most recent two incidents for this device. A known fingerprint
+/// takes precedence over a reused hostname or address.
+pub fn recent_errors(
+    root: &Path,
+    fingerprint: &str,
+    address: &str,
+    alias: &str,
+) -> io::Result<Vec<Value>> {
+    scan(root, "", &AtomicBool::new(false), true, 2, |event| {
+        let context = &event.context;
+        if context.role != "controller"
+            || !matches!(
+                event.name.as_str(),
+                "route_failed"
+                    | "synchronization_failed"
+                    | "connection_lost"
+                    | "stream_interrupted"
+                    | "stream_failed"
+            )
+        {
+            return false;
+        }
+        if !context.peer_fingerprint.is_empty() {
+            return context.peer_fingerprint.eq_ignore_ascii_case(fingerprint);
+        }
+        !context.machine.is_empty()
+            && [address, alias]
+                .iter()
+                .any(|name| name.to_uppercase() == context.machine.to_uppercase())
+    })
+}
+
+fn scan(
+    root: &Path,
+    filter: &str,
+    cancel: &AtomicBool,
+    detailed: bool,
+    limit: usize,
+    matches: impl Fn(&Event) -> bool,
+) -> io::Result<Vec<Value>> {
+    if !filter.is_empty() && !valid_id(filter) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let directory = root.join("support-reports");
+    let cutoff = OffsetDateTime::now_utc() - time::Duration::days(30);
+    // Hold the original directory without delete sharing for the full listing.
+    let _folder = match File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&directory)
+    {
+        Ok(f) if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => f,
+        Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(vec![]);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut rows = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let Ok(file) = entry else {
+            continue;
+        };
+        let name = file.file_name();
+        let Some((date, id)) = name
+            .to_str()
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(|s| s.split_once("-incident-"))
+        else {
+            continue;
+        };
+        if date.len() != 8
+            || !date.bytes().all(|b| b.is_ascii_digit())
+            || !valid_id(id)
+            || (!filter.is_empty() && id != filter)
+        {
+            continue;
+        }
+        if let Ok(bytes) = read_file(&file.path())
+            && let Some(item) = row(&bytes, id, cutoff, detailed, &matches)
+        {
+            // Keep memory independent of how many incidents are on disk.
+            let position = rows.partition_point(|(when, _)| *when >= item.0);
+            rows.insert(position, item);
+            rows.truncate(limit);
+        }
+    }
+    Ok(rows.into_iter().map(|(_, data)| data).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn incident_summary_and_detail_are_read_only_typed_and_bounded_by_retention() -> io::Result<()>
+    {
+        let now = OffsetDateTime::now_utc();
+        let root = env::current_exe()?
+            .with_file_name(format!("report-fixture-{}", now.unix_timestamp_nanos()));
+        fs::create_dir(&root)?;
+        let directory = root.join("support-reports");
+        let cancel = AtomicBool::new(false);
+        assert_eq!(read(&root, "", &cancel)?["reports"], json!([]));
+        assert!(!directory.exists());
+        fs::create_dir(&directory)?;
+        for (n, age) in [(1, 0), (2, 1), (3, 31)] {
+            let id = format!("{n:032x}");
+            let when = now - time::Duration::days(age);
+            let date = when.format(&Rfc3339).unwrap();
+            let tag = date[..10].replace('-', "");
+            let report = json!({"id":id,"firstSeen":date,"lastSeen":date,"occurrences":1,
+                "failure":{"at":date,"name":"stream_interrupted","hResult":-1,"context":{
+                    "machine":"Fixture","role":"controller","version":"0.12.7","token":"hidden",
+                    "peerFingerprint":if n==1{"A".repeat(64)}else{String::new()},
+                    "desktopTiming":{"transition":{"waitMs":{"black":42}}}
+                }},"history":[],"payload":"hidden"});
+            fs::write(
+                directory.join(format!("{tag}-incident-{id}.json")),
+                report.to_string(),
+            )?;
+        }
+        let id = format!("{:032x}", 1);
+        let summaries = read(&root, "", &cancel)?;
+        assert_eq!(
+            recent_errors(&root, &"a".repeat(64), "", "fixture")?.len(),
+            2
+        );
+        assert_eq!(
+            recent_errors(&root, &"B".repeat(64), "", "fixture")?.len(),
+            1
+        );
+        assert!(recent_errors(&root, &"B".repeat(64), "", "other")?.is_empty());
+        assert_eq!(summaries["reports"].as_array().unwrap().len(), 2);
+        assert_eq!(summaries["reports"][0]["id"], id);
+        assert!(summaries["reports"][0].get("failure").is_none());
+        let details = read(&root, &id, &cancel)?;
+        let failure = &details["reports"][0]["failure"];
+        assert_eq!(failure["hResult"], -1);
+        assert_eq!(
+            failure["context"]["desktopTiming"]["transition"]["waitMs"]["black"],
+            42
+        );
+        assert!(!details.to_string().contains("hidden"));
+        assert_eq!(fs::read_dir(&directory)?.count(), 3);
+        for entry in fs::read_dir(&directory)? {
+            fs::remove_file(entry?.path())?;
+        }
+        fs::remove_dir(&directory)?;
+        fs::remove_dir(&root)
+    }
+}

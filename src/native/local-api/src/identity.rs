@@ -1,0 +1,383 @@
+//! Both endpoints validate the peer's kernel-reported PID, Windows session,
+//! token owner, elevation and exact image path before sending any command.
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    io,
+    marker::PhantomData,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    ptr::null_mut,
+    rc::Rc,
+};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Globalization::{CSTR_EQUAL, CompareStringOrdinal},
+        Security::{Authorization::*, *},
+        System::{
+            Com::CoTaskMemFree, Pipes::*, RemoteDesktop::ProcessIdToSessionId, Threading::*,
+            WindowsProgramming::GetComputerNameW,
+        },
+        UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+    },
+    core::w,
+};
+
+fn checked(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn owned(handle: HANDLE) -> io::Result<OwnedHandle> {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: only called on the unique result of a Win32 creation/open call.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+fn same_path(left: &[u16], right: &[u16]) -> bool {
+    // SAFETY: both slices have explicit lengths and contain native paths.
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == CSTR_EQUAL
+    }
+}
+
+pub fn machine_name() -> io::Result<String> {
+    let mut name = [0; 256];
+    let mut len = name.len() as u32;
+    // SAFETY: len identifies the capacity, then the actual result length.
+    checked(unsafe { GetComputerNameW(name.as_mut_ptr(), &mut len) })?;
+    Ok(String::from_utf16_lossy(&name[..len as usize]))
+}
+
+pub struct Identity {
+    sid: String,
+    pub session: u32,
+    elevated: bool,
+    image: Vec<u16>,
+}
+
+impl Identity {
+    pub fn current() -> io::Result<Self> {
+        // SAFETY: the current-process pseudo handle must not be closed.
+        Self::capture(unsafe { GetCurrentProcess() }, std::process::id())
+    }
+
+    fn capture(process: HANDLE, pid: u32) -> io::Result<Self> {
+        #[repr(C)]
+        struct User {
+            entry: TOKEN_USER,
+            sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+        }
+        // SAFETY: the process handle is held by the caller. All token and
+        // path queries supply the corresponding layout and exact buffer size.
+        unsafe {
+            let mut session = 0;
+            checked(ProcessIdToSessionId(pid, &mut session))?;
+            if session == 0 || session == u32::MAX {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let mut token = null_mut();
+            checked(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
+            let token = owned(token)?;
+            let mut returned = 0;
+            let mut elevation = TOKEN_ELEVATION::default();
+            checked(GetTokenInformation(
+                token.as_raw_handle(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of_val(&elevation) as u32,
+                &mut returned,
+            ))?;
+            let mut user: User = std::mem::zeroed();
+            checked(GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                (&raw mut user).cast(),
+                size_of::<User>() as u32,
+                &mut returned,
+            ))?;
+            let mut text = null_mut();
+            checked(ConvertSidToStringSidW(user.entry.User.Sid, &mut text))?;
+            let mut len = 0;
+            while *text.add(len) != 0 {
+                len += 1;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            let mut image = vec![0; 32_768];
+            let mut count = image.len() as u32;
+            checked(QueryFullProcessImageNameW(
+                process,
+                0,
+                image.as_mut_ptr(),
+                &mut count,
+            ))?;
+            image.truncate(count as usize);
+            image.shrink_to_fit();
+            Ok(Self {
+                sid,
+                session,
+                elevated: elevation.TokenIsElevated != 0,
+                image,
+            })
+        }
+    }
+
+    pub fn name(&self, loopback_root: Option<&Path>) -> io::Result<String> {
+        let scope = match loopback_root {
+            Some(root) if !root.as_os_str().is_empty() => {
+                let path = std::path::absolute(root)?;
+                let scope = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+                if path.parent().is_some() {
+                    scope.trim_end_matches(['\\', '/'])
+                } else {
+                    scope
+                }
+                .to_uppercase()
+            }
+            Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
+            None => "desktop".into(),
+        };
+        let digest = Sha256::digest(format!("{}\n{}\n{scope}", self.sid, self.session));
+        Ok(format!("RemoteDebugger.Gui.{digest:X}"))
+    }
+
+    pub fn verify(&self, pipe: &impl AsRawHandle, hello: Option<u32>) -> io::Result<OwnedHandle> {
+        self.verify_peer(pipe, hello, &self.image)
+    }
+
+    /// Probe only. Commands always go through verify() with the requesting
+    /// process's own image. The original workspace must validate its own CLI.
+    pub(super) fn panel_owner(&self, pipe: &impl AsRawHandle, pid: u32) -> io::Result<()> {
+        if self.elevated
+            || installed_desktop()?.file_name()
+                != Some(std::ffi::OsStr::new("RemoteDebugger.Desktop.exe"))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let panel = product_path(&FOLDERID_ProgramFiles)?.join("RemoteDebugger.exe");
+        let path: Vec<u16> = panel.as_os_str().encode_wide().collect();
+        self.verify_peer(pipe, Some(pid), &path).map(drop)
+    }
+
+    fn verify_peer(
+        &self,
+        pipe: &impl AsRawHandle,
+        hello: Option<u32>,
+        expected_image: &[u16],
+    ) -> io::Result<OwnedHandle> {
+        let mut pid = 0;
+        let mut session = 0;
+        // SAFETY: the connected pipe remains open through both kernel queries.
+        unsafe {
+            if hello.is_some() {
+                checked(GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid))?;
+                checked(GetNamedPipeServerSessionId(
+                    pipe.as_raw_handle(),
+                    &mut session,
+                ))?;
+            } else {
+                checked(GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid))?;
+                checked(GetNamedPipeClientSessionId(
+                    pipe.as_raw_handle(),
+                    &mut session,
+                ))?;
+            }
+            if pid == 0
+                || pid > i32::MAX as u32
+                || hello.is_some_and(|id| id != pid)
+                || self.session != session
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let process = owned(OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            ))?;
+            let other = Self::capture(process.as_raw_handle(), pid)?;
+            if self.sid != other.sid
+                || self.session != other.session
+                || self.elevated != other.elevated
+                || !same_path(expected_image, &other.image)
+                || WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_TIMEOUT
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Use the same Remote Debugger installation and Windows session as the desktop.",
+                ));
+            }
+            Ok(process)
+        }
+    }
+
+    fn private<T>(
+        &self,
+        open: impl FnOnce(*mut SECURITY_ATTRIBUTES) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let sddl = wide(&format!("O:{}D:P(A;;GA;;;{})", self.sid, self.sid));
+        // SAFETY: only the current token's system-generated SID is inserted.
+        // The API copies the descriptor before returning its object handle.
+        unsafe {
+            let mut descriptor = null_mut();
+            checked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            ))?;
+            let mut attr = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let result = open(&mut attr);
+            LocalFree(descriptor);
+            result
+        }
+    }
+
+    pub fn server(&self, pipe: &str) -> io::Result<NamedPipeServer> {
+        self.private(|attr| unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .max_instances(1)
+                .reject_remote_clients(true)
+                .in_buffer_size(8192)
+                .out_buffer_size(8192)
+                .create_with_security_attributes_raw(pipe, attr.cast())
+        })
+    }
+
+    pub fn mutex(&self, name: &str) -> io::Result<Workspace> {
+        let name = wide(&format!("Local\\{name}"));
+        let handle = self.private(|attr| unsafe { owned(CreateMutexW(attr, 0, name.as_ptr())) })?;
+        Ok(Workspace {
+            handle,
+            owned: false,
+            thread: PhantomData,
+        })
+    }
+}
+
+/// Mutex ownership is bound to the calling thread, including release on Drop.
+pub struct Workspace {
+    handle: OwnedHandle,
+    owned: bool,
+    thread: PhantomData<Rc<()>>,
+}
+
+impl Workspace {
+    pub fn acquire(&mut self) -> io::Result<bool> {
+        if !self.owned {
+            self.owned = match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => true,
+                WAIT_TIMEOUT => false,
+                _ => return Err(io::Error::last_os_error()),
+            };
+        }
+        Ok(self.owned)
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if self.owned {
+            unsafe {
+                ReleaseMutex(self.handle.as_raw_handle());
+            }
+        }
+    }
+}
+
+fn product_path(folder: &windows_sys::core::GUID) -> io::Result<PathBuf> {
+    let mut text = null_mut();
+    // SAFETY: use the real Windows known folder, never an inherited
+    // environment variable. Release the shell's allocated path exactly once.
+    unsafe {
+        if SHGetKnownFolderPath(folder, 0, null_mut(), &mut text) < 0 || text.is_null() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let path = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(text, len)));
+        CoTaskMemFree(text.cast());
+        Ok(path.join("RemoteDebugger"))
+    }
+}
+
+/// Program Files and ProgramData subdirectories used by the support broker.
+/// File presence alone never establishes service identity or availability.
+pub fn support_paths() -> io::Result<(PathBuf, PathBuf)> {
+    Ok((
+        product_path(&FOLDERID_ProgramFiles)?.join("Support"),
+        product_path(&FOLDERID_ProgramData)?.join("Support"),
+    ))
+}
+
+fn installed_desktop() -> io::Result<PathBuf> {
+    let this = Identity::current()?;
+    if this.elevated {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let folder = product_path(&FOLDERID_ProgramFiles)?;
+    for name in ["RemoteDebugger.exe", "RemoteDebugger.Desktop.exe"] {
+        let path = folder.join(name);
+        if same_path(
+            &this.image,
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+        ) {
+            return Ok(path);
+        }
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+/// Cold local status is the only command allowed to wake an installed GUI.
+/// The UI must not inherit the MCP client's stdin/stdout/stderr pipes.
+pub fn wake_self() -> bool {
+    let Ok(path) = installed_desktop() else {
+        return false;
+    };
+    let Ok(_tray) = owned(unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            w!("Local\\RemoteDebugger.NativeTray.Quit"),
+        )
+    }) else {
+        return false;
+    };
+    Command::new(path)
+        .args(["--machine-startup", "--local-request"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .is_ok()
+}

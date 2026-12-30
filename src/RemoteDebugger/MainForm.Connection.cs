@@ -212,12 +212,7 @@ public sealed partial class MainForm
         identity.Controls.Add(selectedIcon, 0, 0); identity.Controls.Add(identityText, 1, 0);
         var actions = new Forms.ContextMenuStrip { ShowImageMargin = false };
         AppTheme.ConfigureMenu(actions);
-        var maintenance = actions.Items.Add("", null, (_, _) =>
-        {
-            if (!CanMaintainComputer || selectedPeer is not { } target) return;
-            using var dialog = new MaintenanceForm(this, root, DeviceDisplayName(target), target.Fingerprint);
-            dialog.ShowModal(this);
-        });
+        var maintenance = actions.Items.Add("", null, (_, _) => ShowSelectedMaintenance());
         maintenance.Name = "maintainComputer";
         var remove = actions.Items.Add("", null, async (_, _) => await RemoveSelectedComputerAsync());
         remove.Name = "removeComputer";
@@ -293,6 +288,13 @@ public sealed partial class MainForm
         selectedPeerName.TextChanged += (_, _) => LayoutContent();
         stack.SizeChanged += (_, _) => LayoutContent(); viewport.SizeChanged += (_, _) => LayoutContent();
         return viewport;
+    }
+
+    private void ShowSelectedMaintenance()
+    {
+        if (!CanMaintainComputer || selectedPeer is not { } target) return;
+        using var dialog = new MaintenanceForm(this, root, DeviceDisplayName(target), target.Fingerprint);
+        dialog.ShowModal(this);
     }
 
     private bool CanMaintainComputer => PrivateInternet && isUpdateAdmin && selectedPeer is { IsAndroid: false } peer &&

@@ -1,0 +1,287 @@
+use crate::{Command, machine_name, protocol::*, send};
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{self, BufRead, Read, Write},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+type Cancel = Arc<AtomicBool>;
+const CLI_LIMIT: usize = 8 * 1024 * 1024;
+const INVALID_REPLY: &str = "The client did not confirm the requested operation and target.";
+
+fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    let index = args.iter().position(|v| v == name)?;
+    args.get(index + 1).map(String::as_str)
+}
+
+fn read_request(args: &[String], cancel: &Cancel) -> io::Result<Value> {
+    let path =
+        option(args, "--request").ok_or_else(|| malformed("Expected --request FILE_OR_-."))?;
+    let monitor = path == "-" && args.iter().any(|a| a == "--cancel-on-stdin-close");
+    let mut bytes = Vec::new();
+    let limit = (CLI_LIMIT + 1) as u64;
+    if monitor {
+        io::stdin()
+            .lock()
+            .take(limit)
+            .read_until(b'\n', &mut bytes)?;
+    } else if path == "-" {
+        io::stdin().lock().take(limit).read_to_end(&mut bytes)?;
+    } else {
+        File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    }
+    if bytes.len() > CLI_LIMIT {
+        return Err(malformed("Request exceeds 8 MiB."));
+    }
+    let mut request: Value =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+            .map_err(|_| malformed("Invalid request JSON."))?;
+    if !request.is_object() {
+        return Err(malformed(INVALID));
+    }
+    if request.get("id").is_none() {
+        let id = identifier()?;
+        request["id"] = format!(
+            "{}-{}-{}-{}-{}",
+            &id[..8],
+            &id[8..12],
+            &id[12..16],
+            &id[16..20],
+            &id[20..]
+        )
+        .into();
+    }
+    if request.get("timeoutSeconds").is_none() {
+        request["timeoutSeconds"] = 60.into();
+    }
+    if monitor {
+        // The MCP adapter keeps this pipe open until its single request ends.
+        // A closed pipe cancels the outstanding operation, without retrying it.
+        let cancel = cancel.clone();
+        thread::Builder::new()
+            .name("rd-stdin".into())
+            .spawn(move || {
+                let _ = io::stdin().read(&mut [0u8]);
+                cancel.store(true, Ordering::Release);
+            })?;
+    }
+    Ok(request)
+}
+
+fn execute(
+    request: &Value,
+    scope: Option<&Path>,
+    cancel: Cancel,
+    wake: impl FnOnce() -> bool,
+    fallback: impl FnOnce(Value, Cancel) -> io::Result<Value>,
+) -> io::Result<Value> {
+    let id = request["id"]
+        .as_str()
+        .filter(|s| uuid(s))
+        .ok_or_else(|| malformed("id must be a UUID."))?;
+    let operation = request["operation"]
+        .as_str()
+        .ok_or_else(|| malformed(INVALID))?;
+    let target = match request.get("targetId") {
+        Some(value) => value.as_str().ok_or_else(|| malformed(INVALID))?,
+        None => "",
+    };
+    let seconds = request["timeoutSeconds"]
+        .as_u64()
+        .filter(|n| (1..=300).contains(n))
+        .ok_or_else(|| malformed("timeoutSeconds must be between 1 and 300."))?;
+    let local = operation.starts_with("local.");
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let reply = if local {
+        let command = Command::from_request(request)?;
+        send(&command, scope, &cancel, wake)?
+    } else {
+        // Non-local requests stay with the signed client's existing dispatch.
+        // Never reinterpret them as desktop IPC, even on failure.
+        let allowed = match operation {
+            "reports" => target.is_empty(),
+            "status" => target.is_empty() || remote_id(target),
+            "system" | "processes" | "process.info" | "file.info" | "screenshot"
+            | "android.touch" | "android.text" | "android.key" | "command" | "download"
+            | "upload" => remote_id(target),
+            _ => false,
+        };
+        if !allowed || request.get("args").is_some_and(|args| !args.is_object()) {
+            return Err(malformed("Invalid connected-session target or operation."));
+        }
+        let (done, active) = mpsc::channel::<()>();
+        let signal = cancel.clone();
+        thread::Builder::new()
+            .name("rd-deadline".into())
+            .spawn(move || {
+                if matches!(
+                    active.recv_timeout(Duration::from_secs(seconds)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    signal.store(true, Ordering::Release);
+                }
+            })?;
+        let result = fallback(request.clone(), cancel.clone());
+        drop(done);
+        result?
+    };
+    if cancel.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let actual = reply["targetId"].as_str().unwrap_or_default();
+    let machine = reply["machine"].as_str().unwrap_or_default();
+    let valid_target = if !target.is_empty() {
+        actual == target
+    } else if operation == "reports" {
+        actual == "local-reports"
+    } else if local {
+        local_id(actual)
+    } else {
+        remote_id(actual)
+    };
+    if reply["id"] != id
+        || !reply["ok"].is_boolean()
+        || reply["ok"] == true
+            && (!valid_target
+                || reply["rpcOk"] != true
+                || machine.trim().is_empty()
+                || (local && machine != machine_name()?)
+                || (operation == "command" && reply["exitCode"] != 0))
+    {
+        return Ok(failure(id, target, "invalid_reply", INVALID_REPLY));
+    }
+    Ok(reply)
+}
+
+fn error_reply(request: &Value, error: io::Error) -> Value {
+    let code = match error.kind() {
+        io::ErrorKind::PermissionDenied => "access_denied",
+        io::ErrorKind::TimedOut | io::ErrorKind::Interrupted => "cancelled_or_timeout",
+        io::ErrorKind::InvalidInput => "invalid_request",
+        io::ErrorKind::InvalidData => "invalid_reply",
+        _ => "transport_or_input",
+    };
+    failure(
+        request["id"].as_str().unwrap_or(""),
+        request["targetId"].as_str().unwrap_or(""),
+        code,
+        &error.to_string(),
+    )
+}
+
+/// Run once in the CLI subprocess. The callback is invoked at most once and
+/// only for a non-local operation. It must observe cancellation and enforce
+/// the signed client's existing authorization, session and argument checks.
+pub fn run_connected_with_fallback(
+    args: &[String],
+    wake: impl FnOnce() -> bool,
+    fallback: impl FnOnce(Value, Arc<AtomicBool>) -> io::Result<Value>,
+) -> i32 {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let scope = if args.iter().any(|arg| arg == "--loopback-only") {
+        option(args, "--data-root").map(Path::new)
+    } else {
+        None
+    };
+    let reply = match read_request(args, &cancel) {
+        Ok(request) => execute(&request, scope, cancel, wake, fallback)
+            .unwrap_or_else(|e| error_reply(&request, e)),
+        Err(e) => error_reply(&Value::Null, e),
+    };
+    if writeln!(io::stdout().lock(), "{reply}").is_err() {
+        return 2;
+    }
+    i32::from(reply["ok"] != true)
+}
+
+pub fn run_connected(args: &[String], wake: impl FnOnce() -> bool) -> i32 {
+    run_connected_with_fallback(args, wake, |request, _| {
+        Ok(failure(
+            request["id"].as_str().unwrap_or(""),
+            request["targetId"].as_str().unwrap_or(""),
+            "not_connected",
+            "An authenticated support session is required.",
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn signed_dispatch_requires_the_requested_target_and_request_id() {
+        let target = format!("{}.{}", "A".repeat(64), "B".repeat(64));
+        let request = json!({"operation":"system","id":identifier().unwrap(),
+            "targetId":target,"args":{},"timeoutSeconds":5});
+        let valid = json!({"id":request["id"], "targetId":target, "ok":true, "rpcOk":true,
+            "machine":"fixture", "data":{"version":"1"}});
+        for (field, replacement) in [
+            ("id", json!("other")),
+            ("targetId", json!("untrusted")),
+            ("rpcOk", json!(false)),
+            ("machine", json!("")),
+        ] {
+            let mut forged = valid.clone();
+            forged[field] = replacement;
+            let reply = execute(
+                &request,
+                None,
+                Cancel::default(),
+                || panic!(),
+                |r, _| {
+                    assert_eq!(r, request);
+                    Ok(forged)
+                },
+            )
+            .unwrap();
+            assert_eq!(reply["error"], "invalid_reply");
+            assert_eq!(reply["id"], request["id"]);
+            assert!(reply["data"].is_null());
+        }
+        let reply = execute(
+            &request,
+            None,
+            Cancel::default(),
+            || panic!(),
+            |_, _| Ok(valid.clone()),
+        )
+        .unwrap();
+        assert_eq!(reply, valid);
+        let cancelled = Arc::new(AtomicBool::new(true));
+        assert!(execute(&request, None, cancelled, || panic!(), |_, _| panic!()).is_err());
+    }
+
+    #[test]
+    fn device_and_session_actions_are_strictly_scoped() {
+        let status = json!({"id":identifier().unwrap(), "operation":"local.status","args":{},
+            "timeoutSeconds":60});
+        assert!(Command::from_request(&status).is_ok());
+        let mut call = status;
+        call["targetId"] = format!("local-{}", identifier().unwrap()).into();
+        assert!(Command::from_request(&call).is_err());
+        call["operation"] = "local.connect".into();
+        call["args"] = json!({"deviceId":"a".repeat(64)});
+        assert!(Command::from_request(&call).is_err());
+        call["args"] = json!({"deviceId":"A".repeat(64)});
+        assert!(Command::from_request(&call).is_ok());
+        call["operation"] = "local.end_support".into();
+        call["args"] = json!({"role":"controller"});
+        assert!(Command::from_request(&call).is_err());
+        call["args"]["sessionId"] = "D".repeat(64).into();
+        assert!(Command::from_request(&call).is_ok());
+        call["args"]["role"] = "other".into();
+        assert!(Command::from_request(&call).is_err());
+    }
+}
