@@ -5,11 +5,17 @@ using System.Drawing.Imaging;
 namespace RemoteDebugger;
 
 // Per-stream baseline at encoded resolution. Capture reuses its bitmap between frames.
-internal sealed class JpegRegions
+internal sealed class JpegRegions : IDisposable
 {
+#if RD_NATIVE_DESKTOP
+    private NativeCapture? baseline;
+    public void Dispose() { baseline?.Dispose(); baseline = null; }
+#else
     private uint[] previous = [];
     private Size size;
     private string? layout;
+    public void Dispose() { previous = []; size = default; layout = null; }
+#endif
 
     // Keep the reconstruction private. The UI can still be painting an older frame.
     internal static Bitmap Apply(Bitmap canvas, byte[] payload)
@@ -29,22 +35,22 @@ internal sealed class JpegRegions
     public unsafe Rectangle? Update(Bitmap bitmap, string layoutId)
     {
         var current = bitmap.Size;
+#if RD_NATIVE_DESKTOP
+        if (bitmap.PixelFormat != PixelFormat.Format32bppArgb) { Dispose(); return null; }
+        if (baseline?.Size != current) { Dispose(); baseline = new NativeCapture(current); }
+        var pixels = bitmap.LockBits(new Rectangle(Point.Empty, current), ImageLockMode.ReadOnly, bitmap.PixelFormat);
+        try { return baseline.UpdateRegion(pixels, layoutId); }
+        finally { bitmap.UnlockBits(pixels); }
+#else
         bool compare = size == current && layout == layoutId;
         size = default;
         if (bitmap.PixelFormat != PixelFormat.Format32bppArgb) return null;
         int width = current.Width, height = current.Height;
         if (previous.Length != checked(width * height)) previous = new uint[width * height];
-#if RD_NATIVE_DESKTOP
-        Rectangle? region;
-#else
         int left = width, right = 0, top = height, bottom = 0;
-#endif
         var pixels = bitmap.LockBits(new Rectangle(Point.Empty, current), ImageLockMode.ReadOnly, bitmap.PixelFormat);
         try
         {
-#if RD_NATIVE_DESKTOP
-            region = NativeFrames.UpdateRegion(pixels, previous, compare);
-#else
             for (int y = 0; y < height; y++)
             {
                 var row = new ReadOnlySpan<uint>((pixels.Scan0 + y * pixels.Stride).ToPointer(), width);
@@ -63,14 +69,10 @@ internal sealed class JpegRegions
                 }
                 row.CopyTo(old);
             }
-#endif
         }
         finally { bitmap.UnlockBits(pixels); }
         size = current;
         layout = layoutId;
-#if RD_NATIVE_DESKTOP
-        return region;
-#else
         if (bottom == 0) return compare ? Rectangle.Empty : null;
         var region = Rectangle.FromLTRB(left & ~15, top & ~15, Math.Min(width, (right + 15) & ~15), Math.Min(height, (bottom + 15) & ~15));
         return region.Width * region.Height <= previous.Length / 2 ? region : null;

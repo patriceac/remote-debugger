@@ -6,6 +6,7 @@
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+mod capture;
 #[cfg(windows)]
 mod dxgi;
 mod encoder;
@@ -13,12 +14,17 @@ mod fingerprint;
 #[cfg(windows)]
 mod gdi;
 mod gpu;
+mod handoff;
 mod jpeg;
 #[cfg(windows)]
 mod monitors;
 mod pacing;
+// The signed receiver payload is loaded by the network worker and desktop
+// helpers. Keep its active session state independent of the capture engines.
+mod receiver;
 mod region;
 mod source;
+mod stream;
 #[cfg(windows)]
 mod wgc;
 #[cfg(windows)]

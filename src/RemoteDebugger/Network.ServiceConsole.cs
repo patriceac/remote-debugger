@@ -103,8 +103,12 @@ public sealed partial class AgentServer
     }
 
     internal static bool RejectRegisteredRebind(ServiceConsole previous, bool lost, ServiceConsole next) =>
+#if RD_NATIVE_DESKTOP
+        NativeVideoHandoff.RejectRebind(previous, lost, next);
+#else
         next.Mode == ReceiverMode.Registered && previous.Generation == next.Generation &&
         (previous.Transport != null || lost);
+#endif
 
     private void StartServiceDesktop(DesktopBinding desktop)
     {
@@ -198,7 +202,11 @@ public sealed partial class AgentServer
     };
 
     internal static bool MatchesDesktop(long request, long current, long initial) =>
+#if RD_NATIVE_DESKTOP
+        NativeVideoHandoff.Desktop(request, current, initial);
+#else
         current > 0 && (request == current || request == 0 && current == initial);
+#endif
 
     private async Task<bool> LockServiceDesktopAsync(Request request, DesktopBinding desktop, CancellationToken grant, CancellationToken ct)
     {

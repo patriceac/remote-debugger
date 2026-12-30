@@ -13,7 +13,6 @@ using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
 using AdaptiveFrameRate = RemoteDebugger.NativePacing;
-using IdlePolicy = RemoteDebugger.NativePacing;
 #else
 using IdlePolicy = RemoteDebugger.Core.StreamPolicy;
 #endif
@@ -274,7 +273,11 @@ public sealed partial class AgentServer : IDisposable
     private string controllerBinaryHash = "";
     private string? controllerMobileKey;
     private bool updateOnly;
+#if RD_NATIVE_DESKTOP
+    private readonly NativeReceiverSession session;
+#else
     private readonly SupportSession session;
+#endif
     private readonly UpdateActivity receiverActivity = new();
     private readonly AutomaticWan automaticWan = new();
     private readonly SessionResumeStore resumeStore;
@@ -650,10 +653,19 @@ public sealed partial class AgentServer : IDisposable
                         catch (Exception ex) when (!stop.IsCancellationRequested) { Status?.Invoke("Support permission cleanup failed: " + ex.Message); }
                     }
                 }
+#if RD_NATIVE_DESKTOP
+                var action = session.Check(UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending,
+                    desktopTransport?.ServiceOwned != true && UnattendedSupport.ScreenOnly, updateOnly && updates.PendingExitPlan == null);
+                if (action == NativeReceiverSession.ActionRequired.None) continue;
+                if (action == NativeReceiverSession.ActionRequired.ReleaseUpdate) { ReleaseUpdateSession(); continue; }
+                if (action == NativeReceiverSession.ActionRequired.Terminate)
+                {
+#else
                 if (UnattendedSupport.IsWorker && UnattendedSupport.DesktopPending) continue;
                 if (session.ShouldExit || desktopTransport?.ServiceOwned != true && UnattendedSupport.ScreenOnly && Session.HasPaired && !Session.Connected)
                 {
                     if (updateOnly && updates.PendingExitPlan == null) { ReleaseUpdateSession(); continue; }
+#endif
                     try { await TerminateAsync(); return; }
                     catch (Exception ex) when (!stop.IsCancellationRequested)
                     {
@@ -832,9 +844,8 @@ public sealed partial class AgentServer : IDisposable
         CancellationTokenRegistration inputDesktop = default;
         Request? updateOpen = null;
         CancellationTokenRegistration persistentUpdateGrant = default;
-        bool persistentHeartbeat = false;
+        var flow = new ReceiverConnection();
         CancellationTokenRegistration heartbeatGrant = default;
-        bool persistentCommand = false;
         CancellationTokenRegistration commandGrant = default;
         MobileController? mobile = null;
         using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) =>
@@ -882,31 +893,10 @@ public sealed partial class AgentServer : IDisposable
                 {
                     var binding = serviceDesktop;
                     string? mobileKey = IsServiceDesktop ? controllerMobileKey : mobile?.PublicKey;
-                    if (IsServiceDesktop && (!localDesktop || desktopLifetime.IsCancellationRequested ||
-                        !DesktopRequestAllowed(UnattendedSupport.IsWorker ? ReceiverMode.SignedOut : ReceiverMode.Registered, r.Operation) ||
-                        Volatile.Read(ref attachedGeneration) is not > 0 ||
-                        r.DesktopGeneration != 0 && r.DesktopGeneration != Volatile.Read(ref attachedGeneration)))
+                    if (RejectRequest(r, binding, localDesktop && !desktopLifetime.IsCancellationRequested,
+                        allowedAtAccept && SupportEnabled, mobileKey != null) is { } rejection)
                     {
-                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "session_changed", "Windows changed desktops."), timeout.Token);
-                        return;
-                    }
-                    if (!allowedAtAccept || !SupportEnabled)
-                    {
-                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "support_disabled", "Receiving support is disabled on this device."), timeout.Token);
-                        return;
-                    }
-                    if (UnattendedSupport.ScreenOnly && (binding == null || UpdateAdminProof.IsAdminRequest(r.Operation)) &&
-                        !AllowsPresenceRequest(r.Operation))
-                    {
-                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user."), timeout.Token);
-                        return;
-                    }
-                    if (mobileKey != null && (privateProfile == null || !MobileController.Allows(r.Operation) ||
-                        UnattendedSupport.IsWorker && (!UnattendedSupport.IsPresence || binding?.SignIn == true)))
-                    {
-                        await Wire.WriteAsync(tls, Reply.Failure(r.Id, "mobile_unavailable", UnattendedSupport.IsWorker
-                            ? "Phone support requires a signed-in Windows desktop."
-                            : "This operation requires a Windows controller."), timeout.Token);
+                        await Wire.WriteAsync(tls, rejection, timeout.Token);
                         return;
                     }
                     if (privateProfile != null && !await PermitPrivateRequestAsync(r.Operation, mobileKey != null, timeout.Token))
@@ -920,7 +910,7 @@ public sealed partial class AgentServer : IDisposable
                         // The next complete request is still on the same outer
                         // channel. Reopen ordered input/update only on the pipe.
                         timeout.CancelAfter(TimeSpan.FromHours(12));
-                        if (persistentHeartbeat && r.Operation == "session.heartbeat")
+                        if (flow.Heartbeat && r.Operation == "session.heartbeat")
                             r = r with { Args = Json.Element(new { keepAlive = true }) };
                         await ForwardDesktopAsync(tls, r, inputOpen ?? updateOpen, timeout.Token);
                         return;
@@ -1039,11 +1029,8 @@ public sealed partial class AgentServer : IDisposable
                             finally { updateGate.Release(); }
                         }
                         bool resumePending = (resumed != null || restartAuthorization != null) && !Volatile.Read(ref resumeAccepted);
-                        if (authorized && r.KeepAlive && !persistentCommand)
-                        {
-                            persistentCommand = true; commandGrant = grant.Register(timeout.Cancel);
-                        }
-                        if (persistentCommand) timeout.CancelAfter(TimeSpan.FromMinutes(6));
+                        if (flow.Bind(ChannelRole.Command, authorized && r.KeepAlive, timeout))
+                            commandGrant = grant.Register(timeout.Cancel);
                         bool lockRequested = RequestsScreenLock(r);
                         var tools = authorized && !updateOnly && !resumePending &&
                             (r.Operation == "session.heartbeat" || ConsoleShare.IsUserOperation(r.Operation))
@@ -1051,13 +1038,14 @@ public sealed partial class AgentServer : IDisposable
                         bool CanLockScreen() => !updateOnly && !resumePending && Session.Ready &&
                             (!UnattendedSupport.IsWorker && Environment.UserInteractive || binding is { Ready: true, State.Mode: ReceiverMode.Registered });
                         if (resumePending && (resumed?.ExpiresUtc ?? restartAuthorization!.ExpiresUtc) <= DateTimeOffset.UtcNow) { session.End(); authorized = false; }
-                        if (authorized && !resumePending && r.Operation != "session.disconnect")
+                        if (authorized && !grant.IsCancellationRequested && !resumePending && r.Operation != "session.disconnect")
                         {
                             session.Observe();
                             if (directSource != null) automaticWan.ObserveDirect(directSource);
                         }
-                        if (!authorized || session.ShouldExit) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
-                        else if (streamSender.Shutdown.IsCancellationRequested && r.Operation is "session.heartbeat" or "screen.stream")
+                        var route = SelectRoute(r, binding, mobileKey != null, authorized && !grant.IsCancellationRequested, resumePending, tools != null);
+                        if (route == Route.Deny) reply = Reply.Failure(r.Id, "access_denied", "This support session is not authorized or has ended.");
+                        else if (route == Route.Shutdown)
                         {
                             reply = r.Operation == "session.heartbeat" ? Reply.Success(r.Id, new { shuttingDown = true })
                                 : Reply.Failure(r.Id, "device_shutting_down", "Windows is shutting down.");
@@ -1065,9 +1053,9 @@ public sealed partial class AgentServer : IDisposable
                             streamSender.ShutdownSent.TrySetResult();
                             return;
                         }
-                        else if (updateOnly && !IsUpdateSessionOperation(r.Operation))
+                        else if (route == Route.UpdateOnly)
                             reply = Reply.Failure(r.Id, "update_only", "This grant permits software updates only.");
-                        else if (r.Operation == "update.release")
+                        else if (route == Route.Release)
                         {
                             await updateGate.WaitAsync(timeout.Token);
                             try
@@ -1078,20 +1066,18 @@ public sealed partial class AgentServer : IDisposable
                             }
                             finally { updateGate.Release(); }
                         }
-                        else if (resumePending && r.Operation is not ("update.open" or "update.resume" or "update.cancel" or "update.status" or "power.resume" or "power.cancelWait" or "session.end" or "revoke"))
+                        else if (route == Route.Resume)
                             reply = Reply.Failure(r.Id, "resume_required", "Present the bounded reconnect ticket before resuming support.");
-                        else if (UnattendedSupport.IsWorker && !UnattendedSupport.IsPresence && !IsSignInOperation(r.Operation, restartAuthorization != null))
+                        else if (route == Route.SignIn)
                             reply = Reply.Failure(r.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
-                        else if (binding != null && !OwnerOperation(r.Operation) &&
-                            (!binding.Ready || !binding.Available || !MatchesDesktop(r.DesktopGeneration, binding.State.Generation, initialDesktop)) &&
-                            !(mobileKey == null && CanRetryDesktopStart(r) && DesktopRequestAllowed(binding.State.Mode, r.Operation)))
+                        else if (route == Route.Switching)
                             reply = r.Operation switch
                             {
                                 "screen.refresh" => Reply.Success(r.Id, new { requested = false }),
                                 "status" => Reply.Success(r.Id, new { machine = Environment.MachineName, screenShareOnly = true, desktopReady = false }),
                                 _ => Reply.Failure(r.Id, r.Operation == "screen.stream" ? "stream_failed" : "session_changed", "Windows is switching desktops.")
                             };
-                        else if (tools != null && binding != null && ConsoleShare.IsUserOperation(r.Operation))
+                        else if (route == Route.UserTools && tools != null && binding != null)
                         {
                             // Never dispatch user commands in the service process, even on a pipe failure.
                             using var share = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant, binding.Stop.Token);
@@ -1104,10 +1090,9 @@ public sealed partial class AgentServer : IDisposable
                             }
                             reply = await Wire.ReadAsync<Reply>(pipe, share.Token);
                         }
-                        else if (binding != null && !OwnerOperation(r.Operation) && !DesktopRequestAllowed(binding.State.Mode, r.Operation))
+                        else if (route == Route.ScreenOnly)
                             reply = Reply.Failure(r.Id, "screen_share_only", "Only screen sharing is available with this Windows user.");
-                        else if (binding != null && mobileKey == null && r.Operation == "screen.stream" && r.DesktopGeneration > 0 &&
-                            r.Args.Str("codec") == "auto" && r.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True)
+                        else if (route == Route.Follow && binding != null)
                         {
                             using var screen = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             timeout.CancelAfter(TimeSpan.FromHours(12));
@@ -1123,12 +1108,14 @@ public sealed partial class AgentServer : IDisposable
                             if (r.Operation != "screen.stream" || r.DesktopGeneration <= 0) return;
                             continue;
                         }
-                        else if (binding != null && !OwnerOperation(r.Operation) && binding.State.Mode != ReceiverMode.Presence)
+                        else if (route == Route.Desktop && binding != null)
                         {
                             timeout.CancelAfter(TimeSpan.FromHours(12));
                             await ForwardServiceDesktopAsync(tls, r, binding, grant, timeout.Token);
                             return;
                         }
+                        else if (route != Route.Local)
+                            throw new UnauthorizedAccessException("No valid receiver route.");
                         else if (lockRequested && (!CanLockScreen() || !(binding == null ? await Native.TryLockScreenAsync(timeout.Token)
                             : await LockServiceDesktopAsync(r, binding, grant, timeout.Token))))
                             reply = Reply.Failure(r.Id, "lock_failed", "Windows could not confirm the screen was locked. The session remains open.");
@@ -1157,15 +1144,13 @@ public sealed partial class AgentServer : IDisposable
                         }
                         else if (r.Operation == "session.heartbeat")
                         {
-                            if (!persistentHeartbeat && r.Args.TryGetProperty("keepAlive", out var keepAlive) && keepAlive.ValueKind == JsonValueKind.True)
-                            {
-                                persistentHeartbeat = true; heartbeatGrant = grant.Register(timeout.Cancel);
-                            }
-                            if (persistentHeartbeat) timeout.CancelAfter(SupportSession.HeartbeatTimeout);
+                            if (flow.Bind(ChannelRole.Heartbeat, !flow.Heartbeat && r.Args.TryGetProperty("keepAlive", out var keepAlive)
+                                && keepAlive.ValueKind == JsonValueKind.True, timeout))
+                                heartbeatGrant = grant.Register(timeout.Cancel);
                             session.Observe();
-                            reply = persistentHeartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
+                            reply = flow.Heartbeat && r.Args.TryGetProperty("interactive", out var quick) && quick.ValueKind == JsonValueKind.True
                                 ? Reply.Success(r.Id, new { ready = true })
-                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = persistentHeartbeat,
+                                : Reply.Success(r.Id, new { machine = Environment.MachineName, session = Session, persistent = flow.Heartbeat,
                                     desktopGeneration = binding?.State.Generation ?? 0, desktopReady = binding?.Ready ?? true, signedOut = binding?.SignIn ?? UnattendedSupport.IsWorker,
                                     followDesktop = binding != null && mobileKey == null,
                                     screenShareOnly = binding == null ? UnattendedSupport.IsWorker : !binding.Ready || binding.State.Mode != ReceiverMode.Registered && tools == null,
@@ -1218,12 +1203,11 @@ public sealed partial class AgentServer : IDisposable
                             // for the ordered update transfer. Tie its lifetime to
                             // the support grant and extend the normal short RPC
                             // timeout while chunks are being acknowledged.
-                            if (updateOpen == null)
+                            if (flow.Bind(ChannelRole.Update, true, timeout))
                             {
                                 updateOpen = r;
                                 persistentUpdateGrant = grant.Register(timeout.Cancel);
                             }
-                            timeout.CancelAfter(TimeSpan.FromHours(12));
                             reply = Reply.Success(r.Id, new { ready = true, binaryChunks = true });
                         }
                         else if (r.Operation == "update.transfer")
@@ -1269,7 +1253,7 @@ public sealed partial class AgentServer : IDisposable
                                 }
                                 try
                                 {
-                                    await Wire.WriteAsync(tls, reply with { KeepAlive = persistentCommand && reply.Ok }, timeout.Token);
+                                    await Wire.WriteAsync(tls, reply with { KeepAlive = flow.Next(reply.Ok, false, updateReply: true).Keep }, timeout.Token);
                                 }
                                 catch when (r.Operation == "update.commit" && reply.Ok)
                                 {
@@ -1286,7 +1270,8 @@ public sealed partial class AgentServer : IDisposable
                                 updates.NotifyReplySent(r, reply);
                             }
                             finally { updateGate.Release(); }
-                            if (updateOpen != null || (persistentCommand && reply.Ok)) { r = await Wire.ReadAsync<Request>(tls, timeout.Token); continue; }
+                            if (flow.Next(reply.Ok, false, updateReply: true).Read)
+                            { r = await Wire.ReadAsync<Request>(tls, timeout.Token); continue; }
                             return;
                         }
                         else if (r.Operation == "connection.candidates")
@@ -1311,7 +1296,7 @@ public sealed partial class AgentServer : IDisposable
                             // ordered mouse/keyboard requests. Tie its lifetime to the
                             // support grant so revocation closes the stream and releases
                             // any native input that may still be held.
-                            if (inputOpen == null)
+                            if (flow.Bind(ChannelRole.Input, true, timeout))
                             {
                                 inputOpen = r;
                                 persistentInputGrant = grant.Register(timeout.Cancel);
@@ -1325,7 +1310,6 @@ public sealed partial class AgentServer : IDisposable
                                     WanLatency.Frame("inputReady", -1, DateTimeOffset.UnixEpoch);
                                 }
                             }
-                            timeout.CancelAfter(TimeSpan.FromHours(12));
                             reply = Reply.Success(r.Id, new { ready = true, inputBatches = true });
                         }
                         else if (r.Operation == "ui.input" && r.SignInDesktop && !UnattendedSupport.IsWorker)
@@ -1345,8 +1329,7 @@ public sealed partial class AgentServer : IDisposable
                             // Long-running viewers acknowledge idle notices even when the desktop is static.
                             bool liveDesktop = mobile == null && r.Args.Str("codec") == "auto" &&
                                 r.Args.TryGetProperty("streamIdle", out var notices) && notices.ValueKind == JsonValueKind.True;
-                            timeout.CancelAfter(UnattendedSupport.IsWorker ? TimeSpan.FromHours(1)
-                                : TimeSpan.FromSeconds(StreamPolicy.StreamSeconds(r.TimeoutSeconds, mobileWan || liveDesktop)));
+                            timeout.CancelAfter(ReceiverConnection.StreamDuration(r.TimeoutSeconds, mobileWan || liveDesktop));
                             using var streamGrant = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, grant);
                             running[r.Id] = streamGrant;
                             try { await streamSender.StreamAsync(tls, r, streamGrant.Token, mobileWan); }
@@ -1370,10 +1353,10 @@ public sealed partial class AgentServer : IDisposable
                             reply = entry.Signature == signature ? await entry.Job.Value : Reply.Failure(r.Id, "id_conflict", "Request id already used with different arguments.");
                         }
                     }
-                    await Wire.WriteAsync(tls, reply with { KeepAlive = persistentCommand && reply.Ok && r.Operation != "session.disconnect" }, timeout.Token);
+                    var continuation = flow.Next(reply.Ok, r.Operation == "session.disconnect");
+                    await Wire.WriteAsync(tls, reply with { KeepAlive = continuation.Keep }, timeout.Token);
                     if (UnattendedSupport.ScreenOnly && r.Operation == "session.disconnect" && reply.Ok) await TerminateAsync();
-                    if (r.Operation == "session.disconnect" || (!reply.Ok && (persistentHeartbeat || persistentCommand)) ||
-                        (inputOpen == null && updateOpen == null && !persistentHeartbeat && !persistentCommand)) return;
+                    if (!continuation.Read) return;
                     r = await Wire.ReadAsync<Request>(tls, timeout.Token);
                     if (inputOpen != null && r.Operation == "ui.input") WanLatency.Input("received", r.Args);
                 }
@@ -1444,7 +1427,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 previousFingerprint = capture.Fingerprint;
                 if (capture.Frame is not { } frame)
                 {
-                    if (await captureWake.WaitAsync(Math.Min(1000, 1000 / fps * (1 + ++unchanged / 5)), ct))
+#if RD_NATIVE_DESKTOP
+                    int delay = (int)NativeStream.LegacyDelay(fps, ++unchanged, 0);
+#else
+                    int delay = Math.Min(1000, 1000 / fps * (1 + ++unchanged / 5));
+#endif
+                    if (await captureWake.WaitAsync(delay, ct))
                         unchanged = 0;
                     continue;
                 }
@@ -1452,7 +1440,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 await Wire.WriteAsync(tls, Reply.Success(request.Id, frame), ct);
                 await acknowledgements.AddAsync(frame.Sequence);
                 sequence++;
-                double wait = 1000.0 / fps - started.Elapsed.TotalMilliseconds; if (wait > 0) await Task.Delay(TimeSpan.FromMilliseconds(wait), ct);
+#if RD_NATIVE_DESKTOP
+                double wait = NativeStream.LegacyDelay(fps, 0, started.Elapsed.TotalMilliseconds);
+#else
+                double wait = 1000.0 / fps - started.Elapsed.TotalMilliseconds;
+#endif
+                if (wait > 0) await Task.Delay(TimeSpan.FromMilliseconds(wait), ct);
             }
         }
         catch (Exception ex) when (ex is not (IOException or OperationCanceledException)) { await Wire.WriteAsync(tls, Reply.Failure(request.Id, "stream_failed", ex.Message), ct); }
@@ -1466,8 +1459,12 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
     // A small first JPEG keeps the original virtual coordinates. The next frame is full size,
     // even on a static desktop or if the H.264 encoder cannot start.
     internal static int PreviewWidth(int width, int height, int requested) =>
+#if RD_NATIVE_DESKTOP
+        NativeStream.Preview(width, height, requested);
+#else
         width >= 1600 && width % 2 == 0 && height % 2 == 0 && (requested <= 0 || width / 2 <= requested)
             ? width / 2 : 0;
+#endif
 
     private async Task StreamAdaptiveAsync(Stream tls, Request request, CancellationToken ct, bool mobileWan)
     {
@@ -1476,10 +1473,29 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         int monitor = request.Args.Int("monitor"); int maxWidth = request.Args.Int("maxWidth", 1920); int quality = request.Args.Int("quality", 65);
         bool controllerCanH264 = !request.Args.TryGetProperty("h264", out var h264Support) || h264Support.ValueKind != JsonValueKind.False;
         bool idleNotices = request.Args.TryGetProperty("streamIdle", out var idle) && idle.ValueKind == JsonValueKind.True;
+#if RD_NATIVE_DESKTOP
+        var plan = NativeStream.Select(request, controllerCanH264, idleNotices, mobileWan, SignedOut, fps, maxWidth);
+        bool liveDesktop = plan.HasFlag(NativeStream.Codec.LiveDesktop);
+        bool canPause = plan.HasFlag(NativeStream.Codec.Pause);
+        bool interactive = plan.HasFlag(NativeStream.Codec.Interactive);
+        bool preview = plan.HasFlag(NativeStream.Codec.Preview);
+        bool deferEncoder = plan.HasFlag(NativeStream.Codec.Deferred);
+        bool startEncoder = plan.HasFlag(NativeStream.Codec.StartEncoder);
+        bool mobileRegions = plan.HasFlag(NativeStream.Codec.MobileRegions);
+        bool desktopRegions = plan.HasFlag(NativeStream.Codec.DesktopRegions);
+#else
         bool liveDesktop = idleNotices && !mobileWan && !SignedOut;
         bool canPause = liveDesktop && request.Args.TryGetProperty("desktopPause", out var pause) && pause.ValueKind == JsonValueKind.True;
         bool interactive = liveDesktop && fps == StreamPolicy.MaximumFps &&
             request.Args.Int("interactiveFps") == StreamPolicy.InteractiveFps;
+        bool preview = controllerCanH264 && request.DesktopGeneration > 0 &&
+            request.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
+        bool deferEncoder = preview && SignedOut, startEncoder = controllerCanH264;
+        bool mobileRegions = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
+            request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True;
+        bool desktopRegions = interactive && request.Args.TryGetProperty("jpegRegions", out var patches) &&
+            patches.ValueKind == JsonValueKind.True;
+#endif
         bool locked = SignedOut && UnattendedSupport.IsLockScreenOnly;
         long sessionStart = locked ? sessionSnapshot?.Invoke().StartedUtc?.UtcTicks ?? 0 : 0;
         long nextClockCheck = 0, capturedAt = 0;
@@ -1510,17 +1526,14 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         await using var acknowledgements = new StreamAcknowledgements(tls, ct, OnAcknowledgement, interactive, generation);
         async Task NoSampleAsync()
         {
-            await Wire.WriteStreamPacketAsync(tls, new(StreamPacketKind.Control, StreamAcknowledgements.NoSample,
+            await ReceiverWire.WriteStreamPacketAsync(tls, new(StreamPacketKind.Control, StreamAcknowledgements.NoSample,
                 DateTimeOffset.UtcNow, 0, []), ct);
             await acknowledgements.AddAsync(StreamAcknowledgements.NoSample);
         }
         long sequence = 0; string? previousFingerprint = null; var state = new AdaptiveStreamState(acknowledgements)
         {
-            RegionsEnabled = mobileWan && !controllerCanH264 && maxWidth == 1280 &&
-                request.Args.TryGetProperty("jpegRegions", out var regions) && regions.ValueKind == JsonValueKind.True
+            RegionsEnabled = mobileRegions
         };
-        bool preview = controllerCanH264 && request.DesktopGeneration > 0 &&
-            request.Args.TryGetProperty("followDesktop", out var follow) && follow.ValueKind == JsonValueKind.True;
         async Task<bool> SendPictureAsync(CapturedDesktop picture, int rate)
         {
             int width = preview && sequence == 0 && generation > 0 && state.Codec == "jpeg"
@@ -1536,6 +1549,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             allowPrivileged: handoff != null, deferGpu: preview);
         using var reader = generation > 0 && SignedOut && UnattendedSupport.ServiceDesktopWorker
             ? new SignedOutDesktop.Reader() : null;
+#if !RD_NATIVE_DESKTOP
         int repaintRetries = 0;
         void ResumeOnInput()
         {
@@ -1546,6 +1560,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             repaintRetries = captureBuffer.UsesGpu ? 4 : 2;
             if (interactive && state.Encoder != null) state.InteractiveUntil = Environment.TickCount64 + 150;
         }
+#endif
         BitmapCaptureResult Capture(string? fingerprint, CaptureBuffer? buffer)
         {
             ct.ThrowIfCancellationRequested();
@@ -1574,7 +1589,10 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             preparing = Task.Run(() => new H264Encoder(source.Width, source.Height, target.Width, target.Height,
                 fps, quality, preferHardware: false));
         }
-        long epoch = Volatile.Read(ref captureEpoch); int unchanged = 0;
+        long epoch = Volatile.Read(ref captureEpoch);
+#if !RD_NATIVE_DESKTOP
+        int unchanged = 0;
+#endif
         try
         {
             if (locked) SignedOutDesktop.WakeLockedDisplay();
@@ -1603,8 +1621,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
             {
                 if (locked) SignedOutDesktop.Clock.FrameCaptured(sessionStart);
                 var size = H264Dimensions(first, maxWidth);
-                bool patchesAllowed = interactive && request.Args.TryGetProperty("jpegRegions", out var patches) &&
-                    patches.ValueKind == JsonValueKind.True && size == (first.Bitmap.Width, first.Bitmap.Height);
+                bool patchesAllowed = desktopRegions && size == (first.Bitmap.Width, first.Bitmap.Height);
                 async Task SendFirstAsync()
                 {
                     var start = Reply.Success(request.Id, new { type = "stream_started", codec = state.Codec, encoder = state.Encoder?.Name,
@@ -1621,11 +1638,11 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 }
                 // The new desktop has already been authorized. Show it before cold GPU/codec startup.
                 if (preview) await SendFirstAsync();
-                if (preview && SignedOut)
+                if (deferEncoder)
                 {
                     if (!awaitingPaint) PrepareSignInEncoder(first);
                 }
-                else if (controllerCanH264)
+                else if (startEncoder)
                 {
                     try
                     {
@@ -1670,7 +1687,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 if (idleNotices && Environment.TickCount64 - state.LastSend >= 2000)
                 {
                     // Confirm the capture loop is alive without sending an unchanged desktop.
-                    await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1,
+                    await ReceiverWire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1,
                         DateTimeOffset.UtcNow, 0, """{"type":"stream_idle"}"""u8.ToArray()), ct);
                     await acknowledgements.AddAsync(-1);
                     state.LastSend = Environment.TickCount64;
@@ -1679,9 +1696,21 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 // the service's generation-bound reply, even after an unchanged sample.
                 if (generation > 0) await acknowledgements.DrainAsync();
                 long currentEpoch = Volatile.Read(ref captureEpoch);
-                if (currentEpoch != epoch) { previousFingerprint = null; epoch = currentEpoch; unchanged = 0; state.Regions = null; }
+                if (currentEpoch != epoch)
+                {
+                    previousFingerprint = null; epoch = currentEpoch; state.ResetRegions();
+#if RD_NATIVE_DESKTOP
+                    pacing.ResetIdle();
+#else
+                    unchanged = 0;
+#endif
+                }
                 BitmapCaptureResult capture;
+#if RD_NATIVE_DESKTOP
+                captureBuffer.WaitForRepaint = pacing.WaitForRepaint(captureBuffer.UsesGpu);
+#else
                 captureBuffer.WaitForRepaint = repaintRetries > 0 || captureBuffer.UsesGpu && Environment.TickCount64 < state.InteractiveUntil;
+#endif
                 long sampleStart = Environment.TickCount64;
                 if (awaitingPaint) { polls++; maxWait = Math.Max(maxWait, started.ElapsedMilliseconds); }
                 try { capture = Capture(previousFingerprint, captureBuffer); }
@@ -1690,7 +1719,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 {
                     captureBuffer.ResetAfterDesktopSwitch();
                     previousFingerprint = null;
-                    state.Regions = null;
+                    state.ResetRegions();
                     await WaitForUserDesktopAsync(tls, acknowledgements,
                         static () => DesktopCapture.UserDesktopIsActive || SignedOutDesktop.SessionEnding, ct);
                     if (generation > 0) await NoSampleAsync();
@@ -1735,10 +1764,23 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     }
                     sent = await SendPictureAsync(picture, pacing.FramesPerSecond);
                     if (sent && awaitingPaint) PrepareSignInEncoder(picture);
+#if RD_NATIVE_DESKTOP
+                    if (!sent) pacing.ResetIdle();
+#else
                     unchanged = 0;
+#endif
                 }
                 if (sent) sequence++;
                 else if (generation > 0) await NoSampleAsync();
+                // Compositor waits are already included in elapsed time.
+                double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" or "WGC" } screen ? screen.CopyMs : 0;
+                bool canBurst = interactive && state.Encoder != null;
+#if RD_NATIVE_DESKTOP
+                await pacing.WaitAsync(started, captureWake, sent, captureBuffer.UsesGpu, canBurst,
+                    state.RegionsEnabled && interactive, copyMs,
+                    SignInRepaintDelay(awaitingPaint, Environment.TickCount64 - capturedAt, started.Elapsed), ct);
+                state.InteractiveUntil = pacing.InteractiveUntil;
+#else
                 if (SignInRepaintDelay(awaitingPaint, Environment.TickCount64 - capturedAt, started.Elapsed) is { } delay)
                 {
                     if (await captureWake.WaitAsync(delay, ct)) ResumeOnInput();
@@ -1761,13 +1803,9 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     continue;
                 }
                 repaintRetries = 0;
-                // Compositor and frame-pool waits already count toward elapsed time.
-                // Don't penalize the CPU/network budget a second time for them.
-                double copyMs = idleNotices && controllerCanH264 && capture.Capture is { CaptureMethod: "GDI" or "WGC" } screen ? screen.CopyMs : 0;
                 pacing.Observe(started.Elapsed - TimeSpan.FromMilliseconds(copyMs));
                 // Input can arrive while a moving desktop is already at 30 fps.
                 // Interrupt that wait and sample the next few repaints at display cadence.
-                bool canBurst = interactive && state.Encoder != null;
                 TimeSpan wait = pacing.DelayAfter(started.Elapsed, canBurst && Environment.TickCount64 < state.InteractiveUntil);
                 if ((canBurst || pacing.FramesPerSecond < fps) && (wait > TimeSpan.Zero || captureWake.CurrentCount > 0))
                 {
@@ -1776,6 +1814,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                     wait = pacing.DelayAfter(started.Elapsed, canBurst);
                 }
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
+#endif
             }
         }
         catch (Exception ex) when (ex is not (IOException or OperationCanceledException))
@@ -1785,12 +1824,13 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                 // The authenticated user pipe can retire before its notice and video encoder close.
                 bool ending = generation > 0 && handoff == null && SignedOutDesktop.SessionEnding && !DesktopCapture.UserDesktopIsActive;
                 byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "stream_error", error = ending ? "desktop_ending" : "stream_failed", message = ex.Message }, Json.Options);
-                await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
+                await ReceiverWire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
             }
             catch { }
         }
         finally
         {
+            state.ResetRegions();
             state.Encoder?.Dispose();
             if (preparing != null)
             {
@@ -1827,6 +1867,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         public long InteractiveUntil;
         public long LastSend;
         public JpegRegions? Regions;
+        public void ResetRegions() { Regions?.Dispose(); Regions = null; }
     }
 
     private async Task<bool> SendAdaptiveFrameAsync(Stream tls, CapturedDesktop capture, AdaptiveStreamState state, long sequence, int fps, int maxWidth, int quality, CancellationToken ct)
@@ -1843,19 +1884,30 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         // Compare against the last transmitted desktop, including full H.264 frames.
         // A small repaint can skip a full conversion and hardware encode.
         Rectangle? region = null;
+#if RD_NATIVE_DESKTOP
+        long maxArea = NativeStream.Patch(capture.Bitmap.Width, capture.Bitmap.Height, maxWidth,
+            (state.RegionsEnabled ? 1 : 0) | (state.Codec == "h264" ? 2 : 0) |
+            (capture.CaptureMethod is "WGC" or "DXGI" ? 4 : 0) | (Environment.TickCount64 < state.InteractiveUntil ? 8 : 0));
+        if (maxArea > 0)
+#else
         if (state.RegionsEnabled && (state.Codec != "h264" || capture.CaptureMethod is "WGC" or "DXGI") &&
             capture.Bitmap.Width <= maxWidth && capture.Bitmap.Height <= ushort.MaxValue)
+#endif
         {
             region = (state.Regions ??= new JpegRegions()).Update(capture.Bitmap, capture.Geometry.LayoutId);
             if (region is { IsEmpty: true }) return false;
+#if RD_NATIVE_DESKTOP
+            if (region is { } dirty && (long)dirty.Width * dirty.Height > maxArea) region = null;
+#else
             if (state.Codec == "h264" && region is { } dirty)
             {
                 // Sustained motion compresses better as video. Only spend extra bandwidth on the first repaints.
                 int divisor = Environment.TickCount64 < state.InteractiveUntil ? 4 : 64;
                 if (dirty.Width * dirty.Height > capture.Bitmap.Width * capture.Bitmap.Height / divisor) region = null;
             }
+#endif
         }
-        else state.Regions = null;
+        else state.ResetRegions();
         if (region is { } rect)
         {
             using var crop = capture.Bitmap.Clone(rect, capture.Bitmap.PixelFormat);
@@ -1903,7 +1955,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         if (bytes is null) throw new InvalidOperationException("Adaptive stream produced no frame.");
         if (state.RegionsEnabled) WanLatency.VideoSize(sequence, kind == StreamPacketKind.JpegRegion, bytes.Length);
         WanLatency.Frame("send", sequence, capture.CapturedUtc);
-        await Wire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
+        await ReceiverWire.WriteStreamPacketAsync(tls, new StreamPacket(kind, sequence, capture.CapturedUtc, encodeMs, bytes), ct);
         state.LastSend = Environment.TickCount64;
         await state.Acknowledgements.AddAsync(sequence);
         return true;
@@ -1928,12 +1980,21 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
         while (!local.IsCancellationRequested)
         {
             StreamPacket packet;
-            try { packet = await Wire.ReadStreamPacketAsync(desktop, local); }
+            try { packet = await ReceiverWire.ReadStreamPacketAsync(desktop, local); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException && !ct.IsCancellationRequested) { break; }
             if (local.IsCancellationRequested || ct.IsCancellationRequested || current?.Invoke() == false) break;
+#if RD_NATIVE_DESKTOP
+            long following = next ?? -1;
+            var action = NativeStream.Packet(packet.Sequence, captureGeneration,
+                packet.Kind == StreamPacketKind.Control ? 1 : 0, packet.Payload.Length, ref following);
+            if (action == NativeStream.Forward.Invalid) break;
+            if (action.HasFlag(NativeStream.Forward.Sample))
+            {
+#else
             if (packet.Sequence == StreamAcknowledgements.NoSample)
             {
                 if (captureGeneration <= 0 || packet.Kind != StreamPacketKind.Control || packet.Payload.Length != 0) break;
+#endif
                 await acks.ObserveAsync();
             }
             else
@@ -1947,15 +2008,24 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
                         break;
                     }
                 }
+#if RD_NATIVE_DESKTOP
+                var output = action.HasFlag(NativeStream.Forward.Renumber) ? packet with { Sequence = following - 1 } : packet;
+                if (next.HasValue) next = following;
+#else
                 var output = next.HasValue && packet.Sequence >= 0 ? packet with { Sequence = next.Value } : packet;
                 if (next.HasValue && packet.Sequence >= 0) next++;
-                await Wire.WriteStreamPacketAsync(network, output, ct);
+#endif
+                await ReceiverWire.WriteStreamPacketAsync(network, output, ct);
                 await acks.AddAsync(output.Sequence);
             }
             if (local.IsCancellationRequested || ct.IsCancellationRequested || current?.Invoke() == false) break;
             try
             {
+#if RD_NATIVE_DESKTOP
+                if (action.HasFlag(NativeStream.Forward.Grant))
+#else
                 if (captureGeneration > 0 && packet.Sequence != -1)
+#endif
                     await Wire.WriteAsync(desktop, new { sequence = packet.Sequence, capture = captureGeneration }, local);
                 else await Wire.WriteAsync(desktop, new { sequence = packet.Sequence }, local);
             }
@@ -1969,7 +2039,7 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
     {
         await acknowledgements.DrainAsync();
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(control, Json.Options);
-        await Wire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
+        await ReceiverWire.WriteStreamPacketAsync(tls, new StreamPacket(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0, payload), ct);
         // The ordered queue can acknowledge the geometry and its first frame together.
         await acknowledgements.AddAsync(-1);
         if (!frameFollows) await acknowledgements.DrainAsync();
@@ -1980,10 +2050,14 @@ internal sealed partial class DesktopStreamSender(Action? activity = null, Actio
 
     private static (int Width, int Height) H264Dimensions(CapturedDesktop capture, int maxWidth)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeCapture.Dimensions(capture.Bitmap.Size, maxWidth, true);
+#else
         int width = maxWidth <= 0 ? capture.Bitmap.Width : Math.Min(capture.Bitmap.Width, Math.Clamp(maxWidth, 320, 3840));
         width = Math.Max(2, width & ~1);
         int height = Math.Max(2, (int)Math.Round(capture.Bitmap.Height * (double)width / capture.Bitmap.Width) & ~1);
         return (width, height);
+#endif
     }
 
 }

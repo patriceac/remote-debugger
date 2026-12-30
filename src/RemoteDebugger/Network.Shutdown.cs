@@ -75,7 +75,7 @@ internal sealed partial class DesktopStreamSender
     // in the Windows callback could corrupt the stream or block behind a viewer ACK.
     internal async Task SendShutdownAsync(Stream network, CancellationToken ct)
     {
-        await Wire.WriteStreamPacketAsync(network, new(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0,
+        await ReceiverWire.WriteStreamPacketAsync(network, new(StreamPacketKind.Control, -1, DateTimeOffset.UtcNow, 0,
             """{"type":"session_ended","error":"device_shutting_down","shuttingDown":true}"""u8.ToArray()), ct);
         ShutdownSent.TrySetResult();
     }

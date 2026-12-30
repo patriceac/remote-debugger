@@ -49,6 +49,14 @@ public sealed partial class AgentServer
         }
     }
 
+#if RD_NATIVE_DESKTOP
+    internal static bool MatchesTransition(WindowsConsoleChange? change, int session, bool fromSignIn, long lostAt, long now) =>
+        NativeVideoHandoff.Matches(change, session, fromSignIn, lostAt, now);
+    internal static bool MatchesVideoSource(WindowsConsoleChange? change, int lostSession, int activeSession, bool signedOut) =>
+        NativeVideoHandoff.Source(change, lostSession, activeSession, signedOut);
+    internal static bool EndingWindow(int lostSession, int session, long lost, long now, long deadline, bool ending) =>
+        NativeVideoHandoff.Ending(lostSession, session, lost, now, deadline, ending);
+#else
     internal static bool MatchesTransition(WindowsConsoleChange? change, int session, bool fromSignIn, long lostAt, long now) =>
         change != null && change.SessionId == session && change.IsFresh(now) && change.SignedOut != fromSignIn &&
         lostAt > 0 && now >= lostAt && now - lostAt < 12_000 && change.At >= lostAt - 1500;
@@ -60,6 +68,7 @@ public sealed partial class AgentServer
 
     internal static bool EndingWindow(int lostSession, int session, long lost, long now, long deadline, bool ending) =>
         ending && lostSession > 0 && lostSession == session && lost > 0 && now >= lost && now - lost < 12_000 && now < deadline;
+#endif
 
     private sealed record TransitionReply(string State, EncodedJpeg? Image = null);
 
@@ -81,7 +90,12 @@ public sealed partial class AgentServer
     }
 
     internal const int TransitionTimeoutMs = 1500;
-    internal static bool FreshSample(long requested, long now) => now >= requested && now - requested < 500;
+    internal static bool FreshSample(long requested, long now) =>
+#if RD_NATIVE_DESKTOP
+        NativeVideoHandoff.Fresh(requested, now);
+#else
+        now >= requested && now - requested < 500;
+#endif
     private readonly TransitionGate sampling = new();
     internal sealed class TransitionRead(JsonElement message)
     {
@@ -100,8 +114,13 @@ public sealed partial class AgentServer
             {
                 if (active != null)
                 {
+#if RD_NATIVE_DESKTOP
+                    if (retiring != null || active == read ||
+                        !NativeVideoHandoff.CanRetire(now - started, SameTransition(active.Message, read.Message))) return active.Stage;
+#else
                     if (retiring != null || active == read || now - started < TransitionTimeoutMs ||
                         !SameTransition(active.Message, read.Message)) return active.Stage;
+#endif
                     retiring = active;
                 }
                 else if (retiring != null && !SameTransition(retiring.Message, read.Message)) return retiring.Stage;
@@ -295,20 +314,38 @@ public sealed partial class AgentServer
         if (!FreshSample(requestedAt, Environment.TickCount64)) { timing.State = "late_sample"; return true; }
         // Only a confirmed progress screen on the outgoing console may span a source gap.
         // Never extend a credential screen from a freshly attached replacement console.
+#if RD_NATIVE_DESKTOP
+        var plan = video.Handoff.BeginPreview(replacement, ending);
+        if (plan == NativeVideoHandoff.Preview.Reject) return false;
+        string? progress = plan switch
+        {
+            NativeVideoHandoff.Preview.SigningOut => "signing_out",
+            NativeVideoHandoff.Preview.Welcome => "welcome",
+            _ => null
+        };
+        if (plan != NativeVideoHandoff.Preview.Continue)
+#else
         string? progress = replacement ? null : ending ? "signing_out" : video.FromSignIn ? "welcome" : null;
         if (video.ShowingTransition && progress != video.Progress) return false;
         if (!video.ShowingTransition)
+#endif
         {
             await streamSender.SendStreamControlAsync(network, video.Acks, new { type = "transition_video", geometry = jpeg.Frame.Geometry, windowsProgress = progress }, ct, frameFollows: true);
+#if !RD_NATIVE_DESKTOP
             video.Progress = progress;
             video.ShowingTransition = true;
+#endif
             if (!Allowed()) return false;
             if (!FreshSample(requestedAt, Environment.TickCount64)) return true;
         }
-        await Wire.WriteStreamPacketAsync(network, new(StreamPacketKind.Jpeg, video.Sequence, jpeg.Frame.CapturedUtc,
+        await ReceiverWire.WriteStreamPacketAsync(network, new(StreamPacketKind.Jpeg, video.Sequence, jpeg.Frame.CapturedUtc,
             jpeg.Frame.CaptureEncodeMs, jpeg.Bytes), ct);
         await video.Acks.AddAsync(video.Sequence++);
-        long offset = Environment.TickCount64 - lost;
+        long presentedAt = Environment.TickCount64;
+#if RD_NATIVE_DESKTOP
+        video.Handoff.Sent(presentedAt);
+#endif
+        long offset = presentedAt - lost;
         if (timing.Last is { } last) timing.MaxGap = Math.Max(timing.MaxGap, offset - last);
         timing.Last = offset;
         timing.First ??= timing.Last;

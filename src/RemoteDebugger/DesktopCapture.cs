@@ -18,15 +18,27 @@ internal sealed record StreamCaptureResult(ScreenFrame? Frame, string Fingerprin
 internal sealed record CapturedDesktop(Bitmap Bitmap, DateTimeOffset CapturedUtc, DesktopGeometry Geometry, string Fingerprint, double CopyMs, bool OwnsBitmap = true, double CaptureMs = 0, string CaptureMethod = "GDI") : IDisposable
 {
     public double TotalCaptureMs => CaptureMs > 0 ? CaptureMs : CopyMs;
-    public void Dispose() { if (OwnsBitmap) Bitmap.Dispose(); }
+    internal IDisposable? Backing { get; init; }
+    public void Dispose() { if (OwnsBitmap) (Backing ?? Bitmap).Dispose(); }
 }
 internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture = false, bool allowPrivileged = true, bool deferGpu = false) : IDisposable
 {
+    private DxgiCapture? gpu;
+#if RD_NATIVE_DESKTOP
+    private NativeCapture? pixels;
+    private NativeCapture Pool(Size size)
+    {
+        if (pixels?.Size == size) return pixels;
+        var next = new NativeCapture(size, jpegWidth);
+        pixels?.Dispose();
+        return pixels = next;
+    }
+#else
     private Bitmap? bitmap;
     private Bitmap? preview;
-    private DxgiCapture? gpu;
     private Bitmap? previousGdi;
     private string? gdiLayout;
+#endif
     private string gdiFrame = "";
 #if RD_NATIVE_DESKTOP
     [StructLayout(LayoutKind.Sequential)]
@@ -56,6 +68,10 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     internal string Method => gpu?.Method ?? "GDI";
     internal long GpuReadyTicks => gpu?.ReadyTicks ?? 0;
     internal bool WaitForRepaint { get; set; }
+#if RD_NATIVE_DESKTOP
+    public Bitmap Get(Size size) => Pool(size).Full;
+    private Bitmap? HalfSize(Size source) => Pool(source).Preview;
+#else
     public Bitmap Get(Size size)
     {
         if (bitmap?.Size != size) { bitmap?.Dispose(); bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb); }
@@ -71,6 +87,7 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
         }
         return preview;
     }
+#endif
     internal Bitmap PrepareJpeg(Bitmap source)
     {
         if (HalfSize(source.Size) is not { } half) return source;
@@ -83,6 +100,11 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     // capture. No dirty rectangle or pixel copy is needed to detect a changed frame.
     internal string TrackGdiFrame(Bitmap image, string layoutId)
     {
+#if RD_NATIVE_DESKTOP
+        if (pixels!.Changed(image, layoutId)) gdiFrame = "gdi:" + Guid.NewGuid().ToString("N");
+        return gdiFrame;
+    }
+#else
         if (previousGdi?.Size != image.Size) { previousGdi?.Dispose(); previousGdi = null; }
         if (previousGdi == null || gdiLayout != layoutId || !SamePixels(image, previousGdi))
             gdiFrame = "gdi:" + Guid.NewGuid().ToString("N");
@@ -101,22 +123,17 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
             var b = previous.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
-#if RD_NATIVE_DESKTOP
-                return NativeFrames.Same(a, b);
-#else
                 for (int y = 0; y < area.Height; y++)
                 {
                     var row = new ReadOnlySpan<uint>((void*)(a.Scan0 + y * a.Stride), area.Width);
                     if (!row.SequenceEqual(new ReadOnlySpan<uint>((void*)(b.Scan0 + y * b.Stride), area.Width))) return false;
                 }
                 return true;
-#endif
             }
             finally { previous.UnlockBits(b); }
         }
         finally { current.UnlockBits(a); }
     }
-#if !RD_NATIVE_DESKTOP
     // Sum adjacent BGRA pixels in 16-bit lanes. Round only once, after summing both rows.
     private static unsafe Vector256<short> PairSums(uint* pixels)
     {
@@ -202,13 +219,22 @@ internal sealed class CaptureBuffer(int jpegWidth = 0, bool allowGraphicsCapture
     {
         gpu?.Dispose(); gpu = null;
 #if RD_NATIVE_DESKTOP
+        pixels?.Dispose(); pixels = null;
         source = new() { Defer = 1 };
 #else
         nextGpuAttempt = gpuRetries = 0;
         deferGpu = true; // Get a fresh first frame before restarting desktop duplication.
 #endif
     }
-    public void Dispose() { gpu?.Dispose(); bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose(); }
+    public void Dispose()
+    {
+        gpu?.Dispose();
+#if RD_NATIVE_DESKTOP
+        pixels?.Dispose();
+#else
+        bitmap?.Dispose(); preview?.Dispose(); previousGdi?.Dispose();
+#endif
+    }
 }
 internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fingerprint);
 internal sealed record EncodedJpeg(ScreenFrame Frame, byte[] Bytes);
@@ -361,6 +387,7 @@ public static class DesktopCapture
     internal static BitmapCaptureResult CaptureBound(int monitor, string? previousFingerprint, CaptureBuffer? buffer,
         GdiFrameBuffer? surface, bool trackChanges = true)
     {
+        IDisposable? standalone = null;
         IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try
         {
@@ -384,7 +411,14 @@ public static class DesktopCapture
 #endif
             DateTimeOffset captured = DateTimeOffset.UtcNow;
             double copyStart = sw.Elapsed.TotalMilliseconds;
+#if RD_NATIVE_DESKTOP
+            var oneFrame = buffer == null ? new NativeCapture(r.Size) : null;
+            standalone = oneFrame;
+            var bmp = surface?.Capture(r) ?? buffer?.Get(r.Size) ?? oneFrame!.Full;
+#else
             var bmp = surface?.Capture(r) ?? buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
+            if (buffer == null) standalone = bmp;
+#endif
             string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, ref bmp) : null;
             if (fingerprint == null && surface == null)
             {
@@ -410,8 +444,7 @@ public static class DesktopCapture
             }
             catch
             {
-                if (buffer == null) bmp.Dispose();
-                else buffer.ResetAfterDesktopSwitch();
+                buffer?.ResetAfterDesktopSwitch();
                 throw;
             }
 #endif
@@ -424,23 +457,29 @@ public static class DesktopCapture
             }
             fingerprint ??= trackChanges ? Fingerprint(bmp, r, layoutId) : "";
             if (previousFingerprint != null && string.Equals(previousFingerprint, fingerprint, StringComparison.Ordinal))
-            {
-                if (buffer == null) bmp.Dispose();
                 return new BitmapCaptureResult(null, fingerprint);
-            }
-            return new BitmapCaptureResult(new CapturedDesktop(bmp, captured, new DesktopGeometry(r.X, r.Y, r.Width, r.Height, layoutId), fingerprint, copyMs, buffer == null, sw.Elapsed.TotalMilliseconds, buffer?.Method ?? "GDI"), fingerprint);
+            var frame = new CapturedDesktop(bmp, captured, new DesktopGeometry(r.X, r.Y, r.Width, r.Height, layoutId),
+                fingerprint, copyMs, buffer == null, sw.Elapsed.TotalMilliseconds, buffer?.Method ?? "GDI")
+                { Backing = standalone };
+            standalone = null;
+            return new BitmapCaptureResult(frame, fingerprint);
         }
-        finally { SetThreadDpiAwarenessContext(old); }
+        finally
+        {
+            SetThreadDpiAwarenessContext(old);
+            standalone?.Dispose();
+        }
     }
 
     internal static EncodedJpeg EncodeJpeg(CapturedDesktop capture, int maxWidth, int quality, long sequence, bool includeBase64 = true)
     {
         var sw = Stopwatch.StartNew();
-        int width = maxWidth <= 0 ? capture.Bitmap.Width : Math.Min(capture.Bitmap.Width, Math.Clamp(maxWidth, 320, 3840));
-        int height = (int)Math.Round(capture.Bitmap.Height * (double)width / capture.Bitmap.Width);
 #if RD_NATIVE_DESKTOP
+        var (width, height) = NativeCapture.Dimensions(capture.Bitmap.Size, maxWidth, false);
         byte[] bytes = NativeFrames.EncodeJpeg(capture.Bitmap, width, height, quality, out double jpegMs);
 #else
+        int width = maxWidth <= 0 ? capture.Bitmap.Width : Math.Min(capture.Bitmap.Width, Math.Clamp(maxWidth, 320, 3840));
+        int height = (int)Math.Round(capture.Bitmap.Height * (double)width / capture.Bitmap.Width);
         using var resized = width != capture.Bitmap.Width ? new Bitmap(width, height, PixelFormat.Format24bppRgb) : null;
         if (resized != null) using (var g = Graphics.FromImage(resized)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(capture.Bitmap, new Rectangle(0, 0, width, height)); }
         using var ms = new MemoryStream(); using var parameters = new EncoderParameters(1); parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)Math.Clamp(quality, 30, 95));

@@ -12,9 +12,9 @@ fn fps(requested: i32) -> i32 {
 #[derive(Default)]
 pub struct Cadence {
     average_ms: f64,
-    interval_ms: f64,
-    interactive_ms: f64,
-    rate: i32,
+    pub(super) interval_ms: f64,
+    pub(super) interactive_ms: f64,
+    pub(super) rate: i32,
     recovery: i32,
 }
 

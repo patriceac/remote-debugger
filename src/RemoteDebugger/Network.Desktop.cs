@@ -239,12 +239,20 @@ public sealed partial class AgentServer
     private sealed class ConsoleVideo(StreamAcknowledgements acks) : IDisposable
     {
         internal readonly StreamAcknowledgements Acks = acks;
-        internal bool Started;
         internal long Sequence;
+#if RD_NATIVE_DESKTOP
+        internal NativeVideoHandoff Handoff;
+        internal bool Started => Handoff.Started;
+        internal long? LostAt => Handoff.LostAt;
+        internal int LostSession => Handoff.LostSession;
+        internal bool FromSignIn => Handoff.FromSignIn;
+#else
+        internal bool Started;
         internal long? LostAt;
         internal int LostSession;
         internal bool FromSignIn, ShowingTransition;
         internal string? Progress;
+#endif
         internal readonly TransitionTiming Transition = new();
         internal DesktopTransport? Source;
         internal string? SourceChange;
@@ -276,7 +284,9 @@ public sealed partial class AgentServer
     {
         await using var acks = new StreamAcknowledgements(network, ct, session.Observe, interactive: true);
         using var video = new ConsoleVideo(acks);
+#if !RD_NATIVE_DESKTOP
         long idleAt = 0;
+#endif
         while (!ct.IsCancellationRequested)
         {
             if (streamSender.Shutdown.IsCancellationRequested)
@@ -297,14 +307,32 @@ public sealed partial class AgentServer
                 if (current.DesktopGeneration != request.DesktopGeneration && request.Args.Int("monitor") != 0)
                     args["monitor"] = Json.Element(0);
                 current = current with { Args = Json.Element(args) };
+#if !RD_NATIVE_DESKTOP
                 var previousLoss = video.LostAt;
+#endif
                 if (!await StreamServiceDesktopAsync(network, current, source, ct, video)) return;
+#if !RD_NATIVE_DESKTOP
                 if (previousLoss != video.LostAt) idleAt = Environment.TickCount64 + 1000;
+#endif
                 if (source != serviceDesktop || streamSender.Shutdown.IsCancellationRequested) continue;
             }
             long tick = Environment.TickCount64;
-            bool initialGap = video.LostAt is { } lost && tick - lost < 350 && video.Transition.First == null;
             bool waiting = source is not { Ready: true, Available: true };
+#if RD_NATIVE_DESKTOP
+            bool pulled = waiting && preview && video.LostAt != null && await SendTransitionFrameAsync(network, video, source, ct);
+            if (!pulled && waiting && serviceDesktop is { Ready: true, Available: true }) continue;
+            if (!pulled) video.ReleaseSource();
+            var wait = video.Handoff.Gap(tick, pulled, !waiting && source?.State.Mode == ReceiverMode.Presence);
+            if (wait.Switching)
+                await streamSender.SendStreamControlAsync(network, acks, new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct);
+            if (wait.Idle)
+                await streamSender.SendStreamControlAsync(network, acks, new { type = "stream_idle" }, ct);
+            if (wait.Delay == 0) continue;
+            int delay = wait.Delay;
+            using var retiring = wait.Retiring && source != null
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct, source.Stop.Token) : null;
+#else
+            bool initialGap = video.LostAt is { } lost && tick - lost < 350 && video.Transition.First == null;
             if (waiting && video.LostAt != null && preview && await SendTransitionFrameAsync(network, video, source, ct))
             {
                 if (Environment.TickCount64 >= idleAt)
@@ -337,8 +365,10 @@ public sealed partial class AgentServer
             // retirement, even if the replacement desktop is not ready yet.
             using var retiring = initialGap && !waiting && source is { State.Mode: ReceiverMode.Presence }
                 ? CancellationTokenSource.CreateLinkedTokenSource(ct, source.Stop.Token) : null;
+            int delay = initialGap ? 8 : 25;
+#endif
             if (retiring != null && (!source!.Ready || serviceDesktop != source)) continue;
-            try { await captureReady.WaitAsync(initialGap ? 8 : 25, retiring?.Token ?? ct); }
+            try { await captureReady.WaitAsync(delay, retiring?.Token ?? ct); }
             catch (OperationCanceledException) when (retiring != null && !ct.IsCancellationRequested) { }
         }
     }
@@ -368,9 +398,16 @@ public sealed partial class AgentServer
                 if (video != null)
                 {
                     if (serviceDesktop != binding || !binding.Ready || !binding.Available) return true;
+#if RD_NATIVE_DESKTOP
+                    var decision = video.Handoff.Open(start.Ok, start.Error, start.Ok && start.Data.Str("type") == "stream_started");
+                    if (decision == NativeVideoHandoff.Negotiation.Retry) return true;
+                    negotiating = false;
+                    if (decision is not (NativeVideoHandoff.Negotiation.First or NativeVideoHandoff.Negotiation.Geometry)) return false;
+#else
                     if (!start.Ok && start.Error is "session_changed" or "stream_failed") return true;
                     negotiating = false;
                     if (!start.Ok || start.Data.Str("type") != "stream_started") return false;
+#endif
                     var config = start.Data.Deserialize<Dictionary<string, JsonElement>>(Json.Options)!;
                     config["serviceVideo"] = Json.Element(true);
                     config["desktopGeneration"] = Json.Element(binding.State.Generation);
@@ -380,11 +417,17 @@ public sealed partial class AgentServer
                         video.LostAt is { } lost ? Math.Max(0, binding.ObservedAt - lost) : null,
                         binding.ReadyAt - binding.ObservedAt, Math.Max(0, repliedAt - binding.ReadyAt - afterCapture),
                         UserDesktopWaitMs: start.Data.Long("userDesktopWaitMs"), Transition: video.Transition.Snapshot(), Setup: binding.Setup));
+#if RD_NATIVE_DESKTOP
+                    if (decision == NativeVideoHandoff.Negotiation.First)
+#else
                     video.ShowingTransition = false;
                     if (!video.Started)
+#endif
                     {
                         await Wire.WriteAsync(network, Reply.Success(request.Id, config), ct);
+#if !RD_NATIVE_DESKTOP
                         video.Started = true;
+#endif
                     }
                     else
                     {
@@ -397,9 +440,13 @@ public sealed partial class AgentServer
                     video.Sequence = await DesktopStreamSender.ForwardFramesAsync(network, pipe, video.Acks, local.Token, ct,
                         video.Sequence, binding.State.Generation, Current, shared ? () => binding.Ready = false : null);
                     if (streamSender.Shutdown.IsCancellationRequested) return true;
+#if RD_NATIVE_DESKTOP
+                    video.Handoff.Lost(binding.State.SessionId, binding.SignIn);
+#else
                     video.LostAt = Environment.TickCount64;
                     video.LostSession = binding.State.SessionId;
                     video.FromSignIn = binding.SignIn;
+#endif
                     video.Transition.Reset();
                     await streamSender.SendStreamControlAsync(network, video.Acks,
                         new { type = "desktop_switching", serviceVideo = true, followDesktop = false }, ct, frameFollows: true);
