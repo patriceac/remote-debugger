@@ -33,6 +33,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private const string OwnedLogonMarker = "RemoteDebuggerOneTimeSignIn";
     private readonly object gate = new();
     private PowerJournal? journal;
+    private (int Session, RestartAuthorization Grant)? returnedRestart;
+    private bool restartClaimed;
     private int restartSessionId;
     private bool restartWasUnlocked;
     public bool HasActiveWork { get { lock (gate) return journal != null; } }
@@ -50,6 +52,23 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                 restart.ExpiresUtc > DateTimeOffset.UtcNow && Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)
                 ? restart : null;
     }
+
+    // Automatic logon can beat the first signed-out worker. The journal (and
+    // temporary Windows logon) must still be cleaned up immediately.
+    internal RestartAuthorization? ReturnedRestart(int session)
+    {
+        lock (gate)
+        {
+            if (restartClaimed || session <= 0) return null;
+            var grant = ReturningRestart() ?? ForReturnedSession(returnedRestart, session, DateTimeOffset.UtcNow);
+            if (grant != null) { returnedRestart = null; restartClaimed = true; }
+            return grant;
+        }
+    }
+
+    internal static RestartAuthorization? ForReturnedSession((int Session, RestartAuthorization Grant)? saved, int session, DateTimeOffset now) =>
+        saved is { } value && session > 0 && value.Session == session && value.Grant.ExpiresUtc > now ? value.Grant : null;
+
     public void Stop(bool windowsShutdown)
     {
         lock (gate)
@@ -87,6 +106,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         lock (gate)
         {
+            if (change.Reason == SessionChangeReason.SessionLogoff && returnedRestart?.Session == change.SessionId)
+                returnedRestart = null;
             if (!TracksRestartSession(journal, restartSessionId, change.SessionId, DateTimeOffset.UtcNow)) return;
             if (change.Reason is SessionChangeReason.SessionLock or SessionChangeReason.SessionLogoff or SessionChangeReason.ConsoleDisconnect)
                 restartWasUnlocked = false;
@@ -216,6 +237,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             !PairingExchange.ValidHash(restart.ControllerHash) || !Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)))
             throw new InvalidDataException("Invalid restart authorization.");
         if (restart != null) restart = restart with { RestoreUnlocked = false };
+        returnedRestart = null;
+        restartClaimed = false;
         journal = new(id, caller.UserSid, boot, action, now.AddHours(1), now.AddSeconds(10), once, startMode, values, Restart: restart);
         Save(); // Write the recovery journal before changing either the service or Winlogon.
         string recoveryPath = JournalPath + ".recovery";
@@ -294,6 +317,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 
     private object Returned(VerifiedProcessIdentity caller)
     {
+        if (returnedRestart?.Session == caller.SessionId && caller.UserSid == configuration.RegisteredUserSid) returnedRestart = null;
         bool afterBoot = journal != null && journal.UserSid == caller.UserSid && journal.BootId != WindowsBootIdentity.Current;
         if (afterBoot) Cleanup();
         return new { returned = afterBoot, temporaryLogonRemoved = journal?.OneTimeLogin != true };
@@ -312,7 +336,10 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                         if (journal != null)
                         {
                             string boot = WindowsBootIdentity.Current;
-                            bool returned = journal.BootId != boot && LoggedOnUser(journal.UserSid);
+                            int session = journal.BootId != boot ? LoggedOnSession(journal.UserSid) : 0;
+                            bool returned = session > 0;
+                            if (returned && NativeStandby.Installed && !restartClaimed && ReturningRestart() is { } restart)
+                                returnedRestart = (session, restart);
                             if (!journal.Issued || returned || DateTimeOffset.UtcNow >= journal.ExpiresUtc) Cleanup();
                         }
                     }
@@ -380,11 +407,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         return new(name, kind, value as string, value as int?);
     }
 
-    private static bool LoggedOnUser(string sid)
+    private static int LoggedOnSession(string sid)
     {
         uint session = WTSGetActiveConsoleSessionId();
-        if (session == uint.MaxValue || !WTSQueryUserToken(session, out var token)) return false;
-        using (token) using (var identity = new WindowsIdentity(token.DangerousGetHandle())) return identity.User?.Value == sid;
+        if (session == uint.MaxValue || !WTSQueryUserToken(session, out var token)) return 0;
+        using (token) using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
+            return identity.User?.Value == sid ? checked((int)session) : 0;
     }
 
     private static int OwnServiceStart()

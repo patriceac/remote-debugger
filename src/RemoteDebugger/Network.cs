@@ -366,7 +366,7 @@ public sealed partial class AgentServer : IDisposable
         string[] launchArguments = Environment.GetCommandLineArgs(); int resumeIndex = Array.IndexOf(launchArguments, "--resume-update");
         if (resumeIndex >= 0 && resumeIndex + 1 < launchArguments.Length)
             resumed = resumeStore.Restore(launchArguments[resumeIndex + 1]);
-        if (launchArguments.Contains("--resume-restart") || launchArguments.Contains("--startup"))
+        if (launchArguments.Contains("--resume-restart") || launchArguments.Contains("--startup") || desktopTransport?.PendingRestartBinding != null)
             restartAuthorization = restartStore.Restore(static () => ExecutableIdentity.Sha256, UnattendedSupport.CancelledRestartId);
         if (UnattendedSupport.IsWorker) restartAuthorization = UnattendedSupport.ReturningRestart;
         if (!supportEnabled) { resumed = null; restartAuthorization = null; }
@@ -378,10 +378,19 @@ public sealed partial class AgentServer : IDisposable
             Safety.Equal(handoff.BinaryHash, ExecutableIdentity.Sha256) && PairingExchange.ValidHash(handoff.GrantHash) &&
             PairingExchange.ValidHash(handoff.ControllerHash) &&
             CanRestoreController(privateProfile != null, handoff.ControllerFingerprint);
-        if (desktopTransport is { ServiceOwned: true } && (privateProfile == null || handoff != null || resumed != null ||
-            restartAuthorization != null || desktopTransport.DesktopProcess.ProcessId != Environment.ProcessId))
+        if (IsServiceDesktop && (privateProfile == null || handoff != null || resumed != null ||
+            restartAuthorization != null || desktopTransport!.DesktopProcess.ProcessId != Environment.ProcessId))
             throw new UnauthorizedAccessException("Unexpected service desktop registration.");
-        if (desktopTransport is { ServiceOwned: false } && !restoreDesktop)
+        if (desktopTransport is { PendingRestartBinding: { } pending })
+        {
+            // The pipe alone grants nothing. Restore the user's own DPAPI state
+            // and keep resumeAccepted false until the controller proves its ticket.
+            if (!NativeStandby.Installed || UnattendedSupport.IsWorker || desktopTransport.DesktopProcess.ProcessId != Environment.ProcessId ||
+                privateProfile == null || handoff != null || resumed != null ||
+                restartAuthorization?.MatchesPending(pending, Fingerprint, desktopTransport.BootId, DateTimeOffset.UtcNow) != true)
+                throw new UnauthorizedAccessException("The pending restart does not match this desktop.");
+        }
+        else if (desktopTransport is { ServiceOwned: false } && !restoreDesktop)
             throw new UnauthorizedAccessException("The registered desktop handoff does not match this support session.");
         if (resumed != null)
         {
@@ -831,6 +840,20 @@ public sealed partial class AgentServer : IDisposable
             try
             {
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token); handshake.CancelAfter(10000);
+                // Automatic login can precede the signed-out worker. In that case
+                // the registered app owns TLS and validates its own restart ticket.
+                // Forward encrypted bytes only for this exact, unlocked login.
+                if (nativeReceiver && UnattendedSupport.IsPresence && serviceDesktop is
+                    { State.Mode: ReceiverMode.Registered, State.Transport: { PendingRestartBinding: not null } target } owner)
+                {
+                    if (Paired || !owner.Available || !allowedAtAccept ||
+                        !InteractiveProcessLauncher.IsConsoleUnlocked(owner.State.SessionId, target.DesktopProcess.UserSid)) return;
+                    using var changed = owner.Stop.Token.Register(timeout.Cancel);
+                    await using var pipe = await OpenDesktopAsync(target, handshake.Token);
+                    timeout.CancelAfter(TimeSpan.FromHours(12));
+                    await RelayDesktopAsync(transport, pipe, timeout.Token);
+                    return;
+                }
                 if (encrypted != null)
                     await encrypted.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                         ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,

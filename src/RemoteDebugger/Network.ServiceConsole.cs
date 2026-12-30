@@ -60,7 +60,7 @@ public sealed partial class AgentServer
     }
     internal bool AwaitingDesktop => serviceDesktop is not { Ready: true };
     private long initialDesktop;
-    internal bool IsServiceDesktop => desktopTransport?.ServiceOwned == true;
+    internal bool IsServiceDesktop => desktopTransport is { ServiceOwned: true, PendingRestartBinding: null };
     internal bool RelayConnected => IsServiceDesktop ? serviceRelay : Internet?.Connected == true;
     private bool serviceRelay;
 

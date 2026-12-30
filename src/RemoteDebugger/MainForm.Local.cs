@@ -145,6 +145,7 @@ public sealed partial class MainForm
     private object LocalState()
     {
         var incoming = agent?.Session;
+        var machine = NativeMachineReceiver ? ReadMachinePresence() : null;
         // A saved session can resume in the tray before a row is selected.
         var peer = supportSession && client != null
             ? fleet.GetValueOrDefault(client.Connection.Fingerprint)?.Peer ?? selectedPeer : null;
@@ -154,8 +155,9 @@ public sealed partial class MainForm
             view = trayVisible ? "tray" : rolePages.SelectedIndex == 0 ? "give_control" : "take_control",
             receiver = new
             {
-                state = agent?.SupportEnabled != true ? "disabled" : incoming?.State == "pairing" ? "ready" : incoming?.State,
-                sessionId = ReceiverId(incoming), listening = agent?.IsListening == true, relayConnected = agent?.RelayConnected == true,
+                state = machine != null ? "ready" : agent?.SupportEnabled != true ? "disabled" : incoming?.State == "pairing" ? "ready" : incoming?.State,
+                sessionId = ReceiverId(incoming), listening = machine != null || agent?.IsListening == true,
+                relayConnected = machine?.RelayConnected ?? agent?.RelayConnected == true,
                 incoming?.MobileController, incoming?.StartedUtc, incoming?.DisconnectDeadlineUtc
             },
             controller = new

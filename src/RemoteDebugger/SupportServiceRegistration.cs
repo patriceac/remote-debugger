@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.ServiceProcess;
+using Microsoft.Win32;
 
 namespace RemoteDebugger;
 
@@ -8,15 +10,33 @@ namespace RemoteDebugger;
 internal static class SupportServiceRegistration
 {
     internal const string Name = "RemoteDebuggerSupport";
-    internal static string Command => $"\"{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteDebugger", "Support", "RemoteDebugger.Support.exe")}\" --platform-service";
+    private static string Image(string file) => $"\"{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteDebugger", "Support", file)}\"";
+    internal static string Command => Image("RemoteDebugger.Support.exe") + " --platform-service";
+
+    // Installation capability only. The broker still authenticates the running SCM process.
+    internal static bool HasStandby
+    {
+        get
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\RemoteDebuggerStandby");
+            return key != null && key.GetValue("Type") is int type && type == (int)ServiceType.Win32OwnProcess &&
+                string.Equals(key.GetValue("ObjectName", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
+                    "LocalSystem", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
+                    Image("RemoteDebugger.Standby.exe"), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    internal static bool SupportsStandby(string? comments) => comments == "RemoteDebugger.Windows.standby-v1";
 
     internal static void Configure(string registeredUserSid)
     {
         string sid = new SecurityIdentifier(registeredUserSid).Value;
-        var create = RunSc(false, "create", Name, "type=", "own", "binPath=", Command, "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
+        string start = HasStandby ? "demand" : "auto";
+        var create = RunSc(false, "create", Name, "type=", "own", "binPath=", Command, "start=", start, "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
         if (create.ExitCode != 0 && !create.Stdout.Contains("1073", StringComparison.Ordinal) && !create.Stderr.Contains("1073", StringComparison.Ordinal))
             throw new InvalidOperationException("Windows could not create the support service: " + create.Stderr + create.Stdout);
-        RunSc(true, "config", Name, "type=", "own", "binPath=", Command, "start=", "auto", "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
+        RunSc(true, "config", Name, "type=", "own", "binPath=", Command, "start=", start, "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
         RunSc(true, "description", Name, "Remote Debugger signed-out support, desktop handoff, maintenance, and transactional updates.");
         RunSc(true, "sidtype", Name, "unrestricted");
         RunSc(true, "failure", Name, "reset=", "86400", "actions=", "restart/5000/restart/15000//");

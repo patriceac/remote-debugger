@@ -15,15 +15,18 @@ internal static class NativeStandby
     internal static string ServicePath => Path.Combine(SupportPlatformPaths.InstallDirectory, "RemoteDebugger.Standby.exe");
     internal static string TrayPath => Path.Combine(SupportPlatformPaths.ProductDirectory, "RemoteDebugger.Tray.exe");
     private const string TrayEvent = @"Local\RemoteDebugger.NativeTray.Quit";
-    internal static bool LocalRequest => Trial && Environment.GetCommandLineArgs().Contains("--local-request");
+    internal static bool LocalRequest => Installed && Environment.GetCommandLineArgs().Contains("--local-request");
 #if RD_NATIVE_STANDBY
     internal static bool Trial => true;
 #else
     internal static bool Trial => false;
 #endif
-    internal static bool Installed => Trial &&
+    // Future signed app updates retain the installed receiver and its ports.
+    // Only the private test build is forbidden from distributing itself.
+    internal static bool Installed { get; } =
         (string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(Environment.ProcessPath, SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase));
+         string.Equals(Environment.ProcessPath, SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase)) &&
+        (Trial || SupportServiceRegistration.HasStandby);
 
     internal static void RequireDistributableBuild()
     {
@@ -69,7 +72,7 @@ internal static class NativeStandby
     {
         get
         {
-            if (!Trial) return false;
+            if (!Trial && !Installed) return false;
             try
             {
                 if (EventWaitHandle.TryOpenExisting(WindowsFeed.SessionEvent, out var active))
@@ -128,24 +131,25 @@ internal sealed partial class UnattendedSupportHost
     private NativeDelivery? nativeStatus;
     private long lastNativeUpdate;
     private VerifiedProcessIdentity? workspace;
-    private long activeUntil;
-    internal void NoteWorkspace(VerifiedProcessIdentity caller)
-    {
-        Volatile.Write(ref workspace, caller);
-        KeepActive();
-    }
+    private long activeUntil = Environment.TickCount64 + 10_000;
+    private bool parking;
+    internal void NoteWorkspace(VerifiedProcessIdentity caller) => Volatile.Write(ref workspace, caller);
 
-    internal bool CanPark
+    internal bool TryPark()
     {
-        get
+        var current = Volatile.Read(ref workspace);
+        if (DesktopIsAlive(current)) return false;
+        lock (sync)
         {
-            if (Volatile.Read(ref workspace) is { } current && DesktopIsAlive(current)) return false;
-            lock (sync) return !Enabled || nativeQueue.Count == 0 && nativeStatus != null &&
-                Environment.TickCount64 - lastNativeUpdate < 5_000;
+            if (Volatile.Read(ref workspace) != current || Environment.TickCount64 < Volatile.Read(ref activeUntil) || nativeQueue.Count != 0 ||
+                Enabled && (nativeStatus == null || Environment.TickCount64 - lastNativeUpdate >= 5_000)) return false;
+            // Atomically stop accepting handoffs before SCM begins the shutdown.
+            // A simultaneous connection stays queued in Rust for the next worker.
+            parking = true;
+            return true;
         }
     }
     internal void KeepActive() => Volatile.Write(ref activeUntil, Environment.TickCount64 + 30_000);
-    internal bool NativeWork => Environment.TickCount64 < Volatile.Read(ref activeUntil);
     internal int NativeTarget
     {
         get
@@ -153,7 +157,7 @@ internal sealed partial class UnattendedSupportHost
             // The one-time boot handoff has a dedicated signed-out worker.
             // It is still the broker's exact SYSTEM child, never a desktop client.
             lock (sync) return workerIdentity is { UserSid: UnattendedSupport.SystemSid } owner && worker is { HasExited: false } &&
-                nativeQueue.Count < 12 && Enabled && stopping == 0 && disposed == 0 && !shuttingDown ? owner.ProcessId : 0;
+                !parking && nativeQueue.Count < 12 && Enabled && stopping == 0 && disposed == 0 && !shuttingDown ? owner.ProcessId : 0;
         }
     }
 

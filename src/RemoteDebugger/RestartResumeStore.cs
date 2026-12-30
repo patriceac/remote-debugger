@@ -9,7 +9,22 @@ namespace RemoteDebugger;
 
 internal sealed record RestartAuthorization(string TicketHash, string GrantHash, string ControllerHash,
     string BinaryHash, string BootId, DateTimeOffset ExpiresUtc, string? OperationId = null, bool RestoreUnlocked = false,
-    string? ControllerFingerprint = null);
+    string? ControllerFingerprint = null)
+{
+    // The shutdown broker can record the lock state after the desktop saved its
+    // grant. This binding identifies the restart, never permission to unlock.
+    internal string PendingBinding(string fingerprint) =>
+        Safety.Hash($"{fingerprint}/{Json.Text(this with { RestoreUnlocked = false })}");
+
+    internal bool Pending(DateTimeOffset now, CancelledRestart? cancelled) =>
+        ExpiresUtc > now && Guid.TryParseExact(OperationId, "N", out _) &&
+        AgentServer.ValidPrivateIdentity(ControllerFingerprint) &&
+        (cancelled == null || cancelled.OperationId != OperationId && !Safety.Equal(cancelled.SignInGrantHash, GrantHash));
+
+    internal bool MatchesPending(string binding, string fingerprint, string? boot, DateTimeOffset now) =>
+        !string.IsNullOrEmpty(boot) && boot != BootId && Pending(now, null) &&
+        Safety.Equal(binding, PendingBinding(fingerprint));
+}
 
 /// <summary>A separate, one-boot authorization; update tickets retain their ten-minute limit.</summary>
 internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity = null, TimeProvider? clock = null)

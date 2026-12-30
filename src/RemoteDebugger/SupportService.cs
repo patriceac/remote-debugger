@@ -81,6 +81,7 @@ internal sealed class SupportBrokerHost : IDisposable
         unattended.UpdateActive = () => updates.HasActiveWork;
         power = new PrivilegedPowerManager(configuration, lifetime, () => unattended.Enabled);
         unattended.ReturningRestart = power.ReturningRestart;
+        unattended.ReturnedRestart = power.ReturnedRestart;
     }
 
     public void Start()
@@ -97,19 +98,18 @@ internal sealed class SupportBrokerHost : IDisposable
     // healthy. Recheck work immediately before stopping, including reconnects.
     internal async Task ReturnToStandbyAsync(Action stop)
     {
-        unattended.KeepActive();
         while (!lifetime.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(2), lifetime).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (lifetime.IsCancellationRequested) return;
-            if (!unattended.CanPark || updates.HasActiveWork || power.RestartPending ||
+            if (updates.HasActiveWork || power.RestartPending ||
                 File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
                 UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy)
             {
                 unattended.KeepActive();
                 continue;
             }
-            if (!unattended.NativeWork) { stop(); return; }
+            if (unattended.TryPark()) { stop(); return; }
         }
     }
 

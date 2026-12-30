@@ -36,7 +36,7 @@ internal sealed record DesktopHandoff(string Fingerprint, string GrantHash, stri
     string? ControllerFingerprint = null, string? MobileKey = null, long DesktopGeneration = 0, bool LockScreenOnly = false);
 
 internal sealed record DesktopTransport(string Name, string Proof, int NetworkProcessId, VerifiedProcessIdentity DesktopProcess,
-    string? BootId = null, bool ServiceOwned = false, bool UserTools = false);
+    string? BootId = null, bool ServiceOwned = false, bool UserTools = false, string? PendingRestartBinding = null);
 
 internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int SessionId, DesktopTransport? Transport)
 {
@@ -291,13 +291,15 @@ internal static class UnattendedSupport
         }
         ReadConsoleChange(state);
         if (IsPresence || agent.UsesDesktopTransport) ReadServiceConsole(state, agent);
+        else
+        {
+            if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
+                Volatile.Write(ref desktopPending, true);
+            if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
+                Volatile.Write(ref desktop, transport.Deserialize<DesktopTransport>(Json.Options));
+        }
         if (state.TryGetProperty("standby", out var incoming) && incoming.ValueKind == JsonValueKind.Array)
             agent.ReceiveFromStandby(incoming);
-        if (IsPresence || agent.UsesDesktopTransport) return state.GetProperty("active").GetBoolean();
-        if (state.TryGetProperty("desktopPending", out var pending) && pending.ValueKind == JsonValueKind.True)
-            Volatile.Write(ref desktopPending, true);
-        if (state.TryGetProperty("desktopTransport", out var transport) && transport.ValueKind == JsonValueKind.Object)
-            Volatile.Write(ref desktop, transport.Deserialize<DesktopTransport>(Json.Options));
         return state.GetProperty("active").GetBoolean();
     }
 
@@ -322,6 +324,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     private int disposed;
     private int stopping;
     private DesktopHandoff? handoff;
+    private RestartAuthorization? workerRestart;
     private DesktopTransport? desktopTransport;
     private WindowsConsoleChange? consoleChange;
     // Keep an attempted startup tied to the active login, even after an explicit Quit.
@@ -329,6 +332,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
     private bool desktopStarted = true;
     internal Func<bool> UpdateActive { get; set; } = () => false;
     internal Func<RestartAuthorization?> ReturningRestart { get; set; } = () => null;
+    internal Func<int, RestartAuthorization?> ReturnedRestart { get; set; } = _ => null;
     internal bool Enabled => profile is { Enabled: true, Internet: { } settings } &&
         !PrivateAccess.IsRemoved(UnattendedSupport.Root, settings);
     internal string? SharingScope => WindowsSharing.Scope(profile?.Internet, AgentServer.StoredFingerprint(UnattendedSupport.Root));
@@ -515,21 +519,39 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             lastConsole = console;
             desktopStarted = true;
             directDesktop = null;
-            if (UseServiceConnection(console.Id, ReceiverMode.Registered))
+            string BindRestart(RestartAuthorization grant) =>
+                grant.PendingBinding(AgentServer.StoredFingerprint(UnattendedSupport.Root)
+                    ?? throw new UnauthorizedAccessException("Missing restart receiver identity."));
+            object ClaimService(RestartAuthorization? pendingGrant)
             {
                 EnsureConnection(console, ReceiverFor(console));
                 var target = serviceConsole.RegisteredPipe;
                 if (target != null && !DesktopIsAlive(target.DesktopProcess)) target = null;
                 if (target != null && target.DesktopProcess != caller)
                     throw new UnauthorizedAccessException("A different desktop process owns this connection.");
-                target ??= CreateServiceTransport(caller);
+                if (target == null)
+                {
+                    target = CreateServiceTransport(caller);
+                    if (pendingGrant != null)
+                        target = target with { BootId = WindowsBootIdentity.Current, PendingRestartBinding = BindRestart(pendingGrant) };
+                }
                 serviceConsole = serviceConsole.WithRegisteredPipe(target);
                 NotifyDesktopChange();
                 return new { released = false, desktopTransport = target, cancelledRestartId = cancelled?.OperationId };
             }
+            if (NativeStandby.Installed && Enabled && !NativeStandby.Busy &&
+                (workerIdentity?.SessionId == 0 || worker is not { HasExited: false }) &&
+                ReturnedRestart(console.Id) is { } early &&
+                early.Pending(DateTimeOffset.UtcNow, cancelled))
+                return ClaimService(early);
+            if (UseServiceConnection(console.Id, ReceiverMode.Registered)) return ClaimService(null);
             var saved = workerIdentity?.SessionId == caller.SessionId ? handoff : null;
             if (saved != null && cancelled?.Revokes(saved) == true) saved = null;
-            if (saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow &&
+            // Before power.resume there is no accepted handoff. Keep the network
+            // worker and attach only the registered desktop's own pending restart.
+            var pending = saved == null && Enabled && workerRestart?.Pending(DateTimeOffset.UtcNow, cancelled) == true
+                ? workerRestart : null;
+            if ((saved is { UpdateOnly: false } && saved.ExpiresUtc > DateTimeOffset.UtcNow || pending != null) &&
                 workerIdentity is { } owner && worker is { HasExited: false } &&
                 console.Id == owner.SessionId)
             {
@@ -537,12 +559,14 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
                     throw new UnauthorizedAccessException("A different desktop process owns this handoff.");
                 var transport = desktopTransport ?? new DesktopTransport("RemoteDebugger.Desktop." + Guid.NewGuid().ToString("N"),
                     Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), owner.ProcessId, caller,
-                    saved.AcceptedRestartTicketHash != null ? WindowsBootIdentity.Current : null);
+                    saved?.AcceptedRestartTicketHash != null || pending != null ? WindowsBootIdentity.Current : null,
+                    PendingRestartBinding: pending == null ? null : BindRestart(pending));
                 Volatile.Write(ref desktopTransport, transport);
                 return new { released = false, handoff = saved, desktopTransport = transport, cancelledRestartId = cancelled?.OperationId };
             }
             StopWorker();
             handoff = null;
+            if (NativeStandby.Installed && Enabled) return ClaimService(null);
             return new { released = true, handoff = saved, cancelledRestartId = cancelled?.OperationId };
         }
     }
@@ -613,10 +637,19 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
             try { if (caller == workerIdentity && stopping == 0) standby = DrainStandby(); }
             finally { Monitor.Exit(sync); }
         }
+        RestartAuthorization? restart = null;
+        if (active && !publishing)
+        {
+            if (Volatile.Read(ref workerRestart) is { } issued)
+            {
+                if (issued.Pending(DateTimeOffset.UtcNow, PrivilegedPowerManager.ReadCancelledRestart())) restart = issued;
+            }
+            else if (signedOut) restart = ReturningRestart();
+        }
         return new { active, desktopPending = active && returning,
             consoleChange = active && signedOut ? change : null, standby,
             desktopTransport = active && returning ? Volatile.Read(ref desktopTransport) : null,
-            restart = active && signedOut && !publishing ? ReturningRestart() : null };
+            restart };
     }
 
     internal int LaunchReplacement(int sessionId, IReadOnlyList<string> arguments)
@@ -637,6 +670,10 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         nativeStatus = null;
         Volatile.Write(ref stopping, 0);
         handoff = null;
+        // The power journal is cleared as soon as the owner logs on. Retain the
+        // boot-verified return only for this exact signed-out worker's lifetime.
+        Volatile.Write(ref workerRestart, NativeStandby.Installed && sessionId > 0 &&
+            arguments is ["--unattended-agent"] ? ReturningRestart() : null);
         if (sessionId != 0) desktopStarted = false;
         Volatile.Write(ref presenceStartupDeadline, sessionId == 0 ? Environment.TickCount64 + 45_000 : 0);
         // The machine advertises in the service session, outside every user's desktop.
@@ -779,6 +816,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
 
     private void StopWorker()
     {
+        Volatile.Write(ref workerRestart, null);
         videoScope = null; // The enrollment identity can change only after stopping its owner.
         ClearVideoLease();
         DetachDesktop();

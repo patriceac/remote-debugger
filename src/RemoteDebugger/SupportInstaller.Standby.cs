@@ -27,6 +27,39 @@ internal static partial class SupportInstaller
             !remote && !busy && machine.Equals("PC-PATRICE", StringComparison.OrdinalIgnoreCase) &&
             version == new Version(0, 12, 6, 0);
 
+        // A second local build must keep the original stable rollback slot.
+        // Use the installed trial's own signed recovery path before arming a fresh upgrade.
+        private static GuardedRelease PreviousTrial(SupportConfiguration config)
+        {
+            var old = Read<GuardedRelease>(LastGood);
+            if (!Environment.MachineName.Equals("PC-PATRICE", StringComparison.OrdinalIgnoreCase) || !NativeStandby.Trial ||
+                UpdatePolicy.ReleaseVersion(config.ServiceVersion) != new Version(0, 12, 7, 0) ||
+                old.Abort || old.TransactionId != null || old.PreviousUpdater == null || old.Application != old.Service ||
+                old.Publisher != config.PublisherThumbprint || NativeStandby.Busy || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending))
+                throw new InvalidOperationException("The installed trial cannot be replaced right now.");
+            Verify(ApplicationExecutable, old.Candidate, old.Publisher);
+            Verify(ServiceExecutable, old.Candidate, old.Publisher);
+            AuthenticodeVerifier.VerifyPinnedTrusted(Environment.ProcessPath!, old.Publisher);
+            return old;
+        }
+
+        private static void RestoreBeforeTrialRefresh()
+        {
+            var prior = PreviousTrial(Read<SupportConfiguration>(ConfigurationPath));
+            using var restore = Process.Start(new ProcessStartInfo(ApplicationExecutable, "--restore-standby")
+                { UseShellExecute = false, WorkingDirectory = ProductDirectory }) ?? throw new IOException("Recovery did not start.");
+            if (!restore.WaitForExit(60000) || restore.ExitCode != 0) throw new IOException("The installed trial declined recovery.");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            while (UpdateTrial.IsPending)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                Thread.Sleep(250);
+            }
+            Verify(ApplicationExecutable, prior.Application, prior.Publisher);
+            Verify(ServiceExecutable, prior.Service, prior.Publisher);
+            Verify(Updater, prior.PreviousUpdater!, prior.Publisher);
+        }
+
         // Run from the signed staging directory as the desktop user, before UAC.
         // Inspect the exact embedded bytes using the installer's own trust checks.
         internal static int Preflight()
@@ -35,13 +68,16 @@ internal static partial class SupportInstaller
             try
             {
                 var config = Read<SupportConfiguration>(ConfigurationPath);
-                if (!TrialHost(Environment.MachineName, UpdatePolicy.ReleaseVersion(config.ServiceVersion),
+                bool repeat = SupportServiceRegistration.HasStandby;
+                if (!SupportServiceRegistration.SupportsStandby(FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).Comments)) return 8;
+                if (repeat) PreviousTrial(config);
+                else if (!TrialHost(Environment.MachineName, UpdatePolicy.ReleaseVersion(config.ServiceVersion),
                     false, NativeStandby.Busy) || UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) ||
                     !IsRegisteredUpdater(Updater) || File.Exists(CommonStartup)) return 4;
                 string publisher = config.PublisherThumbprint;
                 AuthenticodeVerifier.VerifyPinnedTrusted(Environment.ProcessPath!, publisher);
                 Verify(ServiceExecutable, Digest(ApplicationExecutable), publisher);
-                if (VerifyUpdater(Updater, config) != new Version(1, 1, 1, 0)) return 5;
+                if (VerifyUpdater(Updater, config) != (repeat ? new Version(1, 2, 0, 0) : new Version(1, 1, 1, 0))) return 5;
                 foreach (string target in Sidecars.Append(Updater))
                 {
                     string name = Path.GetFileName(target);

@@ -29,6 +29,21 @@ internal static class ConsoleShare
     private static Forms.NotifyIcon Tray(Icon icon, string status) =>
         new() { Icon = icon, Text = "Remote Debugger — " + status };
 
+    private static void ShowActiveTray(Forms.NotifyIcon tray)
+    {
+        tray.Visible = true;
+        if (!NativeStandby.Installed) return;
+        // Presentation only. Leave the idle tray running, and keep the active
+        // notice and its End support control available even if signalling fails.
+        try
+        {
+            var marker = new Mutex(false, @"Local\RemoteDebugger.NativeTray.ActiveShare");
+            tray.Disposed += (_, _) => marker.Dispose();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        { Trace.WriteLine("Active tray signal: " + ex.GetType().Name); }
+    }
+
     // The verified service holds the pipe open only while this user owns the console.
     private static int ShowReady(NamedPipeClientStream pipe, int session, string scope)
     {
@@ -268,7 +283,7 @@ internal static class ConsoleShare
                     _ = closed.ContinueWith(_ => lifetime.Cancel(), ct, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
                     visible.SetResult();
-                    tray.Visible = true;
+                    ShowActiveTray(tray);
                 }
                 catch (Exception) { CloseShare(); }
             };

@@ -45,9 +45,9 @@ public sealed partial class MainForm
         finally { enableSupport.Enabled = true; RefreshUiState(); }
     }
 
-    // Alternate logins cannot use the owner's broker. This hint only drives the UI.
+    // Alternate logins cannot use the owner's broker. This hint only reports readiness.
     // The local administrator and broker still validate their own sharing decisions.
-    internal static string? VerifiedMachineScope(byte[]? data, int session, uint active, Action<int> verify)
+    internal static (string Scope, bool RelayConnected)? VerifiedMachinePresence(byte[]? data, int session, uint active, Action<int> verify)
     {
         if (data is not { Length: > 0 and <= 512 } || session <= 0 || session != active) return null;
         using var state = JsonDocument.Parse(data);
@@ -57,24 +57,29 @@ public sealed partial class MainForm
         if (pid <= 0 || value.Int("sessionId") != session || !AgentServer.ValidPrivateIdentity(scope) ||
             !value.TryGetProperty("ready", out var ready) || ready.ValueKind != JsonValueKind.True) return null;
         verify(pid);
-        return scope;
+        return (scope, value.TryGetProperty("relayConnected", out var relay) && relay.ValueKind == JsonValueKind.True);
+    }
+
+    private static (string Scope, bool RelayConnected)? ReadMachinePresence()
+    {
+        try
+        {
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\RemoteDebugger\Standby");
+            if (InteractiveProcessLauncher.SessionLocked(self.SessionId) == false)
+                return VerifiedMachinePresence(key?.GetValue("Presence") as byte[], self.SessionId,
+                    InteractiveProcessLauncher.ActiveConsoleSessionId, ServiceProcessIdentity.VerifyStandby);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or
+            System.ComponentModel.Win32Exception or InvalidOperationException or JsonException or FormatException) { }
+        return null;
     }
 
     private void RefreshMachinePresence(bool force = false)
     {
         if (!NativeMachineReceiver || !Visible || !force && Environment.TickCount64 < nextPresenceCheck) return;
         nextPresenceCheck = Environment.TickCount64 + 2000;
-        string? scope = null;
-        try
-        {
-            using var self = System.Diagnostics.Process.GetCurrentProcess();
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\RemoteDebugger\Standby");
-            if (InteractiveProcessLauncher.SessionLocked(self.SessionId) == false)
-                scope = VerifiedMachineScope(key?.GetValue("Presence") as byte[], self.SessionId,
-                    InteractiveProcessLauncher.ActiveConsoleSessionId, ServiceProcessIdentity.VerifyStandby);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or
-            System.ComponentModel.Win32Exception or InvalidOperationException or JsonException or FormatException) { }
+        string? scope = ReadMachinePresence()?.Scope;
         bool changed = WindowsSharingScope != scope;
         WindowsSharingScope = scope;
         allUsers.Checked = WindowsSharing.Enabled(scope);

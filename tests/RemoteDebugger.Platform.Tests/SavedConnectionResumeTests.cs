@@ -140,6 +140,31 @@ public sealed class SavedConnectionResumeTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ConfirmedEndForgetsOnlyItsOwnSavedGrant(bool confirmed, bool replaced)
+    {
+        string root = NewRoot();
+        try
+        {
+            var ending = Target(new('A', 64), new('B', 64));
+            SaveConnection(root, ending);
+            var stream = new ReplyStream(request =>
+            {
+                if (replaced) SaveConnection(root, ending with { Token = new string('C', 64) });
+                return confirmed ? Reply.Success(request.Id, new { }) : Reply.Failure(request.Id, "access_denied", "Denied");
+            });
+            var client = CreateClient(root, ending, (_, _) => Task.FromResult<Stream>(stream));
+            var end = MainForm.EndWindowsSessionAsync(client, updating: false, forgetRoot: root);
+            if (confirmed) await end;
+            else await Assert.ThrowsAsync<RemoteOperationException>(() => end);
+            Assert.Equal(replaced || !confirmed, File.Exists(Path.Combine(root, "controller.connection")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task ConnectedCliTracksWindowsDesktopGeneration()
     {

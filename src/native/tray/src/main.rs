@@ -105,15 +105,16 @@ fn current_desktop() -> io::Result<Vec<u16>> {
     }
 }
 
-fn desktop_running(mutex: &[u16]) -> bool {
-    unsafe {
+fn managed_tray_present(desktop: &[u16], active_share: &[u16]) -> bool {
+    // Alternate-login sharing uses a separate notice without a workspace mutex.
+    [desktop, active_share].into_iter().any(|mutex| unsafe {
         let owner = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, mutex.as_ptr());
         if owner.is_null() {
             return false;
         }
         CloseHandle(owner);
         true
-    }
+    })
 }
 
 fn open_ui() -> Option<Child> {
@@ -262,9 +263,10 @@ fn tray(quit: OwnedHandle, mutex: &[u16], mut child: Option<Child>) -> io::Resul
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let tip = wide("Remote Debugger");
         data.szTip[..tip.len()].copy_from_slice(&tip);
+        let active_share = wide(r"Local\RemoteDebugger.NativeTray.ActiveShare");
         let mut shown = false;
         let result = 'pump: loop {
-            let visible = child.is_none() && !desktop_running(mutex);
+            let visible = child.is_none() && !managed_tray_present(mutex, &active_share);
             if visible && !shown {
                 shown = Shell_NotifyIconW(NIM_ADD, &data) != 0;
                 if shown {
@@ -372,11 +374,20 @@ mod tests {
             r"Local\RemoteDebugger.TrayTest.{}",
             std::process::id()
         ));
-        assert!(!desktop_running(&name));
+        let share = wide(&format!(
+            r"Local\RemoteDebugger.ShareTest.{}",
+            std::process::id()
+        ));
+        assert!(!managed_tray_present(&name, &share));
         unsafe {
+            let notice = CreateMutexW(null(), 0, share.as_ptr());
+            assert!(!notice.is_null());
+            assert!(managed_tray_present(&name, &share));
+            CloseHandle(notice);
+            assert!(!managed_tray_present(&name, &share));
             let handle = CreateMutexW(null(), 0, name.as_ptr());
             assert!(!handle.is_null());
-            assert!(desktop_running(&name));
+            assert!(managed_tray_present(&name, &share));
             // A private, pre-signalled exit event exercises window and icon creation.
             // Our fixture owns the desktop mutex, so no taskbar icon can be published.
             let event = CreateEventW(null(), 0, 1, null());
@@ -384,7 +395,7 @@ mod tests {
             tray(OwnedHandle::from_raw_handle(event), &name, None).unwrap();
             CloseHandle(handle);
         }
-        assert!(!desktop_running(&name));
+        assert!(!managed_tray_present(&name, &share));
     }
 
     #[test]

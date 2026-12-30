@@ -9,6 +9,7 @@ $windows = Join-Path $assets 'windows'
 $latest = Join-Path $windows 'latest.json'
 $app = Get-Item -LiteralPath "$release\RemoteDebugger.exe"
 $build = Get-Content -LiteralPath "$release\build-info.json" -Raw | ConvertFrom-Json
+if ($build.localTrial) { throw 'Local trial builds cannot be published.' }
 $version = [string]$build.version
 $commit = & git -C $root rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $build.sourceCommit -cne $commit -or $build.sourceDirty -isnot [bool] -or $build.sourceDirty -or

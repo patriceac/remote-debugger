@@ -314,6 +314,7 @@ public sealed partial class MainForm
                         if (inspected.TryGetProperty("updating", out var updating)) busy |= updating.GetBoolean();
                         reclaimable = inspected.TryGetProperty("reclaimable", out var recovery) && recovery.ValueKind == JsonValueKind.True;
                     }
+                    ct.ThrowIfCancellationRequested();
                     var remote = snapshot.GetProperty("agent").Deserialize<ExecutableSnapshot>(Json.Options)!;
                     remote.Validate();
                     device = device with { LastSeenUtc = DateTimeOffset.UtcNow };
@@ -341,16 +342,19 @@ public sealed partial class MainForm
                         VerifiedUpdateSha256 = state == "current" ? remote.Sha256 : "" });
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception) when (visibleListRefresh?.IsCancellationRequested == true) { throw; }
                 catch (RemoteOperationException ex) when (ex.Code is "access_denied" or "unknown_operation")
                 { RecordDevice(device with { State = "legacy" }); }
                 catch (Exception ex) { RecordDevice(device with { State = "failed", Detail = FleetFailureDetail(ex) }); }
             }, ct);
+            ct.ThrowIfCancellationRequested();
             SaveFleet();
         }
         finally
         {
-            foreach (var device in fleet.Values.Where(d => d.State == "checking").ToArray())
-                RecordDevice(device with { State = "failed" });
+            if (visibleListRefresh?.IsCancellationRequested != true)
+                foreach (var device in fleet.Values.Where(d => d.State == "checking").ToArray())
+                    RecordDevice(device with { State = "failed" });
             fleetRefreshing = false; RefreshControllerControls(); ScheduleDirectUpdates();
         }
     }

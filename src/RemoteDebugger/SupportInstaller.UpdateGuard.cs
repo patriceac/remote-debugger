@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.ServiceProcess;
 using System.Text.Json;
 using RemoteDebugger.Core;
 using static RemoteDebugger.SupportPlatformPaths;
@@ -188,6 +189,8 @@ internal static partial class SupportInstaller
             if (!Native.IsElevated() || pid <= 0) return 3;
             try
             {
+                if (operation == "--installer-begin-upgrade" && NativeStandby.Trial && SupportServiceRegistration.HasStandby)
+                    RestoreBeforeTrialRefresh();
                 using var held = AcquireUpdateLock(TimeSpan.FromSeconds(30));
                 if (operation == "--installer-begin-upgrade")
                 {
@@ -300,6 +303,17 @@ internal static partial class SupportInstaller
                     if (File.Exists(LastGood) && Read<GuardedRelease>(LastGood).Id == record.Id) DeleteIfExists(LastGood);
                 }
                 UpdateTrial.Replace(UpdateTrial.Marker, Path.Combine(InstallDirectory, "rolled-back.json"));
+                if (record.PreviousUpdater != null)
+                {
+                    // Report the restored version without moving its scheduled check.
+                    try
+                    {
+                        using var updater = new ServiceController(WindowsFeed.ServiceName);
+                        if (IsRegisteredUpdater(Updater) && File.Exists(WindowsFeed.Enrolled))
+                            updater.ExecuteCommand(WindowsFeed.CheckNowCommand);
+                    }
+                    catch (Exception ex) { Trace.WriteLine("Rollback receipt refresh deferred: " + ex.GetType().Name); }
+                }
                 if (record.Relaunch)
                 {
                     var console = InteractiveProcessLauncher.ConsoleSession();

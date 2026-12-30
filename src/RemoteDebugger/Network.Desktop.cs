@@ -62,6 +62,13 @@ public sealed partial class AgentServer
             {
                 await VerifyDesktopClientAsync(pipe, transport, stop.Token);
                 CancellationToken lifetime = default;
+                if (transport is { ServiceOwned: true, PendingRestartBinding: not null })
+                {
+                    if (UnattendedSupport.IsWorker || !DesktopIsCurrent(transport)) return;
+                    forwarded = true;
+                    await ServeAsync(pipe); // Full TLS, private access, and power.resume checks.
+                    return;
+                }
                 if (transport.ServiceOwned)
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);

@@ -38,7 +38,7 @@ impl Queue {
 
 // A presentation hint only. The broker derives its own scope from protected
 // enrollment. The volatile subkey inherits the machine key's read-only user ACL.
-fn show_presence(scope: Option<&str>) {
+fn show_presence(scope: Option<&str>, relay_connected: bool) {
     unsafe {
         let mut key = null_mut();
         if RegCreateKeyExW(
@@ -60,7 +60,7 @@ fn show_presence(scope: Option<&str>) {
             .filter(|_| !matches!(session, 0 | u32::MAX))
             .is_some_and(|scope| {
                 let data = serde_json::json!({"pid": std::process::id(), "sessionId":session,
-                "ready":true, "scope":scope})
+                "ready":true, "scope":scope, "relayConnected":relay_connected})
                 .to_string();
                 RegSetValueExW(
                     key,
@@ -100,7 +100,7 @@ fn report(paths: &Install, state: &str, connected: bool) -> io::Result<()> {
 }
 
 pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
-    show_presence(None);
+    show_presence(None, false);
     let broker = Broker::open().map_err(io::Error::other)?;
     let root = paths.state.join("Unattended");
     let mut live: Option<Presence> = None;
@@ -117,7 +117,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
         while let Ok(change) = changes.try_recv() {
             match change {
                 Change::Stop => {
-                    show_presence(None);
+                    show_presence(None, false);
                     drop(live);
                     let _ = report(paths, "stopped", false);
                     return Ok(());
@@ -128,7 +128,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
         let now = Instant::now();
         if now >= refresh {
             if let Some(presence) = live.as_ref().filter(|p| p.is_running()) {
-                show_presence(Some(presence.sharing_scope()));
+                show_presence(Some(presence.sharing_scope()), connection.connected);
             }
             let _ = mailbox::refresh(paths);
             refresh = now + Duration::from_secs(105);
@@ -173,7 +173,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             }
         }
         if live.as_ref().is_some_and(|p| !p.is_running()) {
-            show_presence(None);
+            show_presence(None, false);
             live = None;
             events = mpsc::sync_channel(LIMIT).1;
             queue.0.clear();
@@ -212,8 +212,9 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
                     live.as_ref()
                         .filter(|p| p.is_running())
                         .map(Presence::sharing_scope),
+                    connection.connected,
                 );
-                let _ = report(paths, "ready", false);
+                let _ = report(paths, "ready", connection.connected);
             }
             Ok(Event::RelayConnected {
                 connected,
@@ -221,6 +222,9 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             }) => {
                 connection.connected = connected;
                 connection.public_ip = public_ip;
+                if let Some(presence) = live.as_ref().filter(|p| p.is_running()) {
+                    show_presence(Some(presence.sharing_scope()), connected);
+                }
                 let _ = report(paths, "ready", connected);
                 contact = Instant::now();
             }
@@ -238,7 +242,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout)
                 if live.as_ref().is_some_and(Presence::is_running) => {}
             _ => {
-                show_presence(None);
+                show_presence(None, false);
                 live = None;
                 events = mpsc::sync_channel(LIMIT).1;
                 queue.0.clear();

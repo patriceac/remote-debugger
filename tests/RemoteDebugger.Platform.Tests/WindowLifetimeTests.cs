@@ -94,6 +94,18 @@ public sealed class WindowLifetimeTests
     }
 
     [Fact]
+    public void RestoreDuringCancelledDiscoveryRefreshesOnceThePreviousScanStops()
+    {
+        var gate = new DiscoveryRefreshGate();
+        gate.RefreshStarted(0);
+        Assert.False(gate.ShouldRefresh(false, false, 1));
+        Assert.False(gate.ShouldRefresh(true, false, 2));
+        Assert.True(gate.ShouldRefresh(true, true, 3));
+        gate.RefreshStarted(3);
+        Assert.False(gate.ShouldRefresh(true, true, 4));
+    }
+
+    [Fact]
     public void OpeningOnAgentPageWaitsForTheControllerPage()
     {
         var gate = new DiscoveryRefreshGate();

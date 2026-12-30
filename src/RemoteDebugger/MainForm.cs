@@ -186,6 +186,7 @@ public sealed partial class MainForm : Forms.Form
     private string? inputBlockMessage;
     private CancellationTokenSource? heartbeatLifetime;
     private CancellationTokenSource? discoveryLifetime;
+    private CancellationTokenSource? visibleListRefresh;
     private bool discoveryBusy;
     private bool removingComputer;
     private bool RosterBusy => discoveryBusy || removingComputer;
@@ -1511,12 +1512,16 @@ public sealed partial class MainForm : Forms.Form
         if (RosterBusy || pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting) return;
         discoveryBusy = true;
         discoveryLifetime?.Dispose(); discoveryLifetime = new CancellationTokenSource();
+        // The heartbeat's sign-out check and local CLI discovery have separate lifetimes.
+        if (explicitRefresh && NativeStandby.Installed) visibleListRefresh = discoveryLifetime;
+        var ct = discoveryLifetime.Token;
         try
         {
             discoveryRefreshGate.RefreshStarted(Environment.TickCount64);
             discoveryState.SetText(() => explicitRefresh ? UiText.SearchingPcs : UiText.SearchingAtStartup); discoverButton.Enabled = false;
             var inspections = explicitRefresh && managedRoster ? new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase) : null;
-            var result = await FindDevicesAsync(2500, discoveryLifetime.Token, inspections);
+            var result = await FindDevicesAsync(2500, ct, inspections);
+            ct.ThrowIfCancellationRequested();
             if (pairingBusy || supportSession || FleetBusy || fleetRefreshing || rolePages.SelectedIndex != 1 || quitting || IsDisposed || !isUpdateAdmin) return;
             if (result.Members != null) ApplyRoster(result.Members, save: false);
             if (PrivateInternet && fleet.Values.Any(d => d.Online && !d.Peer.IsAndroid && PeerDiscovery.Rebind(d.Peer, result.Peers) == null))
@@ -1545,9 +1550,9 @@ public sealed partial class MainForm : Forms.Form
                 : discoveredPeers.Count == 0
                     ? PrivateInternet ? UiText.NoInternetPcs : UiText.NoPcsFound
                     : UiText.Format(UiText.AvailablePcCount, discoveredPeers.Count));
-            await RefreshFleetVersionsAsync(discoveryLifetime.Token, inspections: inspections);
+            await RefreshFleetVersionsAsync(ct, inspections: inspections);
         }
-        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is OperationCanceledException || ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (PrivateInternet)
@@ -1557,7 +1562,12 @@ public sealed partial class MainForm : Forms.Form
             }
             discoveryState.SetText(() => UiText.SearchUnavailablePrefix + ConnectionFailureText(ex));
         }
-        finally { discoveryBusy = false; if (!IsDisposed) { RefreshControllerControls(); ScheduleDirectUpdates(); } }
+        finally
+        {
+            visibleListRefresh = null;
+            discoveryBusy = false;
+            if (!IsDisposed) { RefreshControllerControls(); ScheduleDirectUpdates(); }
+        }
     }
 
     private bool IsRemotePeer(Peer peer)
@@ -2924,6 +2934,8 @@ public sealed partial class MainForm : Forms.Form
     {
         if (terminating || (client == null && !pairingBusy)) return false;
         bool updating = synchronizingAgent || clientUpdateBusy;
+        string? forgetRoot = NativeStandby.Installed && !remoteSessionEnded && supportSession &&
+            !pairingBusy && !updating && !powerBusy ? root : null;
         powerLifetime?.Cancel();
         terminating = true; operationGeneration++; terminateSession.Enabled = false; roleAgent.Enabled = roleController.Enabled = false;
         SetFooterMessage(() => UiText.EndingSupport); RefreshFooter();
@@ -2938,9 +2950,9 @@ public sealed partial class MainForm : Forms.Form
         try
         {
             if (oldClient != null && (remoteSessionEnded || oldClient.Connection.IsAndroid))
-                _ = CloseControllerChannelsAsync(oldClient, remoteSessionEnded);
+                _ = CloseControllerChannelsAsync(oldClient, remoteSessionEnded, forgetRoot);
             else if (oldClient != null)
-                await EndWindowsSessionAsync(oldClient, updating);
+                await EndWindowsSessionAsync(oldClient, updating, forgetRoot);
         }
         catch (Exception ex)
         {
@@ -2958,14 +2970,24 @@ public sealed partial class MainForm : Forms.Form
         return confirmed;
     }
 
-    internal static async Task EndWindowsSessionAsync(RemoteClient target, bool updating)
+    internal static async Task EndWindowsSessionAsync(RemoteClient target, bool updating, string? forgetRoot = null)
     {
         // session.end releases held input. Only an updater restart needs the full reconnect window.
         using var deadline = new CancellationTokenSource(updating ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(3));
+        var ending = target.Connection;
         await target.EndSessionAsync(deadline.Token).WaitAsync(deadline.Token);
+        if (!deadline.IsCancellationRequested) ForgetEndedGrant(forgetRoot, ending);
     }
 
-    private static async Task CloseControllerChannelsAsync(RemoteClient target, bool remoteSessionEnded)
+    private static void ForgetEndedGrant(string? forgetRoot, Connection ending)
+    {
+        // A later pairing may have replaced the saved grant before this reply arrived.
+        if (forgetRoot != null && !string.IsNullOrEmpty(ending.Token))
+            RemoteClient.ForgetGrant(forgetRoot, saved => Safety.Equal(saved.Fingerprint, ending.Fingerprint)
+                && Safety.Equal(saved.Token, ending.Token));
+    }
+
+    private static async Task CloseControllerChannelsAsync(RemoteClient target, bool remoteSessionEnded, string? forgetRoot)
     {
         // An offline endpoint must not block the UI while its channels close.
         try
@@ -2975,7 +2997,9 @@ public sealed partial class MainForm : Forms.Form
             else
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var ending = target.Connection;
                 await target.EndSessionAsync(deadline.Token).ConfigureAwait(false);
+                if (!deadline.IsCancellationRequested) ForgetEndedGrant(forgetRoot, ending);
             }
         }
         catch (Exception) { /* Unreachable receivers release their own idle sessions. */ }
@@ -3078,6 +3102,7 @@ public sealed partial class MainForm : Forms.Form
 
     private void HideToTray()
     {
+        visibleListRefresh?.Cancel();
         trayWindowState = WindowState;
         resumeViewingOnRestore = liveStream != null;
         if (resumeViewingOnRestore) StopStream(() => UiText.MinimizedConnected);

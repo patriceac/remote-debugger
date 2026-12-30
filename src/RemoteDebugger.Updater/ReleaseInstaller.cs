@@ -233,6 +233,11 @@ internal sealed partial class ReleaseInstaller(string publisher)
         else PrivilegedPathSafety.RequireUnderNonReparseRoot(stagedPath, Paths.Data);
         using var source = File.OpenRead(stagedPath);
         Package.Verify(stagedPath, version, sha256, publisher);
+        // Ordinary swaps leave the native receiver in place. Only the local
+        // installer can restore the full pre-standby installation.
+        if (SupportServiceRegistration.HasStandby &&
+            !SupportServiceRegistration.SupportsStandby(FileVersionInfo.GetVersionInfo(stagedPath).Comments))
+            throw new InvalidDataException("This release cannot use the installed standby receiver.");
         var config = Configuration();
         var next = UpdatePolicy.ReleaseVersion(version);
         string[] images = [Paths.Application, Paths.Service];

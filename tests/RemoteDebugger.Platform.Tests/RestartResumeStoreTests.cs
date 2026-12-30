@@ -46,6 +46,28 @@ public sealed class RestartResumeStoreTests
         Assert.True(cancelled.Revokes(login));
         Assert.False(cancelled.Revokes(login with { GrantHash = new('e', 64) }));
     }
+
+    [Fact]
+    public void EarlyLoginKeepsOnlyTheSamePendingRestartAcrossTheBoot()
+    {
+        var now = DateTimeOffset.UtcNow;
+        string id = Guid.NewGuid().ToString("N"), device = new('A', 64);
+        var desktop = new RestartAuthorization(new('B', 64), new('C', 64), new('D', 64), new('E', 64),
+            "first", now.AddMinutes(10), id, ControllerFingerprint: new('F', 64));
+        var worker = desktop with { RestoreUnlocked = true };
+        Assert.Equal(worker, PrivilegedPowerManager.ForReturnedSession((7, worker), 7, now));
+        Assert.Null(PrivilegedPowerManager.ForReturnedSession((7, worker), 8, now));
+        Assert.Null(PrivilegedPowerManager.ForReturnedSession((7, worker), 7, worker.ExpiresUtc));
+        string binding = worker.PendingBinding(device);
+        Assert.True(desktop.MatchesPending(binding, device, "second", now));
+        Assert.False(desktop.MatchesPending(binding, device, "first", now));
+        Assert.False(desktop.MatchesPending(binding, device, "second", desktop.ExpiresUtc));
+        Assert.False(desktop.MatchesPending(binding, new('1', 64), "second", now));
+        Assert.False((desktop with { TicketHash = new('2', 64) }).MatchesPending(binding, device, "second", now));
+        Assert.False((desktop with { ControllerFingerprint = new('3', 64) }).MatchesPending(binding, device, "second", now));
+        Assert.False(worker.Pending(now, new CancelledRestart(id, worker.GrantHash)));
+    }
+
     [Fact]
     public void AProtectedUpdateCanResumeOnlyWithItsApprovedControllerIdentity()
     {
