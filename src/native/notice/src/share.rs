@@ -31,6 +31,7 @@ pub extern "system" fn rd_share_poll(id: u64) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn rd_share_close(id: u64) {
+    crate::watch::stop(id, true);
     TRAY.with_borrow_mut(|current| {
         if current.as_ref().is_some_and(|s| s.id() == id) {
             *current = None;

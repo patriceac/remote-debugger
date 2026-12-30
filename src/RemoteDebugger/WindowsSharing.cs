@@ -64,9 +64,14 @@ internal static class WindowsSharing
         {
             UiCulture.Initialize(language);
             bool enable = choice == "on";
+#if RD_NATIVE_DESKTOP
+            if (!NativeSessionNotice.ConfirmSharing(UiText.Get(enable ? "WindowsSharingConfirm" : "WindowsSharingDisable"),
+                "Remote Debugger — " + UiText.Get("WindowsSharing"))) return 1;
+#else
             if (Forms.MessageBox.Show(UiText.Get(enable ? "WindowsSharingConfirm" : "WindowsSharingDisable"),
                 "Remote Debugger — " + UiText.Get("WindowsSharing"), Forms.MessageBoxButtons.YesNo,
                 Forms.MessageBoxIcon.Question, Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes) return 1;
+#endif
             if (!Local()) return 3;
             if (enable)
             {

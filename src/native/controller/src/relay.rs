@@ -36,6 +36,8 @@ pub(super) struct Network {
 }
 
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
+const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
+const CATALOG: &str = "/v1/windows/jobs/catalog";
 pub(super) fn expired(_: tokio::time::error::Elapsed) -> io::Error {
     io::ErrorKind::TimedOut.into()
 }
@@ -137,7 +139,13 @@ impl Network {
         controller: bool,
         limit: usize,
     ) -> io::Result<(StatusCode, Bytes)> {
-        let seconds = if path.starts_with("/v1/pair/") { 10 } else { 4 };
+        let seconds = if path == CATALOG {
+            30
+        } else if path.starts_with("/v1/pair/") {
+            10
+        } else {
+            4
+        };
         timeout(Duration::from_secs(seconds), async {
             let method = if body.is_some() { "POST" } else { "GET" };
             let body = body.unwrap_or_default();
@@ -246,11 +254,22 @@ impl Network {
     }
 
     pub async fn update_reports(&self) -> io::Result<Value> {
-        const ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
-        if self.profile.origin.to_string().trim_end_matches('/') != ORIGIN {
+        if self.profile.origin.to_string().trim_end_matches('/') != WINDOWS_ORIGIN {
             return Err(denied());
         }
         self.json("/v1/windows/status", None, 512 * 1024).await
+    }
+
+    pub async fn catalog(&self) -> io::Result<Bytes> {
+        if self.profile.relay_url.trim_end_matches('/') != WINDOWS_ORIGIN {
+            return Err(io::Error::other("Private Windows maintenance is unavailable."));
+        }
+        let (status, data) = self.http(CATALOG, None, true, 1024 * 1024).await?;
+        if status != StatusCode::OK {
+            return Err(io::Error::other("Maintenance request refused."));
+        }
+        self.check()?;
+        Ok(data)
     }
 
     pub async fn ticket(&self, target: Option<&str>) -> io::Result<Zeroizing<String>> {

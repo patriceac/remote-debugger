@@ -42,7 +42,14 @@ public static class Program
         if (args.Length == 2 && args[0] == "--support-refresh-worker") return SupportInstaller.RefreshServiceAfterSignal(args[1]);
         if (args.Length == 2 && args[0] == "--elevated-job") return ElevatedJob.ExecuteAsync(args[1]).GetAwaiter().GetResult();
         if (args.Length == 2 && args[0] == "--ui-job") { Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2); return UiAutomationJob.Execute(args[1]); }
-        if (args.Length > 0 && args[0] == "cli") { Native.AttachConsole(uint.MaxValue); return CliAsync(args.Skip(1).ToArray()).GetAwaiter().GetResult(); }
+        if (args.Length > 0 && args[0] == "cli")
+        {
+            Native.AttachConsole(uint.MaxValue);
+#if RD_NATIVE_DESKTOP
+            if (SupportInstaller.UpdateGuard.TryTrialQuery(args) is int status) return status;
+#endif
+            return CliAsync(args.Skip(1).ToArray()).GetAwaiter().GetResult();
+        }
         return RunClient(args);
     }
 

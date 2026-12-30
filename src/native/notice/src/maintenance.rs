@@ -1,6 +1,7 @@
 //! Presentation only. The signed modal owner retains the catalog, identity,
 //! job checks, prompts and handlers. The DLL only returns UI notifications.
 mod application;
+mod modal;
 mod paint;
 use crate::paint::{Bounds, wide};
 use application::*;
@@ -824,7 +825,7 @@ unsafe fn read(bytes: *const u8, size: u32) -> Option<Rc<Display>> {
 /// Returns an opaque, UI-thread-local handle, or zero on failure.
 /// # Safety
 /// The caller supplies size valid bytes for the duration of this call.
-#[unsafe(no_mangle)]
+#[cfg(test)]
 pub unsafe extern "system" fn rd_maintenance_open(
     host: HWND,
     owner: HWND,
@@ -863,7 +864,7 @@ pub unsafe extern "system" fn rd_maintenance_update(
 pub extern "system" fn rd_maintenance_poll(token: u64) -> u64 {
     guard(|| lookup(token).map_or(FAILURE, |view| view.poll()))
 }
-#[unsafe(no_mangle)]
+#[cfg(test)]
 pub extern "system" fn rd_maintenance_close(token: u64) -> u32 {
     guard(|| remove(token) as u32)
 }
@@ -871,7 +872,7 @@ pub extern "system" fn rd_maintenance_close(token: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> serde_json::Value {
+    pub(super) fn sample() -> serde_json::Value {
         serde_json::json!({"Title":"Maintenance","Target":"Fixture","First":"Software","Second":"Remote Debugger",
             "Close":"Close","Heading":"Account","Identity":"Example","Caption":"Application",
             "VersionLabel":"Version","Version":"1.0","Hint":"Example hint","Action":"Install","Status":"Ready","Detail":"Ready",

@@ -293,8 +293,13 @@ public sealed partial class MainForm
     private void ShowSelectedMaintenance()
     {
         if (!CanMaintainComputer || selectedPeer is not { } target) return;
+#if RD_NATIVE_DESKTOP
+        using var dialog = new MaintenanceForm(Handle, root, DeviceDisplayName(target), target.Fingerprint);
+        dialog.ShowModal();
+#else
         using var dialog = new MaintenanceForm(this, root, DeviceDisplayName(target), target.Fingerprint);
         dialog.ShowModal(this);
+#endif
     }
 
     private bool CanMaintainComputer => PrivateInternet && isUpdateAdmin && selectedPeer is { IsAndroid: false } peer &&

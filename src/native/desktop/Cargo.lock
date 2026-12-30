@@ -995,6 +995,7 @@ name = "rd-desktop-cli"
 version = "0.12.7"
 dependencies = [
  "base64",
+ "p256",
  "rd-controller",
  "rd-local-api",
  "rd-update-ui",

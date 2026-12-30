@@ -71,6 +71,12 @@ impl Controller {
         self.runtime.block_on(discovery::reports(&self.network))
     }
 
+    /// Fetch only the signed catalog envelope. Callers must verify each entry
+    /// against the maintenance authority before displaying any metadata.
+    pub fn signed_catalog(&self) -> io::Result<bytes::Bytes> {
+        self.runtime.block_on(self.network.catalog())
+    }
+
     /// Read only the current user's historical estimates for active, approved
     /// Windows peers. Unknown hosts and the legacy combined samples stay local.
     pub fn update_timings(

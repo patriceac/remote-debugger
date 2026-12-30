@@ -4,7 +4,7 @@ use super::{Controller, Peer, denied, enrollment, invalid, is_hex, relay::expire
 use if_addrs::IfAddr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::{collections::HashSet, io, net::Ipv4Addr, path::Path, sync::Mutex, time::Duration};
+use std::{io, net::Ipv4Addr, path::Path, sync::Mutex, time::Duration};
 use tokio::{
     net::{UdpSocket, lookup_host},
     time::timeout,
@@ -257,16 +257,36 @@ impl Controller {
             }
             Ok(())
         };
-        same()?;
+        self.send_wake(shown, same).map(|_| ())
+    }
+
+    /// The CLI takes an explicit MAC, never a saved grant or a remote helper.
+    pub fn send_cli_wake(&self, settings: WakeSettings) -> io::Result<Value> {
+        if !settings.helper_fingerprint.is_empty() {
+            return Err(denied());
+        }
+        self.send_wake(&settings.validated()?, || self.check_role())
+    }
+
+    fn send_wake(
+        &self,
+        shown: &WakeSettings,
+        authorize: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Value> {
+        authorize()?;
         self.runtime.block_on(async {
             timeout(Duration::from_secs(20), async {
                 let packet = packet(&shown.mac_address)?;
                 let destinations = destinations(shown).await?;
-                same()?;
+                authorize()?;
                 if destinations.is_empty() {
-                    return Err(io::ErrorKind::NetworkUnreachable.into());
+                    return Err(io::Error::new(
+                        io::ErrorKind::NetworkUnreachable,
+                        "No IPv4 network is available to send wake packets.",
+                    ));
                 }
-                let mut sent = false;
+                let mut sent = 0;
+                let mut targets = Vec::new();
                 for (source, address) in destinations {
                     let Ok(socket) = UdpSocket::bind((source, 0)).await else {
                         continue;
@@ -274,6 +294,7 @@ impl Controller {
                     if socket.set_broadcast(true).is_err() {
                         continue;
                     }
+                    let before = sent;
                     for _ in 0..3 {
                         if socket
                             .send_to(&packet, (address, shown.port))
@@ -282,13 +303,21 @@ impl Controller {
                         {
                             break;
                         }
-                        sent = true;
+                        sent += 1;
+                    }
+                    // Like WakeOnLan.SendAsync, count partial sends, but only
+                    // list a destination once a full burst was successful.
+                    if sent - before == 3 && !targets.contains(&address) {
+                        targets.push(address);
                     }
                 }
-                if !sent {
-                    return Err(io::ErrorKind::NotConnected.into());
+                if sent == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "Wake packets could not be sent.",
+                    ));
                 }
-                Ok(())
+                Ok(json!({"packetsSent":sent,"destinations":targets,"port":shown.port}))
             })
             .await
             .map_err(expired)?
@@ -305,12 +334,14 @@ fn packet(value: &str) -> io::Result<[u8; 102]> {
     Ok(packet)
 }
 
-async fn destinations(settings: &WakeSettings) -> io::Result<HashSet<(Ipv4Addr, Ipv4Addr)>> {
-    let mut endpoints = HashSet::new();
+async fn destinations(settings: &WakeSettings) -> io::Result<Vec<(Ipv4Addr, Ipv4Addr)>> {
+    let mut endpoints = Vec::new();
     if !settings.destination.is_empty() {
         for address in lookup_host((settings.destination.as_str(), settings.port)).await? {
-            if let std::net::IpAddr::V4(ip) = address.ip() {
-                endpoints.insert((Ipv4Addr::UNSPECIFIED, ip));
+            if let std::net::IpAddr::V4(ip) = address.ip()
+                && !endpoints.contains(&(Ipv4Addr::UNSPECIFIED, ip))
+            {
+                endpoints.push((Ipv4Addr::UNSPECIFIED, ip));
             }
             if endpoints.len() == 8 {
                 break;
@@ -341,7 +372,10 @@ async fn destinations(settings: &WakeSettings) -> io::Result<HashSet<(Ipv4Addr, 
         {
             continue;
         }
-        endpoints.insert((addr.ip, addr.ip | !addr.netmask));
+        let endpoint = (addr.ip, addr.ip | !addr.netmask);
+        if !endpoints.contains(&endpoint) {
+            endpoints.push(endpoint);
+        }
         if endpoints.len() == 32 {
             break;
         }

@@ -9,6 +9,17 @@ public sealed class TrialPanelTests
     private static readonly string Self = new('B', 64);
 
     [Fact]
+    public void PairedCliOnlyDelegatesNonInteractiveQueries()
+    {
+        Assert.True(SupportInstaller.UpdateGuard.TrialQuery(["cli", "catalog-search", "--query", "Example app"]));
+        Assert.True(SupportInstaller.UpdateGuard.TrialQuery(["cli", "auto-wan", "status"]));
+        foreach (var args in new string[][] {
+            ["cli", "auto-wan", "on"], ["cli", "device-id", "--new"], ["cli", "connected", "--worker"],
+            ["cli", "call", "--request", "-"], ["cli", "pair"], ["cli", "platform-provision"], ["--startup"]
+        }) Assert.False(SupportInstaller.UpdateGuard.TrialQuery(args));
+    }
+
+    [Fact]
     public void TrialAcceptsOnlyTheTwoExactUiRequests()
     {
         string[] maintenance = ["--trial-maintenance-dialog", Target];

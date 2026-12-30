@@ -1,4 +1,4 @@
-//! Read-only operations of the desktop CLI. Unknown verbs are left to the
+//! Typed operations of the desktop CLI. Unknown verbs are left to the
 //! existing signed client before reading input or contacting a device.
 use rd_controller::{Controller, Peer};
 use serde_json::{Value, json};
@@ -10,8 +10,11 @@ use std::{
 
 mod attached;
 mod call;
+mod catalog;
+mod platform;
 mod preferences;
 mod reports;
+mod wake;
 mod worker;
 pub use reports::recent_errors;
 pub use worker::run_worker;
@@ -47,28 +50,6 @@ fn discovery(mut peers: Vec<Peer>, fallback: bool) -> Value {
         })
         .collect::<Vec<_>>();
     json!({"ok":true,"peers":rows,"usedLanFallback":fallback})
-}
-
-// Never infer readiness from local files. When both components are present
-// (or their state is uncertain), leave the authenticated broker exchange to
-// the registered signed application.
-fn unprovisioned(install: &Path, state: &Path) -> Option<Value> {
-    if install
-        .join("RemoteDebugger.Support.exe")
-        .try_exists()
-        .ok()?
-        && state.join("platform.json").try_exists().ok()?
-    {
-        return None;
-    }
-    Some(json!({
-        "ok":true,"receipt":state.join("provisioning-receipt.json"),
-        "status":{"availability":"NotProvisioned","provisioned":false,"available":false,
-            "identityVerified":false,"firewallReady":false,"requiresAdministratorConsent":true,
-            "message":"Privileged local support is not provisioned. The first setup requires one explicit Windows administrator consent.",
-            "registeredApplicationPath":null,"publisherThumbprint":null,"serviceVersion":null,
-            "interactiveInputAvailable":false}
-    }))
 }
 
 fn query(verb: &str, root: &Path, option: Option<&str>) -> io::Result<(Value, i32)> {
@@ -112,12 +93,53 @@ pub fn run(args: &[String], root: &Path) -> Option<i32> {
     Some(written.map_or(2, |()| exit))
 }
 
+pub fn run_query(args: &[String], root: &Path) -> Option<i32> {
+    if args.first()? != "cli" {
+        return None;
+    }
+    let verb = args.get(1).map_or("help", String::as_str);
+    if !matches!(
+        verb,
+        "help" | "check-video" | "catalog-list" | "catalog-search"
+    ) && read_profile(verb, args.get(2..).unwrap_or_default(), root).is_none()
+    {
+        return None;
+    }
+    run(args, root)
+}
+
+// Only these queries can select another profile. Match every argument before
+// reading it so that mutation flags and connection options stay with their owner.
+fn read_profile<'a>(verb: &str, args: &'a [String], default: &'a Path) -> Option<&'a Path> {
+    let tail = match (verb, args) {
+        ("device-id" | "admin-status" | "discover" | "updater-status", rest) => rest,
+        ("auto-wan", [action, rest @ ..]) if action == "status" => rest,
+        _ => return None,
+    };
+    match tail {
+        [] => Some(default),
+        [flag, path] if flag == "--data-root" && Path::new(path).is_absolute() => {
+            Some(Path::new(path))
+        }
+        _ => None,
+    }
+}
+
 fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     if args.first()? != "cli" {
         return None;
     }
     let verb = args.get(1).map(String::as_str).unwrap_or("help");
-    // Let the installed host handle named options such as --data-root.
+    if let Some(result) = catalog::run(args, root) {
+        return Some(output(result));
+    }
+    if let Some(result) = wake::run(args, root) {
+        return Some(output(result));
+    }
+    let option = args.get(2).map(String::as_str);
+    if let Some(profile) = read_profile(verb, args.get(2..).unwrap_or_default(), root) {
+        return Some(output(query(verb, profile, option)));
+    }
     if let [_, _, flag, path] = args
         && verb == "call"
         && flag == "--request"
@@ -131,7 +153,6 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
         return Some(output(response));
     }
     let plain = args.iter().skip(2).all(|s| !s.starts_with("--"));
-    let option = args.get(2).map(String::as_str);
     match (verb, args.len()) {
         ("help", _) if plain => {
             // Windows Console.WriteLine ends each command with CRLF. Embedded
@@ -149,20 +170,23 @@ fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
             });
         }
         ("platform-status", 2) => {
-            let (install, state) = rd_local_api::support_paths().ok()?;
-            let result = unprovisioned(&install, &state)?;
-            return Some((0, format!("{result}\r\n")));
+            let (install, state) = match rd_local_api::support_paths() {
+                Ok(paths) => paths,
+                Err(error) => return Some(output(Err(error))),
+            };
+            let result = platform::status(&install, &state)?;
+            return Some(output(Ok((result, 0))));
         }
         ("auto-wan", _) if plain => match option {
+            Some("status") => return None,
             Some("on" | "off") if args.len() != 3 => return None,
-            Some("on" | "off" | "status") => {}
+            Some("on" | "off") => {}
             _ => {
                 let result = json!({"ok":false,"error":"transport_or_input",
                     "message":"Use auto-wan on, off or status on the receiving PC."});
                 return Some((2, format!("{result}\r\n")));
             }
         },
-        ("device-id" | "admin-status" | "discover" | "updater-status", 2) => {}
         _ => return None,
     }
     Some(output(query(verb, root, option)))
@@ -305,9 +329,60 @@ mod tests {
     }
 
     #[test]
+    fn scoped_reads_select_only_the_requested_profile() -> io::Result<()> {
+        let default = Path::new(r"C:\RD default");
+        let root = std::env::current_exe()?.with_file_name(rd_local_api::identifier()?);
+        let scoped = ["--data-root".into(), root.to_string_lossy().into_owned()];
+        for verb in ["device-id", "admin-status", "discover", "updater-status"] {
+            assert_eq!(read_profile(verb, &[], default), Some(default));
+            assert_eq!(read_profile(verb, &scoped, default), Some(root.as_path()));
+        }
+        std::fs::create_dir(&root)?;
+        let marker = root.join("automatic-wan.disabled");
+        std::fs::write(&marker, b"preserve")?;
+        let args = [
+            "cli".into(),
+            "auto-wan".into(),
+            "status".into(),
+            scoped[0].clone(),
+            scoped[1].clone(),
+        ];
+        let (exit, json) = execute(&args, default).unwrap();
+        assert_eq!(exit, 0);
+        assert_eq!(serde_json::from_str::<Value>(&json)?["enabled"], false);
+        assert_eq!(std::fs::read(&marker)?, b"preserve");
+        std::fs::remove_file(marker)?;
+        std::fs::remove_dir(root)
+    }
+
+    #[test]
+    fn paired_queries_cannot_consume_input_or_change_settings() {
+        for line in [
+            "cli auto-wan on",
+            "cli auto-wan off",
+            "cli wake",
+            "cli device-id --new",
+            "cli call --request -",
+            "cli connected --worker",
+        ] {
+            let args = line
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            assert_eq!(run_query(&args, Path::new("")), None);
+        }
+    }
+
+    #[test]
     fn scoped_or_unsupported_verbs_are_left_untouched() {
         for line in [
             "cli device-id --new",
+            r"cli device-id --data-root C:\RD --new",
+            r"cli discover --data-root C:\RD --connection X",
+            r"cli admin-status --data-root C:\RD --data-root D:\RD",
+            r"cli auto-wan off --data-root C:\RD",
+            r"cli auto-wan status --data-root C:\RD --worker",
+            "cli updater-status --data-root",
             "cli admin-status --data-root X",
             "cli updater-status --data-root X",
             "cli updater-status --check",

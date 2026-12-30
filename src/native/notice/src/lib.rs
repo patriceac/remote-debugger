@@ -5,6 +5,7 @@ mod ffi;
 mod maintenance;
 mod paint;
 mod share;
+mod watch;
 mod window;
 
 use std::time::Duration;

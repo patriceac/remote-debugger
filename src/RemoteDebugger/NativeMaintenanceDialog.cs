@@ -2,16 +2,20 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using RemoteDebugger.Core;
-using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
 
-// Empty modal owner for the signed host's confirmation and file picker.
-// The DLL owns every child HWND. The host resolves indices against its own
-// model and reads the bounded edit text only for a user-requested search.
-internal abstract class NativeMaintenanceDialog : Forms.Form
+// Rust owns the modal window and its message loop. The signed caller owns the
+// catalog, selection, authorization checks and cancellable service requests.
+internal abstract class NativeMaintenanceDialog : IDisposable
 {
-    private delegate ulong CreateView(nint host, nint owner, [In] byte[] bytes, uint size);
+    private delegate int Tick(nint host, ulong token);
+    private delegate int Contrast();
+    private delegate uint Modal(nint owner, [In] byte[] bytes, uint size, Tick tick);
+    private delegate int ConfirmView(ulong token, [MarshalAs(UnmanagedType.LPWStr)] string message,
+        [MarshalAs(UnmanagedType.LPWStr)] string title);
+    private delegate int BrowseView(ulong token, [MarshalAs(UnmanagedType.LPWStr)] string title,
+        [In] ushort[] filter, [Out] ushort[] path);
     private delegate uint UpdateView(ulong token, [In] byte[] bytes, uint size);
     private delegate ulong ReadEvent(ulong token);
     private delegate uint CloseView(ulong token);
@@ -21,10 +25,12 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         private static readonly nint Module = SupportInstaller.UpdateGuard.LoadNotice();
         private static T Export<T>(string name) where T : Delegate =>
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
-        internal static readonly CreateView Open = Export<CreateView>("rd_maintenance_open");
+        internal static readonly Modal Show = Export<Modal>("rd_maintenance_modal");
+        internal static readonly Contrast HighContrast = Export<Contrast>("rd_maintenance_contrast");
+        internal static readonly ConfirmView Confirm = Export<ConfirmView>("rd_maintenance_confirm");
+        internal static readonly BrowseView Browse = Export<BrowseView>("rd_maintenance_browse");
         internal static readonly UpdateView Update = Export<UpdateView>("rd_maintenance_update");
         internal static readonly ReadEvent Poll = Export<ReadEvent>("rd_maintenance_poll");
-        internal static readonly CloseView Close = Export<CloseView>("rd_maintenance_close");
         internal static readonly ReadQuery Query = Export<ReadQuery>("rd_maintenance_query");
         internal static readonly CloseView FocusQuery = Export<CloseView>("rd_maintenance_focus_query");
     }
@@ -51,10 +57,13 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
     }
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     private readonly Display view;
-    private readonly Forms.Form owner;
-    private readonly Forms.Timer poll = new() { Interval = 30 };
+    private readonly nint owner;
     private ulong token;
-    private Size rounded;
+    private bool accepted;
+    protected nint Handle { get; private set; }
+    protected bool IsDisposed => Lifetime.IsCancellationRequested;
+    protected event EventHandler? Shown;
+    protected Action? OnTick;
     private Action<bool>? switchTab;
     private Action<int>? choose;
     private Func<Task>? submit;
@@ -66,18 +75,10 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         set => view.CanSubmit = value;
     }
 
-    protected NativeMaintenanceDialog(Forms.Form owner, string title, string target, string glyph, string first, string second)
+    protected NativeMaintenanceDialog(nint owner, string title, string target, string glyph, string first, string second)
     {
         this.owner = owner;
         view = new() { Title = title, Target = target, First = first, Second = second, Close = UiText.Get("Close") };
-        Text = title + " · " + target;
-        AutoScaleMode = Forms.AutoScaleMode.None;
-        FormBorderStyle = Forms.FormBorderStyle.None;
-        ShowInTaskbar = false;
-        StartPosition = Forms.FormStartPosition.Manual;
-        Location = owner.Location;
-        BackColor = AppTheme.Background(Color.White);
-        poll.Tick += Read;
     }
 
     protected void Bind(Action<bool> tabs, Action<int> choice, Func<Task> primary) =>
@@ -124,7 +125,7 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
     private byte[] Snapshot()
     {
         view.Dark = AppTheme.Dark;
-        view.HighContrast = Forms.SystemInformation.HighContrast;
+        view.HighContrast = Window.HighContrast() != 0;
         return JsonSerializer.SerializeToUtf8Bytes(view, Json);
     }
     protected void Present()
@@ -141,12 +142,12 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
 
     // Let modal prompts run on this UI thread. A submitted operation disables
     // its buttons synchronously, while both Close controls remain available.
-    private async void Read(object? sender, EventArgs e)
+    private async void Read()
     {
-        if (token == 0 || !Enabled || Lifetime.IsCancellationRequested) return;
+        if (token == 0 || Lifetime.IsCancellationRequested) return;
         try
         {
-            if (view.Dark != AppTheme.Dark || view.HighContrast != Forms.SystemInformation.HighContrast) Present();
+            if (view.Dark != AppTheme.Dark || view.HighContrast != (Window.HighContrast() != 0)) Present();
             if (token == 0) return;
             ulong action = Window.Poll(token);
             if (view.Add != null)
@@ -174,66 +175,67 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         Cancel();
     }
 
-    internal Forms.DialogResult ShowModal(Forms.Form parent)
+    protected bool Confirm(string message) => token != 0 && Window.Confirm(token, message, T("Title")) == 1;
+    protected string? PickInstaller()
     {
-        if (parent != owner || owner.IsDisposed || Lifetime.IsCancellationRequested) return Forms.DialogResult.Cancel;
-        using var shade = new Forms.Form { FormBorderStyle = Forms.FormBorderStyle.None, ShowInTaskbar = false,
-            StartPosition = Forms.FormStartPosition.Manual, Bounds = owner.RectangleToScreen(owner.ClientRectangle),
-            BackColor = Color.FromArgb(13, 27, 50), Opacity = .40 };
-        shade.Show(owner);
-        return ShowDialog(shade);
+        ushort[] path = new ushort[32768];
+        var filter = MemoryMarshal.Cast<char, ushort>((T("Installer") + "\0*.exe;*.msi;*.msix\0\0").AsSpan()).ToArray();
+        if (token == 0 || Window.Browse(token, T("Browse"), filter, path) == 0) return null;
+        int length = Array.IndexOf(path, (ushort)0);
+        return length <= 0 ? null : new string(MemoryMarshal.Cast<ushort, char>(path.AsSpan(0, length)));
     }
 
-    protected override void OnLoad(EventArgs e)
+    private int Pump(nint host, ulong id)
     {
-        base.OnLoad(e);
+        if (IsDisposed || accepted) return 0;
+        try
+        {
+            if (token == 0)
+            {
+                Handle = host;
+                token = id;
+                Shown?.Invoke(this, EventArgs.Empty);
+            }
+            else
+            {
+                OnTick?.Invoke();
+                Read();
+            }
+            return IsDisposed || accepted ? 0 : 1;
+        }
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 0; }
+    }
+
+    internal bool ShowModal()
+    {
+        if (owner == 0 || IsDisposed || token != 0) return false;
         try
         {
             var bytes = Snapshot();
-            token = Window.Open(Handle, owner.Handle, bytes, (uint)bytes.Length);
-            if (token != 0)
-            {
-                ControlRegions.ApplyRounded(this, ref rounded, (int)Math.Round(ClientSize.Width * 10 / 674d));
-                return;
-            }
+            return Window.Show(owner, bytes, (uint)bytes.Length, Pump) == 1 && accepted;
         }
-        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); }
-        Cancel();
+        finally { Cancel(); }
     }
-    protected override void OnShown(EventArgs e)
-    {
-        if (token == 0 || Lifetime.IsCancellationRequested) return;
-        poll.Start();
-        base.OnShown(e);
-    }
+
+    protected void Accept() => accepted = true;
     private void Cancel()
     {
-        Stop();
-        DialogResult = Forms.DialogResult.Cancel;
-    }
-    private void Stop()
-    {
-        if (Lifetime.IsCancellationRequested) return;
-        poll.Stop();
-        var old = token;
         token = 0;
-        Lifetime.Cancel();
-        if (old != 0) Window.Close(old);
+        Handle = 0;
+        if (!IsDisposed) Lifetime.Cancel();
     }
-    protected override void OnFormClosed(Forms.FormClosedEventArgs e)
+
+    public void Dispose()
     {
-        Stop();
-        base.OnFormClosed(e);
+        Dispose(true);
+        GC.SuppressFinalize(this);
     }
-    protected override void Dispose(bool disposing)
+
+    protected virtual void Dispose(bool disposing)
     {
-        if (disposing)
-        {
-            Stop();
-            poll.Dispose();
-            Lifetime.Dispose();
-        }
-        base.Dispose(disposing);
+        if (!disposing) return;
+        Cancel();
+        Lifetime.Dispose();
     }
 }
 #endif

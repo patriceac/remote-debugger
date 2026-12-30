@@ -22,7 +22,9 @@ internal sealed class MaintenanceForm : MaintenanceDialog
     private readonly ConnectionComboBox choices = new() { Name = "maintenanceChoice", DropDownStyle = Forms.ComboBoxStyle.DropDownList };
     private bool CanSubmit { get => Primary.Enabled; set => Primary.Enabled = value; }
 #endif
+#if !RD_NATIVE_DESKTOP
     private readonly Forms.Timer timer = new() { Interval = 5000 };
+#endif
     private readonly List<Choice> packages = [];
     private MaintenanceDevice? device;
     private MaintenanceJob[] jobs = [];
@@ -30,16 +32,20 @@ internal sealed class MaintenanceForm : MaintenanceDialog
     private int softwareIndex;
     private bool debugger, busy, refreshing, loaded, offline, targetChanged, accountChanged, rollback;
 
+#if RD_NATIVE_DESKTOP
+    internal MaintenanceForm(nint owner, string root, string computer, string fingerprint)
+#else
     internal MaintenanceForm(Forms.Form owner, string root, string computer, string fingerprint)
+#endif
         : base(owner, T("Title"), computer, "\uE90F", T("Software"), "Remote Debugger")
     {
-        Name = "maintenanceDialog";
         client = new(root);
         this.fingerprint = fingerprint;
         this.computer = computer;
 #if RD_NATIVE_DESKTOP
         Bind(Switch, Choose, SubmitAsync);
 #else
+        Name = "maintenanceDialog";
         heading = Caption("accountLabel", "", 0, 10, 602, 34, parent: Body);
         person = Place(UiGlyph.Icon(UiGlyph.Person, 39, Ink), 0, 48, 41, 46, Body);
         identity = Caption("account", "", 60, 53, 540, 36, parent: Body);
@@ -56,9 +62,9 @@ internal sealed class MaintenanceForm : MaintenanceDialog
         SecondTab.Click += (_, _) => Switch(true);
         choices.SelectionChangeCommitted += (_, _) => BeginInvoke(() => Choose(choices.SelectedIndex));
         Primary.Click += async (_, _) => await SubmitAsync();
-#endif
         timer.Tick += async (_, _) => await RefreshAsync();
         Disposed += (_, _) => timer.Dispose();
+#endif
         Shown += async (_, _) => await LoadAsync();
         Switch(false);
     }
@@ -84,7 +90,17 @@ internal sealed class MaintenanceForm : MaintenanceDialog
         foreach (var app in await catalog ?? []) packages.Add(FromCatalog(app));
         loaded = true;
         Switch(debugger);
+#if RD_NATIVE_DESKTOP
+        long due = Environment.TickCount64 + 5000;
+        OnTick = async () =>
+        {
+            if (Environment.TickCount64 < due) return;
+            due = Environment.TickCount64 + 5000;
+            await RefreshAsync();
+        };
+#else
         timer.Start();
+#endif
     }
 
     private static Choice FromCatalog(CatalogEntry app) => new($"{app.Name}  ·  {app.Version}", app.Id, app.Version, app.Sha256);
@@ -170,8 +186,13 @@ internal sealed class MaintenanceForm : MaintenanceDialog
             }
             else
             {
+#if RD_NATIVE_DESKTOP
+                using var dialog = new AddApplicationForm(Handle, client, command == 1);
+                if (!dialog.ShowModal() || dialog.Added is not { } entry) return;
+#else
                 using var dialog = new AddApplicationForm(this, client, command == 1);
                 if (dialog.ShowModal(this) != Forms.DialogResult.OK || dialog.Added is not { } entry) return;
+#endif
                 packages.RemoveAll(p => p.Id == entry.Id);
                 packages.Add(FromCatalog(entry));
                 softwareIndex = packages.Count - 1;
@@ -243,8 +264,10 @@ internal sealed class MaintenanceForm : MaintenanceDialog
         return blocked ? null : active ?? channel.FirstOrDefault(Matches);
     }
 
+#if !RD_NATIVE_DESKTOP
     private bool Confirm(string message) => Forms.MessageBox.Show(this, message, T("Title"), Forms.MessageBoxButtons.YesNo,
         Forms.MessageBoxIcon.Warning, Forms.MessageBoxDefaultButton.Button2) == Forms.DialogResult.Yes;
+#endif
 
     private void SetBusy(bool value)
     {

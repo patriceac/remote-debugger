@@ -79,6 +79,89 @@ pub extern "system" fn rd_invitation_poll(token: u64) -> u32 {
     poll(token, true)
 }
 
+// This is the dedicated invitation thread. Keep pumping its messages while
+// the signed host rechecks cancellation and the active desktop. A queued
+// click cannot outlive the original ten-second window.
+#[unsafe(no_mangle)]
+pub extern "system" fn rd_invitation_run(
+    language: u32,
+    dark: u32,
+    current: extern "system" fn() -> i32,
+) -> u32 {
+    use windows_sys::Win32::{Foundation::WAIT_FAILED, UI::WindowsAndMessaging::*};
+    let start = std::time::Instant::now();
+    if current() != 1 {
+        return 0;
+    }
+    let token = rd_invitation_show(language, dark);
+    if token == 0 {
+        return 0;
+    }
+    if current() != 1 || rd_invitation_poll(token) != Status::Visible as u32 {
+        rd_notice_close(token);
+        return 0;
+    }
+    let mut result = 0;
+    while start.elapsed() < crate::LIFETIME && current() == 1 {
+        let action = rd_invitation_poll(token);
+        if action != Status::Visible as u32 {
+            if start.elapsed() < crate::LIFETIME && current() == 1 {
+                result = action;
+            }
+            break;
+        }
+        unsafe {
+            if MsgWaitForMultipleObjectsEx(
+                0,
+                std::ptr::null(),
+                33,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            ) == WAIT_FAILED
+            {
+                break;
+            }
+            let mut msg = MSG::default();
+            for _ in 0..32 {
+                if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam as i32);
+                    rd_notice_close(token);
+                    return 0;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    if rd_notice_close(token) != 1 {
+        return 0;
+    }
+    result
+}
+
+/// # Safety
+/// The paired interactive caller provides two terminated UTF-16 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_sharing_question(text: *const u16, title: *const u16) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if text.is_null() || title.is_null() {
+        return 0;
+    }
+    i32::from(
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text,
+                title,
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        } == IDYES,
+    )
+}
+
 fn poll(token: u64, invitation: bool) -> u32 {
     catch_unwind(|| {
         LIVE.try_with(|v| {
@@ -115,6 +198,7 @@ pub extern "system" fn rd_notice_activate(token: u64) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "system" fn rd_notice_close(token: u64) -> u32 {
     catch_unwind(|| {
+        crate::watch::stop(token, false);
         LIVE.try_with(|v| {
             let mut live = v.try_borrow_mut().ok()?;
             let i = live.iter().position(|p| p.0 == token)?;
@@ -134,6 +218,10 @@ pub extern "system" fn rd_notice_close(token: u64) -> u32 {
 
 #[test]
 fn malformed_arguments_and_stale_handles_fail_before_show() {
+    extern "system" fn cancelled() -> i32 {
+        0
+    }
+    assert_eq!(rd_invitation_run(0, 0, cancelled), 0);
     assert_eq!(rd_notice_show(3, 0, 0), 0);
     assert_eq!(rd_notice_show(0, 2, 0), 0);
     assert_eq!(rd_notice_show(0, 0, 2), 0);

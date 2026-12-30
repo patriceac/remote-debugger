@@ -677,6 +677,11 @@ fn main() {
     if !cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview") {
         std::process::exit(2)
     }
+    // The paired host already owns any fallback. Never call it recursively,
+    // consume stdin or repeat an attempted command in this mode.
+    if args.first().is_some_and(|mode| mode == "--trial-query") {
+        std::process::exit(rd_desktop_cli::run_query(&args[1..], &root).unwrap_or(86))
+    }
     if args.first().is_some_and(|s| s == "cli") {
         use windows_sys::Win32::System::Console::*;
         unsafe {

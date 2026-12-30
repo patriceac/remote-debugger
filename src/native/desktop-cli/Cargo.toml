@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
 rd-controller = { path = "../controller" }
 rd-local-api = { path = "../local-api" }
 rd-update-ui = { path = "../update-ui" }
@@ -13,4 +14,7 @@ rd-video = { path = "../video" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["parsing", "formatting"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_Foundation",
+    "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_System_Com"
+] }

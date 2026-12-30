@@ -31,12 +31,16 @@ internal sealed class AddApplicationForm : MaintenanceDialog
     private CatalogCandidate? candidate;
     private bool busy;
 
+#if RD_NATIVE_DESKTOP
+    internal AddApplicationForm(nint owner, MaintenanceClient client, bool browse)
+#else
     internal AddApplicationForm(Forms.Form owner, MaintenanceClient client, bool browse)
+#endif
         : base(owner, T("AddTitle"), T("Catalog"), UiGlyph.Package, T("Search"), T("Browse"))
     {
-        Name = "addApplicationDialog";
         this.client = client;
 #if !RD_NATIVE_DESKTOP
+        Name = "addApplicationDialog";
         query.Name = "searchWinGet";
         query.Font = Face(21);
         query.AccessibleName = T("Search");
@@ -216,11 +220,15 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         if (busy) return;
         SelectTab(true);
         if (Lifetime.IsCancellationRequested) return;
+#if RD_NATIVE_DESKTOP
+        if (PickInstaller() is { } path) await ReviewAsync(ct => CatalogSources.InspectAsync(path, ct));
+#else
         using var picker = new Forms.OpenFileDialog
         {
             Title = T("Browse"), Filter = T("Installer") + "|*.exe;*.msi;*.msix", CheckFileExists = true, RestoreDirectory = true
         };
         if (picker.ShowDialog(this) == Forms.DialogResult.OK) await ReviewAsync(ct => CatalogSources.InspectAsync(picker.FileName, ct));
+#endif
         if (!IsDisposed && candidate == null) SelectTab(false);
     }
 
@@ -288,7 +296,11 @@ internal sealed class AddApplicationForm : MaintenanceDialog
             {
                 if (!ct.IsCancellationRequested && busy) SetStatus(UiText.Format(T("Uploading"), p));
             }));
+#if RD_NATIVE_DESKTOP
+            if (!ct.IsCancellationRequested) Accept();
+#else
             if (!ct.IsCancellationRequested) DialogResult = Forms.DialogResult.OK;
+#endif
         }
         catch (Exception ex) { if (!ct.IsCancellationRequested) SetStatus(T("Failed"), true, detail: ex.Message); }
         finally
