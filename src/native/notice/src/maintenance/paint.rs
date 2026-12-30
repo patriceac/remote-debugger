@@ -119,7 +119,7 @@ impl Layout {
         // Layout uses the control's preferred height (GDI text height + 8)
         // before the owner-drawn combo clamps its actual height to ItemHeight + 6.
         let preferred = editor_text + 8;
-        self.controls = [
+        let common = [
             self.b(108, 27, 482, 44),
             self.b(108, 69, 506, 33),
             self.b(612, 20, 42, 42),
@@ -136,7 +136,45 @@ impl Layout {
             Bounds(left, self.px(641), self.px(126), self.px(54)),
             Bounds(right, self.px(641), width, self.px(54)),
         ];
-        self.controls.iter().all(|b| b.2 > 0 && b.3 > 0)
+        self.controls[..BASIC].copy_from_slice(&common);
+        if d.add.is_some() {
+            self.field = self.body(0, 17, 604, 55);
+            let Bounds(x, y, _, h) = self.field;
+            let edit_height = self.item - 2;
+            self.controls[QUERY] = Bounds(
+                x + self.px(58),
+                y + (h - edit_height) / 2,
+                self.px(532),
+                edit_height,
+            );
+            self.controls[SEARCH] =
+                Bounds(x + self.px(4), y + self.px(4), self.px(47), self.px(47));
+            self.controls[RESULTS] = self.body(0, 101, 604, 169);
+            self.controls[PACKAGE] = self.review(0, 10, 603, 52);
+            for index in 0..4 {
+                let top = 81 + index as i32 * 45;
+                self.controls[PAIRS + index * 2] = self.review(0, top, 208, 38);
+                self.controls[PAIRS + index * 2 + 1] = self.review(212, top, 390, 38);
+            }
+            self.controls[VERIFIED] = self.review(60, 278, 535, 38);
+        }
+        d.indices().all(|i| {
+            matches!(i, QUERY_LABEL | RESULTS_LABEL)
+                || self.controls[i].2 > 0 && self.controls[i].3 > 0
+        })
+    }
+    fn review(self, x: i32, y: i32, w: i32, h: i32) -> Bounds {
+        let mut b = self.b(x, y, w, h);
+        b.0 += self.px(35);
+        b.1 += self.px(122);
+        b
+    }
+    pub fn row_height(self) -> i32 {
+        self.px(82)
+    }
+    pub fn search_px(self) -> i32 {
+        // TextBox uses Font.ToHfont, unlike TextRenderer's ceiling.
+        self.px(21)
     }
 }
 
@@ -214,33 +252,39 @@ impl Text<'_> {
             return true;
         }
         let mut value = wide(self.s);
-        font(dc, self.px, self.bold, self.s == "\u{e90f}", || unsafe {
-            SetBkMode(dc, TRANSPARENT as i32);
-            SetTextColor(dc, color(self.ink));
-            let flags = self.flags | DT_NOPREFIX | DT_END_ELLIPSIS;
-            let wrap = flags & (DT_WORDBREAK | DT_CENTER | DT_VCENTER) != 0;
-            if wrap {
-                let mut m = r;
-                DrawTextW(dc, value.as_mut_ptr(), -1, &mut m, flags | DT_CALCRECT);
-                if m.bottom < r.bottom {
-                    r.top += (r.bottom - r.top) / 2 - (m.bottom - m.top) / 2
+        font(
+            dc,
+            self.px,
+            self.bold,
+            matches!(self.s, "\u{e90f}" | "\u{e721}" | "\u{e73e}"),
+            || unsafe {
+                SetBkMode(dc, TRANSPARENT as i32);
+                SetTextColor(dc, color(self.ink));
+                let flags = self.flags | DT_NOPREFIX | DT_END_ELLIPSIS;
+                let wrap = flags & (DT_WORDBREAK | DT_CENTER | DT_VCENTER) != 0;
+                if wrap {
+                    let mut m = r;
+                    DrawTextW(dc, value.as_mut_ptr(), -1, &mut m, flags | DT_CALCRECT);
+                    if m.bottom < r.bottom {
+                        r.top += (r.bottom - r.top) / 2 - (m.bottom - m.top) / 2
+                    }
                 }
-            }
-            DrawTextW(
-                dc,
-                value.as_mut_ptr(),
-                -1,
-                &mut r,
-                flags | if wrap { 0 } else { DT_SINGLELINE | DT_VCENTER },
-            )
-        }) != 0
+                DrawTextW(
+                    dc,
+                    value.as_mut_ptr(),
+                    -1,
+                    &mut r,
+                    flags | if wrap { 0 } else { DT_SINGLELINE | DT_VCENTER },
+                )
+            },
+        ) != 0
     }
 }
 impl Display {
-    fn bg(&self) -> u32 {
+    pub(super) fn bg(&self) -> u32 {
         if self.dark { 0x252525 } else { 0xffffff }
     }
-    fn ink(&self) -> u32 {
+    pub(super) fn ink(&self) -> u32 {
         if self.dark { 0xf0f0f0 } else { 0x0d1436 }
     }
     fn muted(&self) -> u32 {
@@ -249,10 +293,10 @@ impl Display {
     fn danger(&self) -> u32 {
         if self.dark { 0xf48a97 } else { 0xb22222 }
     }
-    fn field(&self) -> u32 {
+    pub(super) fn field(&self) -> u32 {
         if self.dark {
             0x2b2b2b
-        } else if self.can_choose {
+        } else if self.can_choose || self.add.is_some() && !self.busy {
             0xfdfdfe
         } else {
             0xedf3f7
@@ -346,7 +390,15 @@ impl Shape {
     }
 }
 fn glyph(dc: HDC, b: Bounds, id: usize, ink: u32) -> bool {
-    let Some(shape) = Shape::new(dc, ink, if id == IDENTITY { 1.3 } else { 1.5 }) else {
+    let Some(shape) = Shape::new(
+        dc,
+        ink,
+        match id {
+            IDENTITY => 1.3,
+            PACKAGE => 1.15,
+            _ => 1.5,
+        },
+    ) else {
         return false;
     };
     let (g, p) = (shape.g, shape.p);
@@ -363,6 +415,15 @@ fn glyph(dc: HDC, b: Bounds, id: usize, ink: u32) -> bool {
         gp::GdipSetPenLineJoin(p, gp::LineJoinRound);
         let line = |x, y, w, h| gp::GdipDrawLine(g, p, x, y, w, h) == 0;
         match id {
+            PACKAGE => {
+                let points = [(2, 7), (12, 2), (22, 7), (22, 17), (12, 22), (2, 17)]
+                    .map(|(x, y)| gp::Point { X: x, Y: y });
+                let top = [(2, 7), (12, 12), (22, 7)].map(|(x, y)| gp::Point { X: x, Y: y });
+                gp::GdipDrawPolygonI(g, p, points.as_ptr(), 6) == 0
+                    && gp::GdipDrawLinesI(g, p, top.as_ptr(), 3) == 0
+                    && line(12., 12., 12., 22.)
+                    && line(7., 9.5, 17., 4.5)
+            }
             IDENTITY => {
                 gp::GdipDrawEllipse(g, p, 7.5, 3., 9., 9.) == 0
                     && gp::GdipDrawArc(g, p, 4., 14., 16., 12., 180., 180.) == 0
@@ -401,6 +462,9 @@ pub(super) fn base(dc: HDC, d: &Display, l: Layout, focus: bool) -> bool {
         unsafe {
             gp::GdipSetSmoothingMode(lines.g, gp::SmoothingModeNone);
             for y in [181, 495, 608] {
+                if y == 181 && d.reviewing() {
+                    continue;
+                }
                 if gp::GdipDrawLineI(lines.g, lines.p, l.px(35), l.px(y), l.px(639), l.px(y)) != 0 {
                     return false;
                 }
@@ -437,23 +501,30 @@ pub(super) fn base(dc: HDC, d: &Display, l: Layout, focus: bool) -> bool {
     }
     let tab = l.controls[if d.debugger { SECOND } else { FIRST }];
     let icon = l.b(28, 31, 58, 58);
-    if !fill(
-        dc,
-        Bounds(tab.0, l.px(176), tab.2, l.px(6)).rect(),
-        0x0099a5,
-        false,
-    ) || !(Text {
-        s: "\u{e90f}",
-        ink: d.ink(),
-        px: (icon.3 as f32 * 0.72).max(9.),
-        bold: false,
-        flags: DT_CENTER,
-    })
-    .draw(dc, icon.rect())
+    if !d.reviewing()
+        && !fill(
+            dc,
+            Bounds(tab.0, l.px(176), tab.2, l.px(6)).rect(),
+            0x0099a5,
+            false,
+        )
+        || !(if d.add.is_some() {
+            glyph(dc, icon, PACKAGE, d.ink())
+        } else {
+            symbol(dc, icon, "\u{e90f}", d.ink())
+        })
         || !glyph(dc, l.b(36, 525, 36, 36), HINT, d.muted())
-        || !d.debugger && !glyph(dc, l.body(0, 48, 41, 46), IDENTITY, d.ink())
+        || d.add.is_none() && !d.debugger && !glyph(dc, l.body(0, 48, 41, 46), IDENTITY, d.ink())
     {
         return false;
+    }
+    if d.reviewing() {
+        return symbol(
+            dc,
+            l.review(0, 275, 42, 42),
+            "\u{e73e}",
+            if d.dark { d.muted() } else { 0x008775 },
+        );
     }
     let b = l.field;
     if !fill(dc, b.rect(), d.field(), false) {
@@ -494,7 +565,10 @@ pub(super) fn control(
     mut r: RECT,
     state: Interaction,
 ) -> bool {
-    if !fill(dc, r, d.bg(), false) {
+    if matches!(i, QUERY_LABEL | RESULTS_LABEL) {
+        return true;
+    }
+    if !fill(dc, r, if i == SEARCH { d.field() } else { d.bg() }, false) {
         return false;
     }
     let active = i == if d.debugger { SECOND } else { FIRST };
@@ -582,6 +656,19 @@ pub(super) fn control(
                 DrawFocusRect(dc, &rect);
             }
         }
+        if i == SEARCH {
+            return symbol(
+                dc,
+                Bounds(
+                    r.left + 8,
+                    r.top + 8,
+                    r.right - r.left - 16,
+                    r.bottom - r.top - 16,
+                ),
+                "\u{e721}",
+                ink,
+            );
+        }
         if i == DISMISS {
             return glyph(
                 dc,
@@ -600,6 +687,7 @@ pub(super) fn control(
     }
     let px = match i {
         TITLE => 30.,
+        PACKAGE => 29.,
         HINT | PRIMARY | CLOSE => 20.,
         STATUS => 19.5,
         _ => 21.,
@@ -613,7 +701,7 @@ pub(super) fn control(
     Text {
         s: d.caption(i),
         px: px * l.scale,
-        bold: i == TITLE || active,
+        bold: matches!(i, TITLE | PACKAGE) || active,
         ink,
         flags,
     }
@@ -666,4 +754,76 @@ pub(super) fn popup(dc: HDC, item: &str, l: Layout, r: RECT, selected: bool, foc
             .draw(dc, r)
             && (!focus || DrawFocusRect(dc, &r) != 0)
     }
+}
+
+fn symbol(dc: HDC, b: Bounds, glyph: &str, ink: u32) -> bool {
+    Text {
+        s: glyph,
+        ink,
+        px: (b.2.min(b.3) as f32 * 0.72).max(9.),
+        bold: false,
+        flags: DT_CENTER,
+    }
+    .draw(dc, b.rect())
+}
+pub(super) fn result(
+    dc: HDC,
+    d: &Display,
+    l: Layout,
+    r: RECT,
+    row: &ResultRow,
+    selected: bool,
+) -> bool {
+    if !fill(dc, r, d.bg(), false) {
+        return false;
+    }
+    if selected {
+        let Some(shape) = Shape::new(dc, 0, 1.) else {
+            return false;
+        };
+        unsafe {
+            gp::GdipSetSmoothingMode(shape.g, gp::SmoothingModeNone);
+        }
+        if !shape.round(
+            gp::RectF {
+                X: r.left as f32,
+                Y: r.top as f32,
+                Width: (r.right - r.left) as f32,
+                Height: (r.bottom - r.top) as f32,
+            },
+            (l.px(6) * 2) as f32,
+            Some(if d.dark { 0x15474f } else { 0xd7f4f6 }),
+            false,
+            false,
+        ) {
+            return false;
+        }
+    }
+    let x = r.left + l.px(20);
+    let y = r.top + l.px(7);
+    let w = r.right - r.left - l.px(40);
+    Text {
+        s: &row.name,
+        px: 22. * l.scale,
+        bold: true,
+        ink: d.ink(),
+        flags: 0,
+    }
+    .draw(dc, Bounds(x, y, w - l.px(152), l.px(34)).rect())
+        && Text {
+            s: &row.version,
+            px: 19.5 * l.scale,
+            bold: false,
+            ink: d.ink(),
+            flags: DT_RIGHT,
+        }
+        .draw(dc, Bounds(x + w - l.px(148), y, l.px(148), l.px(34)).rect())
+        && Text {
+            s: &row.id,
+            px: 19.5 * l.scale,
+            bold: false,
+            ink: d.muted(),
+            flags: 0,
+        }
+        .draw(dc, Bounds(x, y + l.px(33), w, l.px(32)).rect())
 }

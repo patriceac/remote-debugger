@@ -6,15 +6,16 @@ using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
 
-// Empty modal owner for the signed host's confirmation and Add Application forms.
-// The DLL owns every child HWND. Only display strings, selection and enabled
-// states cross this boundary. The host resolves indices against its own model.
+// Empty modal owner for the signed host's confirmation and file picker.
+// The DLL owns every child HWND. The host resolves indices against its own
+// model and reads the bounded edit text only for a user-requested search.
 internal abstract class NativeMaintenanceDialog : Forms.Form
 {
     private delegate ulong CreateView(nint host, nint owner, [In] byte[] bytes, uint size);
     private delegate uint UpdateView(ulong token, [In] byte[] bytes, uint size);
     private delegate ulong ReadEvent(ulong token);
     private delegate uint CloseView(ulong token);
+    private delegate uint ReadQuery(ulong token, [Out] ushort[] buffer, uint size);
     private static class Window
     {
         private static readonly nint Module = SupportInstaller.UpdateGuard.LoadNotice();
@@ -24,6 +25,19 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         internal static readonly UpdateView Update = Export<UpdateView>("rd_maintenance_update");
         internal static readonly ReadEvent Poll = Export<ReadEvent>("rd_maintenance_poll");
         internal static readonly CloseView Close = Export<CloseView>("rd_maintenance_close");
+        internal static readonly ReadQuery Query = Export<ReadQuery>("rd_maintenance_query");
+        internal static readonly CloseView FocusQuery = Export<CloseView>("rd_maintenance_focus_query");
+    }
+
+    protected sealed record ResultRow(string Name, string Id, string Version);
+    protected sealed record ReviewView(string Title, string[] Labels, string[] Values, string Verified,
+        string TitleTip, string PublisherTip, string SourceTip);
+    protected sealed class ApplicationView
+    {
+        public string Placeholder = T("SearchHint"), Secondary = UiText.Cancel;
+        public ResultRow[] Rows = [];
+        public int Index = -1;
+        public ReviewView? Review;
     }
 
     private sealed class Display
@@ -33,6 +47,7 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         public List<string> Options = [];
         public int Selected;
         public bool Debugger, Busy, CanChoose, CanSubmit, Failed, Done, Dark, HighContrast;
+        public ApplicationView? Add;
     }
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     private readonly Display view;
@@ -67,6 +82,29 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
 
     protected void Bind(Action<bool> tabs, Action<int> choice, Func<Task> primary) =>
         (switchTab, choose, submit) = (tabs, choice, primary);
+    protected void SetPage(ApplicationView page, string hint, string primary)
+    {
+        view.Add = page;
+        view.Debugger = false;
+        view.Hint = hint;
+        view.Action = primary;
+    }
+    protected void SelectTab(bool browse) { view.Debugger = browse; Present(); }
+    protected void FocusSearch()
+    {
+        if (token != 0 && !Lifetime.IsCancellationRequested) Window.FocusQuery(token);
+    }
+    protected string QueryText
+    {
+        get
+        {
+            ushort[] buffer = new ushort[101];
+            uint size = Window.Query(token, buffer, (uint)buffer.Length);
+            if (size is 0 or > 101) { Cancel(); return ""; }
+            return new string(MemoryMarshal.Cast<ushort, char>(buffer.AsSpan(0, (int)size - 1)));
+        }
+    }
+    protected virtual Task<bool> ApplicationEvent(ulong action) => Task.FromResult(false);
     protected void SetChoices(bool second, string heading, string caption, List<string> options, int index) =>
         (view.Debugger, view.Heading, view.Caption, view.Options, view.Selected) = (second, heading, caption, options, index);
     protected void SetFields(string account, string label, string available, string hint, string action, bool enabled) =>
@@ -89,7 +127,7 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
         view.HighContrast = Forms.SystemInformation.HighContrast;
         return JsonSerializer.SerializeToUtf8Bytes(view, Json);
     }
-    private void Present()
+    protected void Present()
     {
         if (token == 0) return;
         try
@@ -111,6 +149,12 @@ internal abstract class NativeMaintenanceDialog : Forms.Form
             if (view.Dark != AppTheme.Dark || view.HighContrast != Forms.SystemInformation.HighContrast) Present();
             if (token == 0) return;
             ulong action = Window.Poll(token);
+            if (view.Add != null)
+            {
+                if (action == 1 || await ApplicationEvent(action)) return;
+                Cancel();
+                return;
+            }
             switch (action)
             {
                 case 1: return;

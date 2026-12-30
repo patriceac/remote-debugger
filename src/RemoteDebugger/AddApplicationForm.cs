@@ -3,10 +3,19 @@ using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
 
+#if RD_NATIVE_DESKTOP
+internal sealed class AddApplicationForm : NativeMaintenanceDialog
+#else
 internal sealed class AddApplicationForm : MaintenanceDialog
+#endif
 {
     internal CatalogEntry? Added { get; private set; }
     private readonly MaintenanceClient client;
+#if RD_NATIVE_DESKTOP
+    private readonly ApplicationView page = new();
+    private WingetResult[] matches = [];
+    private WingetResult? SelectedResult => matches.ElementAtOrDefault(page.Index);
+#else
     private readonly Forms.TextBox query = new() { BorderStyle = Forms.BorderStyle.None, MaxLength = 100 };
     private readonly Forms.ListBox results = new()
     {
@@ -15,6 +24,10 @@ internal sealed class AddApplicationForm : MaintenanceDialog
     private readonly Forms.Panel review;
     private readonly WorkspaceLabel title;
     private readonly WorkspaceLabel[] values;
+    private WingetResult? SelectedResult => results.SelectedItem as WingetResult;
+    private string QueryText => query.Text;
+    private void FocusSearch() => query.Focus();
+#endif
     private CatalogCandidate? candidate;
     private bool busy;
 
@@ -23,6 +36,7 @@ internal sealed class AddApplicationForm : MaintenanceDialog
     {
         Name = "addApplicationDialog";
         this.client = client;
+#if !RD_NATIVE_DESKTOP
         query.Name = "searchWinGet";
         query.Font = Face(21);
         query.AccessibleName = T("Search");
@@ -62,17 +76,47 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         };
         results.SelectedIndexChanged += (_, _) => Primary.Enabled = !busy && results.SelectedIndex >= 0;
         results.DoubleClick += (_, _) => { if (Primary.Enabled) Primary.PerformClick(); };
-        Primary.Click += async (_, _) =>
-        {
-            if (candidate != null) await SaveAsync();
-            else if (results.SelectedItem is WingetResult result)
-                await ReviewAsync(ct => CatalogSources.DownloadAsync(result, ct));
-        };
+        Primary.Click += async (_, _) => await SubmitSelectionAsync();
         Secondary.Click += (_, _) => { if (candidate != null && !busy) ShowSearch(); };
-        Shown += (_, _) => { if (browse) Browse(); else query.Focus(); };
+#endif
+        Shown += (_, _) => { if (browse) Browse(); else FocusSearch(); };
         ShowSearch();
     }
 
+    private async Task SubmitSelectionAsync()
+    {
+        if (candidate != null) await SaveAsync();
+        else if (SelectedResult is WingetResult result)
+            await ReviewAsync(ct => CatalogSources.DownloadAsync(result, ct));
+    }
+
+#if RD_NATIVE_DESKTOP
+    protected override async Task<bool> ApplicationEvent(ulong action)
+    {
+        if (busy || Lifetime.IsCancellationRequested) return false;
+        if (action == 6 && CanSubmit) { await SubmitSelectionAsync(); return true; }
+        if (candidate != null)
+        {
+            if (action != 9) return false;
+            ShowSearch();
+            return true;
+        }
+        switch (action)
+        {
+            case 3: FocusSearch(); return true;
+            case 4: Browse(); return true;
+            case 7: await SearchAsync(); return true;
+            case 8: SetResults([]); SetStatus(""); return true;
+        }
+        uint kind = unchecked((uint)action);
+        if (kind is not (5 or 10) || (action >> 32) >= (uint)matches.Length) return false;
+        page.Index = (int)(action >> 32);
+        CanSubmit = true;
+        Present();
+        if (kind == 10 && CanSubmit) await SubmitSelectionAsync();
+        return true;
+    }
+#else
     private void DrawResult(object? sender, Forms.DrawItemEventArgs e)
     {
         if (e.Index < 0 || e.Index >= results.Items.Count || results.Items[e.Index] is not WingetResult result) return;
@@ -94,11 +138,32 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         Forms.TextRenderer.DrawText(e.Graphics, result.Version, sub, new Rectangle(Px(20) + w - Px(148), y, Px(148), Px(34)), AppTheme.Ink(Ink), flags | Forms.TextFormatFlags.Right);
         Forms.TextRenderer.DrawText(e.Graphics, result.Id, sub, new Rectangle(Px(20), y + Px(33), w, Px(32)), AppTheme.Ink(Muted), flags);
     }
+#endif
+
+    private void SetResults(WingetResult[] entries)
+    {
+#if RD_NATIVE_DESKTOP
+        matches = entries;
+        page.Rows = Array.ConvertAll(entries, row => new ResultRow(row.Name, row.Id, row.Version));
+        page.Index = entries.Length > 0 ? 0 : -1;
+        CanSubmit = !busy && page.Index >= 0;
+#else
+        results.Items.Clear();
+        results.Items.AddRange(entries);
+        if (entries.Length > 0) results.SelectedIndex = 0;
+#endif
+    }
 
     private void ShowSearch()
     {
         candidate?.Dispose();
         candidate = null;
+#if RD_NATIVE_DESKTOP
+        page.Review = null;
+        page.Secondary = UiText.Cancel;
+        SetPage(page, T("PerUser"), T("Review"));
+        CanSubmit = page.Index >= 0;
+#else
         review.Visible = false;
         Body.Visible = true;
         SetTabsVisible(true);
@@ -108,28 +173,41 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         Secondary.DialogResult = Forms.DialogResult.Cancel;
         Primary.Text = T("Review");
         Primary.Enabled = results.SelectedIndex >= 0;
+#endif
         SetStatus("");
-        query.Focus();
+        FocusSearch();
     }
 
     private void ShowReview(CatalogEntry entry)
     {
+        string source = entry.Source == "winget" ? "WinGet" : T("File");
+        string installer = entry.Kind switch { "inno" => "Inno Setup", "msi" => "Windows Installer (MSI)",
+            "msix" => "MSIX", "nsis" => "NSIS", _ => "—" };
+        string publisherTip = entry.Publisher + Environment.NewLine + entry.PublisherSha256;
+        string? sourceTip = entry.Source == "winget" ? entry.WingetId : Path.GetFileName(candidate?.FileName);
+        string titleTip = entry.Name + Environment.NewLine + entry.Sha256;
+#if RD_NATIVE_DESKTOP
+        page.Review = new(entry.Name, [T("AppVersion"), T("Publisher"), T("Source"), T("Installer")],
+            [entry.Version, entry.Publisher, source, installer], T("Verified"), titleTip, publisherTip, sourceTip ?? "");
+        page.Secondary = T("Back");
+        SetPage(page, T("ReviewHint"), T("Add"));
+#else
         Body.Visible = false;
         SetTabsVisible(false);
         title.Text = entry.Name;
         values[0].Text = entry.Version;
         values[1].Text = entry.Publisher;
-        values[2].Text = entry.Source == "winget" ? "WinGet" : T("File");
-        values[3].Text = entry.Kind switch { "inno" => "Inno Setup", "msi" => "Windows Installer (MSI)",
-            "msix" => "MSIX", "nsis" => "NSIS", _ => "—" };
-        Tips.SetToolTip(values[1], entry.Publisher + Environment.NewLine + entry.PublisherSha256);
-        Tips.SetToolTip(values[2], entry.Source == "winget" ? entry.WingetId : Path.GetFileName(candidate?.FileName));
-        Tips.SetToolTip(title, entry.Name + Environment.NewLine + entry.Sha256);
+        values[2].Text = source;
+        values[3].Text = installer;
+        Tips.SetToolTip(values[1], publisherTip);
+        Tips.SetToolTip(values[2], sourceTip);
+        Tips.SetToolTip(title, titleTip);
         Hint.Text = T("ReviewHint");
         review.Visible = true;
         Secondary.Text = T("Back");
         Secondary.DialogResult = Forms.DialogResult.None;
         Primary.Text = T("Add");
+#endif
         SetStatus("");
     }
 
@@ -137,6 +215,7 @@ internal sealed class AddApplicationForm : MaintenanceDialog
     {
         if (busy) return;
         SelectTab(true);
+        if (Lifetime.IsCancellationRequested) return;
         using var picker = new Forms.OpenFileDialog
         {
             Title = T("Browse"), Filter = T("Installer") + "|*.exe;*.msi;*.msix", CheckFileExists = true, RestoreDirectory = true
@@ -148,29 +227,34 @@ internal sealed class AddApplicationForm : MaintenanceDialog
     private void SetBusy(bool value)
     {
         busy = value;
+#if RD_NATIVE_DESKTOP
+        CanSubmit = !value && (candidate != null || page.Index >= 0);
+        SetBusyState(value);
+#else
         FirstTab.Enabled = SecondTab.Enabled = Body.Enabled = !value;
         Secondary.Enabled = !value || candidate == null;
         Primary.Enabled = !value && (candidate != null || results.SelectedIndex >= 0);
+#endif
     }
 
     private async Task SearchAsync()
     {
-        string term = query.Text.Trim();
+        string term = QueryText.Trim();
         if (busy || term.Length < 2) return;
         var ct = Lifetime.Token;
         SetBusy(true);
-        results.Items.Clear();
+        SetResults([]);
         SetStatus(T("Searching"));
+        if (ct.IsCancellationRequested) return;
         try
         {
             var matches = await CatalogSources.SearchAsync(term, ct);
             if (ct.IsCancellationRequested) return;
-            results.Items.AddRange(matches);
-            if (matches.Length != 0) results.SelectedIndex = 0;
+            SetResults(matches);
             SetStatus(matches.Length == 0 ? T("NoResults") : "");
         }
         catch (Exception ex) { if (!ct.IsCancellationRequested) SetStatus(T("Unavailable"), true, detail: ex.Message); }
-        finally { if (!ct.IsCancellationRequested) { SetBusy(false); query.Focus(); } }
+        finally { if (!ct.IsCancellationRequested) { SetBusy(false); FocusSearch(); } }
     }
 
     private async Task ReviewAsync(Func<CancellationToken, Task<CatalogCandidate>> inspect)
@@ -179,6 +263,7 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         var ct = Lifetime.Token;
         SetBusy(true);
         SetStatus(T("Checking"));
+        if (ct.IsCancellationRequested) return;
         try
         {
             var result = await inspect(ct);
@@ -198,6 +283,7 @@ internal sealed class AddApplicationForm : MaintenanceDialog
         SetStatus(UiText.Format(T("Uploading"), 0));
         try
         {
+            if (ct.IsCancellationRequested) return;
             Added = await client.AddAsync(candidate, ct, new Progress<int>(p =>
             {
                 if (!ct.IsCancellationRequested && busy) SetStatus(UiText.Format(T("Uploading"), p));

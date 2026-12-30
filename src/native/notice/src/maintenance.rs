@@ -1,7 +1,9 @@
 //! Presentation only. The signed modal owner retains the catalog, identity,
 //! job checks, prompts and handlers. The DLL only returns UI notifications.
+mod application;
 mod paint;
 use crate::paint::{Bounds, wide};
+use application::*;
 use serde::Deserialize;
 use std::{
     cell::{Cell, RefCell},
@@ -48,7 +50,8 @@ const HINT: usize = 11;
 const STATUS: usize = 12;
 const CLOSE: usize = 13;
 const PRIMARY: usize = 14;
-const N: usize = 15;
+const BASIC: usize = 15;
+const N: usize = VERIFIED + 1;
 const ID: usize = 1100;
 const FAILURE: u64 = 0;
 const IDLE: u64 = 1;
@@ -83,15 +86,21 @@ struct Display {
     done: bool,
     dark: bool,
     high_contrast: bool,
+    add: Option<Application>,
 }
 
 impl Display {
     fn parse(bytes: &[u8]) -> Option<Self> {
         let view: Self = serde_json::from_slice(bytes).ok()?;
         let ok = |s: &str| !s.contains('\0') && s.encode_utf16().count() < 32768;
-        (view.options.len() <= 32767
-            && view.selected < view.options.len()
-            && (!view.debugger || view.options.len() == 2)
+        let valid = if let Some(add) = &view.add {
+            view.options.is_empty() && add.valid(&view, ok)
+        } else {
+            view.options.len() <= 32767
+                && view.selected < view.options.len()
+                && (!view.debugger || view.options.len() == 2)
+        };
+        (valid
             && (!view.busy || !view.can_submit && !view.can_choose)
             && !view.close.is_empty()
             && !view.action.is_empty()
@@ -104,45 +113,49 @@ impl Display {
         match i {
             TITLE => &self.title,
             TARGET => &self.target,
-            DISMISS | CLOSE => &self.close,
+            DISMISS => &self.close,
+            CLOSE => self.add.as_ref().map_or(&self.close, |a| &a.secondary),
             FIRST => &self.first,
             SECOND => &self.second,
             HEADING => &self.heading,
             IDENTITY => &self.identity,
             CAPTION => &self.caption,
-            CHOICE => &self.options[self.selected],
+            CHOICE => self.options.get(self.selected).map_or("", String::as_str),
             VERSION_LABEL => &self.version_label,
             VERSION => &self.version,
             HINT => &self.hint,
             STATUS => &self.status,
             PRIMARY => &self.action,
-            _ => "",
+            _ => self.add.as_ref().map_or("", |a| a.caption(i, &self.first)),
         }
     }
     fn enabled(&self, i: usize) -> bool {
         match i {
-            FIRST | SECOND => !self.busy,
+            FIRST | SECOND | QUERY | SEARCH | RESULTS => !self.busy,
+            CLOSE if self.reviewing() => !self.busy,
             CHOICE => !self.busy && self.can_choose,
             PRIMARY => !self.busy && self.can_submit,
             _ => true,
         }
     }
     fn event(&self, i: usize, index: usize) -> Option<u64> {
-        if !self.enabled(i) {
+        if !self.enabled(i) || !self.visible(i) {
             return None;
         }
         match i {
+            CLOSE if self.reviewing() => Some(BACK),
             DISMISS | CLOSE => Some(CANCEL),
             FIRST => Some(3),
             SECOND => Some(4),
             CHOICE if index < self.options.len() => Some(PICK | ((index as u64) << 32)),
             PRIMARY => Some(6),
+            SEARCH => Some(FIND),
             _ => None,
         }
     }
 }
 fn button(i: usize) -> bool {
-    matches!(i, DISMISS | FIRST | SECOND | CLOSE | PRIMARY)
+    matches!(i, DISMISS | FIRST | SECOND | CLOSE | PRIMARY | SEARCH)
 }
 
 struct Dialog {
@@ -150,7 +163,8 @@ struct Dialog {
     surface: Cell<HWND>,
     children: Cell<[HWND; N]>,
     tips: Cell<HWND>,
-    tip_text: RefCell<[Vec<u16>; 2]>,
+    tip_text: RefCell<[Vec<u16>; 5]>,
+    edit: Option<Edit>,
     current: RefCell<Rc<Display>>,
     layout: Cell<paint::Layout>,
     _graphics: paint::Graphics,
@@ -221,6 +235,11 @@ impl Dialog {
         }
         let graphics = paint::Graphics::start()?;
         let layout = paint::Layout::for_owner(owner, &d)?;
+        let edit = if d.add.is_some() {
+            Some(Edit::new(layout)?)
+        } else {
+            None
+        };
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         if token == 0 || token > usize::MAX as u64 {
             return None;
@@ -231,6 +250,7 @@ impl Dialog {
             children: Cell::new([null_mut(); N]),
             tips: Cell::default(),
             tip_text: RefCell::default(),
+            edit,
             current: RefCell::new(d.clone()),
             layout: Cell::new(layout),
             _graphics: graphics,
@@ -291,13 +311,24 @@ impl Dialog {
                 return false;
             }
             let mut children = [null_mut(); N];
-            for (i, child) in children.iter_mut().enumerate() {
+            for i in self.current.borrow().indices() {
+                let child = &mut children[i];
                 let (class, style) = if button(i) {
                     (w!("BUTTON"), BS_OWNERDRAW as u32 | WS_TABSTOP)
                 } else if i == CHOICE {
                     (
                         w!("COMBOBOX"),
                         (CBS_HASSTRINGS | CBS_OWNERDRAWFIXED | CBS_DROPDOWNLIST) as u32
+                            | WS_TABSTOP
+                            | WS_VSCROLL,
+                    )
+                } else if i == QUERY {
+                    (w!("EDIT"), ES_AUTOHSCROLL as u32 | WS_TABSTOP)
+                } else if i == RESULTS {
+                    (
+                        w!("LISTBOX"),
+                        (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY)
+                            as u32
                             | WS_TABSTOP
                             | WS_VSCROLL,
                     )
@@ -319,7 +350,7 @@ impl Dialog {
                     null(),
                 );
                 if child.is_null()
-                    || ((button(i) || i == CHOICE)
+                    || ((button(i) || matches!(i, CHOICE | QUERY | RESULTS))
                         && SetWindowSubclass(*child, Some(procedure), ID + i, token as usize) == 0)
                 {
                     return false;
@@ -350,11 +381,10 @@ impl Dialog {
         unsafe {
             local(root)
                 && GetParent(root) == self.host
-                && self
-                    .children
-                    .get()
-                    .iter()
-                    .all(|&h| local(h) && GetParent(h) == root)
+                && self.current.borrow().indices().all(|i| {
+                    let h = self.children.get()[i];
+                    local(h) && GetParent(h) == root
+                })
         }
     }
     fn present(&self, d: Rc<Display>, initial: bool) -> bool {
@@ -362,7 +392,15 @@ impl Dialog {
             return false;
         }
         let old = self.current.borrow().clone();
-        if !initial && *d == *old {
+        if old.add.is_some() != d.add.is_some() {
+            return false;
+        }
+        // A theme refresh can race a user edit before the host consumes
+        // CHANGED. Keep the edit and the old rows disabled until it does.
+        if self.pending.get() == CHANGED {
+            return true;
+        }
+        if !initial && *d == *old && !self.edit.as_ref().is_some_and(|e| e.dirty.get()) {
             return true;
         }
         self.updating.set(true);
@@ -380,7 +418,11 @@ impl Dialog {
         self.layout.set(layout);
         self.current.replace(d.clone());
         unsafe {
-            if initial || old.options != d.options || old.debugger != d.debugger {
+            if let Some(add) = &d.add {
+                if !self.refresh_page(add, old.add.as_ref().unwrap(), initial) {
+                    return false;
+                }
+            } else if initial || old.options != d.options || old.debugger != d.debugger {
                 SendMessageW(combo, CB_SHOWDROPDOWN, 0, 0);
                 SendMessageW(combo, CB_RESETCONTENT, 0, 0);
                 for (i, caption) in d.options.iter().enumerate() {
@@ -391,18 +433,24 @@ impl Dialog {
                     }
                 }
             }
-            if SendMessageW(combo, CB_SETCURSEL, d.selected, 0) != d.selected as isize {
+            if d.add.is_none()
+                && SendMessageW(combo, CB_SETCURSEL, d.selected, 0) != d.selected as isize
+            {
                 return false;
             }
-            for (i, &child) in children.iter().enumerate() {
-                if i != CHOICE
+            for i in d.indices() {
+                let child = children[i];
+                if !matches!(i, CHOICE | QUERY | RESULTS)
                     && (initial || old.caption(i) != d.caption(i))
                     && SetWindowTextW(child, wide(d.caption(i)).as_ptr()) == 0
                 {
                     return false;
                 }
-                if initial || old.enabled(i) != d.enabled(i) {
+                if initial || old.enabled(i) != d.enabled(i) || d.add.is_some() && i == PRIMARY {
                     EnableWindow(child, d.enabled(i) as i32);
+                }
+                if d.add.is_some() && (initial || old.visible(i) != d.visible(i)) {
+                    ShowWindow(child, if d.visible(i) { SW_SHOWNA } else { SW_HIDE });
                 }
                 let Bounds(x, y, w, mut h) = layout.controls[i];
                 if i == CHOICE {
@@ -418,10 +466,7 @@ impl Dialog {
                     return false;
                 }
             }
-            for (index, (i, text)) in [(TARGET, &d.target), (STATUS, &d.detail)]
-                .into_iter()
-                .enumerate()
-            {
+            for (index, (i, text)) in d.tooltips().enumerate() {
                 let mut utf16 = wide(text);
                 let mut t = TTTOOLINFOW {
                     // Version 2 size is also accepted by controls without a v6 manifest.
@@ -462,6 +507,13 @@ impl Dialog {
         }
     }
     fn event(&self, action: u64) {
+        if self.pending.get() == CHANGED
+            && matches!(action, 3 | 4 | FIND)
+            && let Some(edit) = &self.edit
+        {
+            edit.deferred.set(action);
+            return;
+        }
         if action == FAILURE
             || ((self.pending.get() == IDLE || action == CANCEL && self.pending.get() != FAILURE)
                 && !self.updating.get())
@@ -480,10 +532,23 @@ impl Dialog {
                 && GetFocus() == self.host
                 && IsWindowEnabled(self.host) != 0
             {
-                SetFocus(self.children.get()[DISMISS]);
+                let d = self.current.borrow().clone();
+                SetFocus(
+                    self.children.get()[if d.visible(QUERY) && !d.busy {
+                        QUERY
+                    } else {
+                        DISMISS
+                    }],
+                );
             }
         }
         let action = self.pending.get();
+        if action == IDLE
+            && let Some(edit) = &self.edit
+            && !edit.dirty.get()
+        {
+            return edit.deferred.replace(IDLE);
+        }
         if action > CANCEL {
             self.pending.set(IDLE)
         }
@@ -531,7 +596,12 @@ unsafe extern "system" fn procedure(
                 let ok = !dc.is_null()
                     && GetClientRect(hwnd, &mut r) != 0
                     && if i == N {
-                        paint::base(dc, &d, layout, GetFocus() == children[CHOICE])
+                        paint::base(
+                            dc,
+                            &d,
+                            layout,
+                            GetFocus() == children[if d.add.is_some() { QUERY } else { CHOICE }],
+                        )
                     } else {
                         paint::combo(dc, &d, layout, r)
                     };
@@ -543,6 +613,22 @@ unsafe extern "system" fn procedure(
                 }
                 return 0;
             }
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX
+                if i == N
+                    && d.add.is_some()
+                    && (lp as HWND == children[QUERY] || lp as HWND == children[RESULTS]) =>
+            {
+                let bg = if lp as HWND == children[QUERY] {
+                    d.field()
+                } else {
+                    d.bg()
+                };
+                let dc = wp as HDC;
+                SetTextColor(dc, crate::paint::color(if d.dark { d.ink() } else { 0 }));
+                SetBkColor(dc, crate::paint::color(bg));
+                SetDCBrushColor(dc, crate::paint::color(bg));
+                return GetStockObject(DC_BRUSH) as isize;
+            }
             WM_DRAWITEM if i == N && (ID..ID + N).contains(&wp) && lp != 0 => {
                 let id = wp - ID;
                 let draw = &*(lp as *const DRAWITEMSTRUCT);
@@ -550,7 +636,21 @@ unsafe extern "system" fn procedure(
                     return 0;
                 }
                 let state = draw.itemState;
-                let ok = if id == CHOICE {
+                let ok = if id == RESULTS {
+                    d.add
+                        .as_ref()
+                        .and_then(|a| a.rows.get(draw.itemID as usize))
+                        .is_none_or(|row| {
+                            paint::result(
+                                draw.hDC,
+                                &d,
+                                layout,
+                                draw.rcItem,
+                                row,
+                                state & ODS_SELECTED != 0,
+                            )
+                        })
+                } else if id == CHOICE {
                     if state & ODS_COMBOBOXEDIT != 0 {
                         paint::combo(draw.hDC, &d, layout, draw.rcItem)
                     } else if let Some(item) = d.options.get(draw.itemID as usize) {
@@ -600,6 +700,9 @@ unsafe extern "system" fn procedure(
                 {
                     return 0;
                 }
+                if s.application_command(&d, id, notice) {
+                    return 0;
+                }
                 if id == CHOICE && notice == CBN_SELENDOK as usize {
                     let selected = SendMessageW(control, CB_GETCURSEL, 0, 0);
                     // A UI command such as Browse is never an installable
@@ -625,7 +728,21 @@ unsafe extern "system" fn procedure(
                 let dropped = i == CHOICE && SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0;
                 match wp as u16 {
                     VK_ESCAPE if !dropped => {
-                        s.event(CANCEL);
+                        if let Some(action) = d.event(CLOSE, 0) {
+                            s.event(action)
+                        }
+                        return 0;
+                    }
+                    VK_RETURN if i == QUERY && !d.busy => {
+                        if lp & (1 << 30) == 0 {
+                            s.event(FIND)
+                        }
+                        return 0;
+                    }
+                    VK_DOWN
+                        if i == QUERY && SendMessageW(children[RESULTS], LB_GETCOUNT, 0, 0) > 0 =>
+                    {
+                        SetFocus(children[RESULTS]);
                         return 0;
                     }
                     VK_RETURN if button(i) => {
@@ -655,7 +772,8 @@ unsafe extern "system" fn procedure(
             }
             WM_CHAR
                 if wp == VK_TAB as usize
-                    || button(i) && (wp == VK_ESCAPE as usize || wp == VK_RETURN as usize) =>
+                    || (button(i) || i == QUERY)
+                        && (wp == VK_ESCAPE as usize || wp == VK_RETURN as usize) =>
             {
                 return 0;
             }
@@ -678,7 +796,7 @@ unsafe extern "system" fn procedure(
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 return 1;
             }
-            WM_SETFOCUS | WM_KILLFOCUS if i == CHOICE => {
+            WM_SETFOCUS | WM_KILLFOCUS if matches!(i, CHOICE | QUERY) => {
                 InvalidateRect(root, null(), 0);
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -738,8 +856,9 @@ pub unsafe extern "system" fn rd_maintenance_update(
         0
     })
 }
-/// Low DWORD: 0 failed, 1 idle, 2 cancel, 3/4 tab, 5 selection, 6 primary.
-/// For selection only, the high DWORD contains the zero-based list index.
+/// Low DWORD: 0 failed, 1 idle, 2 cancel, 3/4 tab, 5 selection, 6 primary,
+/// 7 find, 8 query changed, 9 back, 10 double click. For 5 and 10 only, the
+/// high DWORD contains the displayed zero-based index.
 #[unsafe(no_mangle)]
 pub extern "system" fn rd_maintenance_poll(token: u64) -> u64 {
     guard(|| lookup(token).map_or(FAILURE, |view| view.poll()))
@@ -786,6 +905,89 @@ mod tests {
         assert!(parse(&sample).is_none());
     }
     #[test]
+    fn hidden_add_page_uses_real_bounded_edit_list_and_review_controls() {
+        use windows_sys::Win32::UI::Controls::EM_GETLIMITTEXT;
+        let mut sample = sample();
+        sample["Options"] = serde_json::json!([]);
+        sample["Add"] = serde_json::json!({"Placeholder":"Type a name", "Secondary":"Cancel", "Rows":[
+            {"Name":"Demo", "Id":"Sample.Demo", "Version":"1.0"},{"Name":"Other","Id":"Sample.Other","Version":"2"}
+        ],"Index":0,"Review":null});
+        unsafe {
+            let parent = || {
+                CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    800,
+                    600,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            let owner = parent();
+            let host = parent();
+            let bytes = serde_json::to_vec(&sample).unwrap();
+            let token = rd_maintenance_open(host, owner, bytes.as_ptr(), bytes.len() as u32);
+            assert_ne!(token, 0);
+            let state = lookup(token).unwrap();
+            let children = state.children.get();
+            let root = state.surface.get();
+            let query = children[QUERY];
+            let results = children[RESULTS];
+            assert_eq!(IsWindowVisible(host), 0);
+            assert_eq!(GetNextDlgTabItem(root, children[SECOND], 0), query);
+            assert_eq!(GetNextDlgTabItem(root, query, 0), children[SEARCH]);
+            assert_eq!(GetNextDlgTabItem(root, children[SEARCH], 0), results);
+            assert_eq!(SendMessageW(query, EM_GETLIMITTEXT, 0, 0), 100);
+            assert_eq!(SendMessageW(results, LB_GETCOUNT, 0, 0), 2);
+            assert_eq!(SendMessageW(results, LB_GETCURSEL, 0, 0), 0);
+            assert_eq!(
+                SendMessageW(results, LB_GETITEMHEIGHT, 0, 0),
+                state.layout.get().row_height() as isize
+            );
+            let mut query_buf = [0u16; 101];
+            assert_eq!(rd_maintenance_query(token, query_buf.as_mut_ptr(), 101), 0);
+            let d = state.current.borrow().clone();
+            assert!(state.application_command(&d, QUERY, EN_CHANGE as usize));
+            assert_eq!(state.pending.get(), CHANGED);
+            assert_eq!(SendMessageW(results, LB_GETCOUNT, 0, 0), 0);
+            assert_eq!(IsWindowEnabled(children[PRIMARY]), 0);
+            assert!(state.present(d, false));
+            assert_eq!(SendMessageW(results, LB_GETCOUNT, 0, 0), 0);
+            assert_eq!(state.pending.replace(IDLE), CHANGED);
+            sample["Add"]["Review"] = serde_json::json!({"Title":"Example","Labels":["Version","Publisher","Source","Installer"],
+                "Values":["1.0","Example","File","Example"],"Verified":"Signature","TitleTip":"Title","PublisherTip":"Company","SourceTip":"File"});
+            sample["Add"]["Secondary"] = "Back".into();
+            let bytes = serde_json::to_vec(&sample).unwrap();
+            assert_eq!(
+                rd_maintenance_update(token, bytes.as_ptr(), bytes.len() as u32),
+                1
+            );
+            let d = state.current.borrow().clone();
+            assert_eq!(d.event(CLOSE, 0), Some(BACK));
+            assert_eq!(d.event(SECOND, 0), None);
+            assert_eq!(d.event(SEARCH, 0), None);
+            assert_eq!(
+                GetNextDlgTabItem(root, children[DISMISS], 0),
+                children[CLOSE]
+            );
+            assert_eq!(GetWindowLongW(query, GWL_STYLE) as u32 & WS_VISIBLE, 0);
+            assert_eq!(
+                GetWindowLongW(children[VERIFIED], GWL_STYLE) as u32 & WS_VISIBLE,
+                WS_VISIBLE
+            );
+            assert_eq!(rd_maintenance_close(token), 1);
+            DestroyWindow(host);
+            DestroyWindow(owner);
+        }
+    }
+
+    #[test]
     fn hidden_control_tree_has_named_buttons_tab_order_and_no_live_actions() {
         unsafe {
             let parent = || {
@@ -819,7 +1021,7 @@ mod tests {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             SendMessageW(root, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
-            for (i, &h) in children.iter().enumerate() {
+            for (i, &h) in children[..BASIC].iter().enumerate() {
                 let mut name = [0u16; 128];
                 let len = GetWindowTextW(h, name.as_mut_ptr(), 128) as usize;
                 assert_eq!(
