@@ -183,7 +183,9 @@ impl View {
         {
             let selected = i == self.roster.selected;
             let row = Rect(x, y, list_width, 49);
-            self.areas.push((row, Action::Row(i)));
+            if self.status.can_choose_device() {
+                self.areas.push((row, Action::Row(i)));
+            }
             let highlight = selected || self.updating(d);
             c.fill(
                 row,

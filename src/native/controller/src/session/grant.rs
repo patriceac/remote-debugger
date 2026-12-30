@@ -282,6 +282,16 @@ impl Session {
 }
 
 impl Controller {
+    /// Select a handler before opening a socket. A legacy grant is tied to the
+    /// signed managed client. A native grant must never be replayed by it.
+    pub fn native_grant(root: &Path) -> io::Result<bool> {
+        match enrollment::read(&root.join(CONNECTION)) {
+            Ok(raw) => Ok(!Saved::parse(&raw)?.native_lease.is_empty()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn attach(&self, peer: &Peer) -> io::Result<Session> {
         self.borrow_session(Some(peer), "", Duration::from_secs(60))
     }
@@ -328,7 +338,7 @@ impl Controller {
         }) {
             return Err(changed());
         }
-        if !saved.native_lease.is_empty() && !lease_path(root, saved.native_lease)?.try_exists()? {
+        if saved.native_lease.is_empty() || !lease_path(root, saved.native_lease)?.try_exists()? {
             return Err(super::active_session());
         }
         let route = Route::new(self.network.clone(), peer);
@@ -378,6 +388,7 @@ mod tests {
         let token = "B".repeat(64);
         let lease = "C".repeat(32);
         let marker_path = lease_path(&root, &lease).unwrap();
+        assert!(!Controller::native_grant(&root).unwrap());
         let marker = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -387,6 +398,7 @@ mod tests {
         assert!(marker_path.try_exists().unwrap());
         let mut data=serde_json::to_vec(&json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease})).unwrap();
         enrollment::save_grant(&root, &mut data).unwrap();
+        assert!(Controller::native_grant(&root).unwrap());
         assert_eq!(
             enrollment::save_grant(&root, &mut data).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
@@ -396,6 +408,14 @@ mod tests {
         forget_matching(&root, &lease, &identifier(&fp, &token)).unwrap();
         drop(marker);
         assert!(!marker_path.try_exists().unwrap());
+        assert!(!Controller::native_grant(&root).unwrap());
+        let mut managed = serde_json::to_vec(
+            &json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token}),
+        )
+        .unwrap();
+        enrollment::save_grant(&root, &mut managed).unwrap();
+        assert!(!Controller::native_grant(&root).unwrap());
+        std::fs::remove_file(root.join(CONNECTION)).unwrap();
         std::fs::remove_dir(&root).unwrap();
     }
 }

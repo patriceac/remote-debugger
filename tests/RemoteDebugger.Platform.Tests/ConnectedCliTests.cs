@@ -7,6 +7,17 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class ConnectedCliTests
 {
     [Fact]
+    public void NativeViewerConnectionDoesNotFallBackToManagedTransport()
+    {
+        var original = new Connection("mock", 443, new string('A', 64), new string('B', 64));
+        Assert.DoesNotContain("nativeLease", Json.Text(original));
+        var stored = Json.Text(original with { NativeLease = new string('C', 32) });
+        Assert.Contains("nativeLease", stored);
+        var saved = JsonSerializer.Deserialize<Connection>(stored, Json.Options)!;
+        Assert.Throws<InvalidOperationException>(() => new RemoteClient(saved));
+    }
+
+    [Fact]
     public void ReconnectedReceiverCannotBeEndedWithAnInterruptedSnapshot()
     {
         var session = new SupportSession();

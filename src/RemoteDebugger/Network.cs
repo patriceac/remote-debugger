@@ -56,6 +56,9 @@ public sealed record Connection(
     DirectEndpoint? WanEndpoint = null,
     string Platform = "")
 {
+    // Never use the managed image for a grant bound to the Rust viewer.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? NativeLease { get; init; }
     internal bool IsAndroid => Platform == "android";
     internal DirectEndpoint? TemporaryWan { get; init; }
     // Runtime only. A reverse channel belongs to a single authenticated phone session.
@@ -2105,6 +2108,8 @@ public sealed partial class RemoteClient
     internal RemoteClient(Connection connection, Func<Connection, CancellationToken, Task<Stream>>? transportFactory)
     {
         Connection = connection ?? throw new ArgumentNullException(nameof(connection));
+        if (!string.IsNullOrEmpty(connection.NativeLease))
+            throw new InvalidOperationException("This support session belongs to the native Remote Debugger viewer.");
         discoverRoutes = transportFactory == null;
         this.transportFactory = transportFactory ?? ((target, ct) => OpenAuthenticatedTransportOnceAsync(target, AdminRoot, ct));
         commands = new(OpenTransportAsync);

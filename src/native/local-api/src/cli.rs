@@ -22,6 +22,44 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(index + 1).map(String::as_str)
 }
 
+// None must mean the caller selected the ordinary workspace. A malformed
+// lab invocation must never probe, much less wake, the real desktop.
+fn local_scope(args: &[String]) -> io::Result<Option<&Path>> {
+    let invalid =
+        || malformed("An isolated workspace requires --loopback-only and one valid --data-root.");
+    let mut loopback = false;
+    let mut root = None;
+    for (i, flag) in args.iter().enumerate() {
+        match flag.as_str() {
+            "--loopback-only" if !loopback => loopback = true,
+            "--data-root" if root.is_none() => {
+                let dir = args.get(i + 1).ok_or_else(invalid)?;
+                if dir.trim().is_empty()
+                    || dir.trim_start().starts_with('-')
+                    || dir.chars().any(|c| c.is_control() || r#"<>|"?*"#.contains(c))
+                    || Path::new(dir).components().any(|part| {
+                        matches!(part, std::path::Component::Normal(s) if s.to_string_lossy().contains(':'))
+                    })
+                {
+                    return Err(invalid());
+                }
+                root = Some(Path::new(dir));
+            }
+            other if other.starts_with("--") => {
+                let key = other.to_ascii_lowercase();
+                if key.starts_with("--loopback-only") || key.starts_with("--data-root") {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
+        }
+    }
+    if loopback != root.is_some() {
+        return Err(invalid());
+    }
+    Ok(root)
+}
+
 fn read_request(args: &[String], cancel: &Cancel) -> io::Result<Value> {
     let path =
         option(args, "--request").ok_or_else(|| malformed("Expected --request FILE_OR_-."))?;
@@ -99,6 +137,11 @@ fn execute(
         .filter(|n| (1..=300).contains(n))
         .ok_or_else(|| malformed("timeoutSeconds must be between 1 and 300."))?;
     let local = operation.starts_with("local.");
+    if !local && scope.is_some() {
+        return Err(malformed(
+            "An isolated desktop cannot use the default connection.",
+        ));
+    }
     if cancel.load(Ordering::Acquire) {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -188,13 +231,9 @@ pub fn run_connected_with_fallback(
     fallback: impl FnOnce(Value, Arc<AtomicBool>) -> io::Result<Value>,
 ) -> i32 {
     let cancel = Arc::new(AtomicBool::new(false));
-    let scope = if args.iter().any(|arg| arg == "--loopback-only") {
-        option(args, "--data-root").map(Path::new)
-    } else {
-        None
-    };
     let reply = match read_request(args, &cancel) {
-        Ok(request) => execute(&request, scope, cancel, wake, fallback)
+        Ok(request) => local_scope(args)
+            .and_then(|scope| execute(&request, scope, cancel, wake, fallback))
             .unwrap_or_else(|e| error_reply(&request, e)),
         Err(e) => error_reply(&Value::Null, e),
     };
@@ -219,6 +258,42 @@ pub fn run_connected(args: &[String], wake: impl FnOnce() -> bool) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn invalid_scopes_never_select_the_default_workspace() {
+        let isolated = "--loopback-only";
+        let root = "--data-root";
+        let dir = r"C:\Fixture Root";
+        for flags in [
+            vec![isolated],
+            vec![isolated, root],
+            vec![isolated, root, "  "],
+            vec![isolated, root, "--request", "-"],
+            vec![isolated, root, r"C:\bad*name"],
+            vec![isolated, root, dir, root, dir],
+            vec![isolated, isolated, root, dir],
+            vec![root, dir],
+            vec!["--data-root=other"],
+        ] {
+            let args = flags.iter().copied().map(String::from).collect::<Vec<_>>();
+            assert!(local_scope(&args).is_err(), "{flags:?}");
+        }
+        assert_eq!(local_scope(&[]).unwrap(), None);
+        let args = [isolated, root, dir].map(String::from);
+        let scope = local_scope(&args).unwrap();
+        assert_eq!(scope, Some(Path::new(dir)));
+        let request = json!({"operation":"status","id":identifier().unwrap(),"timeoutSeconds":5});
+        assert!(
+            execute(
+                &request,
+                scope,
+                Cancel::default(),
+                || panic!(),
+                |_, _| panic!()
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn signed_dispatch_requires_the_requested_target_and_request_id() {

@@ -98,8 +98,19 @@ impl App {
         self.local.selection_revision = self.local.selection_revision.wrapping_add(1);
     }
     pub fn show_window(&mut self) {
-        if self.local.hidden_since.take().is_some() || self.minimized {
+        let from_tray = self.local.hidden_since.take().is_some();
+        if from_tray || self.minimized {
             self.invalidate_discovery()
+        }
+        if from_tray
+            && self.view.page == Page::Connection
+            && self.view.status.can_choose_device()
+            && !self.view.modal
+            && !self.view.device_modal()
+            && !self.view.phone_modal()
+        {
+            self.view.focus = None;
+            self.view.roster.reveal();
         }
         unsafe {
             if IsIconic(self.hwnd) != 0 {

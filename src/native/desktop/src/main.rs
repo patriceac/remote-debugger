@@ -441,6 +441,7 @@ impl App {
             }
         } else if self.view.page == Page::Connection
             && !self.view.modal
+            && self.view.status.can_choose_device()
             && matches!(self.view.focus, None | Some(Action::Row(_)))
             && self.view.roster.navigate(key)
         {
@@ -448,8 +449,10 @@ impl App {
         } else if key == VK_RETURN || key == VK_SPACE {
             if let Some(action) = self.view.focus {
                 if let Action::Row(i) = action {
+                    if !self.view.status.can_choose_device() {
+                        return;
+                    }
                     self.view.roster.select(i);
-                    self.remember();
                     self.action(Action::Connect)
                 } else {
                     self.action(action)
@@ -513,6 +516,7 @@ impl App {
             Action::AddPhone | Action::Phone(_) => self.phone_action(action),
             Action::Connect => {
                 if self.device_before_connect() {
+                    self.remember();
                     self.connect_selected()
                 }
             }
@@ -526,8 +530,10 @@ impl App {
             }),
             Action::Advanced => self.view.advanced = !self.view.advanced,
             Action::Row(i) => {
-                self.view.roster.select(i);
-                self.remember();
+                if self.view.status.can_choose_device() {
+                    self.view.roster.select(i);
+                    self.remember();
+                }
             }
             Action::Refresh => self.refresh(),
             a @ (Action::Settings
@@ -626,26 +632,30 @@ fn main() {
             return;
         }
         if args.get(1).is_some_and(|a| a == "connected") {
-            if rd_local_api::installed_panel_running(VERSION) {
-                // The original UI and its CLI mutually require the same image.
-                // Choose one owner before reading or sending the request.
+            let loopback = args.iter().any(|a| a == "--loopback-only");
+            let managed_scope = args
+                .iter()
+                .any(|a| matches!(a.as_str(), "--connection" | "--data-root" | "--worker"));
+            if !loopback && (managed_scope || rd_local_api::installed_panel_running(VERSION)) {
+                // Both peers must be the same signed image. Decide once,
+                // before consuming stdin or attempting the command.
                 std::process::exit(installed::forward_cli(&args));
             }
-            let connection = args
-                .windows(2)
-                .find(|pair| pair[0] == "--connection")
-                .map(|pair| std::path::Path::new(&pair[1]));
             let status = rd_local_api::run_connected_with_fallback(
                 &args,
                 rd_local_api::wake_self,
                 |request, cancel| {
-                    if connection.is_none()
-                        && let Some(result) = rd_desktop_cli::connected(&request, &root, &cancel)
-                    {
-                        return result;
+                    if request["operation"] == "reports" || Controller::native_grant(&root)? {
+                        if let Some(result) = rd_desktop_cli::connected(&request, &root, &cancel) {
+                            return result;
+                        }
+                        return Ok(serde_json::json!({
+                            "id":request["id"], "targetId":request["targetId"], "ok":false,
+                            "error":"unsupported", "message":"This operation is unavailable on the native trial session."
+                        }));
                     }
                     let official = installed::Installed::open()?;
-                    Ok(client::call(&official.path, connection, &request, &cancel))
+                    Ok(client::call(&official.path, None, &request, &cancel))
                 },
             );
             std::process::exit(status);

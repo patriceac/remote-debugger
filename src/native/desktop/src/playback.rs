@@ -614,7 +614,9 @@ impl App {
         self.view.diagnostics = Default::default();
         self.view.viewer = Default::default();
         self.playback = None;
-        self.active_peer = None;
+        if let Some(peer) = self.active_peer.take() {
+            self.view.roster.restore_ended_device(&peer.fingerprint);
+        }
         self.view.status.connected = false;
         self.view.status.ending = false;
         self.view.status.streaming = false;

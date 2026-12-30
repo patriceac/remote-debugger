@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::{
     runtime::Runtime,
-    sync::{Mutex, Notify, watch},
+    sync::{Mutex, Notify, broadcast, watch},
     task::AbortHandle,
     time::{Instant, sleep, timeout},
 };
@@ -68,6 +68,10 @@ impl Desktop {
             && self.same_session(next)
             && self.restricted == next.restricted
             && self.report["processId"] == next.report["processId"]
+    }
+
+    fn can_refresh_after(&self, prior: &Self, displayed: Option<i64>) -> bool {
+        displayed == Some(self.generation) && self.same(prior) && self.require_tools().is_ok()
     }
 
     fn parse(data: Value, android: bool, binary: &str) -> io::Result<Self> {
@@ -130,6 +134,7 @@ pub(super) struct State {
     viewer: input::Viewer,
     pub label: RwLock<String>,
     pub poll: Notify,
+    recovered: broadcast::Sender<Desktop>,
     pub ending: AtomicBool,
     reason: std::sync::OnceLock<io::Error>,
     // Only the visible owner can publish this grant or close the session.
@@ -257,6 +262,7 @@ impl Controller {
             viewer: input::Viewer::default(),
             label: RwLock::new(label.into()),
             poll: Notify::new(),
+            recovered: broadcast::channel(1).0,
             ending: AtomicBool::new(false),
             reason: std::sync::OnceLock::new(),
             deadline,
@@ -443,6 +449,7 @@ impl State {
     async fn maintain(&self) -> io::Error {
         let mut last_good = Instant::now();
         let mut last_saved = last_good;
+        let mut interrupted = None;
         loop {
             let delay = match &*self.desktop.borrow() {
                 Desktop { ready: false, .. } => Duration::from_millis(80),
@@ -459,12 +466,18 @@ impl State {
             match self.beat().await {
                 Ok(_) => {
                     last_good = Instant::now();
+                    if let Some(before) = interrupted.take() {
+                        // Only an already-open viewer sees this event. Nothing
+                        // is retained for a future stream or another session.
+                        let _ = self.recovered.send(before);
+                    }
                     if last_saved.elapsed() >= Duration::from_secs(300) {
                         last_saved = last_good;
                         tokio::task::block_in_place(|| self.record_contact(false));
                     }
                 }
                 Err(e) if transient(&e) && last_good.elapsed() < Duration::from_secs(15) => {
+                    interrupted.get_or_insert_with(|| self.desktop.borrow().clone());
                     self.viewer.reset(None, false);
                     self.desktop.send_modify(|current| {
                         current.ready = false;
@@ -474,6 +487,38 @@ impl State {
                     sleep(Duration::from_millis(250)).await;
                 }
                 Err(e) => return e,
+            }
+        }
+    }
+
+    // The existing video socket can keep reporting unchanged pixels after
+    // heartbeat loss. Request a real capture without reviving the old image.
+    pub async fn refresh_recovered_video(
+        &self,
+        cancel: &AtomicBool,
+        displayed: impl Fn() -> Option<i64>,
+    ) -> io::Result<()> {
+        let mut events = self.recovered.subscribe();
+        loop {
+            let before = match events.recv().await {
+                Ok(before) => before,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return Err(active_session()),
+            };
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            self.require_owner()?;
+            if self
+                .desktop
+                .borrow()
+                .can_refresh_after(&before, displayed())
+            {
+                tokio::select! {
+                    biased;
+                    _ = self.lost(&before) => (),
+                    _ = timeout(Duration::from_secs(5), self.on_desktop(&before, "screen.refresh", json!({}), 5)) => (),
+                }
             }
         }
     }
@@ -659,6 +704,32 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_refresh_requires_the_same_previously_displayed_windows_desktop() {
+        let old = Desktop::parse(
+            json!({
+                "session":{"connected":true,"ready":true,"startedUtc":"fixture"},
+                "desktopGeneration":4,"desktopReady":true,"processId":12,
+            }),
+            false,
+            "",
+        )
+        .unwrap();
+        assert!(old.can_refresh_after(&old, Some(4)));
+        assert!(!old.can_refresh_after(&old, None));
+        assert!(!old.can_refresh_after(&old, Some(3)));
+        let mut next = old.clone();
+        next.report["processId"] = json!(13);
+        assert!(!next.can_refresh_after(&old, Some(4)));
+        next = old.clone();
+        next.generation += 1;
+        assert!(!next.can_refresh_after(&old, Some(5)));
+        next = old.clone();
+        next.report["session"]["startedUtc"] = json!("replacement");
+        assert!(!next.can_refresh_after(&old, Some(4)));
+        next.sign_in = true;
+        assert!(!next.can_refresh_after(&next, Some(4)));
+    }
     #[test]
     fn android_requires_ready_and_cannot_access_windows_tools() {
         let mut data = json!({"platform":"android","session":{"connected":true,"ready":true,"state":"connected"},

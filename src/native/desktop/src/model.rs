@@ -115,6 +115,15 @@ impl Roster {
         self.selected = n.min(self.devices.len().saturating_sub(1));
         self.reveal()
     }
+    pub fn restore_ended_device(&mut self, fingerprint: &str) {
+        self.selected = self
+            .devices
+            .iter()
+            .position(|d| d.fingerprint == fingerprint)
+            .unwrap_or(self.devices.len());
+        self.missing = self.current().is_none().then(|| fingerprint.to_owned());
+        self.reveal();
+    }
     pub fn reveal(&mut self) {
         let count = self.visible.max(1);
         if self.current().is_none() {
@@ -155,6 +164,11 @@ pub struct Status {
     pub route: String,
     pub subtitle: String,
     pub remote: String,
+}
+impl Status {
+    pub fn can_choose_device(&self) -> bool {
+        !self.connecting && !self.connected && !self.ending
+    }
 }
 #[derive(Default)]
 pub struct ScrollPane {
@@ -430,6 +444,39 @@ mod tests {
         assert_eq!(v.hit(380, 175), Some(Action::Sharing));
     }
 
+    #[test]
+    fn reconnect_follows_the_ended_device_across_rows_and_temporary_absence() {
+        let mut status = Status::default();
+        assert!(status.can_choose_device());
+        status.connecting = true;
+        assert!(!status.can_choose_device());
+        status.connecting = false;
+        status.connected = true;
+        assert!(!status.can_choose_device());
+        status.connected = false;
+        status.ending = true;
+        assert!(!status.can_choose_device());
+        let mut roster = Roster {
+            visible: 1,
+            ..Default::default()
+        };
+        let rows: Vec<_> = ["other", "ended"]
+            .into_iter()
+            .map(|id| Device {
+                fingerprint: id.to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        roster.replace(rows.clone(), None);
+        roster.restore_ended_device("ended");
+        assert_eq!((roster.selected, roster.first), (1, 1));
+        roster.replace(rows[..1].to_vec(), Some("other"));
+        roster.select(0);
+        roster.restore_ended_device("ended");
+        assert!(roster.current().is_none());
+        roster.replace(rows, None);
+        assert_eq!(roster.current().unwrap().fingerprint, "ended");
+    }
     #[test]
     fn enter_never_retargets_a_disappearing_row() {
         let mut r = Roster {

@@ -439,6 +439,8 @@ impl Session {
                 biased;
                 _=cancelled(cancel)=>Ok(()),
                 loss=guard=>loss,
+                recovery=state.refresh_recovered_video(cancel, || live.get().map(|(generation, _)| generation)),
+                    if state.route.peer.platform == "windows" => recovery,
                 _=monitor_lan(state, cancel, &live), if options.discover_routes
                     && state.route.peer.platform == "windows"
                     && !state.route.peer.support_id.is_empty() => Ok(()),
