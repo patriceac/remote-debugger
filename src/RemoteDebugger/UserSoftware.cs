@@ -22,10 +22,7 @@ internal static class UserSoftware
         GetTokenInformation(user.AccessToken, 20 /* TokenElevation */, out int elevated, sizeof(int), out _) && elevated == 0;
 
 #if RD_NATIVE_DESKTOP
-    private delegate int Eligible(nint ticket);
-    private delegate SoftwareExit Profile(nint json, int length, [MarshalAs(UnmanagedType.LPWStr)] string file,
-        nint recheck, nint ticket);
-    private delegate SoftwareExit Worker(byte[] id, nuint length, byte[] locale, nuint count, Profile profile);
+    private delegate SoftwareExit Worker(byte[] id, nuint length, byte[] locale, nuint count);
 
     internal static Task<SoftwareExit> RunAsync(string id) => Task.Run(() =>
     {
@@ -33,32 +30,10 @@ internal static class UserSoftware
         {
             var job = Encoding.UTF8.GetBytes(id);
             var locale = Encoding.UTF8.GetBytes(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
-            return NativeFrames.Export<Worker>("rd_user_software")(job, (nuint)job.Length, locale, (nuint)locale.Length, ApplyProfile);
+            return NativeFrames.Export<Worker>("rd_user_software")(job, (nuint)job.Length, locale, (nuint)locale.Length);
         }
         catch (Exception) { return SoftwareExit.Failed; }
     });
-
-    // Rust holds the verified file and ticket until the synchronous callback returns.
-    private static unsafe SoftwareExit ApplyProfile(nint json, int length, string file, nint recheck, nint ticket)
-    {
-        try
-        {
-            var entry = JsonSerializer.Deserialize<CatalogEntry>(new ReadOnlySpan<byte>((void*)json, length), Json.Options)
-                ?? throw new InvalidDataException();
-            InstallerProfile.Verify(file, entry);
-            if (recheck == 0) return SoftwareExit.Prepared;
-            var eligible = Marshal.GetDelegateForFunctionPointer<Eligible>(recheck);
-            bool Current() => eligible(ticket) switch
-            {
-                1 => true, 0 => false, _ => throw new InvalidDataException("Invalid software ticket.")
-            };
-            return InstallerProfile.InstallAsync(entry, file, Current).GetAwaiter().GetResult();
-        }
-        catch (Exception ex) when (ex is CryptographicException or JsonException or UnauthorizedAccessException or
-            InvalidDataException or FormatException or ArgumentException) { return SoftwareExit.InvalidPackage; }
-        catch (IOException) { return SoftwareExit.StorageFailure; }
-        catch (Exception) { return SoftwareExit.Failed; }
-    }
 #else
     private static readonly HttpClient Http = new(new HttpClientHandler
     {

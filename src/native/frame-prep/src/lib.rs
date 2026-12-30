@@ -30,6 +30,8 @@ mod handoff;
 mod input;
 #[cfg(windows)]
 mod install;
+#[cfg(windows)]
+mod installer;
 mod jpeg;
 #[cfg(windows)]
 mod maintenance;

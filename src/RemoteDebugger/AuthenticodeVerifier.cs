@@ -194,6 +194,7 @@ internal static class AuthenticodeVerifier
     private static AuthenticodeSignatureInfo Build(X509Certificate2 certificate, int status) =>
         new(certificate.GetCertHashString(HashAlgorithmName.SHA256), certificate.Subject, status == Success, true, status);
 
+#if !RD_NATIVE_DESKTOP
     // MSI/MSIX may use a Windows SIP instead of an embedded PE signature.
     // Read the leaf from the exact chain WinVerifyTrust selected.
     internal static X509Certificate2 CatalogSigner(string path)
@@ -220,6 +221,7 @@ internal static class AuthenticodeVerifier
     [DllImport("wintrust.dll")] private static extern nint WTHelperProvDataFromStateData(nint state);
     [DllImport("wintrust.dll")] private static extern nint WTHelperGetProvSignerFromChain(nint data, uint index, bool counter, uint counterIndex);
     [DllImport("wintrust.dll")] private static extern nint WTHelperGetProvCertFromChain(nint signer, uint index);
+#endif
 
     private static int VerifyTrust(string path, Action<IntPtr>? readSigner = null)
     {

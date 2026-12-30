@@ -3,7 +3,7 @@
 mod feed;
 mod session;
 
-use crate::user_package;
+use crate::{installer, user_package};
 use feed::Feed;
 use rd_update_job::{
     catalog::Entry,
@@ -39,12 +39,6 @@ use windows_sys::{
 };
 
 type Outcome<T> = Result<T, SoftwareExit>;
-type Eligible = unsafe extern "system" fn(*const Ticket) -> i32;
-// InstallerProfile verifies platform-specific formats. A null eligibility
-// callback means verify only. All arguments are borrowed for this call.
-type Profile =
-    extern "system" fn(*const u8, i32, *const u16, Option<Eligible>, *const Ticket) -> i32;
-
 fn storage(e: io::Error) -> SoftwareExit {
     match e.kind() {
         io::ErrorKind::InvalidData
@@ -126,18 +120,6 @@ fn eligible(ticket: &Ticket) -> Outcome<()> {
     authorize(ticket, &session::standard_sid().ok_or(NoUser)?)
 }
 
-unsafe extern "system" fn recheck(ticket: *const Ticket) -> i32 {
-    // The synchronous profile call keeps this exact verified ticket alive.
-    match unsafe { ticket.as_ref() }
-        .ok_or(InvalidPackage)
-        .and_then(eligible)
-    {
-        Ok(()) => 1,
-        Err(NoUser) => 0,
-        Err(_) => -1,
-    }
-}
-
 enum Package {
     Solitaire(UserPackage),
     Catalog(Entry),
@@ -165,11 +147,10 @@ impl Package {
         file: &Path,
         root: &Path,
         locale: &str,
-        profile: Profile,
         install: Option<&Ticket>,
     ) -> Outcome<SoftwareExit> {
         // Deny replacement or modification until the installer has exited.
-        let _held = pin_file(file).map_err(storage)?;
+        let held = pin_file(file).map_err(storage)?;
         match self {
             Self::Solitaire(package) => {
                 package.verify_installer(file).map_err(storage)?;
@@ -187,23 +168,10 @@ impl Package {
                     .unwrap_or(Failed))
             }
             Self::Catalog(entry) => {
-                let json = serde_json::to_vec(entry).map_err(|_| InvalidPackage)?;
-                let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
-                let result = profile(
-                    json.as_ptr(),
-                    json.len() as i32,
-                    path.as_ptr(),
-                    install.map(|_| recheck as Eligible),
-                    install.map_or(ptr::null(), ptr::from_ref),
-                );
-                match result {
-                    n if n == Prepared as i32 && install.is_none() => Ok(Prepared),
-                    n if n == Installed as i32 && install.is_some() => Ok(Installed),
-                    n if n == InUse as i32 && install.is_some() => Ok(InUse),
-                    n if n == NoUser as i32 => Err(NoUser),
-                    n if n == InvalidPackage as i32 => Err(InvalidPackage),
-                    n if n == StorageFailure as i32 => Err(StorageFailure),
-                    _ => Err(Failed),
+                installer::verify(&held, file, entry).map_err(storage)?;
+                match install {
+                    None => Ok(Prepared),
+                    Some(ticket) => installer::install(entry, file, || eligible(ticket)),
                 }
             }
         }
@@ -266,7 +234,7 @@ fn prepare(
     result
 }
 
-fn run(id: &str, locale: &str, profile: Profile) -> Outcome<SoftwareExit> {
+fn run(id: &str, locale: &str) -> Outcome<SoftwareExit> {
     let sid = session::standard_sid().ok_or(Elevated)?;
     if !session::current() {
         return Err(NoUser);
@@ -309,13 +277,13 @@ fn run(id: &str, locale: &str, profile: Profile) -> Outcome<SoftwareExit> {
             size,
             chunk,
             |i, n| feed.chunk(i, n),
-            |path| package.apply(path, &root, locale, profile, None),
+            |path| package.apply(path, &root, locale, None),
         ),
         "install" => {
             if !cache.try_exists().map_err(storage)? {
                 return Err(Retry);
             }
-            let result = package.apply(&cache, &root, locale, profile, Some(&ticket));
+            let result = package.apply(&cache, &root, locale, Some(&ticket));
             if !matches!(result, Ok(InUse)) {
                 durable::remove(&cache).map_err(storage)?;
             }
@@ -327,18 +295,13 @@ fn run(id: &str, locale: &str, profile: Profile) -> Outcome<SoftwareExit> {
 
 /// # Safety
 /// The host lends the UTF-8 job ID and UI locale for this synchronous call.
-/// Profile must not retain the eligibility callback or ticket after returning.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn rd_user_software(
     id: *const u8,
     len: usize,
     locale: *const u8,
     count: usize,
-    profile: Option<Profile>,
 ) -> i32 {
-    let Some(profile) = profile else {
-        return Failed as i32;
-    };
     if len != 32 || id.is_null() || count == 0 || count > 16 || locale.is_null() {
         return InvalidPackage as i32;
     }
@@ -347,7 +310,7 @@ pub unsafe extern "system" fn rd_user_software(
     let (Ok(id), Ok(locale)) = (str::from_utf8(id), str::from_utf8(locale)) else {
         return InvalidPackage as i32;
     };
-    run(id, locale, profile).unwrap_or_else(|exit| exit) as i32
+    run(id, locale).unwrap_or_else(|exit| exit) as i32
 }
 
 #[cfg(test)]
@@ -399,15 +362,6 @@ mod tests {
     #[test]
     #[ignore = "requires a locally staged signed Solitaire release"]
     fn prepare_local_release_without_launching_setup() {
-        extern "system" fn no_catalog(
-            _: *const u8,
-            _: i32,
-            _: *const u16,
-            _: Option<Eligible>,
-            _: *const Ticket,
-        ) -> i32 {
-            Failed as i32
-        }
         let source = PathBuf::from(std::env::var_os("RD_TEST_SOFTWARE_DIR").unwrap());
         let manifest = fs::read(source.join("manifest.json")).unwrap();
         let release = UserPackage::parse(&manifest, None).unwrap();
@@ -421,7 +375,7 @@ mod tests {
             size,
             chunk,
             |i, _| fs::read(source.join(format!("{i}.bin"))),
-            |path| package.apply(path, &dir, "en", no_catalog, None),
+            |path| package.apply(path, &dir, "en", None),
         );
         durable::remove(&cache).unwrap();
         fs::remove_dir(dir).unwrap();

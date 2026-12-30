@@ -36,6 +36,48 @@ impl Publisher {
     pub fn inspect(path: &Path) -> io::Result<Self> {
         let mut file = pin_file(path)?;
         let signed = SignedImage::read(&mut file)?;
+        Self::with_signer(path, |_, _, cert, fingerprint| {
+            check_leaf(cert)?;
+            signed.verify(cert)?;
+            Self::import(cert, fingerprint)
+        })
+    }
+
+    /// Catalog entries pin the leaf selected by Windows, including SIP-backed
+    /// MSI and MSIX packages. Only a PE can use the self-signed fallback.
+    pub fn catalog_signer(path: &Path) -> io::Result<(String, String)> {
+        let mut file = pin_file(path)?;
+        Self::with_signer(path, |status, context, cert, fingerprint| {
+            if status != 0 {
+                require(
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+                )?;
+                check_leaf(cert)?;
+                SignedImage::read(&mut file)?.verify(cert)?;
+            }
+            let mut display = [0u16; 1024];
+            let len = unsafe {
+                CertGetNameStringW(
+                    context,
+                    CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                    0,
+                    null(),
+                    display.as_mut_ptr(),
+                    display.len() as u32,
+                )
+            } as usize;
+            require(len > 1 && len < display.len())?;
+            let name =
+                String::from_utf16(&display[..len - 1]).map_err(|_| io::ErrorKind::InvalidData)?;
+            Ok((name.trim().to_owned(), fingerprint))
+        })
+    }
+
+    fn with_signer<T>(
+        path: &Path,
+        read: impl FnOnce(i32, &CERT_CONTEXT, &CERT_INFO, String) -> io::Result<T>,
+    ) -> io::Result<T> {
         let name = wide(std::path::absolute(path)?);
         let mut info = WINTRUST_FILE_INFO {
             cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -53,7 +95,7 @@ impl Publisher {
         };
         let mut policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
         // The provider-owned chain and leaf live until WTD_STATEACTION_CLOSE.
-        // Import a separate public key before closing that state on every path.
+        // Consume them before closing that state on every path.
         unsafe {
             let code = WinVerifyTrust(null_mut(), &mut policy, (&raw mut state).cast());
             let result = (|| {
@@ -72,12 +114,10 @@ impl Publisher {
                     .pCertInfo
                     .as_ref()
                     .ok_or(io::ErrorKind::InvalidData)?;
-                check_leaf(cert)?;
-                signed.verify(cert)?;
                 require(!context.pbCertEncoded.is_null() && context.cbCertEncoded > 0)?;
                 let der =
                     slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize);
-                Self::import(cert, format!("{:X}", Sha256::digest(der)))
+                read(code, context, cert, format!("{:X}", Sha256::digest(der)))
             })();
             state.dwStateAction = WTD_STATEACTION_CLOSE;
             WinVerifyTrust(null_mut(), &mut policy, (&raw mut state).cast());

@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Reflection.PortableExecutable;
 using SevenZip.Compression.LZMA;
 using static System.Buffers.Binary.BinaryPrimitives;
@@ -126,3 +127,4 @@ internal static class InnoScope
         return ~crc;
     }
 }
+#endif

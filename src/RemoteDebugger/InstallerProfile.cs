@@ -1,3 +1,32 @@
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+// The catalog UI only reads metadata. The signed worker verifies and installs directly in Rust.
+internal sealed record InstallerProfile(string Kind, string Name, string Version, string Publisher, string Pin)
+{
+    private delegate int Inspect([MarshalAs(UnmanagedType.LPWStr)] string path, nuint length, int winget,
+        [Out] byte[] output, nuint capacity);
+
+    internal static InstallerProfile Read(string file, bool winget)
+    {
+        var buffer = new byte[8192];
+        int length = NativeFrames.Export<Inspect>("rd_installer_profile")(file, (nuint)file.Length, winget ? 1 : 0,
+            buffer, (nuint)buffer.Length);
+        return length switch
+        {
+            -2 => throw new UnauthorizedAccessException("Windows could not verify the installer publisher."),
+            -3 => throw new InvalidDataException("Use the Remote Debugger tab for this publisher."),
+            <= 0 => throw new InvalidDataException("No verified silent per-user mode. Try the user version in WinGet."),
+            _ => JsonSerializer.Deserialize<InstallerProfile>(buffer.AsSpan(0, length), Json.Options)
+                ?? throw new InvalidDataException("Invalid installer metadata.")
+        };
+    }
+}
+#else
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -244,3 +273,4 @@ internal sealed record InstallerProfile(string Kind, string Name, string Version
     [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern uint MsiRecordGetStringW(uint record, uint field, StringBuilder value, ref uint length);
     [DllImport("msi.dll")] private static extern uint MsiCloseHandle(uint handle);
 }
+#endif
