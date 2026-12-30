@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
-using SessionChangeDescription = System.ServiceProcess.SessionChangeDescription;
 using SessionChangeReason = System.ServiceProcess.SessionChangeReason;
 using System.Text.Json;
 using Microsoft.Win32;
@@ -408,7 +407,7 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         try { desktopChanged.Release(); }
         catch (SemaphoreFullException) { } // The network worker already has a pending wake.
     }
-    internal void NoteSessionChange(SessionChangeDescription change)
+    internal void NoteSessionChange(SupportSessionChange change)
     {
         if (change.SessionId <= 0) return;
         var active = Volatile.Read(ref serviceConsole);

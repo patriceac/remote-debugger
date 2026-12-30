@@ -25,6 +25,7 @@ const VERSION: &str = "0.12.7";
 const PUBLISHER: &str = "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
 const NOTICE: &str = "RemoteDebugger.Notice.dll";
 const FRAME_PREP: &str = "RemoteDebugger.FramePrep.dll";
+const SERVICE: &str = "RemoteDebugger.Service.dll";
 
 fn check(ok: bool, message: &str) -> io::Result<()> {
     ok.then_some(())
@@ -97,6 +98,7 @@ fn image(
         ),
         "Notice" => ("RemoteDebugger", NOTICE, "0.12.7.0", "Remote Debugger"),
         "FramePrep" => ("RemoteDebugger", FRAME_PREP, "0.12.7.0", "Remote Debugger"),
+        "Service" => ("RemoteDebugger", SERVICE, "0.12.7.0", "Remote Debugger"),
         "Tray" => (
             "Remote Debugger",
             "RemoteDebugger.Tray.exe",
@@ -216,9 +218,13 @@ fn verify_files(root: &Path, build: &Build, installed: bool) -> io::Result<()> {
             Some(&build.executable_sha256),
             None,
         )?;
-        // Earlier installed slots can predate either DLL. Their old digests
+        // Earlier installed slots can predate individual DLLs. Their old digests
         // belong to the signed host's rollback record, not build-info.json.
-        for (name, role) in [(NOTICE, "Notice"), (FRAME_PREP, "FramePrep")] {
+        for (name, role) in [
+            (NOTICE, "Notice"),
+            (FRAME_PREP, "FramePrep"),
+            (SERVICE, "Service"),
+        ] {
             let path = root.join(name);
             match fs::symlink_metadata(&path) {
                 Ok(_) => {
@@ -335,7 +341,7 @@ fn run() -> io::Result<()> {
             let existing: Build = manifest::read(&base.join("build-info.json"))?;
             let next: Build = manifest::read(&root.join(r"guarded\release\build-info.json"))?;
             let native: Native = manifest::read(&root.join(r"native-desktop\trial.json"))?;
-            let (desktop, notice, frame_prep) = next.candidate(&native)?;
+            let (desktop, notice, frame_prep, service) = next.candidate(&native)?;
             check(
                 existing.executable_sha256 == native.paired_sha256,
                 "The installed host changed since this desktop was staged",
@@ -345,6 +351,7 @@ fn run() -> io::Result<()> {
             for (name, role, hash) in [
                 (NOTICE, "Notice", notice),
                 (FRAME_PREP, "FramePrep", frame_prep),
+                (SERVICE, "Service", service),
             ] {
                 image(
                     &root.join("native-desktop").join(name),

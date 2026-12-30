@@ -11,7 +11,8 @@ fn manifest_pair() -> (Value, Value) {
     let mut native = json!({
         "computer": "PC-PATRICE", "version": VERSION, "localTrial": true, "publisher": PUBLISHER,
         "pairedSha256": hash, "files": {"RemoteDebugger.Desktop.exe": hash, "RemoteDebugger.Tray.exe": hash,
-            "RemoteDebugger.Notice.dll": hash, "RemoteDebugger.FramePrep.dll": "F".repeat(64)}
+            "RemoteDebugger.Notice.dll": hash, "RemoteDebugger.FramePrep.dll": "F".repeat(64),
+            "RemoteDebugger.Service.dll": "C".repeat(64)}
     });
     for (name, pin) in CODECS {
         native["files"][format!(r"codecs\{name}")] = json!(pin);
@@ -29,9 +30,10 @@ fn manifests_reject_unbound_pins_wrong_machine_and_unknown_keys() {
     assert!(valid(&build, &native).is_ok());
     let pins: Native = serde_json::from_value(native.clone()).unwrap();
     let candidate: Build = serde_json::from_value(build.clone()).unwrap();
-    let (_, notice, frame_prep) = candidate.candidate(&pins).unwrap();
+    let (_, notice, frame_prep, service) = candidate.candidate(&pins).unwrap();
     assert_eq!(notice, "A".repeat(64));
     assert_eq!(frame_prep, "F".repeat(64));
+    assert_eq!(service, "C".repeat(64));
     for pointer in [
         "/executableSha256",
         "/updaterSha256",
@@ -57,7 +59,7 @@ fn manifests_reject_unbound_pins_wrong_machine_and_unknown_keys() {
         *n.pointer_mut(pointer).unwrap() = json!("B".repeat(64));
         assert!(valid(&build, &n).is_err(), "{pointer}");
     }
-    for dll in [NOTICE, FRAME_PREP] {
+    for dll in [NOTICE, FRAME_PREP, SERVICE] {
         let mut old = native.clone();
         old["files"].as_object_mut().unwrap().remove(dll);
         assert!(valid(&build, &old).is_err());
@@ -75,6 +77,7 @@ fn manifests_reject_unbound_pins_wrong_machine_and_unknown_keys() {
 fn rejects_unsigned_or_escaping_input() {
     let exe = env::current_exe().unwrap();
     assert!(image(&exe, "Host", None, None).is_err());
+    assert!(image(&exe, "Service", None, None).is_err());
     assert!(local(Path::new(r"\\server\share\file")).is_err());
     assert!(local(Path::new(r"C:\trial\..\other")).is_err());
 }
@@ -89,6 +92,7 @@ fn signed_release_and_payload_files() -> io::Result<()> {
     assert!(image(&scheduler, "UpdateJob", None, None).is_err());
     assert!(image(&scheduler, "Notice", None, None).is_err());
     assert!(image(&scheduler, "FramePrep", None, None).is_err());
+    assert!(image(&scheduler, "Service", None, None).is_err());
     assert!(image(&scheduler, "Updater", None, Some(&"0".repeat(64))).is_err());
     Ok(())
 }

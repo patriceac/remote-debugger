@@ -300,7 +300,7 @@ internal static partial class SupportInstaller
                 var config = Read<SupportConfiguration>(Backup(record.Id, "config"));
                 if (config.PublisherThumbprint != record.Publisher || !PathsEqual(config.RegisteredApplicationPath, ApplicationExecutable))
                     throw new InvalidDataException("Rollback configuration has changed.");
-                if (record.Desktop != null) RemoveDesktopSlot(record);
+                var desktopPins = record.Desktop != null ? ValidateDesktopRemoval(record) : null;
                 if (record.PreviousUpdater != null)
                 {
                     Verify(Backup(record.Id, "updater"), record.PreviousUpdater, record.Publisher);
@@ -308,6 +308,7 @@ internal static partial class SupportInstaller
                 }
                 StopExistingService();
                 StopKnownApplicationProcesses();
+                if (desktopPins != null) RemoveDesktopSlot(record, desktopPins);
                 Restore("app", ApplicationExecutable);
                 Restore("service", ServiceExecutable);
                 WriteConfiguration(config);

@@ -102,7 +102,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     internal static bool TracksRestartSession(PowerJournal? pending, int trackedSession, int changedSession, DateTimeOffset now) =>
         pending is { Issued: true, Restart: not null } && trackedSession > 0 && trackedSession == changedSession && now < pending.CountdownEndUtc;
 
-    internal void SessionChanged(SessionChangeDescription change)
+    internal void SessionChanged(SupportSessionChange change)
     {
         lock (gate)
         {

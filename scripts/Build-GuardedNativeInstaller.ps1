@@ -26,7 +26,7 @@ try {
     foreach ($path in "$guarded\release\RemoteDebugger.exe","$guarded\release\build-info.json",
         "$guarded\release\RemoteDebugger.publisher.cer","$guarded\payload\RemoteDebugger.Standby.exe",
         "$stage\RemoteDebugger.Desktop.exe","$stage\RemoteDebugger.Notice.dll",
-        "$stage\RemoteDebugger.FramePrep.dll","$stage\trial.json") {
+        "$stage\RemoteDebugger.FramePrep.dll","$stage\RemoteDebugger.Service.dll","$stage\trial.json") {
         $locks.Add([IO.File]::OpenRead($path))
     }
     $result=& $probe guarded

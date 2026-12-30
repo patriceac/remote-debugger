@@ -22,6 +22,7 @@ if ($pin -cne $cert) { throw 'Installed publisher differs from the enrolled cert
 $native=Join-Path $trial 'RemoteDebugger.Desktop.exe'
 $notice=Join-Path $trial 'RemoteDebugger.Notice.dll'
 $framePrep=Join-Path $trial 'RemoteDebugger.FramePrep.dll'
+$service=Join-Path $trial 'RemoteDebugger.Service.dll'
 $tray=Join-Path $trial 'RemoteDebugger.Tray.exe'
 $codecs=Join-Path $trial 'codecs'
 $ffmpeg=Join-Path $env:USERPROFILE '.nuget\packages\ffmpeg.gpl\20260918.1.0'
@@ -56,6 +57,7 @@ try {
     $hashes=[ordered]@{'RemoteDebugger.Desktop.exe'=$env:RD_DESKTOP_SHA256;'RemoteDebugger.Tray.exe'=$trayHash}
     $hashes['RemoteDebugger.Notice.dll']=Build-TrialComponent 'notice' $notice
     $hashes['RemoteDebugger.FramePrep.dll']=Build-TrialComponent 'frame-prep' $framePrep
+    $hashes['RemoteDebugger.Service.dll']=Build-TrialComponent 'support-service' $service
     foreach($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt'){
         $source=if ($name -eq 'LICENSE.txt') { "$ffmpeg\build\native\$name" } else { "$ffmpeg\runtimes\win-x64\native\$name" }
         $dest=Join-Path $codecs $name

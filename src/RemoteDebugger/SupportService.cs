@@ -1,46 +1,79 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
+internal readonly record struct SupportSessionChange(SessionChangeReason Reason, int SessionId);
+
 internal static class SupportService
 {
     public static int Run()
     {
         if (Environment.UserInteractive) return 3;
+#if RD_NATIVE_DESKTOP
+        if (!NativeStandby.Installed || !string.Equals(Environment.ProcessPath,
+            SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
+        var image = SupportInstaller.UpdateGuard.LoadService();
+        var run = Marshal.GetDelegateForFunctionPointer<Dispatcher>(NativeLibrary.GetExport(image, "rd_support_run"));
+        var lifetime = new BrokerLifetime();
+        // The delegate and its state stay rooted for the blocking SCM dispatch.
+        return run(lifetime.Handle);
+#else
         ServiceBase.Run(new WindowsSupportService());
         return 0;
+#endif
     }
 
-    private sealed class WindowsSupportService : ServiceBase
+#if RD_NATIVE_DESKTOP
+    private enum Control { Start = 1, Session, Poll, Stop, Shutdown }
+    private delegate int ControlHandler(Control action, SessionChangeReason reason, int id);
+    private delegate int Dispatcher(ControlHandler handler);
+#endif
+
+    private sealed class BrokerLifetime
     {
         private CancellationTokenSource? lifetime;
         private SupportBrokerHost? host;
 
-        public WindowsSupportService()
+#if RD_NATIVE_DESKTOP
+        public int Handle(Control action, SessionChangeReason reason, int id)
         {
-            ServiceName = SupportPlatformPaths.ServiceName;
-            CanStop = true;
-            CanShutdown = true;
-            CanHandleSessionChangeEvent = true;
-            AutoLog = true;
+            try
+            {
+                switch (action)
+                {
+                    case Control.Start: Start(); break;
+                    case Control.Session: host!.SessionChanged(new(reason, id)); break;
+                    case Control.Poll: return host!.TryReturnToStandby() ? 1 : 0;
+                    case Control.Stop: Stop(false); break;
+                    case Control.Shutdown: Stop(true); break;
+                    default: return -1;
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                // Managed exceptions must never cross the Windows control callback.
+                System.Diagnostics.Trace.WriteLine($"Support {action} failed: {ex.GetType().Name}");
+                return -1;
+            }
         }
+#endif
 
-        protected override void OnStart(string[] args)
+        public SupportBrokerHost Start()
         {
             lifetime = new CancellationTokenSource();
             host = new SupportBrokerHost(lifetime.Token);
             host.Start();
-            if (NativeStandby.Installed) _ = host.ReturnToStandbyAsync(Stop);
+            return host;
         }
 
-        protected override void OnStop() => StopHost();
-        protected override void OnShutdown() => StopHost(windowsShutdown: true);
-        protected override void OnSessionChange(SessionChangeDescription change) => host?.SessionChanged(change);
+        public void SessionChanged(SupportSessionChange change) => host?.SessionChanged(change);
 
-        private void StopHost(bool windowsShutdown = false)
+        public void Stop(bool windowsShutdown)
         {
             if (windowsShutdown) host?.NotifySystemShutdown();
             lifetime?.Cancel();
@@ -50,6 +83,28 @@ internal static class SupportService
             lifetime = null;
         }
     }
+
+#if !RD_NATIVE_DESKTOP
+    private sealed class WindowsSupportService : ServiceBase
+    {
+        private readonly BrokerLifetime broker = new();
+        public WindowsSupportService()
+        {
+            ServiceName = SupportPlatformPaths.ServiceName;
+            CanStop = CanShutdown = CanHandleSessionChangeEvent = AutoLog = true;
+        }
+
+        protected override void OnStart(string[] args)
+        {
+            var host = broker.Start();
+            if (NativeStandby.Installed) _ = host.ReturnToStandbyAsync(Stop);
+        }
+        protected override void OnStop() => broker.Stop(false);
+        protected override void OnShutdown() => broker.Stop(true);
+        protected override void OnSessionChange(SessionChangeDescription change) =>
+            broker.SessionChanged(new(change.Reason, change.SessionId));
+    }
+#endif
 }
 
 internal sealed class SupportBrokerHost : IDisposable
@@ -96,22 +151,29 @@ internal sealed class SupportBrokerHost : IDisposable
 
     // Let SCM unload this session-only process once the Rust receiver is
     // healthy. Recheck work immediately before stopping, including reconnects.
+    internal bool TryReturnToStandby()
+    {
+        if (updates.HasActiveWork || power.RestartPending ||
+            File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
+            UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy)
+        {
+            unattended.KeepActive();
+            return false;
+        }
+        return unattended.TryPark();
+    }
+
+#if !RD_NATIVE_DESKTOP
     internal async Task ReturnToStandbyAsync(Action stop)
     {
         while (!lifetime.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(2), lifetime).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (lifetime.IsCancellationRequested) return;
-            if (updates.HasActiveWork || power.RestartPending ||
-                File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
-                UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy)
-            {
-                unattended.KeepActive();
-                continue;
-            }
-            if (unattended.TryPark()) { stop(); return; }
+            if (TryReturnToStandby()) { stop(); return; }
         }
     }
+#endif
 
     private async Task AfterServiceStartAsync()
     {
@@ -133,7 +195,7 @@ internal sealed class SupportBrokerHost : IDisposable
 
     private string? MachineEnrollmentIdentity() => UpdaterEnrollment.EligibleIdentity(UnattendedSupport.Root, unattended.Enabled);
 
-    internal void SessionChanged(SessionChangeDescription change)
+    internal void SessionChanged(SupportSessionChange change)
     {
         Interlocked.Increment(ref sessionGeneration);
         unattended.NoteSessionChange(change);

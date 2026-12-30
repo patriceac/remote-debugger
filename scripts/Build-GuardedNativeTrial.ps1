@@ -53,6 +53,8 @@ $noticeHash = $desktop.files.'RemoteDebugger.Notice.dll'
 Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
 $frameHash = $desktop.files.'RemoteDebugger.FramePrep.dll'
 Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
+$serviceHash = $desktop.files.'RemoteDebugger.Service.dll'
+Assert-TrialImage "$native\RemoteDebugger.Service.dll" $serviceHash Service
 foreach ($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt') {
     $file = "codecs\$name"
     if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop codec mismatch for $name" }
@@ -72,7 +74,7 @@ $workload = $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE
 try {
     $locks.Add([IO.File]::OpenRead("$native\trial.json"))
     if ((Get-FileHash -LiteralPath "$native\trial.json").Hash -cne $manifestHash) { throw 'Desktop manifest changed.' }
-    foreach ($file in 'RemoteDebugger.Desktop.exe','RemoteDebugger.Notice.dll','RemoteDebugger.FramePrep.dll','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
+    foreach ($file in 'RemoteDebugger.Desktop.exe','RemoteDebugger.Notice.dll','RemoteDebugger.FramePrep.dll','RemoteDebugger.Service.dll','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
         $locks.Add([IO.File]::OpenRead("$native\$file"))
         if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop stage changed for $file" }
     }
@@ -111,6 +113,7 @@ try {
     Assert-TrialImage "$native\RemoteDebugger.Desktop.exe" $desktopHash Desktop
     Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
     Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
+    Assert-TrialImage "$native\RemoteDebugger.Service.dll" $serviceHash Service
     $commit = & git -C $root rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Cannot identify the local build commit.' }
     $changes = & git -C $root status --porcelain

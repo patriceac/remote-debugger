@@ -26,11 +26,12 @@ internal static partial class SupportInstaller
         private const string DesktopName = "RemoteDebugger.Desktop.exe";
         private const string NoticeName = "RemoteDebugger.Notice.dll";
         private const string FrameName = "RemoteDebugger.FramePrep.dll";
+        private const string ServiceModuleName = "RemoteDebugger.Service.dll";
         private const string TrialVersion = "0.12.7";
         private static readonly string[] DesktopFiles =
         [
             @"codecs\avcodec-63.dll", @"codecs\avutil-61.dll", @"codecs\swscale-10.dll",
-            @"codecs\swresample-7.dll", @"codecs\LICENSE.txt", NoticeName, FrameName, DesktopName
+            @"codecs\swresample-7.dll", @"codecs\LICENSE.txt", NoticeName, FrameName, ServiceModuleName, DesktopName
         ];
         private static string DesktopPath(string relative) => PrivilegedPathSafety.RequireUnderNonReparseRoot(
             Path.Combine(ProductDirectory, relative), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
@@ -72,11 +73,18 @@ internal static partial class SupportInstaller
 
         internal static nint LoadFramePrep() => LoadInstalledModule(FrameName);
 
+        internal static nint LoadService()
+        {
+            if (Environment.UserInteractive || Environment.ProcessPath is not { } host || !PathsEqual(host, ServiceExecutable))
+                throw new InvalidOperationException("The service module needs the installed support service host.");
+            return LoadInstalledModule(ServiceModuleName);
+        }
+
         // No arbitrary path or environment-based lookup. Pin the exact signed bytes
         // embedded by the host and disallow writes/deletes through LoadLibraryEx.
         private static nint LoadInstalledModule(string name)
         {
-            if (!NativeStandby.Installed || name is not (NoticeName or FrameName))
+            if (!NativeStandby.Installed || name is not (NoticeName or FrameName or ServiceModuleName))
                 throw new InvalidOperationException("The installed trial host is required.");
             string path = DesktopPath(name);
             using var image = File.OpenRead(path);
@@ -102,6 +110,7 @@ internal static partial class SupportInstaller
                 files[DesktopName] != ResourceDigest(DesktopName) ||
                 files[NoticeName] != ResourceDigest(NoticeName) ||
                 files[FrameName] != ResourceDigest(FrameName) ||
+                files[ServiceModuleName] != ResourceDigest(ServiceModuleName) ||
                 files["RemoteDebugger.Tray.exe"] != ResourceDigest("RemoteDebugger.Tray.exe"))
                 throw new InvalidDataException("The signed native trial package is inconsistent.");
             using var image = Resource("RemoteDebugger.Tray.exe");
@@ -121,13 +130,13 @@ internal static partial class SupportInstaller
                 string staged = PrivilegedPathSafety.RequireUnderNonReparseRoot(Path.Combine(staging, name), staging);
                 if (ResourceDigest(name) != pins[name] || Digest(staged) != pins[name])
                     throw new InvalidDataException("Embedded and staged desktop files differ.");
-                if (name is DesktopName or NoticeName or FrameName) Verify(staged, pins[name], publisher);
+                if (name is DesktopName or NoticeName or FrameName or ServiceModuleName) Verify(staged, pins[name], publisher);
             }
         }
 
         private static void RequireEmptyDesktopSlot()
         {
-            foreach (var name in new[] { DesktopName, NoticeName, FrameName, "codecs" })
+            foreach (var name in new[] { DesktopName, NoticeName, FrameName, ServiceModuleName, "codecs" })
                 if (Path.Exists(DesktopPath(name))) throw new IOException("An existing desktop path must be preserved.");
             _ = DesktopPath("build-info.json");
         }
@@ -227,7 +236,7 @@ internal static partial class SupportInstaller
                 }
                 if (Digest(part) != (build ? slot.Metadata : pins[name])) throw new InvalidDataException("Unexpected native file.");
                 if (name == DesktopName) Verify(part, slot.Image, record.Publisher);
-                if (name is NoticeName or FrameName) Verify(part, pins[name], record.Publisher);
+                if (name is NoticeName or FrameName or ServiceModuleName) Verify(part, pins[name], record.Publisher);
                 var file = new FileInfo(part);
                 if (build)
                 {
@@ -241,7 +250,7 @@ internal static partial class SupportInstaller
                 }
                 else
                 {
-                    PermitLaunch(file);
+                    if (name != ServiceModuleName) PermitLaunch(file);
                     File.Move(part, DesktopPath(name)); // Never replace an unrelated file.
                 }
             }
@@ -256,6 +265,7 @@ internal static partial class SupportInstaller
             Verify(DesktopPath(DesktopName), slot.Image, record.Publisher);
             Verify(DesktopPath(NoticeName), pins[NoticeName], record.Publisher);
             Verify(DesktopPath(FrameName), pins[FrameName], record.Publisher);
+            Verify(DesktopPath(ServiceModuleName), pins[ServiceModuleName], record.Publisher);
             foreach (string name in DesktopFiles)
                 if (Digest(DesktopPath(name)) != pins[name]) throw new InvalidDataException("A native trial file changed.");
         }
@@ -290,7 +300,7 @@ internal static partial class SupportInstaller
             }
         }
 
-        private static void RemoveDesktopSlot(GuardedRelease record)
+        private static Dictionary<string, string> ValidateDesktopRemoval(GuardedRelease record)
         {
             if (!HasDesktopPayload || record.Desktop is not { } slot || record.PreviousUpdater == null ||
                 record.TransactionId != null || slot.Image != ResourceDigest(DesktopName))
@@ -301,10 +311,35 @@ internal static partial class SupportInstaller
             if (slot.PreviousMetadata != null ? !File.Exists(old) || Digest(old) != slot.PreviousMetadata : File.Exists(old))
                 throw new InvalidDataException("The previous build information changed.");
             RequireDesktopIdle(record, partial: true);
+            foreach (string name in DesktopFiles.Append("build-info.json"))
+            {
+                _ = DesktopPath(name);
+                _ = PendingFile(record, name);
+            }
+            return pins;
+        }
+
+        private static void RemoveDesktopSlot(GuardedRelease record, IReadOnlyDictionary<string, string> pins)
+        {
+            var slot = record.Desktop ?? throw new InvalidDataException("Missing native rollback slot.");
+            RequireDesktopIdle(record, partial: true);
+            // The SCM can report Stopped before Windows unmaps a service DLL.
+            // Bound retries across the whole slot and recheck each candidate.
+            long until = Environment.TickCount64 + 5000;
             foreach (string name in DesktopFiles.Reverse())
             {
-                string path = DesktopPath(name);
-                if (File.Exists(path) && Digest(path) == pins[name]) File.Delete(path);
+                while (true)
+                {
+                    try
+                    {
+                        string path = DesktopPath(name);
+                        if (File.Exists(path) && Digest(path) == pins[name]) File.Delete(path);
+                        break;
+                    }
+                    catch (Exception ex) when (Environment.TickCount64 < until && (ex is IOException or UnauthorizedAccessException) &&
+                        (ex.HResult & 0xffff) is 5 or 32 or 33 or 1224)
+                    { Thread.Sleep(100); }
+                }
                 DeleteIfExists(PendingFile(record, name));
             }
             DeleteIfExists(PendingFile(record, "build-info.json"));
