@@ -23,8 +23,13 @@ internal static partial class SupportInstaller
 
         // This experiment is a local upgrade from the verified release. It cannot
         // be used for enrollment, an unattended remote upgrade or a fresh install.
+#if RD_TRIAL_BOOTSTRAP
+        private const string TrialMachine = "PC-YOLANDE2";
+#else
+        private const string TrialMachine = "PC-PATRICE";
+#endif
         internal static bool TrialHost(string machine, Version version, bool remote, bool busy) =>
-            !remote && !busy && machine.Equals("PC-PATRICE", StringComparison.OrdinalIgnoreCase) &&
+            !remote && !busy && machine.Equals(TrialMachine, StringComparison.OrdinalIgnoreCase) &&
             version == new Version(0, 12, 6, 0);
 
         // A second local build must keep the original stable rollback slot.
@@ -98,7 +103,7 @@ internal static partial class SupportInstaller
             if (!TrialHost(Environment.MachineName, UpdatePolicy.ReleaseVersion(config.ServiceVersion), remote, NativeStandby.Busy) ||
                 app != service || !File.Exists(WindowsFeed.Receipt) || !File.Exists(WindowsFeed.Enrolled) ||
                 !IsRegisteredUpdater(Updater) || VerifyUpdater(Updater, config) != new Version(1, 1, 1, 0))
-                throw new InvalidOperationException("The local trial requires an idle, enrolled PC-PATRICE running 0.12.6.");
+                throw new InvalidOperationException($"The local trial requires an idle, enrolled {TrialMachine} running 0.12.6.");
             using var prior = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + NativeStandby.ServiceName);
             if (prior != null || Sidecars.Any(File.Exists) || File.Exists(CommonStartup))
                 throw new InvalidOperationException("The local trial is already installed. Restore the previous release first.");

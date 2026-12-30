@@ -9,6 +9,14 @@
 <PropertyGroup Condition="'$(NativeStandby)' == 'true'">
   <DefineConstants>$(DefineConstants);RD_NATIVE_STANDBY</DefineConstants>
 </PropertyGroup>
+<PropertyGroup Condition="'$(TrialReceiverUpdater)' != '' and '$(NativeStandby)' == 'true'">
+  <DefineConstants>$(DefineConstants);RD_TRIAL_BOOTSTRAP</DefineConstants>
+  <StartupObject>RemoteDebugger.TrialBootstrap</StartupObject>
+</PropertyGroup>
+<ItemGroup Condition="'$(TrialReceiverUpdater)' != '' and '$(NativeStandby)' == 'true'">
+  <AssemblyMetadata Include="TrialReceiverUpdater" Value="$(TrialReceiverUpdater)" />
+  <AssemblyMetadata Include="TrialPayload" Value="$(TrialPayload)" />
+</ItemGroup>
 <ItemGroup Condition="'$(NativeStandby)' == 'true' and '$(NativePayloadDir)' != ''">
   <EmbeddedResource Include="$(NativePayloadDir)\RemoteDebugger.Standby.exe" LogicalName="RemoteDebugger.Standby.exe" />
   <EmbeddedResource Include="$(NativePayloadDir)\RemoteDebugger.Tray.exe" LogicalName="RemoteDebugger.Tray.exe" />

@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-param([string]$CompilerPath, [switch]$StageOnly)
+param([string]$CompilerPath, [switch]$StageOnly, [ValidatePattern('^[0-9A-F]{64}$')][string]$ReceiverFingerprint)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $version = '0.12.7'
@@ -50,6 +50,36 @@ try {
     New-Item -ItemType Directory -Force -Path $job,$payload,$release,$installer | Out-Null
     $options = @('-c','Release','-r','win-x64','--self-contained','true',
         '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none')
+    if ($ReceiverFingerprint) {
+        # A second signature on the application would change its wire identity. Package the
+        # exact installed image and sign only the receiver-specific setup entry point.
+        $controller = "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe"
+        $info = Get-Content "$release\build-info.json" -Raw | ConvertFrom-Json
+        $appHash = (Get-FileHash -LiteralPath $controller).Hash
+        if (!$info.localTrial -or $info.version -ne $version -or $info.executableSha256 -cne $appHash -or
+            (Get-FileHash -LiteralPath $app).Hash -cne $appHash) { throw 'The installed controller and staged trial must match.' }
+        $report = ((& $controller cli updater-status | Out-String | ConvertFrom-Json).devices |
+            Where-Object fingerprint -EQ $ReceiverFingerprint)
+        if (@($report).Count -ne 1 -or $report.version -ne '0.12.6' -or $report.updaterVersion -ne '1.1.1' -or
+            $report.state -ne 'ready' -or $report.updater -cnotmatch '^[0-9A-F]{64}$') { throw 'Receiver is not ready for this trial.' }
+        $stage = Join-Path $trial 'receiver-setup'
+        $helper = Join-Path $stage 'RemoteDebugger.exe'
+        $setup = Join-Path $installer "RemoteDebugger-$version-PC-YOLANDE2-Trial-Setup.exe"
+        & dotnet publish "$root\src\RemoteDebugger\RemoteDebugger.csproj" @options "-p:Version=$version" -p:NativeStandby=true `
+            "-p:TrialReceiverUpdater=$($report.updater)" "-p:TrialPayload=$appHash" -o $stage
+        if ($LASTEXITCODE) { throw 'Receiver setup helper build failed.' }
+        $helperHash = Set-LocalTrialSignature $helper $version
+        $candidate = Join-Path $stage 'RemoteDebugger-InstallerHelper.exe'
+        Copy-Item -LiteralPath $app -Destination $candidate -Force
+        $probe = Start-Process -FilePath $helper -ArgumentList '--verify-payload' -WindowStyle Hidden -PassThru -Wait
+        if ($probe.ExitCode -ne 0) { throw 'The signed helper rejected the trial image.' }
+        if ($StageOnly) { return }
+        & $CompilerPath "/DAppVersion=$version" /DNativeStandby=1 "/DTrialBootstrap=$helper" "/DReleaseDir=$release" "$root\installer\RemoteDebugger.iss"
+        if ($LASTEXITCODE) { throw 'Receiver trial installer compilation failed.' }
+        $setupHash = Set-LocalTrialSignature $setup $version
+        [pscustomobject]@{ Installer = $setup; SHA256 = $setupHash; Version = $version; ExecutableSha256 = $appHash; HelperSha256 = $helperHash }
+        return
+    }
     & dotnet publish "$root\src\RemoteDebugger.Updater\RemoteDebugger.Updater.csproj" @options -p:NativeUpdateJob=true -o $job
     if ($LASTEXITCODE) { throw 'Update job build failed.' }
     $env:RD_UPDATER_JOB = Join-Path $payload 'RemoteDebugger.UpdateJob.exe'

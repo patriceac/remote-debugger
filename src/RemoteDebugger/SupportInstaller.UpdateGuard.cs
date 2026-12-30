@@ -101,10 +101,18 @@ internal static partial class SupportInstaller
             if (!PathsEqual(config.RegisteredApplicationPath, ApplicationExecutable) || config.ProtocolVersion != ProtocolVersion)
                 throw new InvalidOperationException("Repair the registered installation first.");
             string publisher = config.PublisherThumbprint;
+#if RD_TRIAL_BOOTSTRAP
+            // Only the unchanged, signed controller image goes into the recovery and application slots.
+            string source = TrialBootstrap.Candidate();
+#else
             string source = Environment.ProcessPath!;
+#endif
             using var candidateLock = File.OpenRead(source);
             AuthenticodeVerifier.VerifyPinnedTrusted(source, publisher);
             string candidate = Digest(source);
+#if RD_TRIAL_BOOTSTRAP
+            TrialBootstrap.VerifyPayload(candidate);
+#endif
             var app = ApplicationExecutable;
             var owner = ProcessIdentity.Capture(ownerId);
             if (remote != null)

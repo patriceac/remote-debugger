@@ -31,11 +31,15 @@ public sealed class WindowLifetimeTests
     public void LocalTrialRequiresTheApprovedIdlePcAndRelease()
     {
         var current = new Version(0, 12, 6, 0);
-        Assert.True(SupportInstaller.UpdateGuard.TrialHost("pc-patrice", current, false, false));
+        bool receiver = typeof(SupportInstaller).Assembly.EntryPoint?.DeclaringType?.Name == "TrialBootstrap";
+        string allowed = receiver ? "pc-yolande2" : "pc-patrice";
+        Assert.True(SupportInstaller.UpdateGuard.TrialHost(allowed, current, false, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost(receiver ? "PC-PATRICE" : "PC-YOLANDE2", current, false, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-YOLANDE", current, false, false));
         Assert.False(SupportInstaller.UpdateGuard.TrialHost("another-pc", current, false, false));
-        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", current, true, false));
-        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", current, false, true));
-        Assert.False(SupportInstaller.UpdateGuard.TrialHost("PC-PATRICE", new Version(0, 12, 7, 0), false, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost(allowed, current, true, false));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost(allowed, current, false, true));
+        Assert.False(SupportInstaller.UpdateGuard.TrialHost(allowed, new Version(0, 12, 7, 0), false, false));
     }
 
     [Fact]

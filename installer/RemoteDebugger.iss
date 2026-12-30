@@ -30,7 +30,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 #ifdef NativeStandby
 OutputDir=..\artifacts\dogfood\0127\installer
+#ifdef TrialBootstrap
+OutputBaseFilename=RemoteDebugger-{#AppVersion}-PC-YOLANDE2-Trial-Setup
+#else
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Local-Trial-Setup
+#endif
 #else
 OutputDir=..\artifacts\installer
 #ifdef RelayProfilePath
@@ -67,6 +71,9 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
 #ifdef NativeStandby
+#ifdef TrialBootstrap
+Source: "{#TrialBootstrap}"; DestName: "RemoteDebugger-TrialBootstrap.exe"; Flags: dontcopy noencryption
+#endif
 Source: "{#ReleaseDir}\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "{#ReleaseDir}\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ReleaseDir}\build-info.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -131,8 +138,17 @@ end;
 function RunInstallerHelper(Arguments: String): Boolean;
 var
   ResultCode: Integer;
+  Helper: String;
 begin
-  Result := Exec(InstallerHelperPath(), Arguments, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Helper := InstallerHelperPath();
+#ifdef TrialBootstrap
+  if Pos('--installer-begin-upgrade ', Arguments) = 1 then
+  begin
+    ExtractTemporaryFile('RemoteDebugger-TrialBootstrap.exe');
+    Helper := ExpandConstant('{tmp}\RemoteDebugger-TrialBootstrap.exe');
+  end;
+#endif
+  Result := Exec(Helper, Arguments, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if Result then Result := ResultCode = 0;
 end;
 
@@ -159,7 +175,11 @@ begin
   Result := '';
   InstalledPath := ExpandConstant('{autopf}\RemoteDebugger\{#AppExeName}');
 #ifdef NativeStandby
+#ifdef TrialBootstrap
+  if (CompareText(GetComputerNameString, 'PC-YOLANDE2') <> 0) or
+#else
   if (CompareText(GetComputerNameString, 'PC-PATRICE') <> 0) or
+#endif
      not FileExists(InstalledPath) or
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Support\RemoteDebugger.Support.exe')) or
      not FileExists(ExpandConstant('{commonappdata}\RemoteDebugger\Support\platform.json')) or
@@ -167,7 +187,11 @@ begin
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\enrolled.txt')) or
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\ready.json')) then
   begin
+#ifdef TrialBootstrap
+    Result := 'This local trial requires the existing enrolled installation on PC-YOLANDE2.';
+#else
     Result := 'This local trial requires the existing enrolled installation on PC-PATRICE.';
+#endif
     Exit;
   end;
   if FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\applying.json')) then
