@@ -19,6 +19,7 @@ public static class MobileEnrollment
     public const string Format = "RemoteDebugger.MobileEnrollment.v1";
     public const int MaximumBytes = 8192;
 
+#if !RD_NATIVE_DESKTOP
     public static MobileEnrollmentEnvelope Create(MobileEnrollmentRequest phone, ECDsa authority,
         object? internetSettings, string relayBinding, DateTimeOffset now, IReadOnlyList<MobileComputer>? computers = null,
         bool receiveOnly = true)
@@ -77,4 +78,5 @@ public static class MobileEnrollment
 
     public static byte[] Context(MobileEnrollmentRequest phone) =>
         Encoding.UTF8.GetBytes($"{Format}|{phone.PublicKey}|{phone.EncryptionKey}");
+#endif
 }

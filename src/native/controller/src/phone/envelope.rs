@@ -7,7 +7,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::{
     SecretKey,
     ecdh::diffie_hellman,
-    ecdsa::{Signature, SigningKey, signature::Signer},
+    ecdsa::{
+        Signature, SigningKey, VerifyingKey,
+        signature::{Signer, Verifier},
+    },
     pkcs8::{
         EncodePrivateKey, EncodePublicKey,
         der::{Encode, asn1::OctetStringRef},
@@ -93,7 +96,7 @@ impl PublicKeyData for PhoneKey {
 
 fn certificate(
     authority: &SecretKey,
-    phone: &Candidate,
+    signing: &str,
     credential: &Value,
     at: i64,
 ) -> io::Result<String> {
@@ -133,7 +136,7 @@ fn certificate(
         .and_then(|v| v.to_der())
         .map_err(|_| invalid_phone())?;
     params.custom_extensions = vec![eku, CustomExtension::from_oid_content(EXTENSION, ext)];
-    let subject = PhoneKey(public_key(&phone.public_key)?.to_sec1_bytes());
+    let subject = PhoneKey(public_key(signing)?.to_sec1_bytes());
     let cert = params.signed_by(&subject, &issuer).map_err(|_| denied())?;
     Ok(STANDARD.encode(cert.der()))
 }
@@ -157,23 +160,45 @@ fn seal(
     computers: Option<Vec<Value>>,
 ) -> io::Result<Value> {
     phone.check(control, at)?;
-    let receiver = public_key(&phone.encryption_key)?;
-    if receiver == public_key(&phone.public_key)? || !is_hex(group, 64) {
+    seal_for_keys(
+        authority,
+        (&phone.public_key, &phone.encryption_key),
+        url,
+        group,
+        at,
+        control,
+        computers,
+    )
+}
+
+/// Shared by the native pairing dialog and the Windows enrollment adapter.
+/// Only public connection settings are accepted here.
+pub fn seal_for_keys(
+    authority: &SecretKey,
+    (signing, encryption): (&str, &str),
+    url: &str,
+    group: &str,
+    at: i64,
+    control: bool,
+    computers: Option<Vec<Value>>,
+) -> io::Result<Value> {
+    let receiver = public_key(encryption)?;
+    if receiver == public_key(signing)? || !is_hex(group, 64) || at < 0 {
         return Err(denied());
     }
     let internet = json!({"relayUrl":url,"groupId":group});
-    let expires = at + LIFETIME;
+    let expires = at.checked_add(LIFETIME).ok_or_else(invalid_phone)?;
     let mut contents = if control {
-        let message = format!("{CREDENTIAL}|{}|{expires}|{group}", phone.public_key);
-        let credential = json!({"publicKey":phone.public_key,"expiresUnix":expires,"relayBinding":group,
+        let message = format!("{CREDENTIAL}|{signing}|{expires}|{group}");
+        let credential = json!({"publicKey":signing,"expiresUnix":expires,"relayBinding":group,
             "signature":sign(authority,message.as_bytes())});
-        let certificate = certificate(authority, phone, &credential, at)?;
+        let certificate = certificate(authority, signing, &credential, at)?;
         json!({"role":"controller","credential":credential,"certificate":certificate,"internet":internet,
             "computers":computers})
     } else {
         json!({"role":"receiver","expiresUnix":expires,"relayBinding":group,"internet":internet})
     };
-    let context = format!("{FORMAT}|{}|{}", phone.public_key, phone.encryption_key);
+    let context = format!("{FORMAT}|{signing}|{encryption}");
     loop {
         let mut data = Zeroizing::new(serde_json::to_vec(&contents)?);
         if data.len() < MAX_BYTES {
@@ -218,6 +243,30 @@ fn seal(
     }
 }
 
+/// Authenticate the delegated signing key, never the outer certificate alone.
+pub fn verify_credential(credential: &Value, authority: &str, at: i64) -> io::Result<()> {
+    let signing = credential["publicKey"].as_str().ok_or_else(denied)?;
+    public_key(signing)?;
+    let group = credential["relayBinding"]
+        .as_str()
+        .filter(|v| is_hex(v, 64))
+        .ok_or_else(denied)?;
+    let expires = credential["expiresUnix"].as_i64().ok_or_else(denied)?;
+    if expires <= at || expires > at.saturating_add(LIFETIME + 300) {
+        return Err(denied());
+    }
+    let encoded = credential["signature"]
+        .as_str()
+        .filter(|s| s.len() == 88)
+        .ok_or_else(denied)?;
+    let signature = Signature::from_slice(&STANDARD.decode(encoded).map_err(|_| denied())?)
+        .map_err(|_| denied())?;
+    let message = format!("{CREDENTIAL}|{signing}|{expires}|{group}");
+    VerifyingKey::from(public_key(authority)?)
+        .verify(message.as_bytes(), &signature)
+        .map_err(|_| denied())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +283,23 @@ mod tests {
     fn matched() -> Value {
         json!({"state":"matched","name":"Test phone","publicKey":public(&ephemeral()),"encryptionKey":public(&ephemeral()),
             "challenge":"F".repeat(64),"expiresUnix":super::super::now()+60})
+    }
+    #[test]
+    fn delegation_binds_key_group_lifetime_and_authority() {
+        let signer = ephemeral();
+        let key = public(&ephemeral());
+        let group = "F".repeat(64);
+        let sig = sign(
+            &signer,
+            format!("{CREDENTIAL}|{key}|1000|{group}").as_bytes(),
+        );
+        let mut credential =
+            json!({"publicKey":key,"relayBinding":group,"expiresUnix":1000,"signature":sig});
+        assert!(verify_credential(&credential, &public(&signer), 999).is_ok());
+        assert!(verify_credential(&credential, &public(&signer), 1000).is_err());
+        assert!(verify_credential(&credential, &public(&ephemeral()), 999).is_err());
+        credential["relayBinding"] = json!("A".repeat(64));
+        assert!(verify_credential(&credential, &public(&signer), 999).is_err());
     }
     #[test]
     fn matched_challenge_binds_two_canonical_keys_and_the_requested_role() {

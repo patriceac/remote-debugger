@@ -92,7 +92,7 @@ internal static class PairingTransport
             ? Json.Element(new { protocol = PairingExchange.Protocol, binarySha256 = binary, controllerName = Environment.MachineName, ticket, round })
             : Json.Element(new { protocol = PairingExchange.Protocol, binarySha256 = binary, controllerName = Environment.MachineName, ticket, round, consoleChangeId });
         await Wire.WriteAsync(tls, new Request(id, "", "pair.v2", args, BinarySha256: binary), deadline.Token).ConfigureAwait(false);
-        var one = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
+        var one = await ReadPairReplyAsync().ConfigureAwait(false);
         exchange.ReceiveRound1(one.Deserialize<PakeMessage>(Json.Options)!);
         await Wire.WriteAsync(tls, exchange.Round2(), deadline.Token).ConfigureAwait(false);
         exchange.ReceiveRound2(await Wire.ReadAsync<PakeMessage>(tls, deadline.Token).ConfigureAwait(false));
@@ -101,11 +101,20 @@ internal static class PairingTransport
         await Wire.WriteAsync(tls, new { proof = exchange.Proof("controller") }, deadline.Token).ConfigureAwait(false);
         // The route worked. Leave the remainder of the handshake deadline for local consent.
         routeProbe?.CancelAfter(Timeout.InfiniteTimeSpan);
-        var grant = RemoteClient.Require(await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false));
+        var grant = await ReadPairReplyAsync().ConfigureAwait(false);
         string token = grant.Str("token");
         if (!PairingExchange.ValidHash(token) || !exchange.VerifyProof(grant.Str("proof"), "agent", token))
             throw new AuthenticationException("Pairing channel authentication failed.");
         return target with { Fingerprint = fingerprint, Token = token, Platform = grant.Str("platform") == "android" ? "android" : "" };
+
+        async Task<JsonElement> ReadPairReplyAsync()
+        {
+            var reply = await Wire.ReadAsync<Reply>(tls, deadline.Token).ConfigureAwait(false);
+#if RD_NATIVE_DESKTOP
+            NativeRpc.Validate(id, reply);
+#endif
+            return RemoteClient.Require(reply);
+        }
     }
     public static async Task<(string Token, string ControllerHash)> AcceptAsync(Stream tls, Request request,
         PairingGate gate, string fingerprint, Action<string, string> registerGrant, CancellationToken ct, string? ticket = null,

@@ -1,5 +1,5 @@
 //! First enrollment uses an ephemeral CNG key and memory certificate store.
-//! Only the protected updater directory receives the exported identity.
+//! The updater and the receiver have separate identities and lifetimes.
 use crate::{checked, require};
 use std::{
     io,
@@ -60,6 +60,14 @@ fn utc(t: OffsetDateTime) -> SYSTEMTIME {
 }
 
 pub fn generate() -> io::Result<Zeroizing<Vec<u8>>> {
+    generate_pfx(false)
+}
+
+pub fn receiver() -> io::Result<Zeroizing<Vec<u8>>> {
+    generate_pfx(true)
+}
+
+fn generate_pfx(receiver: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     // Null key name selects a memory-only CNG key. Ownership transfers to
     // the certificate only after the association succeeds.
     unsafe {
@@ -81,7 +89,10 @@ pub fn generate() -> io::Result<Zeroizing<Vec<u8>>> {
         ))?;
         let key = Object(key);
         for (name, value) in [
-            (NCRYPT_LENGTH_PROPERTY, 2048u32),
+            (
+                NCRYPT_LENGTH_PROPERTY,
+                if receiver { 3072u32 } else { 2048u32 },
+            ),
             (
                 NCRYPT_EXPORT_POLICY_PROPERTY,
                 NCRYPT_ALLOW_EXPORT_FLAG | NCRYPT_ALLOW_PLAINTEXT_EXPORT_FLAG,
@@ -101,7 +112,11 @@ pub fn generate() -> io::Result<Zeroizing<Vec<u8>>> {
         let mut length = name.len() as u32;
         checked(CertStrToNameW(
             X509_ASN_ENCODING,
-            w!("CN=Remote Debugger Updater"),
+            if receiver {
+                w!("CN=RemoteDebugger")
+            } else {
+                w!("CN=Remote Debugger Updater")
+            },
             CERT_X500_NAME_STR,
             null(),
             name.as_mut_ptr(),
@@ -117,10 +132,16 @@ pub fn generate() -> io::Result<Zeroizing<Vec<u8>>> {
             ..Default::default()
         };
         let now = OffsetDateTime::now_utc();
-        let start = utc(now - Duration::minutes(5));
+        let start = utc(now
+            - if receiver {
+                Duration::days(1)
+            } else {
+                Duration::minutes(5)
+            });
+        let year = now.year() + if receiver { 5 } else { 10 };
         let end = utc(now
-            .replace_year(now.year() + 10)
-            .or_else(|_| (now - Duration::days(1)).replace_year(now.year() + 10))
+            .replace_year(year)
+            .or_else(|_| (now - Duration::days(1)).replace_year(year))
             .map_err(io::Error::other)?);
         let context = CertCreateSelfSignCertificate(
             key.0,

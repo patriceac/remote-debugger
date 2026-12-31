@@ -324,7 +324,8 @@ fn note_contact(
     true
 }
 
-fn roster(reply: &Value, local: &str) -> io::Result<Vec<Peer>> {
+/// Validate the entire authenticated roster before exposing any of its rows.
+pub fn roster(reply: &Value, local: &str) -> io::Result<Vec<Peer>> {
     let rows = reply["devices"]
         .as_array()
         .filter(|v| v.len() <= 128)

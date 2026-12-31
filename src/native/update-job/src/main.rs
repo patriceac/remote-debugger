@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 mod control;
 mod feed;
-mod identity;
+use rd_update_job::identity;
 mod installer;
 mod journal;
 mod legacy;

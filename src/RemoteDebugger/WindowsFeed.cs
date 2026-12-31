@@ -22,6 +22,7 @@ internal static class WindowsFeed
     internal static string Receipt => Path.Combine(Install, "ready.json");
     internal static string Pending => Path.Combine(Install, "applying.json");
 
+#if !RD_NATIVE_DESKTOP
     internal static Dictionary<string, string> Headers(X509Certificate2 cert, string method, string path, byte[] body, string? sessionKey = null)
     {
         using var key = cert.GetRSAPrivateKey() ?? throw new CryptographicException("Missing device key.");
@@ -38,4 +39,5 @@ internal static class WindowsFeed
             ["X-Device-Signature"] = Convert.ToBase64String(proof)
         };
     }
+#endif
 }

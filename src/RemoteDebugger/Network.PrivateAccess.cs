@@ -19,9 +19,15 @@ public sealed partial class AgentServer
     private long accessUntil;
 #endif
 
+#if RD_NATIVE_DESKTOP
+    internal static bool ValidPrivateIdentity(string? value) => NativePrivateAccess.Identity(value);
+    internal static bool CanRestoreController(bool isProtected, string? fingerprint) =>
+        NativePrivateAccess.Identity(fingerprint, isProtected);
+#else
     internal static bool ValidPrivateIdentity(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitUpper);
     internal static bool CanRestoreController(bool isProtected, string? fingerprint) =>
         isProtected ? ValidPrivateIdentity(fingerprint) : fingerprint == null;
+#endif
 
     private async Task<string> AcceptControllerAsync(string ticket, string? mobileKey, CancellationToken ct)
     {

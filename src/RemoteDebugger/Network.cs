@@ -25,10 +25,12 @@ public static class Vault
 {
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteDebugger");
     public static void Save(string path, byte[] data)
+        => SaveProtected(path, ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser));
+
+    internal static void SaveProtected(string path, byte[] encrypted)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N");
-        var encrypted = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);
         if (Path.GetFileName(path) is "internet.dpapi" or "profile.dpapi")
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -319,10 +321,14 @@ public sealed partial class AgentServer : IDisposable
 
     internal static void CreateIdentity(string root)
     {
+#if RD_NATIVE_DESKTOP
+        byte[] pfx = UpdateAdminProof.Query(0, new { });
+#else
         using var rsa = RSA.Create(3072);
         var req = new CertificateRequest("CN=RemoteDebugger", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var generated = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
         byte[] pfx = generated.Export(X509ContentType.Pfx);
+#endif
         try { Vault.Save(CertificatePath(root), pfx); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
     }
@@ -342,8 +348,12 @@ public sealed partial class AgentServer : IDisposable
         if (!File.Exists(path)) return null;
         try
         {
+#if RD_NATIVE_DESKTOP
+            return Encoding.ASCII.GetString(UpdateAdminProof.Query(9, new { root = Path.GetFullPath(root) }));
+#else
             using var cert = LoadIdentity(root);
             return cert.GetCertHashString(HashAlgorithmName.SHA256);
+#endif
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException) { return null; }
     }
@@ -987,7 +997,22 @@ public sealed partial class AgentServer : IDisposable
                     }
                     else
                     {
-                        bool authorized; CancellationToken grant; lock (authLock)
+                        bool authorized; CancellationToken grant;
+#if RD_NATIVE_DESKTOP
+                        NativeIdentity.Grant decision;
+                        lock (authLock)
+                        {
+                            grant = grantLifetime.Token;
+                            decision = NativeIdentity.Evaluate(r, tokenHash, controllerBinaryHash, SupportEnabled,
+                                !grant.IsCancellationRequested && Volatile.Read(ref terminating) == 0,
+                                controllerMobileKey == mobileKey, updateOnly, mobileKey != null, IsServiceDesktop, binding != null);
+                        }
+                        authorized = decision is NativeIdentity.Grant.Allow or NativeIdentity.Grant.Rebind;
+                        if (decision is NativeIdentity.Grant.Rebind or NativeIdentity.Grant.WrongBuild)
+                        {
+                            if (decision == NativeIdentity.Grant.WrongBuild)
+#else
+                        lock (authLock)
                         {
                             authorized = SupportEnabled && tokenHash.Length != 0 && Safety.Equal(tokenHash, Safety.Hash(r.Token ?? "")) &&
                                 controllerMobileKey == mobileKey;
@@ -997,7 +1022,9 @@ public sealed partial class AgentServer : IDisposable
                         if (authorized && Volatile.Read(ref terminating) != 0) authorized = false;
                         if (authorized && !Safety.Equal(controllerBinaryHash, r.BinarySha256!.ToUpperInvariant()))
                         {
-                            if (updateOnly || mobileKey != null || IsServiceDesktop || binding != null) { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Authorization is bound to the paired controller build."), timeout.Token); return; }
+                            if (updateOnly || mobileKey != null || IsServiceDesktop || binding != null)
+#endif
+                            { await Wire.WriteAsync(tls, Reply.Failure(r.Id, "access_denied", "Authorization is bound to the paired controller build."), timeout.Token); return; }
                             await updateGate.WaitAsync(timeout.Token);
                             try
                             {
@@ -1006,6 +1033,7 @@ public sealed partial class AgentServer : IDisposable
                                 {
                                     lock (authLock)
                                     {
+                                        if (grant.IsCancellationRequested || grant != grantLifetime.Token) return;
                                         controllerBinaryHash = r.BinarySha256!.ToUpperInvariant();
                                         updates.ResetControllerSynchronization();
                                         session.SetBinaryMatched(Safety.Equal(controllerBinaryHash, ExecutableIdentity.Sha256));

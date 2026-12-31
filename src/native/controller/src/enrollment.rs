@@ -39,33 +39,49 @@ pub(super) fn binary() -> io::Result<&'static str> {
     Ok(IMAGE.get_or_init(|| format!("{:X}", hasher.finalize())))
 }
 
-fn dpapi(input: &mut [u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
+fn dpapi(input: &[u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
+    protect_data(input, &[], encrypt, false)
+}
+
+/// DPAPI keeps the same scope and optional entropy as the Windows host.
+pub fn protect_data(
+    input: &[u8],
+    entropy: &[u8],
+    encrypt: bool,
+    machine: bool,
+) -> io::Result<Zeroizing<Vec<u8>>> {
     let source = CRYPT_INTEGER_BLOB {
         cbData: input
             .len()
             .try_into()
             .map_err(|_| invalid("DPAPI input too large."))?,
-        pbData: input.as_mut_ptr(),
+        pbData: input.as_ptr().cast_mut(),
     };
+    let extra = CRYPT_INTEGER_BLOB {
+        cbData: entropy
+            .len()
+            .try_into()
+            .map_err(|_| invalid("DPAPI entropy too large."))?,
+        pbData: entropy.as_ptr().cast_mut(),
+    };
+    let binding = if entropy.is_empty() { null() } else { &extra };
+    let flags = CRYPTPROTECT_UI_FORBIDDEN
+        | if machine {
+            CRYPTPROTECT_LOCAL_MACHINE
+        } else {
+            0
+        };
     let mut out = CRYPT_INTEGER_BLOB::default();
     // SAFETY: DPAPI borrows the input only for the lifetime of this call. On success
     // it returns one LocalAlloc buffer, which is erased before it is released.
     unsafe {
         let ok = if encrypt {
-            CryptProtectData(
-                &source,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out,
-            )
+            CryptProtectData(&source, null(), binding, null(), null(), flags, &mut out)
         } else {
             CryptUnprotectData(
                 &source,
                 null_mut(),
-                null(),
+                binding,
                 null(),
                 null(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -86,7 +102,7 @@ fn dpapi(input: &mut [u8], encrypt: bool) -> io::Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-pub(super) fn read(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+pub fn read(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -100,7 +116,7 @@ pub(super) fn unprotect(file: &File) -> io::Result<Zeroizing<Vec<u8>>> {
     if data.is_empty() || data.len() > 1024 * 1024 {
         return Err(invalid("Invalid profile file length."));
     }
-    dpapi(&mut data, false)
+    dpapi(&data, false)
 }
 
 // The public fleet store is separate from the grant and resume stores.
@@ -211,12 +227,40 @@ pub fn is_admin(root: &Path) -> bool {
 
 fn controller_key(root: &Path) -> io::Result<SecretKey> {
     let bytes = read(&root.join("update-admin.dpapi"))?;
-    let key = SecretKey::from_pkcs8_der(&bytes).map_err(|_| denied())?;
+    checked_authority(&bytes, AUTHORITY)
+}
+
+pub fn checked_authority(bytes: &[u8], trusted: &str) -> io::Result<SecretKey> {
+    let key = SecretKey::from_pkcs8_der(bytes).map_err(|_| denied())?;
     let public = key.public_key().to_public_key_der().map_err(|_| denied())?;
-    if STANDARD.encode(public.as_bytes()) != AUTHORITY {
+    if STANDARD.encode(public.as_bytes()) != trusted {
         return Err(denied());
     }
     Ok(key)
+}
+
+pub fn admin_message(nonce: &str, target: &str, operation: &str, hash: &str) -> io::Result<String> {
+    if !matches!(
+        operation,
+        "admin.inspect"
+            | "admin.connect"
+            | "admin.wake"
+            | "admin.checkNow"
+            | "update.begin"
+            | "updater.checkNow"
+            | "support.discover"
+            | "support.relay"
+            | "setup.network"
+    ) || ![nonce, target, hash].into_iter().all(|v| is_hex(v, 64))
+    {
+        return Err(denied());
+    }
+    Ok(format!(
+        "RemoteDebugger.UpdateAdmin.v1|{}|{}|{operation}|{}",
+        nonce.to_ascii_uppercase(),
+        target.to_ascii_uppercase(),
+        hash.to_ascii_uppercase()
+    ))
 }
 
 impl Enrollment {
@@ -271,16 +315,10 @@ impl Enrollment {
         if !matches!(
             operation,
             "support.discover" | "support.relay" | "admin.inspect"
-        ) || ![nonce, target, hash].into_iter().all(|v| is_hex(v, 64))
-        {
+        ) {
             return Err(denied());
         }
-        let message = format!(
-            "RemoteDebugger.UpdateAdmin.v1|{}|{}|{operation}|{}",
-            nonce.to_ascii_uppercase(),
-            target.to_ascii_uppercase(),
-            hash.to_ascii_uppercase()
-        );
+        let message = admin_message(nonce, target, operation, hash)?;
         let signature: Signature = SigningKey::from(self.key()?).sign(message.as_bytes());
         Ok(STANDARD.encode(signature.to_bytes()))
     }
@@ -312,9 +350,9 @@ mod tests {
 
     #[test]
     fn current_user_profile_round_trip_without_live_settings() {
-        let mut bytes = vec![1u8, 2, 3];
-        let mut protected = dpapi(&mut bytes, true).unwrap();
+        let bytes = vec![1u8, 2, 3];
+        let protected = dpapi(&bytes, true).unwrap();
         assert_ne!(*protected, bytes);
-        assert_eq!(*dpapi(&mut protected, false).unwrap(), bytes);
+        assert_eq!(*dpapi(&protected, false).unwrap(), bytes);
     }
 }

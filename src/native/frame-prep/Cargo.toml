@@ -14,10 +14,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+base64 = "0.22"
+p256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa", "ecdh", "pkcs8"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+ring = "0.17"
+x509-parser = "0.18"
+zeroize = "1"
 crc32fast = "1"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
 roxmltree = "0.21"
 rd-controller = { path = "../controller" }
+rd-device-proof = { path = "../device-proof" }
 rd-desktop-cli = { path = "../desktop-cli" }
 rd-local-api = { path = "../local-api" }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }

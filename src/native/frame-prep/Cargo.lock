@@ -3,6 +3,19 @@
 version = 4
 
 [[package]]
+name = "argon2"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.2.17",
+ "password-hash",
+ "zeroize",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -85,6 +98,15 @@ name = "bitflags"
 version = "2.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
+
+[[package]]
+name = "blake2"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "block-buffer"
@@ -767,6 +789,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "password-hash"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
+dependencies = [
+ "base64ct",
+ "rand_core 0.6.4",
+ "subtle",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -884,6 +917,9 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "rand_core"
@@ -940,6 +976,7 @@ dependencies = [
  "sha2",
  "tc_bigint",
  "tc_jpake",
+ "tc_zeroize",
  "time",
  "tokio",
  "tokio-native-tls",
@@ -979,13 +1016,19 @@ dependencies = [
 name = "rd-frame-prep"
 version = "0.12.7"
 dependencies = [
+ "argon2",
+ "base64",
  "crc32fast",
  "lzma-rust2",
+ "p256",
+ "rand_core 0.6.4",
  "rd-controller",
  "rd-desktop-cli",
+ "rd-device-proof",
  "rd-local-api",
  "rd-update-job",
  "rd-video",
+ "ring",
  "roxmltree",
  "rustls",
  "serde",
@@ -996,6 +1039,8 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "winresource",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

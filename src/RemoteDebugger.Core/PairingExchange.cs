@@ -1,20 +1,25 @@
+#if !RD_NATIVE_DESKTOP
 using System.Security.Cryptography;
 using System.Text;
 using Org.BouncyCastle.Crypto.Agreement.JPake;
 using Org.BouncyCastle.Math;
+#endif
 
 namespace RemoteDebugger.Core;
 
 public sealed record PakeMessage(string ParticipantId, string[] Values);
 
 /// <summary>
-/// Bouncy Castle J-PAKE with mandatory mutual key confirmation, then HKDF/HMAC
+/// J-PAKE with mandatory mutual key confirmation, then HKDF/HMAC
 /// binding to the actual TLS certificate and controller binary identity.
 /// The displayed code or private installer secret is never transmitted.
 /// </summary>
-public sealed class PairingExchange : IDisposable
+public sealed partial class PairingExchange : IDisposable
 {
     public const string Protocol = "RemoteDebugger.Pair.JPAKE.v2";
+    public static bool ValidHash(string? hash) => hash?.Length == 64 && hash.All(Uri.IsHexDigit);
+    public static bool ValidSecret(string code) => code.Length == 6 && code.All(char.IsAsciiDigit) || ValidHash(code);
+#if !RD_NATIVE_DESKTOP
     private readonly JPakeParticipant participant;
     private readonly string role, fingerprint, binaryHash;
     private string? peer;
@@ -30,8 +35,6 @@ public sealed class PairingExchange : IDisposable
         try { participant = new JPakeParticipant(role + "-" + Guid.NewGuid().ToString("N"), secret); }
         finally { Array.Clear(secret); }
     }
-    public static bool ValidHash(string? hash) => hash?.Length == 64 && hash.All(Uri.IsHexDigit);
-    public static bool ValidSecret(string code) => code.Length == 6 && code.All(char.IsAsciiDigit) || ValidHash(code);
     private static string Hex(BigInteger value) => value.ToString(16);
     private static BigInteger[] Decode(PakeMessage message, int count)
     {
@@ -94,4 +97,5 @@ public sealed class PairingExchange : IDisposable
     }
     public bool VerifyProof(string proof, string sender, string token = "") => PairingExchange.ValidHash(proof) && Safety.Equal(Proof(sender, token), proof);
     public void Dispose() { if (key != null) CryptographicOperations.ZeroMemory(key); key = null; material = null; }
+#endif
 }

@@ -925,6 +925,7 @@ dependencies = [
  "sha2",
  "tc_bigint",
  "tc_jpake",
+ "tc_zeroize",
  "time",
  "tokio",
  "tokio-native-tls",

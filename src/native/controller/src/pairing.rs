@@ -1,8 +1,10 @@
-//! Interoperate with the managed receiver's Bouncy Castle PairingExchange.
+//! Interoperate with Bouncy Castle on the existing pairing protocol.
 //! Use the standard J-PAKE participant for all rounds and key confirmation.
 //! This layer only converts wire representations and binds the transcript to
 //! the already-pinned TLS certificate and the true running controller image.
+mod gate;
 use super::{denied, invalid, is_hex, wire};
+pub use gate::Gate;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
@@ -95,15 +97,14 @@ struct Message {
 }
 
 impl Message {
-    fn parse(value: Value, count: usize, expected: Option<&str>) -> io::Result<Self> {
+    fn parse(value: Value, count: usize, agent: bool) -> io::Result<Self> {
         let msg = serde_json::from_value::<Message>(value)
             .map_err(|_| invalid("Invalid pairing payload."))?;
         if msg.values.len() != count
             || msg
                 .sender
-                .strip_prefix("agent-")
+                .strip_prefix(if agent { "controller-" } else { "agent-" })
                 .is_none_or(|id| !is_hex(id, 32))
-            || expected.is_some_and(|id| id != msg.sender)
         {
             return Err(invalid("Invalid pairing participant or round."));
         }
@@ -118,6 +119,159 @@ impl Message {
     }
 }
 
+/// Shared wire exchange for the Rust controller and either side of the
+/// Windows transport. The host can exchange public messages and request
+/// proofs, but never receives the keying material or the channel key.
+pub struct Exchange {
+    participant: JPakeParticipant<rand::rngs::StdRng>,
+    id: String,
+    agent: bool,
+    binding: String,
+    material: Option<tc_zeroize::Zeroizing<Number>>,
+    key: Option<Zeroizing<[u8; 32]>>,
+}
+
+impl Exchange {
+    pub fn new(agent: bool, secret: &str, fingerprint: &str, binary: &str) -> io::Result<Self> {
+        if !(is_hex(secret, 64) || secret.len() == 6 && secret.bytes().all(|b| b.is_ascii_digit()))
+            || !is_hex(fingerprint, 64)
+            || !is_hex(binary, 64)
+        {
+            return Err(denied());
+        }
+        let role = if agent { "agent" } else { "controller" };
+        let id = format!("{role}-{}", uuid::Uuid::new_v4().simple());
+        let mut participant = JPakeParticipant::new(rand::make_rng::<rand::rngs::StdRng>());
+        participant
+            .init(&JPakeParams::new(&id, secret.as_bytes()))
+            .map_err(|_| denied())?;
+        Ok(Self {
+            participant,
+            id,
+            agent,
+            binding: format!("{fingerprint}|{binary}").to_ascii_uppercase(),
+            material: None,
+            key: None,
+        })
+    }
+
+    pub fn round(&mut self, round: u8) -> io::Result<Value> {
+        let values = match round {
+            1 => {
+                let first = self
+                    .participant
+                    .create_round1_payload_to_send()
+                    .map_err(|_| denied())?;
+                let a = first.knowledge_proof_for_x1();
+                let b = first.knowledge_proof_for_x2();
+                vec![
+                    encode(first.gx1()),
+                    encode(first.gx2()),
+                    encode(a.gv()),
+                    encode(a.r()),
+                    encode(b.gv()),
+                    encode(b.r()),
+                ]
+            }
+            2 => {
+                let second = self
+                    .participant
+                    .create_round2_payload_to_send()
+                    .map_err(|_| denied())?;
+                let proof = second.knowledge_proof_for_x2s();
+                vec![encode(second.a()), encode(proof.gv()), encode(proof.r())]
+            }
+            3 => {
+                let material = self
+                    .participant
+                    .calculate_keying_material()
+                    .map_err(|_| denied())?;
+                let third = self
+                    .participant
+                    .create_round3_payload_to_send(&material)
+                    .map_err(|_| denied())?;
+                self.material = Some(material);
+                vec![encode_tag(third.mac_tag())]
+            }
+            _ => return Err(invalid("Invalid pairing round.")),
+        };
+        Ok(json!({"participantId": self.id, "values": values}))
+    }
+
+    pub fn receive(&mut self, round: u8, value: Value) -> io::Result<()> {
+        let count = match round {
+            1 => 6,
+            2 => 3,
+            3 => 1,
+            _ => return Err(invalid("Invalid pairing round.")),
+        };
+        // tc_jpake also enforces that all later rounds come from the same
+        // participant validated in round one.
+        let msg = Message::parse(value, count, self.agent)?;
+        match round {
+            1 => self
+                .participant
+                .validate_round1_payload_received(&JPakeRound1Payload::new(
+                    &msg.sender,
+                    number(&msg.values[0])?,
+                    number(&msg.values[1])?,
+                    msg.proof(2)?,
+                    msg.proof(4)?,
+                ))
+                .map_err(|_| denied()),
+            2 => self
+                .participant
+                .validate_round2_payload_received(&JPakeRound2Payload::new(
+                    &msg.sender,
+                    number(&msg.values[0])?,
+                    msg.proof(1)?,
+                ))
+                .map_err(|_| denied()),
+            _ => {
+                let material = self.material.take().ok_or_else(denied)?;
+                self.participant
+                    .validate_round3_payload_received(
+                        &JPakeRound3Payload::new(&msg.sender, decode_tag(&msg.values[0])?),
+                        &material,
+                    )
+                    .map_err(|_| denied())?;
+                let raw = Zeroizing::new(ArrayEncoding::<u8>::to_be(&*material));
+                let offset = raw.iter().position(|v| *v != 0).ok_or_else(denied)?;
+                let mut key = Zeroizing::new([0u8; 32]);
+                Hkdf::<Sha256>::new(None, &raw[offset..])
+                    .expand(format!("{PROTOCOL}|{}", self.binding).as_bytes(), &mut *key)
+                    .map_err(|_| denied())?;
+                self.key = Some(key);
+                Ok(())
+            }
+        }
+    }
+
+    fn mac(&self, agent: bool, token: &str) -> io::Result<Hmac<Sha256>> {
+        let key = self.key.as_ref().ok_or_else(denied)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.as_ref()).map_err(|_| denied())?;
+        let role = if agent { "agent" } else { "controller" };
+        mac.update(format!("{PROTOCOL}|{role}|{}|", self.binding).as_bytes());
+        mac.update(token.as_bytes());
+        Ok(mac)
+    }
+
+    pub fn proof(&self, token: &str) -> io::Result<String> {
+        Ok(hex::encode_upper(
+            self.mac(self.agent, token)?.finalize().into_bytes(),
+        ))
+    }
+
+    pub fn verify(&self, proof: &str, token: &str) -> io::Result<()> {
+        if !is_hex(proof, 64) {
+            return Err(denied());
+        }
+        self.mac(!self.agent, token)?
+            .verify_slice(&hex::decode(proof).map_err(|_| denied())?)
+            .map_err(|_| denied())
+    }
+}
+
 pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     ticket: &str,
@@ -125,25 +279,11 @@ pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
     binary: &str,
     machine: &str,
 ) -> io::Result<Zeroizing<String>> {
-    if ![ticket, fingerprint, binary]
-        .into_iter()
-        .all(|s| is_hex(s, 64))
-    {
+    if !is_hex(ticket, 64) {
         return Err(denied());
     }
-    let id = format!("controller-{}", uuid::Uuid::new_v4().simple());
-    let mut participant = JPakeParticipant::new(rand::make_rng::<rand::rngs::StdRng>());
-    participant
-        .init(&JPakeParams::new(&id, ticket.as_bytes()))
-        .map_err(|_| denied())?;
-    let first = participant
-        .create_round1_payload_to_send()
-        .map_err(|_| denied())?;
-    let a = first.knowledge_proof_for_x1();
-    let b = first.knowledge_proof_for_x2();
-    let round = json!({"participantId": id, "values":[
-        encode(first.gx1()), encode(first.gx2()), encode(a.gv()), encode(a.r()), encode(b.gv()), encode(b.r())
-    ]});
+    let mut exchange = Exchange::new(false, ticket, fingerprint, binary)?;
+    let round = exchange.round(1)?;
     let request = wire::Request::new(
         "pair.v2",
         "",
@@ -154,80 +294,21 @@ pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
         60,
     );
     wire::send(stream, &request).await?;
-    let first = Message::parse(wire::reply(stream, &request.id).await?, 6, None)?;
-    participant
-        .validate_round1_payload_received(&JPakeRound1Payload::new(
-            &first.sender,
-            number(&first.values[0])?,
-            number(&first.values[1])?,
-            first.proof(2)?,
-            first.proof(4)?,
-        ))
-        .map_err(|_| denied())?;
-
-    let second = participant
-        .create_round2_payload_to_send()
-        .map_err(|_| denied())?;
-    let proof = second.knowledge_proof_for_x2s();
-    wire::send(stream, &json!({"participantId":id,"values":[encode(second.a()),encode(proof.gv()),encode(proof.r())]})).await?;
-    let second = Message::parse(wire::read(stream).await?, 3, Some(&first.sender))?;
-    participant
-        .validate_round2_payload_received(&JPakeRound2Payload::new(
-            &second.sender,
-            number(&second.values[0])?,
-            second.proof(1)?,
-        ))
-        .map_err(|_| denied())?;
-
-    let keying = participant
-        .calculate_keying_material()
-        .map_err(|_| denied())?;
-    let third = participant
-        .create_round3_payload_to_send(&keying)
-        .map_err(|_| denied())?;
-    wire::send(
-        stream,
-        &json!({"participantId":id,"values":[encode_tag(third.mac_tag())]}),
-    )
-    .await?;
-    let third = Message::parse(wire::read(stream).await?, 1, Some(&first.sender))?;
-    participant
-        .validate_round3_payload_received(
-            &JPakeRound3Payload::new(&third.sender, decode_tag(&third.values[0])?),
-            &keying,
-        )
-        .map_err(|_| denied())?;
-
-    let raw = Zeroizing::new(ArrayEncoding::<u8>::to_be(&*keying));
-    let offset = raw.iter().position(|v| *v != 0).ok_or_else(denied)?;
-    let mut key = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(None, &raw[offset..])
-        .expand(
-            format!("{PROTOCOL}|{fingerprint}|{binary}").as_bytes(),
-            &mut *key,
-        )
-        .map_err(|_| denied())?;
-    let mac = |role: &str, token: &str| {
-        let mut hmac =
-            Hmac::<Sha256>::new_from_slice(&*key).expect("SHA256 HMAC supports 32-byte keys");
-        hmac.update(format!("{PROTOCOL}|{role}|{fingerprint}|{binary}|").as_bytes());
-        hmac.update(token.as_bytes());
-        hmac
-    };
-    let proof = hex::encode_upper(mac("controller", "").finalize().into_bytes());
-    wire::send(stream, &json!({"proof":proof})).await?;
+    exchange.receive(1, wire::reply(stream, &request.id).await?)?;
+    for round in [2, 3] {
+        wire::send(stream, &exchange.round(round)?).await?;
+        exchange.receive(round, wire::read(stream).await?)?;
+    }
+    wire::send(stream, &json!({"proof":exchange.proof("")?})).await?;
     let mut grant = wire::reply(stream, &request.id).await?;
     let Value::String(token) = grant["token"].take() else {
         return Err(denied());
     };
     let token = Zeroizing::new(token);
-    let proof = grant["proof"].as_str().ok_or_else(denied)?;
-    if !is_hex(&token, 64) || !is_hex(proof, 64) {
+    if !is_hex(&token, 64) {
         return Err(denied());
     }
-    mac("agent", &token)
-        .verify_slice(&hex::decode(proof).map_err(|_| denied())?)
-        .map_err(|_| denied())?;
+    exchange.verify(grant["proof"].as_str().ok_or_else(denied)?, &token)?;
     Ok(token)
 }
 
@@ -280,6 +361,26 @@ mod tests {
                 .unwrap();
         assert_eq!(*result.unwrap(), "E".repeat(64));
         assert!(child.wait().await.unwrap().success());
+    }
+
+    #[test]
+    fn both_roles_confirm_the_same_grant_only_after_round_three() {
+        let pin = "A".repeat(64);
+        let binary = "b".repeat(64);
+        let mut agent = Exchange::new(true, "000123", &pin, &binary).unwrap();
+        let mut client = Exchange::new(false, "000123", &pin, &binary.to_uppercase()).unwrap();
+        for n in 1..=3 {
+            let a = agent.round(n).unwrap();
+            let b = client.round(n).unwrap();
+            assert!(client.proof("").is_err());
+            agent.receive(n, b).unwrap();
+            client.receive(n, a).unwrap();
+        }
+        agent.verify(&client.proof("").unwrap(), "").unwrap();
+        let proof = agent.proof("token").unwrap();
+        client.verify(&proof, "token").unwrap();
+        assert!(client.verify(&proof, "other").is_err());
+        assert!(agent.verify(&proof, "token").is_err());
     }
 
     #[test]

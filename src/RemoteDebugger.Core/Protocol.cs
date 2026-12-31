@@ -103,6 +103,7 @@ public static class Safety
         return path;
     }
 }
+#if !RD_NATIVE_DESKTOP
 public sealed class PairingGate(TimeProvider? clock = null)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(5);
@@ -164,3 +165,4 @@ public sealed class PairingGate(TimeProvider? clock = null)
         return expected != null && Safety.Equal(expected, candidate) && CompleteAttempt(expected);
     }
 }
+#endif

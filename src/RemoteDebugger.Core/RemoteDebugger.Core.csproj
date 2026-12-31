@@ -3,6 +3,6 @@
 <PropertyGroup Condition="'$(NativeStandby)' == 'true' and '$(NativeDesktopDir)' != '' and '$(TrialReceiverUpdater)' == ''">
   <DefineConstants>$(DefineConstants);RD_NATIVE_DESKTOP</DefineConstants>
 </PropertyGroup>
-<ItemGroup>
+<ItemGroup Condition="'$(NativeStandby)' != 'true' or '$(NativeDesktopDir)' == '' or '$(TrialReceiverUpdater)' != ''">
   <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
 </ItemGroup></Project>

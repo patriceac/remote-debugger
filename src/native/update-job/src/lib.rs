@@ -3,6 +3,7 @@
 mod authenticode;
 pub mod catalog;
 pub mod durable;
+pub mod identity;
 pub mod mailbox;
 mod manifest;
 mod order;

@@ -7,8 +7,12 @@ namespace RemoteDebugger;
 
 internal sealed class UpdateAdminStore(string root, string trustedPublicKey = UpdateAdminProof.TrustedPublicKey)
 {
+#if RD_NATIVE_DESKTOP
+    private sealed record Recovery(byte[] ProtectedKey, InternetSettings? Settings);
+#else
     private sealed record Recovery(string Kind, string PrivateKey, InternetSettings? Settings);
     private const string RecoveryKind = "RemoteDebugger.AdminRecovery.v1";
+#endif
     private string KeyPath => Path.Combine(root, "update-admin.dpapi");
     internal string PendingPath => Path.Combine(root, "admin.pending.rdadmin");
 
@@ -36,11 +40,16 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         get
         {
             if (!File.Exists(KeyPath)) return false;
+#if RD_NATIVE_DESKTOP
+            try { return UpdateAdminProof.Query(1, new { root = Path.GetFullPath(root), trusted = trustedPublicKey })[0] == 1; }
+#else
             try { using var key = Open(); return true; }
+#endif
             catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException) { return false; }
         }
     }
 
+#if !RD_NATIVE_DESKTOP
     private ECDsa Open()
     {
         byte[] bytes = Vault.Read(KeyPath);
@@ -61,7 +70,6 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         catch { key.Dispose(); throw; }
     }
 
-#if !RD_NATIVE_DESKTOP
     internal CatalogEntry Sign(CatalogEntry entry)
     {
         RequireController();
@@ -79,8 +87,15 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
 
     public string Sign(string nonce, string target, string operation, string binary)
     {
+#if RD_NATIVE_DESKTOP
+        return Convert.ToBase64String(UpdateAdminProof.Query(2, new
+        {
+            root = Path.GetFullPath(root), trusted = trustedPublicKey, nonce, target, operation, binary
+        }));
+#else
         using var key = Open();
         return UpdateAdminProof.Sign(key, nonce, target, operation, binary);
+#endif
     }
 
     // Keep recovery authority intact, but a removed PC cannot use this private profile.
@@ -103,6 +118,9 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
     public X509Certificate2 CreateClientCertificate()
     {
         RequireController();
+#if RD_NATIVE_DESKTOP
+        return NativeIdentity.Controller(root, trustedPublicKey);
+#else
         using var key = Open();
         var request = new CertificateRequest("CN=RemoteDebugger Controller", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
@@ -112,6 +130,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         byte[] pfx = generated.Export(X509ContentType.Pfx);
         try { return new X509Certificate2(pfx, (string?)null, X509KeyStorageFlags.UserKeySet); }
         finally { CryptographicOperations.ZeroMemory(pfx); }
+#endif
     }
 
     public MobileEnrollmentEnvelope EnrollMobile(MobileEnrollmentRequest phone, InternetSettings relay,
@@ -120,6 +139,9 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         RequireController();
         if (!relay.IsProtected || relay != InternetSettings.Load(root))
             throw new UnauthorizedAccessException("Phone pairing requires the current private network.");
+#if RD_NATIVE_DESKTOP
+        return NativeMobileIdentity.Enroll(root, phone, relay, now, receiveOnly ? null : PhoneComputers(), receiveOnly, trustedPublicKey);
+#else
         using var authority = Open();
         var profile = new { relay.RelayUrl, relay.GroupId };
         var envelope = MobileEnrollment.Create(phone, authority, profile, relay.GroupId, now,
@@ -128,6 +150,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         if (!receiveOnly && JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options).Length > MobileEnrollment.MaximumBytes)
             return MobileEnrollment.Create(phone, authority, profile, relay.GroupId, now, receiveOnly: false);
         return envelope;
+#endif
     }
 
     private MobileComputer[] PhoneComputers()
@@ -168,17 +191,29 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         if (certificate == null) return false;
         try
         {
+#if RD_NATIVE_DESKTOP
+            return UpdateAdminProof.Query(4, new { certificate = certificate.GetRawCertData(), trusted = trustedPublicKey })[0] == 1;
+#else
             using var parsed = new X509Certificate2(certificate);
             using var key = parsed.GetECDsaPublicKey();
             return key != null && parsed.NotBefore.ToUniversalTime() <= DateTime.UtcNow &&
                 parsed.NotAfter.ToUniversalTime() > DateTime.UtcNow &&
                 Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()) == trustedPublicKey;
+#endif
         }
         catch (CryptographicException) { return false; }
     }
 
     public void Export(string path, string password)
     {
+#if RD_NATIVE_DESKTOP
+        var metadata = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            root = Path.GetFullPath(root), trusted = trustedPublicKey, id = Guid.NewGuid().ToString("N"),
+            settings = InternetSettings.Load(root)
+        }, Json.Options);
+        File.WriteAllBytes(path, ProtectedSetup.Run(3, metadata, [], password));
+#else
         using var key = Open();
         byte[] privateKey = key.ExportPkcs8PrivateKey();
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(new Recovery(RecoveryKind,
@@ -189,11 +224,20 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
             File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options));
         }
         finally { CryptographicOperations.ZeroMemory(privateKey); CryptographicOperations.ZeroMemory(plain); }
+#endif
     }
 
     public void Restore(string path, string password)
     {
         if (new FileInfo(path).Length > ProtectedSetup.MaximumBytes) throw new InvalidDataException("Invalid admin recovery file.");
+#if RD_NATIVE_DESKTOP
+        var envelope = ProtectedSetup.Read(File.ReadAllBytes(path));
+        var restored = ProtectedSetup.Run(4, JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options),
+            System.Text.Encoding.ASCII.GetBytes(trustedPublicKey), password);
+        var recovery = JsonSerializer.Deserialize<Recovery>(restored, Json.Options)
+            ?? throw new InvalidDataException("Invalid admin recovery file.");
+        CommitRecovery(recovery.Settings, () => Vault.SaveProtected(KeyPath, recovery.ProtectedKey));
+#else
         byte[] plain = ProtectedSetup.Read(File.ReadAllBytes(path)).Open(password);
         byte[]? privateKey = null;
         try
@@ -202,21 +246,27 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
             if (recovery?.Kind != RecoveryKind) throw new InvalidDataException("This file does not contain admin recovery access.");
             privateKey = Convert.FromBase64String(recovery.PrivateKey);
             using var key = ReadKey(privateKey);
-            _ = recovery.Settings?.WithoutSecrets();
-            string pendingSetup = new SecurityMigrationStore(root).PendingSetupPath;
-            bool completedSetup = recovery.Settings?.SecurityId.Length > 0 && File.Exists(pendingSetup) &&
-                ProtectedSetup.Read(File.ReadAllBytes(pendingSetup)).ProfileId == recovery.Settings.SecurityId;
-            // Authenticate and validate the entire recovery before changing saved access.
-            if (!IsAdmin) AdminMaintenancePreference.Save(root, false);
-            recovery.Settings?.Save(root);
-            Vault.Save(KeyPath, privateKey);
-            if (completedSetup) File.Delete(pendingSetup);
+            CommitRecovery(recovery.Settings, () => Vault.Save(KeyPath, privateKey));
         }
         finally
         {
             CryptographicOperations.ZeroMemory(plain);
             if (privateKey != null) CryptographicOperations.ZeroMemory(privateKey);
         }
+#endif
+    }
+
+    private void CommitRecovery(InternetSettings? settings, Action saveKey)
+    {
+        _ = settings?.WithoutSecrets();
+        string pendingSetup = new SecurityMigrationStore(root).PendingSetupPath;
+        bool completedSetup = settings?.SecurityId.Length > 0 && File.Exists(pendingSetup) &&
+            ProtectedSetup.Read(File.ReadAllBytes(pendingSetup)).ProfileId == settings.SecurityId;
+        // Authenticate and validate the entire recovery before changing saved access.
+        if (!IsAdmin) AdminMaintenancePreference.Save(root, false);
+        settings?.Save(root);
+        saveKey();
+        if (completedSetup) File.Delete(pendingSetup);
     }
 
     public void Import(string path)

@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+#if !RD_NATIVE_DESKTOP
 using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
+#endif
 
 namespace RemoteDebugger.Core;
 
@@ -11,6 +13,37 @@ public sealed record ProtectedSetup(string Format, string ProfileId, string Salt
 {
     public const string FormatName = "RemoteDebugger.ProtectedSetup.v1";
     public const int MaximumBytes = 16384;
+#if RD_NATIVE_DESKTOP
+    private delegate int Transform(int op, byte[] document, nuint len, byte[] data, nuint size,
+        byte[] password, nuint count, NativeSecurity.Emit emit);
+
+    internal static byte[] Run(int op, byte[] document, byte[] data, string passphrase)
+    {
+        var transform = NativeSecurity.Export<Transform>("rd_protected_setup");
+        byte[] password = Encoding.UTF8.GetBytes(passphrase);
+        try
+        {
+            return NativeSecurity.Receive(emit => transform(op, document, (nuint)document.Length,
+                data, (nuint)data.Length, password, (nuint)password.Length, emit));
+        }
+        finally { CryptographicOperations.ZeroMemory(password); }
+    }
+
+    public static ProtectedSetup Seal(byte[] plaintext, string passphrase, string profileId)
+    {
+        if (passphrase.Length is < 16 or > 1024) throw new ArgumentException("Use a passphrase of at least 16 characters.");
+        return Read(Run(0, Encoding.UTF8.GetBytes(profileId), plaintext, passphrase));
+    }
+
+    public byte[] Open(string passphrase)
+    {
+        if (passphrase.Length is < 1 or > 1024) throw new CryptographicException("Incorrect passphrase or damaged setup file.");
+        try { return Run(1, JsonSerializer.SerializeToUtf8Bytes(this, Json.Options), [], passphrase); }
+        catch (CryptographicException) { throw new CryptographicException("Incorrect passphrase or damaged setup file."); }
+    }
+
+    public void Validate() => Run(2, JsonSerializer.SerializeToUtf8Bytes(this, Json.Options), [], "");
+#else
     private byte[] AssociatedData => Encoding.UTF8.GetBytes(FormatName + "|" + ProfileId);
 
     public static ProtectedSetup Seal(byte[] plaintext, string passphrase, string profileId)
@@ -53,6 +86,7 @@ public sealed record ProtectedSetup(string Format, string ProfileId, string Salt
             throw new InvalidDataException("Invalid protected setup file.");
     }
 
+#endif
     public static ProtectedSetup Read(byte[] data)
     {
         if (data.Length > MaximumBytes) throw new InvalidDataException("Setup file is too large.");
@@ -60,6 +94,7 @@ public sealed record ProtectedSetup(string Format, string ProfileId, string Salt
         envelope.Validate(); return envelope;
     }
 
+#if !RD_NATIVE_DESKTOP
     private static bool ValidBase64(string? value, int min, int max)
     {
         if (value == null || value.Length > (max + 2) / 3 * 4) return false;
@@ -78,4 +113,5 @@ public sealed record ProtectedSetup(string Format, string ProfileId, string Salt
         try { generator.GenerateBytes(password, key); return key; }
         finally { CryptographicOperations.ZeroMemory(password); parameters.Clear(); }
     }
+#endif
 }

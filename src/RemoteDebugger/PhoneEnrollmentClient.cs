@@ -18,9 +18,13 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
         {
             get
             {
+#if RD_NATIVE_DESKTOP
+                return MobileController.Query<string>(new { op = "digits", Phone.PublicKey, Phone.EncryptionKey, Challenge });
+#else
                 var input = Encoding.UTF8.GetBytes($"RD.Pair.1|{Phone.PublicKey}|{Phone.EncryptionKey}|{Challenge}");
                 uint number = BinaryPrimitives.ReadUInt32BigEndian(SHA256.HashData(input));
                 return (number % 10000).ToString("D4", CultureInfo.InvariantCulture);
+#endif
             }
         }
     }
@@ -44,21 +48,32 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
 
     private static string Token(JsonElement result)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeMobileIdentity.Response<string>(new { op = "token", result });
+#else
         string token = result.Str("token");
         if (!PairingExchange.ValidHash(token) || result.Long("expiresUnix") <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             throw new InvalidDataException();
         return token;
+#endif
     }
 
     internal async Task ClaimAsync(string secret, string code, CancellationToken ct)
     {
+#if RD_NATIVE_DESKTOP
+        if (!MobileController.Query<bool>(new { op = "claim", code })) throw new ArgumentException(nameof(code));
+#else
         if (code.Length != 6 || !code.All(char.IsAsciiDigit)) throw new ArgumentException(nameof(code));
+#endif
         CheckOk(await PostAsync("claim", new { secret, name = Name, code }, ct));
     }
 
     internal async Task<Match?> PollAsync(string secret, CancellationToken ct)
     {
         var result = await PostAsync("poll", new { secret }, ct);
+#if RD_NATIVE_DESKTOP
+        return NativeMobileIdentity.Response<Match?>(new { op = "poll", result });
+#else
         if (result.Str("state") == "waiting") return null;
         var phone = new MobileEnrollmentRequest(result.Str("publicKey"), result.Str("encryptionKey"));
         string challenge = result.Str("challenge"), name = result.Str("name");
@@ -69,13 +84,19 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
             throw new InvalidDataException();
         return new(name, phone, challenge, result.Long("expiresUnix"),
             result.TryGetProperty("controllerPairing", out var capable) && capable.ValueKind == JsonValueKind.True);
+#endif
     }
 
     internal async Task ApproveAsync(string secret, Match match, bool controller, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var now = DateTimeOffset.UtcNow;
+#if RD_NATIVE_DESKTOP
+        if (!MobileController.Query<bool>(new { op = "approve", match.ExpiresUnix, match.ControllerPairing,
+                controller, now = now.ToUnixTimeSeconds() }))
+#else
         if (match.ExpiresUnix <= now.ToUnixTimeSeconds() || controller && !match.ControllerPairing)
+#endif
             throw new InvalidOperationException();
         var envelope = new UpdateAdminStore(root).EnrollMobile(match.Phone, relay, now, receiveOnly: !controller);
         var result = await PostAsync("approve", new
@@ -83,9 +104,7 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
             secret, match.Challenge, envelope, controller,
             controllerExpiresUnix = controller ? now.Add(MobileController.Lifetime).ToUnixTimeSeconds() : 0
         }, ct);
-        CheckOk(result);
-        if (controller && (!result.TryGetProperty("controller", out var approved) || approved.ValueKind != JsonValueKind.True))
-            throw new InvalidDataException();
+        CheckOk(result, controller);
     }
 
     internal async Task CancelAsync(string secret)
@@ -94,9 +113,15 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException) { /* Invitations also expire on the relay. */ }
     }
 
-    private static void CheckOk(JsonElement result)
+    private static void CheckOk(JsonElement result, bool controller = false)
     {
+#if RD_NATIVE_DESKTOP
+        if (!NativeMobileIdentity.Response<bool>(new { op = "confirm", result, controller })) throw new InvalidDataException();
+#else
         if (!result.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True) throw new InvalidDataException();
+        if (controller && (!result.TryGetProperty("controller", out var approved) || approved.ValueKind != JsonValueKind.True))
+            throw new InvalidDataException();
+#endif
     }
 
     private async Task<JsonElement> PostAsync(string action, object data, CancellationToken ct)

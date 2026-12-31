@@ -22,6 +22,16 @@ mod host_instance;
 #[cfg(windows)]
 mod heartbeat;
 #[cfg(windows)]
+mod identity;
+#[cfg(windows)]
+mod mobile_identity;
+#[cfg(windows)]
+mod pairing;
+#[cfg(windows)]
+mod private_access;
+#[cfg(windows)]
+mod protected_setup;
+#[cfg(windows)]
 mod startup;
 #[cfg(windows)]
 mod clipboard;

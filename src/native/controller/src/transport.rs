@@ -104,7 +104,25 @@ fn client_config(key: SecretKey, fingerprint: &str) -> io::Result<ClientConfig> 
     }
     let der = key.to_pkcs8_der().map_err(|_| denied())?;
     let private = PrivatePkcs8KeyDer::from(der.as_bytes());
-    let keys = KeyPair::from_pkcs8_der_and_sign_algo(&private, &PKCS_ECDSA_P256_SHA256)
+    let certificate = controller_certificate(&private)?;
+    let builder = ClientConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?;
+    let pin = Pin {
+        fingerprint: fingerprint.to_ascii_uppercase(),
+        algorithms: builder.crypto_provider().signature_verification_algorithms,
+    };
+    builder
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(pin))
+        .with_client_auth_cert(vec![certificate], private.clone_key().into())
+        .map_err(io::Error::other)
+}
+
+pub fn controller_certificate(
+    private: &PrivatePkcs8KeyDer<'_>,
+) -> io::Result<CertificateDer<'static>> {
+    let keys = KeyPair::from_pkcs8_der_and_sign_algo(private, &PKCS_ECDSA_P256_SHA256)
         .map_err(|_| denied())?;
     let mut params = CertificateParams::default();
     params.distinguished_name = rcgen::DistinguishedName::new();
@@ -117,18 +135,7 @@ fn client_config(key: SecretKey, fingerprint: &str) -> io::Result<ClientConfig> 
     params.not_before = now - time::Duration::minutes(5);
     params.not_after = now + time::Duration::hours(1);
     let certificate = params.self_signed(&keys).map_err(|_| denied())?;
-    let builder = ClientConfig::builder_with_provider(Arc::new(provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?;
-    let pin = Pin {
-        fingerprint: fingerprint.to_ascii_uppercase(),
-        algorithms: builder.crypto_provider().signature_verification_algorithms,
-    };
-    builder
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(pin))
-        .with_client_auth_cert(vec![certificate.into()], private.clone_key().into())
-        .map_err(io::Error::other)
+    Ok(certificate.into())
 }
 
 pub(super) struct Route {

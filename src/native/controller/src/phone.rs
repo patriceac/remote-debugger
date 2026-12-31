@@ -1,6 +1,7 @@
 //! User-initiated Android pairing. The UI can display a challenge, but cannot
 //! manufacture a match, change its keys, or grant a role the phone did not offer.
 mod envelope;
+pub use envelope::{seal_for_keys, verify_credential};
 
 use super::{Controller, denied, invalid, is_hex, session};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -40,14 +41,7 @@ pub struct PhoneQr {
 }
 impl PhoneQr {
     fn parse(value: &Value, install: Option<&str>) -> io::Result<Self> {
-        let token = value["token"]
-            .as_str()
-            .filter(|t| is_hex(t, 64))
-            .ok_or_else(invalid_phone)?;
-        let expires = value["expiresUnix"]
-            .as_i64()
-            .filter(|&t| t > now())
-            .ok_or_else(invalid_phone)?;
+        let (token, expires) = invitation(value)?;
         let text = Zeroizing::new(match install {
             Some(url) => format!("{}/install#{token}", url.trim_end_matches('/')),
             None => format!("RDPAIR1:{token}"),
@@ -84,6 +78,50 @@ impl PhoneQr {
         }
         self.installer.as_ref().map(|s| s.as_str())
     }
+}
+
+pub fn invitation(value: &Value) -> io::Result<(&str, i64)> {
+    let token = value["token"]
+        .as_str()
+        .filter(|t| is_hex(t, 64))
+        .ok_or_else(invalid_phone)?;
+    let expires = value["expiresUnix"]
+        .as_i64()
+        .filter(|&t| t > now())
+        .ok_or_else(invalid_phone)?;
+    Ok((token, expires))
+}
+
+pub fn valid_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit())
+}
+
+pub fn verification_digits(public: &str, encryption: &str, challenge: &str) -> String {
+    let data = format!("RD.Pair.1|{public}|{encryption}|{challenge}");
+    let hash = Sha256::digest(data.as_bytes());
+    let number = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 10000;
+    format!("{number:04}")
+}
+
+/// Validate the relay message before the Windows dialog displays a match.
+pub fn parse_match(value: Value) -> io::Result<Value> {
+    Ok(match Candidate::parse(value)? {
+        None => Value::Null,
+        Some(p) => {
+            json!({"name":p.name,"phone":{"publicKey":p.public_key,"encryptionKey":p.encryption_key},
+            "challenge":p.challenge,"expiresUnix":p.expires_unix,"controllerPairing":p.controller_pairing})
+        }
+    })
+}
+
+pub fn check_role(expires: i64, offered: bool, controller: bool, at: i64) -> io::Result<()> {
+    if expires <= at {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    if controller && !offered {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 struct Attempt {
@@ -154,22 +192,10 @@ impl Candidate {
         Ok(Some(p))
     }
     fn digits(&self) -> String {
-        let data = format!(
-            "RD.Pair.1|{}|{}|{}",
-            self.public_key, self.encryption_key, self.challenge
-        );
-        let hash = Sha256::digest(data.as_bytes());
-        let number = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 10000;
-        format!("{number:04}")
+        verification_digits(&self.public_key, &self.encryption_key, &self.challenge)
     }
     fn check(&self, controller: bool, at: i64) -> io::Result<()> {
-        if self.expires_unix <= at {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        if controller && !self.controller_pairing {
-            return Err(denied());
-        }
-        Ok(())
+        check_role(self.expires_unix, self.controller_pairing, controller, at)
     }
 }
 /// A relay match is intentionally immutable and inseparable from the invitation
@@ -269,7 +295,7 @@ impl PhonePairing {
     }
     pub fn claim(&self, code: &str) -> io::Result<PhoneMatch> {
         self.check()?;
-        if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit()) {
+        if !valid_code(code) {
             return Err(invalid("Expected six digits."));
         }
         let result = self.post(
