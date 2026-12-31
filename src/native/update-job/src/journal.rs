@@ -8,7 +8,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     #[serde(flatten)]
@@ -112,12 +112,19 @@ impl Journal<'_> {
         Ok(entry)
     }
 
-    pub fn abandon(&self) -> io::Result<()> {
+    // A forward repair can supersede an interrupted decision. Only its exact
+    // pending release, slot, backup hashes and restart policy may be consumed.
+    fn require_pending(&self, expected: &Entry) -> io::Result<()> {
+        require(self.pending()?.as_ref() == Some(expected))
+    }
+
+    pub fn abandon(&self, expected: &Entry) -> io::Result<()> {
+        self.require_pending(expected)?;
         remove(&self.0.install.join(PENDING))
     }
 
-    pub fn commit(&self) -> io::Result<()> {
-        let next = self.pending()?.ok_or(io::ErrorKind::InvalidData)?;
+    pub fn commit(&self, next: &Entry) -> io::Result<()> {
+        self.require_pending(next)?;
         if self.failed()?.as_ref() == Some(&next.release.sha256) {
             remove(&self.0.install.join(FAILED))?;
         }
@@ -125,7 +132,7 @@ impl Journal<'_> {
         if next.held_back_sha256.is_none()
             && self.last()?.is_some_and(|e| e.release == next.release)
         {
-            self.abandon()
+            self.abandon(next)
         } else {
             replace(
                 &self.0.install.join(PENDING),
@@ -149,7 +156,7 @@ impl Journal<'_> {
     }
 
     pub fn restore(&self, entry: &Entry, stop: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        entry.validate()?;
+        self.require_pending(entry)?;
         // Verify before shutdown and keep the backups pinned through the swap.
         let mut backups = Vec::new();
         for (i, expected) in entry.hashes.iter().enumerate() {
@@ -163,6 +170,7 @@ impl Journal<'_> {
         }
         if !self.unchanged(entry)? {
             stop()?;
+            self.require_pending(entry)?;
             self.restore_files(entry)?;
         }
         replace(&self.0.install.join(PENDING), &self.0.install.join(FAILED))
@@ -329,11 +337,11 @@ mod tests {
             let journal = Journal(paths);
             let old = release("0.12.6", b"old");
             let new = release("0.12.7", b"new");
-            journal.begin(&old, true, false, None, false).unwrap();
+            let first = journal.begin(&old, true, false, None, false).unwrap();
             for path in &paths.targets {
                 save(path, b"old").unwrap();
             }
-            journal.commit().unwrap();
+            journal.commit(&first).unwrap();
             remove(paths.broker()).unwrap();
             journal.begin(&new, false, true, None, false).unwrap();
             for path in &paths.targets[..n] {
@@ -359,6 +367,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_superseded_decision_cannot_consume_the_pending_repair() -> io::Result<()> {
+        let fixture = Fixture::new();
+        let p = &fixture.paths;
+        let journal = Journal(p);
+        save(p.app(), b"old")?;
+        let release = release("0.12.7", b"new");
+        let stale = journal.begin(&release, false, false, None, false)?;
+        let current = journal.begin(&release, true, false, None, true)?;
+        save(p.app(), b"new")?;
+        assert!(journal.abandon(&stale).is_err());
+        assert!(journal.commit(&stale).is_err());
+        assert!(
+            journal
+                .restore(&stale, || panic!("stale shutdown"))
+                .is_err()
+        );
+        assert_eq!(journal.pending()?, Some(current));
+        assert_eq!(hash(p.app())?, release.sha256);
+        Ok(())
     }
 
     #[test]
@@ -398,20 +428,20 @@ mod tests {
         for p in &paths.targets[..2] {
             save(p, b"old").unwrap();
         }
-        journal.begin(&new, false, false, None, false).unwrap();
+        let install = journal.begin(&new, false, false, None, false).unwrap();
         for p in &paths.targets[..2] {
             save(p, b"new").unwrap();
         }
-        journal.commit().unwrap();
+        journal.commit(&install).unwrap();
         remove(paths.broker()).unwrap();
-        journal.begin(&new, false, false, None, true).unwrap();
+        let repair = journal.begin(&new, false, false, None, true).unwrap();
         save(paths.broker(), b"new").unwrap();
-        journal.commit().unwrap();
+        journal.commit(&repair).unwrap();
         assert_eq!(journal.rollback_pair(&new, "").unwrap().2, old.sha256);
-        journal
+        let rollback = journal
             .begin(&old, false, false, Some(&new.sha256), false)
             .unwrap();
-        journal.commit().unwrap();
+        journal.commit(&rollback).unwrap();
         assert_eq!(
             journal.last().unwrap().unwrap().held_back_sha256,
             Some(new.sha256)

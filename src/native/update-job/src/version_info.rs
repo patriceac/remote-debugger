@@ -103,4 +103,29 @@ impl VersionInfo {
         String::from_utf16(s.strip_suffix(&[0]).unwrap_or(s))
             .map_err(|_| io::ErrorKind::InvalidData.into())
     }
+
+    pub(crate) fn signed_file_version(&self) -> io::Result<String> {
+        let label = self.string("FileVersion")?;
+        check_version(&label, self.query(r"\", true)?)?;
+        Ok(label)
+    }
+}
+
+// The installer uses the numeric VS_FIXEDFILEINFO version. A signed update
+// must identify the same release through its localized FileVersion string.
+fn check_version(label: &str, fixed: &[u16]) -> io::Result<()> {
+    require(fixed.len() >= 26 && fixed[..2] == [0x04bd, 0xfeef])?;
+    require(version(label)? == [fixed[5], fixed[4], fixed[7], fixed[6]].map(u32::from))
+}
+
+#[test]
+fn signed_version_requires_the_numeric_release_including_revision() {
+    let mut fixed = [0; 26];
+    fixed[..8].copy_from_slice(&[0x04bd, 0xfeef, 0, 1, 12, 0, 0, 7]);
+    assert!(check_version("0.12.7", &fixed).is_ok());
+    assert!(check_version("0.12.8.0", &fixed).is_err());
+    fixed[6] = 1;
+    assert!(check_version("0.12.7", &fixed).is_err());
+    assert!(check_version("0.12.7.1", &fixed).is_ok());
+    assert!(check_version("0.12.7.1", &fixed[..7]).is_err());
 }

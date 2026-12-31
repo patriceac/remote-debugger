@@ -2,15 +2,12 @@
 mod dialog;
 
 use rd_controller::{Controller, jobs::Submission};
-use rd_update_job::{
-    MaintenanceOrder, Publisher, WindowsManifest, digest_id, user_package::UserPackage,
-};
+use rd_update_job::{MaintenanceOrder, Publisher, WindowsManifest, digest_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io;
 
-const GAME: &str = "solitaire-collection";
-const DEBUGGER: &str = "remote-debugger";
+const DEBUGGER: &str = MaintenanceOrder::PRODUCT;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,34 +60,10 @@ impl Status {
     }
 }
 
-struct Release {
-    product: String,
-    version: String,
-    sha256: String,
-}
-
-fn release(
-    client: &Controller,
-    software: bool,
-    cancelled: &dyn Fn() -> bool,
-) -> io::Result<Release> {
-    let bytes = client.maintenance_release(software, cancelled)?;
-    if software {
-        let package = UserPackage::parse(&bytes, None)?;
-        Ok(Release {
-            product: package.product,
-            version: package.version,
-            sha256: package.sha256,
-        })
-    } else {
-        let publisher = Publisher::inspect(&std::env::current_exe()?)?;
-        let item = WindowsManifest::parse(&bytes, &publisher)?;
-        Ok(Release {
-            product: item.product,
-            version: item.version,
-            sha256: item.sha256,
-        })
-    }
+fn release(client: &Controller, cancelled: &dyn Fn() -> bool) -> io::Result<WindowsManifest> {
+    let bytes = client.maintenance_release(cancelled)?;
+    let publisher = Publisher::inspect(&std::env::current_exe()?)?;
+    WindowsManifest::parse(&bytes, &publisher)
 }
 
 fn status(client: &Controller, cancelled: &dyn Fn() -> bool) -> io::Result<Status> {
@@ -116,37 +89,15 @@ pub(super) fn cli<'a>(
         return Ok(status.for_cli());
     }
     let target = status.find(&option("--device").to_ascii_uppercase())?;
-    let package = option("--package");
-    let invalid = || {
-        io::Error::other(
-            "Unknown package, missing installed version, or invalid maintenance operation.",
-        )
-    };
-    let (operation, package_id, version, sha256) = match verb {
-        "maintenance-install" if package == GAME => {
-            let game = release(client, true, cancelled)?;
-            ("install", game.product, game.version, game.sha256)
-        }
-        "maintenance-install" => {
-            let mut entries = client
-                .catalog_list(cancelled)?
-                .into_iter()
-                .filter(|e| e.id == package);
-            let entry = entries
-                .next()
-                .filter(|_| entries.next().is_none())
-                .ok_or_else(|| {
-                    io::Error::other("The selected application is absent from the private catalog.")
-                })?;
-            ("install", entry.id, entry.version, entry.sha256)
-        }
+    let invalid =
+        || io::Error::other("Missing installed version or invalid maintenance operation.");
+    let (rollback, version, sha256) = match verb {
         "maintenance-repair" => {
-            let item = release(client, false, cancelled)?;
-            ("repair", DEBUGGER.into(), item.version, item.sha256)
+            let item = release(client, cancelled)?;
+            (false, item.version, item.sha256)
         }
         "maintenance-rollback" => (
-            "rollback",
-            DEBUGGER.into(),
+            true,
             target.version.clone().ok_or_else(invalid)?,
             target.sha256.clone().ok_or_else(invalid)?,
         ),
@@ -154,16 +105,9 @@ pub(super) fn cli<'a>(
     };
     let request = Submission {
         target: target.target.clone(),
-        operation: operation.into(),
-        package_id,
+        rollback,
         version,
         sha256,
-        account: if operation == "install" {
-            option("--account").to_ascii_uppercase()
-        } else {
-            "-".into()
-        },
-        device_account: target.account.clone(),
     };
     let id = client.maintenance_submit(request, cancelled)?;
     Ok(json!({"ok":true,"id":id,"state":"queued"}))
@@ -181,8 +125,8 @@ mod tests {
         let mut status: Status = serde_json::from_value(json!({
             "devices":[device],
             "jobs":[{"state":"queued","detail":"","updatedUtc":"2026-01-02T03:04:05Z",
-                "order":{"id":"job","actor":"actor","target":"T","operation":"repair",
-                    "packageId":DEBUGGER,"version":"1.0.0","sha256":"hash","account":"-",
+                "order":{"id":"job","actor":"actor","target":"T","operation":"install",
+                    "packageId":"app-fixture","version":"1.0.0","sha256":"hash","account":id,
                     "issued":1,"expires":2,"signature":"signature"}}]
         }))
         .unwrap();
@@ -191,6 +135,8 @@ mod tests {
         assert!(status.find(&id).is_err());
         let job = &status.for_cli()["jobs"][0];
         assert_eq!(job["id"], "job");
+        assert_eq!(job["operation"], "install");
+        assert_eq!(job["packageId"], "app-fixture");
         for key in ["actor", "signature", "issued", "sha256", "order"] {
             assert!(job.get(key).is_none());
         }

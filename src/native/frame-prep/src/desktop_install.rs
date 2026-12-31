@@ -65,11 +65,20 @@ pub(super) fn package(
     (files == expected).then_some(files)
 }
 
-pub(super) fn build(
+pub(super) fn build(bytes: &[u8], candidate: &str, desktop: &str, payload: [String; 4]) -> bool {
+    // The packaged host signs the same build-time revision into ProductVersion.
+    let Some(revision) = option_env!("RD_SOURCE_COMMIT") else {
+        return false;
+    };
+    build_at(bytes, candidate, desktop, payload, revision)
+}
+
+fn build_at(
     bytes: &[u8],
     candidate: &str,
     desktop: &str,
     [standby, tray, update_job, updater]: [String; 4],
+    revision: &str,
 ) -> bool {
     let Ok(info) = serde_json::from_slice::<Build>(bytes) else {
         return false;
@@ -87,6 +96,7 @@ pub(super) fn build(
         && info.extra.is_empty()
         && matches!(info.source_commit.len(), 40 | 64)
         && info.source_commit.bytes().all(|c| c.is_ascii_hexdigit())
+        && info.source_commit == revision
         && info.executable_sha256 == candidate
         && info.desktop_sha256 == desktop
         && info.updater_sha256 == payload.updater
@@ -136,11 +146,12 @@ mod tests {
             "localTrial":true, "payloadSha256":payload, "updaterSha256":payload["Updater"],
             "desktopSha256":"D".repeat(64), "executableSha256":"E".repeat(64)});
         let check = |wire: &str| {
-            build(
+            build_at(
                 wire.as_bytes(),
                 &"E".repeat(64),
                 &"D".repeat(64),
                 ["1", "2", "3", "4"].map(|v| v.repeat(64)),
+                &"f".repeat(40),
             )
         };
         let wire = info.to_string();
@@ -172,6 +183,7 @@ mod tests {
         }
         for (path, bad) in [
             ("/sourceCommit", json!("x".repeat(40))),
+            ("/sourceCommit", json!("a".repeat(40))),
             ("/sourceDirty", json!(1)),
             ("/payloadSha256/Standby", payload["Tray"].clone()),
             ("/updaterSha256", payload["UpdateJob"].clone()),

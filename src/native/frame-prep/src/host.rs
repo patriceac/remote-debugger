@@ -41,8 +41,6 @@ mod stream;
 mod tests;
 mod tls;
 mod update_client;
-mod user_package;
-mod user_software;
 mod wgc;
 
 use std::{ptr, slice};

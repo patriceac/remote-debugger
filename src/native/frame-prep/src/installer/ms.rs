@@ -1,15 +1,6 @@
 //! Windows Installer databases are opened read-only. The Appx reader extracts
 //! only the signed manifest, without unpacking payloads or activating the app.
-#[cfg(feature = "native-host")]
-use rd_update_job::mailbox::SoftwareExit;
 use std::{io, os::windows::ffi::OsStrExt, path::Path};
-#[cfg(feature = "native-host")]
-use windows::{
-    Foundation::Uri,
-    Management::Deployment::{DeploymentOptions, PackageManager},
-    Win32::{Foundation::ERROR_PACKAGES_IN_USE, UI::Shell::UrlCreateFromPathW},
-    core::{HRESULT, HSTRING, PWSTR},
-};
 use windows::{
     Win32::{
         Foundation::{E_INVALIDARG, RPC_E_CHANGED_MODE},
@@ -83,7 +74,7 @@ pub(super) fn msi(path: &Path) -> io::Result<(String, String)> {
     Ok((db.property("ProductName")?, db.property("ProductVersion")?))
 }
 
-// Review can run on a UI apartment. Deployment runs on the worker thread.
+// Review can run on a UI apartment.
 struct Apartment;
 impl Apartment {
     fn enter() -> WinResult<Self> {
@@ -161,36 +152,6 @@ fn metadata(text: &str) -> io::Result<(String, String)> {
 pub(super) fn msix(path: &Path) -> io::Result<(String, String)> {
     let bytes = manifest(path).map_err(|_| INVALID)?;
     metadata(&super::xml_text(&bytes)?)
-}
-
-#[cfg(feature = "native-host")]
-fn add_package(path: &Path) -> WinResult<()> {
-    let _apartment = Apartment::enter()?;
-    let mut url = vec![0u16; 32768];
-    let mut len = url.len() as u32;
-    unsafe {
-        UrlCreateFromPathW(
-            PCWSTR(wide(path).as_ptr()),
-            PWSTR(url.as_mut_ptr()),
-            &mut len,
-            0,
-        )?;
-    }
-    let uri = Uri::CreateUri(&HSTRING::from_wide(&url[..len as usize]))?;
-    PackageManager::new()?
-        .AddPackageAsync(&uri, None, DeploymentOptions::None)?
-        .join()?
-        .ExtendedErrorCode()?
-        .ok()
-}
-
-#[cfg(feature = "native-host")]
-pub(super) fn deploy(path: &Path) -> SoftwareExit {
-    match add_package(path) {
-        Ok(()) => SoftwareExit::Installed,
-        Err(e) if e.code() == HRESULT::from_win32(ERROR_PACKAGES_IN_USE.0) => SoftwareExit::InUse,
-        Err(_) => SoftwareExit::Failed,
-    }
 }
 
 #[cfg(test)]

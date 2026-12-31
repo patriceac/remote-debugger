@@ -1,12 +1,12 @@
 //! Statically linked service host. Only the SCM dispatcher owns this lifetime.
 //! Pipe descriptors and caller facts never come from the request body.
 mod connection;
-use crate::{Action, Job, acl, broker, pipe_io, power_journal, standby, startup};
+use crate::{Action, Job, broker, pipe_io, power_journal, standby, startup};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use connection::request_active;
 use rd_update_job::{
     Product, durable, legacy,
-    security::{self, Registration},
+    security::{self, Registration, pipe_security},
     storage::Paths,
 };
 use serde_json::Value;
@@ -149,12 +149,6 @@ fn event() -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn pipe_security(sid: &str) -> io::Result<acl::Local> {
-    acl::valid_sid(sid)?;
-    // Deny Network before all grants. No client receives CREATE_PIPE_INSTANCE.
-    acl::descriptor(&format!("D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x12019B;;;{sid})"))
-}
-
 struct Service {
     host: Arc<dyn Host>,
     paths: Paths,
@@ -227,7 +221,7 @@ impl Service {
         let security = pipe_security(&self.registration.sid)?;
         broker::listen(
             w!(r"\\.\pipe\RemoteDebugger.Support.v1"),
-            security.0,
+            security.as_ptr(),
             self.stop.as_raw_handle(),
             ready.as_raw_handle(),
             |pipe, peer| {
@@ -243,7 +237,7 @@ impl Service {
             .map_err(|_| io::ErrorKind::InvalidData)?;
         check(startup::background(
             self.stop.as_raw_handle(),
-            security.0,
+            security.as_ptr(),
             &authority,
             PUBLISHER,
             &|id| self.read(id),
@@ -254,7 +248,7 @@ impl Service {
     fn standby(&self) -> io::Result<()> {
         let security = pipe_security("S-1-5-18")?;
         check(standby::listen(
-            security.0,
+            security.as_ptr(),
             self.stop.as_raw_handle(),
             self.host.as_ref(),
         ))

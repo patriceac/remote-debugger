@@ -37,20 +37,9 @@ pub(crate) fn numbered(value: &str) -> bool {
     })
 }
 
-fn label(value: &str) -> bool {
-    (1..=48).contains(&value.len())
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-}
-
 impl MaintenanceOrder {
     pub const MAX_AGE: i64 = 7 * 86400;
-
-    pub fn is_software(&self) -> bool {
-        self.operation == "install"
-    }
+    pub const PRODUCT: &'static str = "remote-debugger";
 
     fn canonical(&self) -> io::Result<String> {
         require(
@@ -64,24 +53,12 @@ impl MaintenanceOrder {
                 && digest_id(&self.sha256)
                 && self.issued > 0
                 && self.expires > self.issued
-                && self.expires - self.issued <= Self::MAX_AGE,
+                && self.expires - self.issued <= Self::MAX_AGE
+                && matches!(self.operation.as_str(), "repair" | "rollback")
+                && self.package_id == Self::PRODUCT
+                && self.account == "-"
+                && numbered(&self.version),
         )?;
-        if self.is_software() {
-            require(
-                digest_id(&self.account)
-                    && ((self.package_id == "solitaire-collection" && numbered(&self.version))
-                        || (self.package_id
-                            == format!("app-{}", self.sha256.to_ascii_lowercase())
-                            && label(&self.version))),
-            )?;
-        } else {
-            require(
-                matches!(self.operation.as_str(), "repair" | "rollback")
-                    && self.package_id == "remote-debugger"
-                    && self.account == "-"
-                    && numbered(&self.version),
-            )?;
-        }
         Ok(format!(
             "RemoteDebugger.Maintenance.v1|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.id,
@@ -106,7 +83,6 @@ impl MaintenanceOrder {
     }
 
     /// Check the production administrator signature, exact enrolled target and expiry.
-    /// The caller must additionally match the account for a software order.
     pub fn verify(&self, target: &str, now: OffsetDateTime) -> io::Result<()> {
         let der = STANDARD
             .decode(AUTHORITY)
@@ -178,12 +154,25 @@ mod tests {
                 .verify_with(key.verifying_key(), &target, now)
                 .is_err()
         );
+        order.signature.clear();
+        let rollback = order.clone().sign(&key).unwrap();
+        assert!(
+            rollback
+                .verify_with(key.verifying_key(), &target, now)
+                .is_ok()
+        );
         order.operation = "install".into();
         assert!(order.canonical().is_err());
-        order.account = "D".repeat(64);
-        order.package_id = format!("app-{}", order.sha256.to_ascii_lowercase());
-        assert!(order.canonical().is_ok());
-        order.version = "a|b".into();
+        order.operation = "repair".into();
+        order.package_id = "solitaire-collection".into();
         assert!(order.canonical().is_err());
+        order.package_id = MaintenanceOrder::PRODUCT.into();
+        order.account = "D".repeat(64);
+        assert!(order.canonical().is_err());
+        order.operation = "install".into();
+        order.package_id = format!("app-{}", order.sha256.to_ascii_lowercase());
+        assert!(order.clone().sign(&key).is_err());
+        order.package_id = "solitaire-collection".into();
+        assert!(order.sign(&key).is_err());
     }
 }

@@ -195,7 +195,6 @@ pub(crate) fn cli(
                 | "catalog-add"
                 | "maintenance-status"
                 | "maintenance-cancel"
-                | "maintenance-install"
                 | "maintenance-repair"
                 | "maintenance-rollback"
         )
@@ -275,7 +274,6 @@ mod tests {
             "catalog-remove",
             "maintenance-status",
             "maintenance-cancel",
-            "maintenance-install",
             "maintenance-repair",
             "maintenance-rollback",
         ] {
@@ -285,6 +283,14 @@ mod tests {
                 io::ErrorKind::Interrupted
             );
         }
+        assert!(
+            cli(
+                &["cli".into(), "maintenance-install".into()],
+                root,
+                &|| panic!()
+            )
+            .is_none()
+        );
         assert!(
             cli(
                 &["cli".into(), "maintenance-check-local".into()],

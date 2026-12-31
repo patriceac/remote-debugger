@@ -1,4 +1,4 @@
-//! Offline staging uses the same catalog and image checks as the installed job.
+//! Verify the catalog and image before local staging.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_update_job::{
     digest, pin_file,
@@ -18,10 +18,7 @@ fn main() -> io::Result<()> {
             let bytes = STANDARD
                 .decode(encoded)
                 .map_err(|_| io::ErrorKind::InvalidData)?;
-            println!(
-                "{}",
-                serde_json::to_string(&UserPackage::parse(&bytes, None)?)?
-            );
+            println!("{}", serde_json::to_string(&UserPackage::parse(&bytes)?)?);
         }
         [op, file, hash] if op == "image" => {
             let path = Path::new(file);

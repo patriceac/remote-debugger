@@ -200,12 +200,14 @@ fn verify_files(root: &Path, build: &Build, installed: bool) -> io::Result<()> {
         )
     };
     pinned(&release.join("RemoteDebugger.publisher.cer"), PUBLISHER)?;
-    image(
-        &release.join("RemoteDebugger.exe"),
-        "Host",
-        Some(&build.executable_sha256),
-        None,
-    )?;
+    let host = release.join("RemoteDebugger.exe");
+    let _held = input(&host)?;
+    image(&host, "Host", Some(&build.executable_sha256), None)?;
+    // Earlier installed hosts predate the native ProductVersion convention.
+    if !installed {
+        let product = rd_update_job::Product::inspect(&host, PUBLISHER)?;
+        build.check_revision(product.source_commit.as_deref())?;
+    }
     let support = if installed {
         payload.join("Support")
     } else {

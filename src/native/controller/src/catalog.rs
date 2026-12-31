@@ -1,13 +1,13 @@
 //! Catalog administration for the enrolled Windows controller.
-#[path = "../../update-job/src/catalog/entry.rs"]
 mod entry;
 use super::{Controller, invalid, is_hex};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use entry::{Entry, label};
+pub use entry::Entry;
 use p256::{
     SecretKey,
     ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer},
 };
+pub use rd_update_job::catalog::label;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{

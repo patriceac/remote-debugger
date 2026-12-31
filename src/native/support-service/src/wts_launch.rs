@@ -124,7 +124,3 @@ pub(crate) fn start(
         Ok((id, process))
     }
 }
-
-pub(crate) fn hex_id(text: &str) -> bool {
-    text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
-}

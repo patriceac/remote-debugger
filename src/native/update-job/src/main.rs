@@ -92,11 +92,8 @@ fn run(paths: &Paths, action: Action, stop: &Stop) -> io::Result<u8> {
     }
     let feed = Feed::open(&identity, &publisher, stop)?;
     if maintenance {
-        return Ok(if maintenance::poll(&feed, &installer)? {
-            11
-        } else {
-            0
-        });
+        maintenance::poll(&feed, &installer)?;
+        return Ok(0);
     }
     poll::check(
         &feed,

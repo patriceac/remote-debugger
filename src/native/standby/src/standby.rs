@@ -115,7 +115,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
     let mut events = mpsc::sync_channel(LIMIT).1;
     let mut retry = Instant::now();
     let mut contact = retry;
-    let mut mail = retry;
+    let mut power_check = retry;
     let mut refresh = retry;
     let mut retry_state = "";
     let mut wake = retry;
@@ -137,11 +137,11 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             let _ = mailbox::refresh(paths);
             refresh = now + Duration::from_secs(105);
         }
-        if now >= mail {
-            if mailbox::needs_broker(paths) || paths.state.join("power-operation.json").is_file() {
+        if now >= power_check {
+            if paths.state.join("power-operation.json").is_file() {
                 broker.wake();
             }
-            mail = now + Duration::from_secs(4);
+            power_check = now + Duration::from_secs(4);
         }
         if live.is_none() && now >= retry {
             let (send, recv) = mpsc::sync_channel(LIMIT);

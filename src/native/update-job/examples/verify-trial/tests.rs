@@ -29,6 +29,9 @@ fn manifests_reject_unbound_pins_wrong_machine_and_unknown_keys() {
     assert!(valid(&build, &native).is_ok());
     let pins: Native = serde_json::from_value(native.clone()).unwrap();
     let candidate: Build = serde_json::from_value(build.clone()).unwrap();
+    assert!(candidate.check_revision(Some(&"1".repeat(40))).is_ok());
+    assert!(candidate.check_revision(Some(&"2".repeat(40))).is_err());
+    assert!(candidate.check_revision(None).is_err());
     let (_, notice, frame_prep) = candidate.candidate(&pins).unwrap();
     assert_eq!(notice, "A".repeat(64));
     assert_eq!(frame_prep, "F".repeat(64));

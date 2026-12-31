@@ -3,45 +3,34 @@
 use super::{Controller, invalid, is_hex};
 use bytes::Bytes;
 use p256::ecdsa::SigningKey;
-use rd_update_job::{MaintenanceOrder, digest_id};
+use rd_update_job::MaintenanceOrder;
 use std::io;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct Submission {
     pub target: String,
-    pub operation: String,
-    pub package_id: String,
+    pub rollback: bool,
     pub version: String,
     pub sha256: String,
-    pub account: String,
-    pub device_account: String,
 }
 
 impl Submission {
-    fn into_order(self, actor: &str) -> io::Result<MaintenanceOrder> {
-        let package_id = if self.operation == "install" {
-            if self.account != self.device_account || !digest_id(&self.account) {
-                return Err(invalid("Select the Windows account for this installation."));
-            }
-            self.package_id
-        } else {
-            "remote-debugger".into()
-        };
+    fn into_order(self, actor: &str) -> MaintenanceOrder {
         let issued = OffsetDateTime::now_utc().unix_timestamp();
-        Ok(MaintenanceOrder {
+        MaintenanceOrder {
             id: Uuid::new_v4().simple().to_string(),
             actor: actor.to_owned(),
             target: self.target,
-            operation: self.operation,
-            package_id,
+            operation: if self.rollback { "rollback" } else { "repair" }.into(),
+            package_id: MaintenanceOrder::PRODUCT.into(),
             version: self.version,
             sha256: self.sha256,
-            account: self.account,
+            account: "-".into(),
             issued,
             expires: issued + MaintenanceOrder::MAX_AGE,
             signature: String::new(),
-        })
+        }
     }
 }
 
@@ -60,17 +49,8 @@ impl Controller {
         self.maintenance_request("/status", None, cancelled)
     }
 
-    pub fn maintenance_release(
-        &self,
-        software: bool,
-        cancelled: &dyn Fn() -> bool,
-    ) -> io::Result<Bytes> {
-        let suffix = if software {
-            "/software.json"
-        } else {
-            "/latest.json"
-        };
-        self.maintenance_request(suffix, None, cancelled)
+    pub fn maintenance_release(&self, cancelled: &dyn Fn() -> bool) -> io::Result<Bytes> {
+        self.maintenance_request("/latest.json", None, cancelled)
     }
 
     pub fn maintenance_cancel(&self, id: &str, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
@@ -90,7 +70,7 @@ impl Controller {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let order = request.into_order(self.network.profile.fingerprint())?;
+        let order = request.into_order(self.network.profile.fingerprint());
         let signed = order.sign(&SigningKey::from(self.network.checked_key()?))?;
         self.maintenance_request("", Some(serde_json::to_vec(&signed)?), cancelled)?;
         Ok(signed.id)
@@ -102,19 +82,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_binds_the_selected_account_and_controller_identity() {
+    fn only_debugger_repair_and_rollback_can_be_submitted() {
         let actor = "B".repeat(64);
-        let request = |device_account| Submission {
+        let request = |rollback| Submission {
             target: "A".repeat(64),
-            operation: "install".into(),
-            package_id: "solitaire-collection".into(),
+            rollback,
             version: "1.4.0".into(),
             sha256: "C".repeat(64),
-            account: "D".repeat(64),
-            device_account,
         };
-        assert!(request("E".repeat(64)).into_order(&actor).is_err());
-        let order = request("D".repeat(64)).into_order(&actor).unwrap();
+        let order = request(false).into_order(&actor);
+        assert_eq!(order.operation, "repair");
+        assert_eq!(request(true).into_order(&actor).operation, "rollback");
+        assert_eq!(order.package_id, MaintenanceOrder::PRODUCT);
+        assert_eq!(order.account, "-");
         assert_eq!(order.actor, actor);
         assert_eq!(order.expires - order.issued, 7 * 86400);
         let signed = order

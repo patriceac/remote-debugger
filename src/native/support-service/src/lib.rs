@@ -1,15 +1,11 @@
 //! Windows service lifetime for the installed, signed support host.
 //! No network endpoints, credentials or per-user tokens cross this boundary.
-#[path = "../../update-job/src/acl.rs"]
-mod acl;
 mod broker;
-mod delivery;
 mod dispatch;
 mod peer;
 mod pipe_io;
 mod power_journal;
 mod runtime;
-mod service_launch;
 mod standby;
 mod startup;
 mod supervisor;

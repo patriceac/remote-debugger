@@ -1,8 +1,6 @@
-//! Advertise the local console account and wake the broker for likely work.
-//! Only the signed broker verifies a ticket, claims it or runs a job.
+//! Publish local console presence for the enrolled updater.
 use crate::{Install, ensure_local};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -15,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::{
     Foundation::{ERROR_NO_TOKEN, GetLastError, LocalFree},
     Security::{Authorization::ConvertSidToStringSidW, *},
@@ -157,7 +155,7 @@ fn hash(text: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
 }
 
-fn mailbox(paths: &Install, require_request: bool) -> io::Result<(PathBuf, String)> {
+fn enrollment(paths: &Install) -> io::Result<(PathBuf, String)> {
     // Install.product is fixed to the service's protected Program Files directory.
     let updater = paths.product.join("Updater");
     let private = updater.join("Private");
@@ -170,10 +168,6 @@ fn mailbox(paths: &Install, require_request: bool) -> io::Result<(PathBuf, Strin
         &private,
     ] {
         ensure_local(path)?;
-    }
-    if require_request {
-        // The normal idle path stops here, without reading any files or querying WTS.
-        ensure_local(&private.join("software-request.json"))?;
     }
     for marker in [
         updater.join("applying.json"),
@@ -193,7 +187,7 @@ fn mailbox(paths: &Install, require_request: bool) -> io::Result<(PathBuf, Strin
 }
 
 pub fn refresh(paths: &Install) -> io::Result<()> {
-    let (private, target) = mailbox(paths, false)?;
+    let (private, target) = enrollment(paths)?;
     let (account, name) = console(true)?
         .map(|(_, sid, name)| (account_id(&target, &sid), name))
         .unwrap_or_default();
@@ -237,112 +231,19 @@ pub fn refresh(paths: &Install) -> io::Result<()> {
     result
 }
 
-fn timestamp(value: &Value) -> Option<OffsetDateTime> {
-    OffsetDateTime::parse(value.as_str()?, &Rfc3339).ok()
-}
-
-fn pending(request: &Value, response: &Value, target: &str, now: OffsetDateTime) -> bool {
-    let Some(until) = timestamp(&request["until"]) else {
-        return false;
-    };
-    let order = &request["order"];
-    let (Some(issued), Some(expires), Some(signature)) = (
-        order["issued"].as_i64(),
-        order["expires"].as_i64(),
-        order["signature"].as_str(),
-    ) else {
-        return false;
-    };
-    if until <= now
-        || until > now + Duration::minutes(2)
-        || !matches!(
-            request["phase"].as_str(),
-            Some("prepare" | "inspect" | "install")
-        )
-        || order["operation"] != "install"
-        || order["target"] != target
-        || !order["actor"].as_str().is_some_and(hash)
-        || !order["sha256"].as_str().is_some_and(hash)
-        || !order["packageId"].as_str().is_some_and(|p| !p.is_empty())
-        || !order["version"].as_str().is_some_and(|v| !v.is_empty())
-        || !order["account"].as_str().is_some_and(hash)
-        || !order["id"].as_str().is_some_and(|id| {
-            id.len() == 32
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
-        || issued <= 0
-        || issued > now.unix_timestamp() + 120
-        || expires <= now.unix_timestamp()
-        || expires <= issued
-        || expires - issued > 7 * 86400
-        || signature.len() != 88
-        || !STANDARD
-            .decode(signature)
-            .is_ok_and(|bytes| bytes.len() == 64)
-    {
-        return false;
-    }
-    // SoftwareResult.Answers includes acknowledgements for a renewed 90s lease.
-    response["id"] != order["id"]
-        || response["phase"] != request["phase"]
-        || (timestamp(&response["until"]) != Some(until)
-            && timestamp(&response["at"]).is_some_and(|at| at < until - Duration::seconds(90)))
-}
-
-fn check(paths: &Install) -> io::Result<bool> {
-    let (private, target) = mailbox(paths, true)?;
-    let request: Value = serde_json::from_slice(&read(&private.join("software-request.json"))?)?;
-    let response: Value = match read(&private.join("software-result.json")) {
-        Ok(data) => serde_json::from_slice(&data)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
-        Err(e) => return Err(e),
-    };
-    if !pending(&request, &response, &target, OffsetDateTime::now_utc()) {
-        return Ok(false);
-    }
-    Ok(console(false)?.is_some_and(|(session, sid, _)| {
-        request["order"]["account"] == account_id(&target, &sid) && unlocked(session)
-    }))
-}
-
-pub fn needs_broker(paths: &Install) -> bool {
-    check(paths).unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn account_and_renewed_dispatch_match_the_managed_mailbox() {
+    fn console_account_is_bound_to_the_updater_and_sid() {
         let target = "A".repeat(64);
         let account = account_id(&target, "S-1-5-21-555");
         assert_eq!(
             account,
             "29E3082842F08E85BA71B4F7C6E5541EB1C480B557131081A942644CC6FF352C"
         );
-        let now = OffsetDateTime::from_unix_timestamp(1767268800).unwrap();
-        let mut request = json!({
-            "order":{"operation":"install", "target":target, "account":account, "id":"a".repeat(32),
-                     "actor":"B".repeat(64), "sha256":"C".repeat(64), "packageId":"solitaire-collection",
-                     "version":"1.0.0", "issued":1767268790, "expires":1767272400,
-                     "signature":STANDARD.encode([0_u8;64])},
-            "phase":"prepare", "until":"2026-01-01T12:01:30+00:00"
-        });
-        assert!(pending(&request, &Value::Null, &target, now));
-        assert!(!pending(
-            &request,
-            &Value::Null,
-            &target,
-            now + Duration::seconds(90)
-        ));
-        assert!(!pending(&request, &Value::Null, &"B".repeat(64), now));
-        let result = json!({"id":"a".repeat(32), "phase":"prepare", "at":"2026-01-01T12:00:00Z",
-                            "until":"2026-01-01T12:00:30Z"});
-        assert!(!pending(&request, &result, &target, now));
-        request["order"]["signature"] = Value::Null;
-        assert!(!pending(&request, &Value::Null, &target, now));
+        assert_ne!(account, account_id(&target, "S-1-5-21-556"));
+        assert_ne!(account, account_id(&"B".repeat(64), "S-1-5-21-555"));
     }
 }

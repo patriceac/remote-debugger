@@ -1,5 +1,5 @@
-//! Signed Solitaire releases. The worker verifies the maintenance order separately.
-use crate::{MaintenanceOrder, Publisher, digest_id, order::numbered, require, version};
+//! Signed Solitaire metadata used by the local staging verifier.
+use crate::{Publisher, digest_id, order::numbered, require, version};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -20,11 +20,11 @@ pub struct UserPackage {
 }
 
 impl UserPackage {
-    pub fn parse(bytes: &[u8], order: Option<&MaintenanceOrder>) -> io::Result<Self> {
+    pub fn parse(bytes: &[u8]) -> io::Result<Self> {
         require((1..=16384).contains(&bytes.len()))?;
         let package: Self =
             serde_json::from_slice(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-        let message = package.canonical(order)?;
+        let message = package.canonical()?;
         let decode = |value: &str| {
             STANDARD
                 .decode(value)
@@ -35,7 +35,7 @@ impl UserPackage {
         Ok(package)
     }
 
-    fn canonical(&self, order: Option<&MaintenanceOrder>) -> io::Result<String> {
+    fn canonical(&self) -> io::Result<String> {
         require(
             self.product == "solitaire-collection"
                 && numbered(&self.version)
@@ -47,14 +47,6 @@ impl UserPackage {
                 && (1..=8192).contains(&self.certificate.len())
                 && (1..=1024).contains(&self.signature.len()),
         )?;
-        if let Some(order) = order {
-            require(
-                order.is_software()
-                    && self.product == order.package_id
-                    && self.version == order.version
-                    && self.sha256 == order.sha256,
-            )?;
-        }
         Ok(format!(
             "RemoteDebugger.Software.v1|{}|{}|{}|{}|{}|{}",
             self.product,
@@ -79,7 +71,7 @@ mod tests {
             "certificate": "AA==", "signature": "AA=="
         })).unwrap();
         assert_eq!(
-            package.canonical(None).unwrap(),
+            package.canonical().unwrap(),
             format!(
                 "RemoteDebugger.Software.v1|solitaire-collection|1.4.0|{}|1|{}|{}",
                 "A".repeat(64),
@@ -87,11 +79,9 @@ mod tests {
                 "C".repeat(64)
             )
         );
-        assert!(UserPackage::parse(&serde_json::to_vec(&package).unwrap(), None).is_err());
-        assert!(
-            UserPackage::parse(b"{", None).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
-        );
+        assert!(UserPackage::parse(&serde_json::to_vec(&package).unwrap()).is_err());
+        assert!(UserPackage::parse(b"{").is_err_and(|e| e.kind() == io::ErrorKind::InvalidData));
         package.version = "1.3.9".into();
-        assert!(package.canonical(None).is_err());
+        assert!(package.canonical().is_err());
     }
 }

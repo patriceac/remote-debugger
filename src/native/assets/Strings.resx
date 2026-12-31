@@ -1115,20 +1115,14 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="MaintRollbackOption" xml:space="preserve"><value>Roll back to the previous version</value></data>
   <data name="MaintRepairHint" xml:space="preserve"><value>Reinstall the signed release and repair the support service. Active sessions are left open.</value></data>
   <data name="MaintRollbackHint" xml:space="preserve"><value>Restore the last verified copy of Remote Debugger on this PC. Active sessions are left open.</value></data>
-  <data name="MaintSolitaireHint" xml:space="preserve"><value>The current game stays open. The new version starts the next time Solitaire opens.</value></data>
-  <data name="MaintInstallHint" xml:space="preserve"><value>Install for the selected Windows account without administrator privileges.</value></data>
-  <data name="MaintInstall" xml:space="preserve"><value>Install</value></data>
-  <data name="MaintInstallUpdate" xml:space="preserve"><value>Install update</value></data>
   <data name="MaintRepair" xml:space="preserve"><value>Repair</value></data>
   <data name="MaintRollback" xml:space="preserve"><value>Roll back</value></data>
   <data name="MaintRollbackConfirm" xml:space="preserve"><value>Restore the previous verified release of Remote Debugger on {0}? The current release will be held back.</value></data>
-  <data name="MaintInstallReady" xml:space="preserve"><value>Ready to install</value></data>
   <data name="MaintRepairReady" xml:space="preserve"><value>Ready to repair</value></data>
   <data name="MaintRollbackReady" xml:space="preserve"><value>Ready to roll back</value></data>
   <data name="MaintUnavailable" xml:space="preserve"><value>Service unavailable</value></data>
   <data name="MaintUnenrolled" xml:space="preserve"><value>Updater not enrolled</value></data>
   <data name="MaintChanged" xml:space="preserve"><value>Account or PC changed. Reopen Maintenance.</value></data>
-  <data name="MaintNoAccount" xml:space="preserve"><value>Waiting for sign-in</value></data>
   <data name="MaintNoRelease" xml:space="preserve"><value>Release unavailable</value></data>
   <data name="MaintQueued" xml:space="preserve"><value>Queued</value></data>
   <data name="MaintWaiting" xml:space="preserve"><value>Waiting for the PC</value></data>

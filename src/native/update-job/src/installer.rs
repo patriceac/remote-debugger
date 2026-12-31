@@ -211,7 +211,7 @@ impl Installer<'_> {
                 self.journal()
                     .begin(&next, service::running(p)?, relaunch, held, repair)?;
             if legacy::busy(p, false)? {
-                self.journal().abandon()?;
+                self.journal().abandon(&entry)?;
                 return Ok("deferred");
             }
             // Once the journal is armed, finish the swap or roll back even
@@ -240,7 +240,7 @@ impl Installer<'_> {
                     service::configure(p, &registration)?;
                 }
                 service::start(p)?;
-                self.journal().commit()
+                self.journal().commit(&entry)
             })();
             if let Err(e) = swap {
                 // Windows permits a rename from our handle, but not a

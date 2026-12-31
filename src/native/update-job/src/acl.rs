@@ -19,7 +19,13 @@ fn checked(ok: i32) -> io::Result<()> {
     (ok != 0).then_some(()).ok_or_else(io::Error::last_os_error)
 }
 
-pub(super) struct Local(pub(super) *mut std::ffi::c_void);
+pub struct Local(pub(super) *mut std::ffi::c_void);
+impl Local {
+    pub fn as_ptr(&self) -> *mut std::ffi::c_void {
+        self.0
+    }
+}
+
 impl Drop for Local {
     fn drop(&mut self) {
         unsafe {

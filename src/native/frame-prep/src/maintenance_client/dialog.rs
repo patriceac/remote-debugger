@@ -54,7 +54,7 @@ struct Model {
 }
 
 impl Model {
-    // Never retarget an open Install button to a different PC or Windows user.
+    // Keep repair and job history bound to the displayed PC and account.
     fn refresh(&mut self, fingerprint: &str, status: Status) {
         let mut matches = status
             .devices
@@ -92,26 +92,19 @@ enum Update {
 }
 
 fn load(client: &Controller, cancelled: &(dyn Fn() -> bool + Sync)) -> io::Result<Update> {
-    // Fetch independently, so an unavailable software feed cannot prevent repair.
+    // Fetch independently so an unavailable catalog cannot prevent repair.
     thread::scope(|scope| {
-        let game =
-            thread::Builder::new().spawn_scoped(scope, || release(client, true, cancelled))?;
         let apps = thread::Builder::new().spawn_scoped(scope, || client.catalog_list(cancelled))?;
-        let repair =
-            thread::Builder::new().spawn_scoped(scope, || release(client, false, cancelled))?;
+        let repair = thread::Builder::new().spawn_scoped(scope, || release(client, cancelled))?;
         let current = status(client, cancelled).ok();
-        let mut packages = Vec::new();
-        if let Ok(Ok(game)) = game.join() {
-            packages.push(Choice {
-                name: "Solitaire Collection".into(),
-                id: game.product,
-                version: game.version,
-                hash: game.sha256,
-            });
-        }
-        if let Ok(Ok(entries)) = apps.join() {
-            packages.extend(entries.into_iter().map(Choice::from));
-        }
+        let packages = apps
+            .join()
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Choice::from)
+            .collect();
         let release = repair.join().ok().and_then(Result::ok).map(|rd| Choice {
             name: String::new(),
             id: DEBUGGER.into(),
@@ -264,6 +257,13 @@ impl Page {
         Ok(true)
     }
 
+    fn open_picker(&mut self, browse: bool) -> Value {
+        let picker = picker::Picker::new(browse);
+        let child = picker.display(&self.model);
+        self.picker = Some(picker);
+        json!({"child":child})
+    }
+
     fn step(&mut self, action: u64, input: &[u8]) -> io::Result<Option<Value>> {
         let invalid = io::ErrorKind::InvalidInput;
         if let Some(picker) = &mut self.picker {
@@ -304,6 +304,7 @@ impl Page {
             match action {
                 0 | 11 => {} // initial paint or return from Add Application
                 3 | 4 => m.debugger = action == 4,
+                6 if !m.debugger && m.loaded => return Ok(Some(self.open_picker(false))),
                 6 => {
                     let order = m.submission().ok_or(invalid)?;
                     if m.debugger && m.rollback {
@@ -325,17 +326,10 @@ impl Page {
                     } else {
                         match index - m.packages.len().max(1) {
                             command @ (0 | 1) => {
-                                let picker = picker::Picker::new(command == 1);
-                                let child = picker.display(m);
-                                self.picker = Some(picker);
-                                return Ok(Some(json!({"child":child})));
+                                return Ok(Some(self.open_picker(command == 1)));
                             }
                             2 => {
-                                let item = m
-                                    .packages
-                                    .get(m.selected)
-                                    .filter(|p| p.id != GAME)
-                                    .ok_or(invalid)?;
+                                let item = m.packages.get(m.selected).ok_or(invalid)?;
                                 self.prompt = Some(Prompt::Remove(item.id.clone()));
                                 return Ok(Some(
                                     json!({"confirm":m.text("MaintRemoveConfirm").replace("{0}", &item.name)}),
@@ -414,7 +408,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_changes_block_install_and_rollback_requires_confirmation() {
+    fn software_opens_only_the_catalog_and_rollback_requires_confirmation() {
         let fingerprint = "F".repeat(64);
         let mut page = Page::new(Start {
             root: std::env::temp_dir(),
@@ -434,13 +428,18 @@ mod tests {
         let m = &mut page.model;
         m.loaded = true;
         m.packages.push(Choice {
-            name: "Game".into(),
-            id: GAME.into(),
+            name: "Fixture".into(),
+            id: "app-fixture".into(),
             version: "1.4.0".into(),
             hash: "C".repeat(64),
         });
         m.refresh(&fingerprint, status("A"));
-        assert_eq!(m.submission().unwrap().account, "A".repeat(64));
+        assert!(m.submission().is_none());
+        let picker = page.step(6, &[]).unwrap().unwrap();
+        assert!(picker["child"]["Add"].is_object());
+        assert!(page.worker.is_none());
+        page.step(2, &[]).unwrap();
+        let m = &mut page.model;
         m.refresh(&fingerprint, status("B"));
         assert!(m.submission().is_none());
         assert_eq!(m.display()["Identity"], "A");

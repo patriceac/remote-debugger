@@ -6,6 +6,7 @@ use crate::{
     storage::{self, Paths},
     wide,
 };
+pub use acl::Local as PipeSecurity;
 use acl::{Local, apply, descriptor, sid_text, valid_sid, win32};
 use serde_json::Value;
 use std::{
@@ -23,6 +24,12 @@ use windows_sys::Win32::{
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
+
+pub fn pipe_security(sid: &str) -> io::Result<PipeSecurity> {
+    valid_sid(sid)?;
+    // Deny Network before all grants. No client receives CREATE_PIPE_INSTANCE.
+    descriptor(&format!("D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x12019B;;;{sid})"))
+}
 
 pub(crate) fn user(token: HANDLE) -> io::Result<String> {
     #[repr(C)]
@@ -230,6 +237,16 @@ pub fn replace(tmp: &Path, dest: &Path, registered_sid: Option<&str>) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pipe_descriptors_require_a_canonical_sid() {
+        for sid in ["S-1-5-18", "S-1-5-4", "S-1-5-21-555"] {
+            let pipe = pipe_security(sid).unwrap();
+            assert_ne!(unsafe { IsValidSecurityDescriptor(pipe.as_ptr()) }, 0);
+        }
+        assert!(pipe_security("SY").is_err());
+        assert!(pipe_security("S-1-5-4)(A;;GA;;;WD").is_err());
+    }
+
     #[test]
     fn protected_configuration_keeps_its_dacl() {
         let fixture = storage::Fixture::new();

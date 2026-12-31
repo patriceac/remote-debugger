@@ -1,5 +1,4 @@
-//! Signed repairs and the existing per-account software mailbox. SYSTEM only
-//! issues a bounded lease. It never accepts a program, URL or command to run.
+//! Only signed repairs and rollbacks of Remote Debugger are actionable.
 use crate::{
     control::Awake,
     error_kind,
@@ -8,10 +7,7 @@ use crate::{
     poll, require,
     storage::{self, Paths, Release},
 };
-use rd_update_job::{
-    MaintenanceOrder as Order, digest_id,
-    mailbox::{LEASE, ResultCode, Ticket, read as mailbox},
-};
+use rd_update_job::{MaintenanceOrder as Order, digest_id};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 use time::{Duration, OffsetDateTime, serde::rfc3339};
@@ -39,7 +35,8 @@ struct Presence {
 }
 
 fn account(paths: &Paths) -> (String, String) {
-    if let Ok(Some(user)) = mailbox::<Presence>(&paths.data.join("console.json"))
+    if let Ok(bytes) = storage::read(&paths.data.join("console.json"), 8192)
+        && let Ok(user) = storage::decode::<Presence>(&bytes)
         && user.seen > OffsetDateTime::now_utc() - Duration::minutes(4)
         && digest_id(&user.account)
         && user.account_name.encode_utf16().count() <= 128
@@ -50,30 +47,23 @@ fn account(paths: &Paths) -> (String, String) {
     Default::default()
 }
 
-pub fn poll(feed: &Feed<'_>, installer: &Installer<'_>) -> io::Result<bool> {
+pub fn poll(feed: &Feed<'_>, installer: &Installer<'_>) -> io::Result<()> {
     let p = installer.paths;
-    let (mut current, name) = account(p);
-    if feed.presence(&current, &name).is_err() {
-        current.clear();
-    }
+    let (current, name) = account(p);
+    let _ = feed.presence(&current, &name);
     feed.stop.check()?;
-    let mut jobs = feed.jobs()?;
+    let jobs = feed.jobs()?;
     storage::remove(&p.install.join("maintenance-error.json"))?;
-    jobs.sort_by_key(|value| value["operation"] == "install");
-    let mut active = false;
     for item in jobs {
-        let order: Order = serde_json::from_value(item.clone())?;
-        order.verify(feed.identity.fingerprint(), OffsetDateTime::now_utc())?;
-        if order.is_software() {
-            if order.account == current {
-                require(item.get("state").is_some())?;
-                active |= software(feed, p, order, item["state"].as_str().unwrap_or_default())?;
-            }
-        } else {
-            recovery(feed, installer, &order)?;
+        // Older queues can contain a separate software order beside an RD repair.
+        if item["operation"] == "install" {
+            continue;
         }
+        let order: Order = serde_json::from_value(item)?;
+        order.verify(feed.identity.fingerprint(), OffsetDateTime::now_utc())?;
+        recovery(feed, installer, &order)?;
     }
-    Ok(active)
+    Ok(())
 }
 
 fn save(
@@ -122,7 +112,7 @@ fn recovery(feed: &Feed<'_>, installer: &Installer<'_>, order: &Order) -> io::Re
             "repair" => {
                 let manifest = feed.check()?;
                 require(manifest.release == item)?;
-                feed.job_report(&order.id, "downloading", "remote-debugger")?;
+                feed.job_report(&order.id, "downloading", Order::PRODUCT)?;
                 feed.stage(&manifest, &stage)?;
                 Operation::Repair
             }
@@ -158,183 +148,4 @@ fn recovery(feed: &Feed<'_>, installer: &Installer<'_>, order: &Order) -> io::Re
         feed.report("installed", &entry.release)?;
     }
     feed.job_report(&order.id, state, detail)
-}
-
-#[derive(Debug, PartialEq)]
-enum Next {
-    Active,
-    Wait,
-    Issue(&'static str),
-    Report(&'static str, String),
-}
-
-fn next(
-    order: &Order,
-    state: &str,
-    request: Option<&Ticket>,
-    result: Option<&ResultCode>,
-    now: OffsetDateTime,
-) -> Next {
-    if let Some(ticket) = request
-        && ticket.order.id == order.id
-        && ticket.until > now
-        && !result.is_some_and(|r| r.answers(ticket))
-    {
-        return Next::Active;
-    }
-    let inspect = state == "pendingActivation";
-    let initial = if inspect { "inspect" } else { "prepare" };
-    let Some(result) = result.filter(|r| r.id == order.id) else {
-        return Next::Issue(initial);
-    };
-    let label = result.label();
-    match result.exit {
-        22 => Next::Report("installed", "confirmed".into()),
-        21 | 29 => {
-            let age = now.unix_timestamp() - order.issued;
-            let minutes = if age < 15 * 60 {
-                2
-            } else if age < 60 * 60 {
-                10
-            } else {
-                30
-            };
-            if result.at <= now - Duration::minutes(minutes) {
-                Next::Issue("inspect")
-            } else if !inspect {
-                Next::Report("pendingActivation", label)
-            } else {
-                Next::Wait
-            }
-        }
-        20 => Next::Issue(if inspect { "inspect" } else { "install" }),
-        32 => {
-            if result.at <= now - Duration::minutes(2) {
-                Next::Issue("install")
-            } else if state != "waiting" {
-                Next::Report("waiting", label)
-            } else {
-                Next::Wait
-            }
-        }
-        23 | 24 => {
-            if result.at <= now - Duration::seconds(45) {
-                Next::Issue(initial)
-            } else if !inspect {
-                Next::Report("waiting", label)
-            } else {
-                Next::Wait
-            }
-        }
-        _ => Next::Report("failed", label),
-    }
-}
-
-fn software(feed: &Feed<'_>, paths: &Paths, order: Order, state: &str) -> io::Result<bool> {
-    let path = paths.data.join("software-request.json");
-    let request = mailbox::<Ticket>(&path)?;
-    let result = mailbox::<ResultCode>(&paths.data.join("software-result.json"))?;
-    let phase = match next(
-        &order,
-        state,
-        request.as_ref(),
-        result.as_ref(),
-        OffsetDateTime::now_utc(),
-    ) {
-        Next::Active => return Ok(true),
-        Next::Wait => return Ok(false),
-        Next::Report(outcome, detail) => {
-            feed.job_report(&order.id, outcome, &detail)?;
-            return Ok(false);
-        }
-        Next::Issue(phase) => phase,
-    };
-    if phase == "inspect"
-        && state != "pendingActivation"
-        && let Some(result) = &result
-    {
-        feed.job_report(&order.id, "pendingActivation", &result.label())?;
-    }
-    let status = match phase {
-        "inspect" => "pendingActivation",
-        "install" => "installing",
-        _ => "downloading",
-    };
-    feed.job_report(&order.id, status, phase)?;
-    recheck(feed, paths, &order)?;
-    if account(paths).0 != order.account {
-        return Ok(false);
-    }
-    let ticket = Ticket {
-        order,
-        phase: phase.to_string(),
-        until: OffsetDateTime::now_utc() + LEASE,
-    };
-    storage::write(&path, &ticket)?;
-    Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn in_progress_lease_blocks_replay_and_newer_answered_lease_is_recognized() {
-        let now = OffsetDateTime::now_utc();
-        let order = Order {
-            id: "a".repeat(32),
-            actor: "C".repeat(64),
-            account: "A".repeat(64),
-            target: "D".repeat(64),
-            version: "0.1.1".into(),
-            sha256: "B".repeat(64),
-            package_id: "solitaire-collection".into(),
-            operation: "install".into(),
-            signature: "A".repeat(88),
-            issued: now.unix_timestamp(),
-            expires: now.unix_timestamp() + 300,
-        };
-        let ticket = Ticket {
-            order: order.clone(),
-            phase: "prepare".into(),
-            until: now + LEASE,
-        };
-        let mut result = ResultCode {
-            id: order.id.clone(),
-            phase: "prepare".into(),
-            exit: 20,
-            at: now,
-            until: now,
-        };
-        assert_eq!(next(&order, "", Some(&ticket), None, now), Next::Active);
-        assert_eq!(
-            next(&order, "", Some(&ticket), Some(&result), now),
-            Next::Issue("install")
-        );
-        result.exit = 21;
-        assert_eq!(
-            next(&order, "pendingActivation", None, Some(&result), now),
-            Next::Wait
-        );
-        assert_eq!(
-            next(
-                &order,
-                "pendingActivation",
-                None,
-                Some(&result),
-                now + Duration::minutes(3)
-            ),
-            Next::Issue("inspect")
-        );
-        result.exit = 22;
-        assert_eq!(
-            next(&order, "", None, Some(&result), now),
-            Next::Report("installed", "confirmed".into())
-        );
-        let mut encoded = serde_json::to_value(&ticket).unwrap();
-        assert_eq!(encoded["order"]["packageId"], "solitaire-collection");
-        assert!(encoded["order"].get("isSoftware").is_none());
-        encoded["phase"] = serde_json::json!("inspect");
-        let inspect: Ticket = serde_json::from_value(encoded).unwrap();
-        assert!(!result.answers(&inspect));
-    }
 }

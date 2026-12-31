@@ -8,11 +8,9 @@ mod fixture;
 pub mod identity;
 pub mod journal;
 pub mod legacy;
-pub mod mailbox;
 mod manifest;
 mod order;
 pub mod security;
-pub mod selection;
 pub mod service;
 pub mod storage;
 pub mod user_package;
@@ -65,6 +63,44 @@ fn same_hash(actual: &str, expected: &str) -> bool {
         )
 }
 
+/// Metadata in update.snapshot and in a recorded Windows update. Parsing does
+/// not authenticate a file. Only Product::verify can confirm installed bytes.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutableSnapshot {
+    path: std::path::PathBuf,
+    pub size: u64,
+    pub sha256: String,
+    pub file_version: Option<String>,
+    pub signer_thumbprint: String,
+}
+
+impl ExecutableSnapshot {
+    pub fn parse(value: &serde_json::Value) -> io::Result<Self> {
+        let mut item: Self =
+            serde::Deserialize::deserialize(value).map_err(|_| io::ErrorKind::InvalidData)?;
+        item.sha256.make_ascii_uppercase();
+        item.signer_thumbprint.make_ascii_uppercase();
+        require(
+            item.path.is_absolute()
+                && (1..=1_073_741_824).contains(&item.size)
+                && digest_id(&item.sha256)
+                && digest_id(&item.signer_thumbprint),
+        )?;
+        Ok(item)
+    }
+
+    pub fn release(&self) -> io::Result<[u32; 4]> {
+        version(self.file_version.as_deref().unwrap_or_default())
+    }
+
+    pub fn same_image(&self, other: &Self) -> bool {
+        self.size == other.size
+            && same_hash(&self.sha256, &other.sha256)
+            && same_hash(&self.signer_thumbprint, &other.signer_thumbprint)
+    }
+}
+
 /// Hold a regular image open against replacement and modification while checking it.
 pub fn pin_file(path: &Path) -> io::Result<File> {
     let file = File::options()
@@ -115,19 +151,11 @@ impl SignedImageIdentity {
         let _held = pin_file(path)?;
         verify_pinned(path, publisher)?;
         let info = VersionInfo::read(path)?;
-        let file_version = info.string("FileVersion")?;
-        // VS_FIXEDFILEINFO consists of little-endian DWORDs. The version is
-        // packed as major:minor and build:revision in the third and fourth.
-        let fixed = info.query(r"\", true)?;
-        require(fixed.len() >= 26 && fixed[..2] == [0x04bd, 0xfeef])?;
-        require(
-            version(&file_version)? == [fixed[5], fixed[4], fixed[7], fixed[6]].map(u32::from),
-        )?;
         Ok(Self {
             product: info.string("ProductName")?,
             original: info.string("OriginalFilename")?,
             description: info.string("FileDescription")?,
-            file_version,
+            file_version: info.signed_file_version()?,
             comments: info.string("Comments").ok(),
         })
     }
@@ -151,10 +179,8 @@ impl Product {
             info.string("ProductName")? == "RemoteDebugger"
                 && info.string("OriginalFilename")? == "RemoteDebugger.dll",
         )?;
-        let file_version = info.string("FileVersion")?;
-        version(&file_version)?;
         Ok(Self {
-            version: file_version,
+            version: info.signed_file_version()?,
             source_commit: info
                 .string("ProductVersion")
                 .ok()

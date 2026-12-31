@@ -1,13 +1,11 @@
 //! Existing installations can retain a pending interactive update. Never
 //! overwrite its files while a live owner or a support session can use them.
 use crate::{
-    checked,
+    ExecutableSnapshot, checked,
     journal::guid,
     require,
     storage::{self, Paths},
 };
-use crate::{digest_id, version};
-use serde::Deserialize;
 use serde_json::Value;
 use std::{
     fs, io,
@@ -151,29 +149,17 @@ fn records(paths: &Paths) -> io::Result<Vec<PathBuf>> {
     Ok(list)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Candidate {
-    path: PathBuf,
-    size: u64,
-    sha256: String,
-    file_version: String,
-    signer_thumbprint: String,
-}
-
-fn candidate(path: &Path, record: &Value) -> io::Result<Candidate> {
+fn candidate(path: &Path, record: &Value) -> io::Result<ExecutableSnapshot> {
     let id = record["transactionId"]
         .as_str()
         .ok_or(io::ErrorKind::InvalidData)?;
     require(guid(id) && path.file_stem().is_some_and(|v| v.eq_ignore_ascii_case(id)))?;
-    let item: Candidate = serde_json::from_value(record["candidate"].clone())?;
-    require(
-        item.path.is_absolute()
-            && (1..=1024 * 1024 * 1024).contains(&item.size)
-            && digest_id(&item.sha256)
-            && digest_id(&item.signer_thumbprint),
-    )?;
-    version(&item.file_version)?;
+    let raw = &record["candidate"];
+    let item = ExecutableSnapshot::parse(raw)?;
+    // The local journal requires canonical digests even when a peer snapshot
+    // would allow an equivalent mixed-case value.
+    require(raw["sha256"] == item.sha256 && raw["signerThumbprint"] == item.signer_thumbprint)?;
+    item.release()?;
     Ok(item)
 }
 
@@ -204,8 +190,7 @@ fn superseded(
             continue;
         }
         require(
-            next.signer_thumbprint == old.signer_thumbprint
-                && version(&next.file_version)? > version(&old.file_version)?,
+            next.signer_thumbprint == old.signer_thumbprint && next.release()? > old.release()?,
         )?;
         if retire {
             let target = storage::suffix(path, ".superseded");
@@ -374,6 +359,12 @@ mod tests {
             storage::hash(paths.app()).unwrap(),
             "0.10.2.0",
         );
+        let proof: Value = storage::json(&next).unwrap();
+        for field in ["sha256", "signerThumbprint"] {
+            let mut changed = proof.clone();
+            changed["candidate"][field] = "e".repeat(64).into();
+            assert!(candidate(&next, &changed).is_err());
+        }
         assert!(!busy_record(paths, &old, false, now).unwrap());
         assert!(old.exists());
         assert!(!busy_record(paths, &old, true, now).unwrap());

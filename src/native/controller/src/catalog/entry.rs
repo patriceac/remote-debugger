@@ -1,4 +1,5 @@
-//! Signed application metadata shared by catalog listing and the interactive worker.
+//! Signed application metadata for catalog listing and review.
+use super::label;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::{
     ecdsa::{Signature, VerifyingKey, signature::Verifier},
@@ -28,13 +29,6 @@ pub struct Entry {
     pub sha256: String,
     pub size: u32,
     pub signature: String,
-}
-
-pub fn label(s: &str, max: usize) -> bool {
-    s.len() <= max
-        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'+' | b'-'))
 }
 
 pub(super) fn display_label(s: &str) -> bool {

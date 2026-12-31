@@ -1,5 +1,4 @@
-use super::{DEBUGGER, GAME, Job, Model, Submission};
-use rd_update_job::digest_id;
+use super::{DEBUGGER, Job, Model, Submission};
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -27,7 +26,7 @@ impl Model {
         Some((&item.id, &item.version, &item.hash))
     }
 
-    // Both the enabled button and the outgoing order use this same decision.
+    // Software history stays readable. Only Remote Debugger has outgoing orders.
     fn decision(&self) -> (&'static str, Option<&Job>, Option<Submission>) {
         let blocked = |key| (key, None, None);
         if self.busy || !self.loaded {
@@ -36,7 +35,7 @@ impl Model {
         if self.error.is_some() {
             return blocked("MaintFailed");
         }
-        if self.queued {
+        if self.debugger && self.queued {
             return blocked("MaintQueued");
         }
         if self.offline {
@@ -48,14 +47,15 @@ impl Model {
         if self.target_changed || (!self.debugger && self.account_changed) {
             return blocked("MaintChanged");
         }
-        if !self.debugger && !digest_id(&device.account) {
-            return blocked("MaintNoAccount");
-        }
         let Some((id, version, hash)) = self.selection() else {
-            return blocked("MaintNoRelease");
+            return blocked(if self.debugger {
+                "MaintNoRelease"
+            } else {
+                "MaintChoose"
+            });
         };
         let (operation, ready) = if !self.debugger {
-            ("install", "MaintInstallReady")
+            ("install", "MaintCatalog")
         } else if self.rollback {
             ("rollback", "MaintRollbackReady")
         } else {
@@ -67,7 +67,7 @@ impl Model {
         let mut current = None;
         for job in &self.jobs {
             let order = &job.order;
-            if order.target != device.target || order.is_software() == self.debugger {
+            if order.target != device.target || (order.operation == "install") == self.debugger {
                 continue;
             }
             let active = matches!(
@@ -107,28 +107,20 @@ impl Model {
                 if matches!(
                     job.state.as_str(),
                     "queued" | "waiting" | "downloading" | "installing" | "pendingActivation"
-                ) || (!self.debugger && job.state == "installed")
-                {
+                ) {
                     return (key, Some(job), None);
                 }
                 (key, Some(job))
             }
             None => (ready, None),
         };
-        let request = Submission {
+        let request = self.debugger.then(|| Submission {
             target: device.target.clone(),
-            operation: operation.into(),
-            package_id: id.into(),
+            rollback: self.rollback,
             version: version.into(),
             sha256: hash.into(),
-            account: if self.debugger {
-                "-".into()
-            } else {
-                device.account.clone()
-            },
-            device_account: device.account.clone(),
-        };
-        (key, job, Some(request))
+        });
+        (key, job, request)
     }
 
     pub(super) fn submission(&self) -> Option<Submission> {
@@ -164,7 +156,7 @@ impl Model {
                 );
             }
             labels.extend([t("MaintSearchMore").into(), t("MaintBrowseMore").into()]);
-            if item.is_some_and(|(id, _, _)| id != GAME) {
+            if item.is_some() {
                 labels.push(format!("{}…", t("MaintRemove")));
             }
             (
@@ -181,10 +173,8 @@ impl Model {
             ("MaintRollback", "MaintRollbackHint")
         } else if self.debugger {
             ("MaintRepair", "MaintRepairHint")
-        } else if item.is_some_and(|(id, _, _)| id == GAME) {
-            ("MaintInstallUpdate", "MaintSolitaireHint")
         } else {
-            ("MaintInstall", "MaintInstallHint")
+            ("MaintAddTitle", "MaintPerUser")
         };
         let version = if rollback {
             t("MaintPrevious")
@@ -205,7 +195,8 @@ impl Model {
             "VersionLabel":t(if rollback { "MaintRestore" } else { "MaintVersion" }),
             "Version":version, "Hint":t(hint), "Action":t(action), "Status":status, "Detail":detail,
             "Options":options, "Selected":selected, "Debugger":self.debugger, "Busy":self.busy,
-            "CanChoose":self.loaded && !self.busy, "CanSubmit":request.is_some(),
+            "CanChoose":self.loaded && !self.busy,
+            "CanSubmit":if self.debugger {request.is_some()} else {self.loaded && !self.busy},
             "Failed":matches!(key, "MaintUnavailable" | "MaintUnenrolled" | "MaintChanged" | "MaintNoRelease" | "MaintFailed" | "MaintRevoked" | "MaintExpired"),
             "Done":matches!(key, "MaintInstalled" | "MaintRolledBack"),
             "Dark":false, "HighContrast":false, "Add":null
@@ -221,16 +212,16 @@ mod tests {
     #[test]
     fn active_jobs_block_only_their_pc_and_channel() {
         let account = "A".repeat(64);
-        let game = || Choice {
-            name: "Solitaire Collection".into(),
-            id: GAME.into(),
+        let app = || Choice {
+            name: "Fixture".into(),
+            id: "app-fixture".into(),
             version: "1.4.0".into(),
             hash: "B".repeat(64),
         };
         let job = |target: &str, user: &str, state: &str| {
             serde_json::from_value(json!({
                 "order":{"id":"job","actor":"admin","target":target,"operation":"install",
-                    "packageId":GAME,"version":"1.4.0","sha256":game().hash,"account":user,
+                    "packageId":app().id,"version":"1.4.0","sha256":app().hash,"account":user,
                     "issued":1,"expires":2,"signature":""},
                 "state":state,"detail":"","updatedUtc":"2026-01-02T03:04:05Z"
             }))
@@ -243,7 +234,7 @@ mod tests {
                 "account":account,"accountName":"Alice","active":true}))
                 .unwrap(),
             ),
-            packages: vec![game()],
+            packages: vec![app()],
             jobs: vec![
                 job("other", &account, "installing"),
                 job("target", &account, "pendingActivation"),
@@ -252,15 +243,18 @@ mod tests {
         };
         assert_eq!(model.display()["Status"], model.text("MaintNextLaunch"));
         assert!(model.submission().is_none());
+        model.jobs.clear();
+        assert_eq!(model.display()["Action"], model.text("MaintAddTitle"));
+        assert!(model.submission().is_none());
         model.jobs.push(job("target", "other", "queued"));
         assert_eq!(model.display()["Status"], model.text("MaintOtherJob"));
         assert!(model.submission().is_none());
         model.debugger = true;
         model.release = Some(Choice {
             id: DEBUGGER.into(),
-            ..game()
+            ..app()
         });
-        assert_eq!(model.submission().unwrap().operation, "repair");
+        assert!(!model.submission().unwrap().rollback);
         model.target_changed = true;
         assert!(model.submission().is_none());
     }

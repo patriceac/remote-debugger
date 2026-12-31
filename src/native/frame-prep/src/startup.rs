@@ -66,10 +66,11 @@ fn plan(args: &[&str]) -> Value {
         {
             "Reject"
         }
-        // A standby installation cannot resume a remote replacement. Reject
-        // stale task arguments before opening a profile or enabling support.
+        // Reject stale task arguments before opening a profile or enabling support.
         _ if args.first() != Some(&"cli")
-            && (prefixed("--update-transaction") || prefixed("--resume-update")) =>
+            && (prefixed("--update-transaction")
+                || prefixed("--resume-update")
+                || prefixed("--user-software")) =>
         {
             "Reject"
         }
@@ -109,7 +110,6 @@ fn plan(args: &[&str]) -> Value {
             return client("LocalWorkspace", args);
         }
         ["--startup"] => return client("Startup", args),
-        ["--user-software", _] => "UserSoftware",
         ["--support-provision", _] => "Provision",
         ["--installer-provision-request", _] => "ProvisionRequest",
         ["--installer-ensure-support", _] => "EnsureSupport",
@@ -253,7 +253,6 @@ pub(super) fn run(
         "Reject" => return Ok(2),
         "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
         "UiJob" => return crate::ui_job::execute(args[1]),
-        "UserSoftware" => return Ok(crate::user_software::execute(args[1])),
         "Cli" => {
             let mode = invoke(&json!({"action":"Cli"}))?;
             if mode.is_number() {
@@ -342,7 +341,9 @@ mod tests {
             "--resume-update",
             "--update-transaction",
             "--update-transaction=stale",
+            "--user-software",
         ] {
+            assert_eq!(plan(&[retired, "pending"])["route"], "Reject");
             assert_eq!(plan(&["--startup", retired, "pending"])["route"], "Reject");
         }
     }

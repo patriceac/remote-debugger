@@ -1115,20 +1115,14 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="MaintRollbackOption" xml:space="preserve"><value>Volver a la versión anterior</value></data>
   <data name="MaintRepairHint" xml:space="preserve"><value>Reinstala la versión firmada y repara el servicio de asistencia. Las sesiones activas permanecen abiertas.</value></data>
   <data name="MaintRollbackHint" xml:space="preserve"><value>Restaura la última copia verificada de Remote Debugger en este equipo. Las sesiones activas permanecen abiertas.</value></data>
-  <data name="MaintSolitaireHint" xml:space="preserve"><value>La partida actual seguirá abierta. La nueva versión se iniciará la próxima vez que se abra Solitaire.</value></data>
-  <data name="MaintInstallHint" xml:space="preserve"><value>Instala en la cuenta de Windows seleccionada sin privilegios de administrador.</value></data>
-  <data name="MaintInstall" xml:space="preserve"><value>Instalar</value></data>
-  <data name="MaintInstallUpdate" xml:space="preserve"><value>Actualizar</value></data>
   <data name="MaintRepair" xml:space="preserve"><value>Reparar</value></data>
   <data name="MaintRollback" xml:space="preserve"><value>Restaurar</value></data>
   <data name="MaintRollbackConfirm" xml:space="preserve"><value>¿Restaurar la versión anterior verificada de Remote Debugger en {0}? La versión actual dejará de instalarse automáticamente.</value></data>
-  <data name="MaintInstallReady" xml:space="preserve"><value>Listo para instalar</value></data>
   <data name="MaintRepairReady" xml:space="preserve"><value>Listo para reparar</value></data>
   <data name="MaintRollbackReady" xml:space="preserve"><value>Listo para restaurar</value></data>
   <data name="MaintUnavailable" xml:space="preserve"><value>Servicio no disponible</value></data>
   <data name="MaintUnenrolled" xml:space="preserve"><value>Actualizador sin registrar</value></data>
   <data name="MaintChanged" xml:space="preserve"><value>Cambió la cuenta o el equipo. Vuelve a abrir.</value></data>
-  <data name="MaintNoAccount" xml:space="preserve"><value>Esperando inicio de sesión</value></data>
   <data name="MaintNoRelease" xml:space="preserve"><value>Versión no disponible</value></data>
   <data name="MaintQueued" xml:space="preserve"><value>En cola</value></data>
   <data name="MaintWaiting" xml:space="preserve"><value>Esperando al equipo</value></data>

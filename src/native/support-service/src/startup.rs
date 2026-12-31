@@ -1,14 +1,10 @@
-//! The service owns enrollment ordering, cancellation and both listeners.
+//! The service owns enrollment ordering and the local update-check listener.
 //! Host callbacks borrow installed configuration and cannot outlive this call.
-use crate::{delivery, pipe_io::stopped, update_check};
-use std::{
-    ffi::c_void,
-    os::windows::io::{AsRawHandle, BorrowedHandle},
-    thread,
-};
+use crate::{pipe_io::stopped, update_check};
+use std::ffi::c_void;
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, HANDLE, WAIT_TIMEOUT},
-    System::Threading::WaitForSingleObject,
+    Foundation::{ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::Threading::{INFINITE, WaitForSingleObject},
 };
 
 pub(super) type Probe<'a> = &'a (dyn Fn(i32) -> i32 + Sync);
@@ -29,12 +25,9 @@ pub(super) const ENROLL: i32 = 5;
 
 pub(super) fn busy(mut read: impl FnMut(i32) -> i32) -> bool {
     // Stop at the first blocker. A failed probe must never authorize parking.
-    for fact in [UPDATE, POWER_JOURNAL, TRIAL, FEED, STANDBY] {
-        if read(fact) != 0 {
-            return true;
-        }
-    }
-    crate::delivery::active()
+    [UPDATE, POWER_JOURNAL, TRIAL, FEED, STANDBY]
+        .into_iter()
+        .any(|fact| read(fact) != 0)
 }
 
 fn committed(read: Probe) -> bool {
@@ -63,8 +56,7 @@ pub(super) fn background(
     let Ok(root) = crate::wts::launch::product() else {
         return invalid;
     };
-    // Pin checks, mailbox paths and the fixed worker launcher must all refer
-    // to the same installed product.
+    // The local check listener must belong to this installed product.
     let service = root.join(r"Support\RemoteDebugger.Support.exe");
     if !host.as_os_str().eq_ignore_ascii_case(service.as_os_str()) {
         return invalid;
@@ -89,29 +81,18 @@ pub(super) fn background(
     if stopped(stop) {
         return 0;
     }
-    // The owning service keeps the stop event alive through the scoped join.
-    let signal = unsafe { BorrowedHandle::borrow_raw(stop) };
-    thread::scope(|scope| {
-        let worker = thread::Builder::new()
-            .name("rd-delivery".into())
-            .spawn_scoped(scope, move || {
-                delivery::listen(product, signal.as_raw_handle(), pin, read, execute)
-            });
-        let Ok(worker) = worker else {
-            return ERROR_NOT_ENOUGH_MEMORY as i32;
-        };
-        let result =
-            if !stopped(stop) && execute(ENROLL) == 0 && !stopped(stop) && checks_enabled(read) {
-                update_check::serve(security, stop, product, key, read)
-            } else {
-                0
-            };
-        // A missing enrollment must not end the independent delivery listener.
-        if worker.join().is_err() {
-            return invalid;
-        }
+    let result = if execute(ENROLL) == 0 && !stopped(stop) && checks_enabled(read) {
+        update_check::serve(security, stop, product, key, read)
+    } else {
+        0
+    };
+    // Lifetime treats an early worker exit as a broker failure. An unenrolled
+    // device must keep serving local requests until the shared stop event.
+    if unsafe { WaitForSingleObject(stop, INFINITE) } == WAIT_OBJECT_0 {
         result
-    })
+    } else {
+        invalid
+    }
 }
 
 #[cfg(test)]
@@ -129,7 +110,9 @@ mod tests {
             -1
         }
         assert!(busy(|_| -1));
-        assert!(busy(|fact| i32::from(fact == FEED)));
+        for blocker in [UPDATE, POWER_JOURNAL, TRIAL, FEED, STANDBY] {
+            assert!(busy(|fact| i32::from(fact == blocker)));
+        }
         assert!(!busy(|_| 0));
         assert!(!committed(&unavailable) && !checks_enabled(&unavailable));
         assert!(!committed(&pending) && !checks_enabled(&pending));

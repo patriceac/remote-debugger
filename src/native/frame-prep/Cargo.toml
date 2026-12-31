@@ -48,7 +48,7 @@ time = { version = "0.3", features = ["parsing", "formatting", "serde-well-known
 windows-sys = { version = "0.61", features = [
     "Win32_UI_Controls", "Win32_Graphics_Dwm",
     "Win32_System_ApplicationInstallationAndServicing", "Win32_System_LibraryLoader",
-    "Win32_Networking_WinHttp", "Win32_Security_Authorization", "Win32_System_RemoteDesktop",
+    "Win32_Security_Authorization", "Win32_System_RemoteDesktop",
     "Win32_UI_Shell", "Win32_System_Com",
     "Win32_System_Time", "Win32_System_Environment", "Win32_Security_Cryptography",
     "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi",
@@ -64,7 +64,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 windows = { version = "0.62", features = [
     "Win32_System_TaskScheduler", "Win32_Security", "Win32_Storage_FileSystem",
-    "Management_Deployment", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell",
+    "Win32_Storage_Packaging_Appx", "Win32_UI_Shell",
     "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
     "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",

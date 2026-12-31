@@ -101,6 +101,13 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 }
 
 impl Build {
+    pub fn check_revision(&self, signed: Option<&str>) -> io::Result<()> {
+        check(
+            signed == Some(self.source_commit.as_str()),
+            "The trial build revision does not match the signed host",
+        )
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         let payload = &self.payload_sha256;
         check(

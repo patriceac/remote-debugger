@@ -168,19 +168,25 @@ fn jobs_pending(bytes: &[u8], target: &str) -> io::Result<bool> {
     let jobs = response["jobs"]
         .as_array()
         .ok_or(io::ErrorKind::InvalidData)?;
-    if jobs.len() > 2
-        || jobs.iter().any(|job| {
-            job["target"] != target
-                || !matches!(
-                    job["operation"].as_str(),
-                    Some("install" | "repair" | "rollback")
-                )
-                || !job["signature"].as_str().is_some_and(|s| s.len() == 88)
-        })
-    {
+    if jobs.len() > 2 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(!jobs.is_empty())
+    let mut pending = false;
+    for job in jobs {
+        if job["operation"] == "install" {
+            continue;
+        }
+        if job["target"] != target
+            || !matches!(job["operation"].as_str(), Some("repair" | "rollback"))
+            || job["packageId"] != "remote-debugger"
+            || job["account"] != "-"
+            || !job["signature"].as_str().is_some_and(|s| s.len() == 88)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        pending = true;
+    }
+    Ok(pending)
 }
 
 type Advertised = (String, String, Instant);
@@ -219,10 +225,9 @@ fn poll(
     }
     let pending = jobs_pending(&request(&id, None, control)?, target)?;
     install.remove(ERROR);
-    // A nonempty queue only wakes the fixed, signed transaction helper.
-    // It checks the current order, signature, device and account itself.
-    if pending && install.job("maintenance", control)? == 11 {
-        return Ok(Duration::from_secs(10));
+    // The pinned helper independently verifies the signature and enrolled target.
+    if pending {
+        install.job("maintenance", control)?;
     }
     Ok(MINUTE)
 }
@@ -245,10 +250,19 @@ mod tests {
 
     #[test]
     fn idle_or_invalid_replies_never_launch_a_transaction() {
-        let job = json!({"target": "local", "operation": "repair", "signature": "A".repeat(88)});
+        let job = json!({"target":"local","operation":"repair","signature":"A".repeat(88),
+            "packageId":"remote-debugger","account":"-"});
         let queue = json!({"jobs": [job]}).to_string();
         assert!(jobs_pending(queue.as_bytes(), "local").unwrap());
         assert!(jobs_pending(queue.as_bytes(), "other").is_err());
+        let old = json!({"operation":"install","packageId":"solitaire-collection"});
+        let pending = |jobs| jobs_pending(json!({"jobs":jobs}).to_string().as_bytes(), "local");
+        assert!(!pending(json!([old])).unwrap());
+        assert!(pending(json!([old, job])).unwrap());
+        let mut wrong = job.clone();
+        wrong["packageId"] = json!("solitaire-collection");
+        assert!(pending(json!([old, wrong])).is_err());
+        assert!(pending(json!([old, old, job])).is_err());
         assert!(!jobs_pending(br#"{"jobs":[]}"#, "local").unwrap());
         assert!(jobs_pending(br#"{"jobs":[{}]}"#, "local").is_err());
         assert!(jobs_pending(br#"{}"#, "local").is_err());

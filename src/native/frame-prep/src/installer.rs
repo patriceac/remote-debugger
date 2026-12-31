@@ -1,15 +1,8 @@
-//! Catalog review and installation use the same per-user profile checks.
-#[cfg(feature = "native-host")]
-mod command;
+//! Read-only catalog review of signed per-user installers.
 mod inno;
 mod ms;
 
 use rd_update_job::{Publisher, catalog, digest, pin_file};
-#[cfg(feature = "native-host")]
-use rd_update_job::{
-    catalog::Entry,
-    mailbox::SoftwareExit::{self, *},
-};
 use std::{
     fs::File,
     io::{self, Read},
@@ -149,45 +142,6 @@ fn read(path: &Path, winget: bool) -> io::Result<Profile> {
         version,
         publisher,
         pin,
-    })
-}
-
-// The caller keeps this handle open against writes and replacement through setup.
-#[cfg(feature = "native-host")]
-pub(super) fn verify(file: &File, path: &Path, entry: &Entry) -> io::Result<()> {
-    if file.metadata()?.len() != u64::from(entry.size) || digest(file)? != entry.sha256 {
-        return Err(INVALID.into());
-    }
-    let actual = read(path, entry.source == "winget")?;
-    if actual.kind != entry.kind
-        || actual.pin != entry.publisher_sha256
-        || actual.name != entry.name
-        || (entry.source == "file" && actual.version != entry.version)
-    {
-        return Err(INVALID.into());
-    }
-    Ok(())
-}
-
-#[cfg(feature = "native-host")]
-pub(super) fn install(
-    entry: &Entry,
-    file: &Path,
-    eligible: impl FnOnce() -> Result<(), SoftwareExit>,
-) -> Result<SoftwareExit, SoftwareExit> {
-    if entry.kind == "msix" {
-        eligible()?;
-        return Ok(ms::deploy(file));
-    }
-    if command::in_use(&entry.name).map_err(|_| Failed)? {
-        return Ok(InUse);
-    }
-    let mut setup = command::setup(&entry.kind, file).map_err(|_| InvalidPackage)?;
-    eligible()?;
-    Ok(match setup.status().map_err(|_| Failed)?.code() {
-        Some(0) => Installed,
-        Some(1618) => InUse,
-        _ => Failed,
     })
 }
 

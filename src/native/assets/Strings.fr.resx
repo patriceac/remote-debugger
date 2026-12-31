@@ -1115,20 +1115,14 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="MaintRollbackOption" xml:space="preserve"><value>Restaurer la version précédente</value></data>
   <data name="MaintRepairHint" xml:space="preserve"><value>Réinstaller la version signée et réparer le service d’assistance. Les sessions en cours restent ouvertes.</value></data>
   <data name="MaintRollbackHint" xml:space="preserve"><value>Restaurer la dernière copie vérifiée de Remote Debugger sur ce PC. Les sessions en cours restent ouvertes.</value></data>
-  <data name="MaintSolitaireHint" xml:space="preserve"><value>La partie en cours reste ouverte. La nouvelle version démarrera à la prochaine ouverture de Solitaire.</value></data>
-  <data name="MaintInstallHint" xml:space="preserve"><value>Installer pour le compte Windows sélectionné, sans droits d’administrateur.</value></data>
-  <data name="MaintInstall" xml:space="preserve"><value>Installer</value></data>
-  <data name="MaintInstallUpdate" xml:space="preserve"><value>Mettre à jour</value></data>
   <data name="MaintRepair" xml:space="preserve"><value>Réparer</value></data>
   <data name="MaintRollback" xml:space="preserve"><value>Restaurer</value></data>
   <data name="MaintRollbackConfirm" xml:space="preserve"><value>Restaurer la version précédente de Remote Debugger sur {0} ? La version actuelle ne sera plus installée automatiquement.</value></data>
-  <data name="MaintInstallReady" xml:space="preserve"><value>Prêt à installer</value></data>
   <data name="MaintRepairReady" xml:space="preserve"><value>Prêt à réparer</value></data>
   <data name="MaintRollbackReady" xml:space="preserve"><value>Prêt à restaurer</value></data>
   <data name="MaintUnavailable" xml:space="preserve"><value>Service indisponible</value></data>
   <data name="MaintUnenrolled" xml:space="preserve"><value>Mise à jour non configurée</value></data>
   <data name="MaintChanged" xml:space="preserve"><value>Compte ou PC modifié. Rouvrez ce panneau.</value></data>
-  <data name="MaintNoAccount" xml:space="preserve"><value>En attente de connexion</value></data>
   <data name="MaintNoRelease" xml:space="preserve"><value>Version indisponible</value></data>
   <data name="MaintQueued" xml:space="preserve"><value>En attente</value></data>
   <data name="MaintWaiting" xml:space="preserve"><value>En attente du PC</value></data>

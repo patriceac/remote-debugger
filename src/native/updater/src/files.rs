@@ -178,7 +178,7 @@ impl Install {
             control.wait(Duration::from_millis(250), false);
         };
         match status.code() {
-            Some(code @ (0 | 10 | 11 | 12)) => Ok(code),
+            Some(code @ (0 | 10 | 12)) => Ok(code),
             Some(2) => Err(io::ErrorKind::Interrupted.into()),
             _ => Err(io::Error::other("signed update job failed")),
         }

@@ -335,7 +335,7 @@ impl Network {
             ));
         }
         let expected = match (suffix, body.is_some()) {
-            ("/status" | "/software.json" | "/latest.json" | "/catalog", false) => StatusCode::OK,
+            ("/status" | "/latest.json" | "/catalog", false) => StatusCode::OK,
             ("" | "/cancel", true) => StatusCode::NO_CONTENT,
             (route, true) if route.strip_prefix("/catalog").is_some_and(catalog_post) => {
                 StatusCode::NO_CONTENT

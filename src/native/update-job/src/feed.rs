@@ -28,6 +28,15 @@ pub struct Manifest {
     size: usize,
 }
 
+impl Manifest {
+    fn verify_file(&self, path: &Path, pin: &str) -> io::Result<()> {
+        storage::safe(path)?;
+        let held = rd_update_job::pin_file(path)?;
+        require(held.metadata()?.len() == self.size as u64)?;
+        verify_package(path, &self.release.version, &self.release.sha256, pin)
+    }
+}
+
 struct Handle(*mut c_void);
 impl Handle {
     fn open(raw: *mut c_void) -> io::Result<Self> {
@@ -263,14 +272,7 @@ impl<'a> Feed<'a> {
     }
     pub fn stage(&self, manifest: &Manifest, dest: &Path) -> io::Result<()> {
         let item = &manifest.release;
-        let verify = || {
-            verify_package(
-                dest,
-                &item.version,
-                &item.sha256,
-                self.publisher.fingerprint(),
-            )
-        };
+        let verify = || manifest.verify_file(dest, self.publisher.fingerprint());
         if dest.try_exists()? && storage::hash(dest)? == item.sha256 {
             return verify();
         }
@@ -293,4 +295,23 @@ impl<'a> Feed<'a> {
         }
         result
     }
+}
+
+#[test]
+#[ignore = "requires a local signed RD build"]
+fn cached_package_must_also_match_the_signed_length() -> io::Result<()> {
+    let path = std::env::var_os("RD_TEST_SIGNED_IMAGE").unwrap();
+    let path = Path::new(&path);
+    let pin = rd_update_job::DEBUGGER_PUBLISHER;
+    let mut manifest = Manifest {
+        release: Release {
+            version: rd_update_job::Product::inspect(path, pin)?.version,
+            sha256: storage::hash(path)?,
+        },
+        size: path.metadata()?.len() as usize,
+    };
+    manifest.verify_file(path, pin)?;
+    manifest.size -= 1;
+    assert!(manifest.verify_file(path, pin).is_err());
+    Ok(())
 }
