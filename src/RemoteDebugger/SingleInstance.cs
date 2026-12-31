@@ -9,8 +9,9 @@ using RemoteDebugger.Core;
 namespace RemoteDebugger;
 
 /// <summary>One desktop workspace per Windows user/session, across executable paths.</summary>
-internal sealed class SingleInstance : IDisposable
+internal sealed partial class SingleInstance : IDisposable
 {
+#if !RD_NATIVE_DESKTOP
     private readonly Mutex mutex;
     private readonly string pipeName;
     private readonly CancellationTokenSource lifetime = new();
@@ -30,6 +31,7 @@ internal sealed class SingleInstance : IDisposable
         return new SingleInstance(IdentityFor(user.User!.Value, process.SessionId, loopbackOnly, dataRoot));
     }
 
+#endif
     internal static string IdentityFor(string sid, int sessionId, bool loopbackOnly, string? dataRoot)
     {
         // The existing disconnected Lab hosts two PCs in one guest. Only its
@@ -40,6 +42,7 @@ internal sealed class SingleInstance : IDisposable
         return "RemoteDebugger.Gui." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{sid}\n{sessionId}\n{scope}")));
     }
 
+#if !RD_NATIVE_DESKTOP
     public bool TryAcquire()
     {
         if (ownsMutex) return true;
@@ -163,4 +166,5 @@ internal sealed class SingleInstance : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int processId);
+#endif
 }

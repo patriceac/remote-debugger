@@ -28,8 +28,8 @@ struct Run {
     encoded_height: u32,
 }
 
-fn report(input: &[u8]) -> Option<Value> {
-    let run: Run = serde_json::from_slice(input).ok()?;
+pub(super) fn report(input: Value) -> Option<Value> {
+    let run: Run = serde_json::from_value(input).ok()?;
     let samples = &run.samples;
     let last = samples.last()?;
     if run.seconds <= 0.0 || run.cores == 0 {
@@ -64,29 +64,6 @@ fn report(input: &[u8]) -> Option<Value> {
     }))
 }
 
-/// # Safety
-/// The caller lends disjoint readable input and writable output for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_cli_stream_report(
-    input: *const u8,
-    len: usize,
-    output: *mut u8,
-    capacity: usize,
-) -> i32 {
-    if input.is_null() || output.is_null() || !(1..=16 * 1024 * 1024).contains(&len) {
-        return -1;
-    }
-    let Some(value) = report(unsafe { std::slice::from_raw_parts(input, len) }) else {
-        return -1;
-    };
-    let bytes = value.to_string();
-    if bytes.len() > capacity {
-        return -1;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
-    bytes.len() as i32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,7 +80,7 @@ mod tests {
             "fps":30, "delay":10, "seconds":2, "cpu":1, "cores":4,
             "geometry":{"x":-10}, "encodedWidth":10, "encodedHeight":5
         });
-        let result = report(input.to_string().as_bytes()).unwrap();
+        let result = report(input).unwrap();
         assert_eq!(result["presentedSequences"], json!([0, 3, 4]));
         assert_eq!(result["framesSkipped"], 2);
         assert_eq!(result["distinctFrames"], 2);

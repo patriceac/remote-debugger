@@ -6,6 +6,11 @@ namespace RemoteDebugger;
 
 public static class Program
 {
+#if RD_NATIVE_DESKTOP
+    [STAThread]
+    public static int Main(string[] args) =>
+        args is ["--platform-service"] ? SupportService.Run() : NativeApplication.Run(args);
+#else
     // Unknown switches otherwise fall through to a normal workspace launch.
     internal static bool RetiredPanelRequest(string[] args) => args.Any(a =>
         a.StartsWith("--trial-query", StringComparison.OrdinalIgnoreCase) ||
@@ -50,12 +55,6 @@ public static class Program
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 2; }
         switch (plan.Route)
         {
-#if RD_NATIVE_DESKTOP
-            case "SyncPreference": return UnattendedSupport.SyncPreference();
-            case "Workspace":
-                if (SupportInstaller.UpdateGuard.TryOpenTrialDesktop(plan.ControllerOnly)) return 0;
-                break;
-#endif
             case "Startup":
                 if (NativeStandby.StartTray()) return 0;
                 break;
@@ -123,19 +122,12 @@ public static class Program
         using var instance = SingleInstance.ForCurrentSession(loopbackOnly, dataRoot);
         if (!instance.TryAcquire())
         {
-#if RD_NATIVE_DESKTOP
-            // The native workspace owns only the GUI. A broker-launched,
-            // registered receiver must still be able to attach its user pipe.
-            if (silentStartup && startupPreparationError == null && ConsoleShare.RegisteredLaunch(args, Vault.DefaultRoot))
-                return ConsoleShare.RunRegisteredReceiver();
-#endif
             // Windows startup must not surface an already-running workspace.
             if (silentStartup) return 0;
             if (instance.ActivateExistingAsync().GetAwaiter().GetResult()) return 0;
             // Recover if the owner exited or crashed while activation was attempted.
             if (!instance.TryAcquire()) return 1;
         }
-        bool controllerOnly = plan.ControllerOnly;
         if (NativeStandby.Installed && !loopbackOnly && !silentStartup) NativeStandby.StartTray();
         if (!loopbackOnly)
         {
@@ -159,37 +151,7 @@ public static class Program
                 catch (Exception ex) { startupPreparationError = ex.Message; }
             }
         }
-        var form = new MainForm(!controllerOnly, dataRoot, loopbackOnly, startupPreparationError, languageOverride,
-            enableSupport: plan.EnableSupport, startInTray: startInTray);
-        form.Shown += (_, _) => instance.StartListening(form.ActivateExistingWindow, form.LocalCommandAsync);
-        if (plan.Security) form.Shown += (_, _) => form.BeginInvoke(form.ShowSecuritySetup);
-        SupportPlatform.ManagedRelaunchRequested += () =>
-        {
-            if (!form.IsDisposed && form.IsHandleCreated) form.BeginInvoke(Forms.Application.Exit);
-        };
-        if (plan.Transaction is { } transactionId && plan.Ticket is { } ticket)
-        {
-            form.Shown += async (_, _) =>
-            {
-                Exception? last = null;
-                DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(SupportOperationTimeouts.UpdateStartupHealthReportSeconds);
-                while (!form.IsDisposed && DateTimeOffset.UtcNow < deadline)
-                {
-                    try
-                    {
-                    if (form.AgentNetworkReady && form.Agent is { IsListening: true, Paired: true } agent && agent.Session.HasPaired)
-                        {
-                            await SupportPlatform.ReportStartupHealthyAsync(transactionId, ticket);
-                            return;
-                        }
-                    }
-                    catch (Exception ex) { last = ex; }
-                    await Task.Delay(500);
-                }
-                System.Diagnostics.Trace.WriteLine("Update startup health report failed before the listener became ready: " + last?.Message);
-            };
-        }
-        Forms.Application.Run(form); return 0;
+        return ShowWindow(plan, instance, startupPreparationError);
     }
 
     private static void WaitForProvisioningParent(int pid, long startTicks)
@@ -210,13 +172,6 @@ public static class Program
         using var ct = new CancellationTokenSource(); Console.CancelKeyPress += (_, e) => { e.Cancel = true; ct.Cancel(); };
         try
         {
-#if RD_NATIVE_DESKTOP
-            if (NativeStartup.Execute(args, ct.Token, out var requestJob) is int statusCode) return statusCode;
-            var job = requestJob ?? throw new InvalidDataException("Missing CLI operation.");
-            string operation = job.Operation;
-            bool loopback = job.Loopback, cancelOnClose = job.MonitorInput;
-            bool reactivate = operation == "Reactivate";
-#else
             args = args[1..];
             string Option(string key, string fallback = "") => Optional(key) ?? fallback;
             string verb = args.FirstOrDefault() ?? "help";
@@ -255,9 +210,7 @@ public static class Program
                 Port = operation is "Wake" or "Pair" ? int.Parse(Option("--port", operation == "Wake" ? "9" : "45832")) : 0,
                 Monitor = operation is "Screenshot" or "Stream" ? int.Parse(Option("--monitor", "0")) : 0
             };
-#endif
             string config = job.Connection ?? RemoteClient.DefaultPath;
-#if !RD_NATIVE_DESKTOP
             if (verb == "check-video")
             {
                 try { FfmpegRuntime.EnsureAvailable(); return 0; }
@@ -271,7 +224,6 @@ public static class Program
                 Console.WriteLine(Json.Text(result));
                 return 0;
             }
-#endif
             if (operation == "CheckLocal")
             {
                 string root = Vault.DefaultRoot;
@@ -288,7 +240,6 @@ public static class Program
                 Console.WriteLine(Json.Text(new { ok = true, data }));
                 return 0;
             }
-#if !RD_NATIVE_DESKTOP
             if (verb is "maintenance-status" or "maintenance-repair" or "maintenance-rollback" or "maintenance-install" or "maintenance-cancel")
             {
                 var admin = new MaintenanceClient(job.Root ?? Vault.DefaultRoot);
@@ -303,7 +254,6 @@ public static class Program
                 Console.WriteLine(Json.Text(new { ok = true, devices }));
                 return 0;
             }
-#endif
             if (operation == "Reactivate")
             {
                 var root = job.Root ?? Vault.DefaultRoot;
@@ -333,19 +283,16 @@ public static class Program
                 new UpdateAdminStore(job.Root ?? Vault.DefaultRoot).Import(job.File);
                 Console.WriteLine(Json.Text(new { ok = true, staged = true })); return 0;
             }
-#if !RD_NATIVE_DESKTOP
             if (verb == "admin-status")
             {
                 bool isAdmin = new UpdateAdminStore(job.Root ?? Vault.DefaultRoot).IsAdmin;
                 Console.WriteLine(Json.Text(new { ok = true, isAdmin })); return isAdmin ? 0 : 1;
             }
-#endif
             if (operation == "AdminDisable")
             {
                 bool changed = new UpdateAdminStore(job.Root ?? Vault.DefaultRoot).Disable();
                 Console.WriteLine(Json.Text(new { ok = true, isAdmin = false, changed })); return 0;
             }
-#if !RD_NATIVE_DESKTOP
             if (verb == "auto-wan")
             {
                 string root = job.Root ?? Vault.DefaultRoot;
@@ -358,7 +305,6 @@ public static class Program
                 }
                 Console.WriteLine(Json.Text(new { ok = true, enabled = AutomaticWan.Enabled(root) })); return 0;
             }
-#endif
             if (operation == "NetworkProfile")
             {
                 var profile = NetworkProfile.Create(job.Root ?? Vault.DefaultRoot);
@@ -420,14 +366,12 @@ public static class Program
                 client.Save(config);
                 Console.WriteLine(Json.Text(new { ok = true, paired = true, connection = config })); return 0;
             }
-#if !RD_NATIVE_DESKTOP
             if (verb == "help")
             {
                 Console.WriteLine("RemoteDebugger cli auto-wan on|off|status [--data-root DIRECTORY] (receiving PC)");
                 Console.WriteLine("RemoteDebugger cli connected --request FILE_OR_- [--connection FILE] [--cancel-on-stdin-close]\nGuarded current-session operations for MCP; see docs/MCP.md.");
                 Console.WriteLine("RemoteDebugger cli wake --mac MAC [--address HOST] [--port PORT] | discover | internet-import --file SETUP.rdrelay | pair --host IP_OR_SUPPORT_ID [--fingerprint SHA256] (code on stdin) | sync | platform-status | platform-provision | call --request FILE | upload --file FILE --path RELATIVE | download --path REMOTE --file LOCAL | screenshot --file IMAGE | stream --seconds 10 --fps 5\nOptional: --connection FILE; --data-root DIRECTORY for internet-import and pair. Request JSON: {\"operation\":\"status\",\"args\":{},\"timeoutSeconds\":60,\"id\":\"UUID\"}. Exit 0=success, 1=operation failure, 2=transport/input failure. See docs/CLI.md."); return 0;
             }
-#endif
             if (operation is "Connected" or "Worker")
             {
                 string? localScope = loopback ? job.Root ?? "" : null;
@@ -476,9 +420,6 @@ public static class Program
             if (operation == "Stream")
             {
                 await EnsureSessionReadyAsync(remote, ct.Token);
-#if RD_NATIVE_DESKTOP
-                return await NativeCliStream.RunAsync(remote, job, ct.Token);
-#else
                 int seconds = Math.Clamp(int.Parse(Option("--seconds", "10")), 1, 290), fps = StreamPolicy.ClampFps(int.Parse(Option("--fps", StreamPolicy.MaximumFps.ToString())));
                 int presentationDelayMs = Math.Clamp(int.Parse(Option("--present-delay-ms", "0")), 0, 5000);
                 var presentedSequences = new List<long>();
@@ -499,7 +440,6 @@ public static class Program
                 var gaps = arrivals.Zip(arrivals.Skip(1), (a, b) => b - a).OrderBy(x => x).ToArray();
                 var report = new { ok = true, transport = "TLS framed JPEG, receipt ACK, newest pending frame only", requestedFps = fps, frames, presentationDelayMs, presentedSequences, framesSkipped = last.Sequence + 1 - frames, distinctFrames = hashes.Count, durationSeconds = elapsed.Elapsed.TotalSeconds, receivedFps = frames / elapsed.Elapsed.TotalSeconds, estimatedApplicationMbitPerSecond = bytes * 8 / elapsed.Elapsed.TotalSeconds / 1e6, meanCaptureEncodeMs = capture.Average(), meanCopyMs = copies.Average(), meanJpegMs = jpegs.Average(), interFrameP95Ms = gaps.Length == 0 ? 0 : gaps[(int)((gaps.Length - 1) * .95)], controllerCpuPercentTotalMachine = (self.TotalProcessorTime - cpu).TotalMilliseconds / elapsed.Elapsed.TotalMilliseconds / Environment.ProcessorCount * 100, last.Geometry, last.EncodedWidth, last.EncodedHeight, decodeAndDisplayMeasured = false };
                 string reportPath = Option("--report"); if (reportPath.Length > 0) await File.WriteAllTextAsync(reportPath, Json.Text(report), ct.Token); Console.WriteLine(Json.Text(report)); return 0;
-#endif
             }
             if (operation == "Upload") { await EnsureSessionReadyAsync(remote, ct.Token); var result = await remote.UploadAsync(job.File, job.Path, ct.Token); Console.WriteLine(Json.Text(new { ok = true, data = result })); return 0; }
             if (operation == "Download") { await EnsureSessionReadyAsync(remote, ct.Token); await remote.DownloadAsync(job.Path, job.File, ct.Token); Console.WriteLine(Json.Text(new { ok = true, file = job.File })); return 0; }
@@ -523,6 +463,43 @@ public static class Program
         catch (ObjectDisposedException) { }
     }
 
+#endif
+
+    internal static int ShowWindow(NativeStartup plan, SingleInstance instance, string? startupPreparationError)
+    {
+        var form = new MainForm(!plan.ControllerOnly, plan.DataRoot, plan.LoopbackOnly, startupPreparationError, plan.Language,
+            enableSupport: plan.EnableSupport, startInTray: plan.StartInTray);
+        form.Shown += (_, _) => instance.StartListening(form.ActivateExistingWindow, form.LocalCommandAsync);
+        if (plan.Security) form.Shown += (_, _) => form.BeginInvoke(form.ShowSecuritySetup);
+        SupportPlatform.ManagedRelaunchRequested += () =>
+        {
+            if (!form.IsDisposed && form.IsHandleCreated) form.BeginInvoke(Forms.Application.Exit);
+        };
+        if (plan.Transaction is { } transactionId && plan.Ticket is { } ticket)
+        {
+            form.Shown += async (_, _) =>
+            {
+                Exception? last = null;
+                DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(SupportOperationTimeouts.UpdateStartupHealthReportSeconds);
+                while (!form.IsDisposed && DateTimeOffset.UtcNow < deadline)
+                {
+                    try
+                    {
+                        if (form.AgentNetworkReady && form.Agent is { IsListening: true, Paired: true } agent && agent.Session.HasPaired)
+                        {
+                            await SupportPlatform.ReportStartupHealthyAsync(transactionId, ticket);
+                            return;
+                        }
+                    }
+                    catch (Exception ex) { last = ex; }
+                    await Task.Delay(500);
+                }
+                System.Diagnostics.Trace.WriteLine("Update startup health report failed before the listener became ready: " + last?.Message);
+            };
+        }
+        Forms.Application.Run(form); return 0;
+    }
+
     internal static Task<PeerDiscoveryResult> DiscoverPeersAsync(
         InternetSettings? settings,
         Func<CancellationToken, Task<List<Peer>>> lanDiscovery,
@@ -534,6 +511,7 @@ public static class Program
             token => relayDiscovery(settings!, token),
             ct);
 
+#if !RD_NATIVE_DESKTOP
     internal static bool RequiresReadySession(string operation) => operation is not
         ("status" or "maintenance.status" or "session.heartbeat" or "session.end" or "revoke" or "session.disconnect" or "cancel" or "update.cancel" or "update.resume" or "update.status");
 
@@ -545,4 +523,5 @@ public static class Program
         if (!RemoteClient.RequiresLegacyUpdate(heartbeat)) throw new IOException("The Windows support session is not ready.");
         await SupportPlatform.SynchronizeAgentAsync(remote, ct);
     }
+#endif
 }

@@ -1,19 +1,50 @@
-//! Installed CLI entry point. Resolve a command once, before reading stdin.
-//! Only operations bound to a managed transport, store or registered Windows
-//! service return a typed request to the host.
-use crate::catalog_sources;
+//! Resolve each CLI command once. The Windows bindings expose service and
+//! session operations, never another CLI dispatcher.
+use crate::{catalog_sources, cli_platform, cli_remote};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, path::PathBuf};
 
 #[derive(Deserialize)]
-struct Request {
-    args: Vec<String>,
-    root: PathBuf,
-    installed: bool,
+pub(super) struct Request {
+    pub args: Vec<String>,
+    pub root: PathBuf,
+    pub installed: bool,
 }
 
-const HOST: i32 = 3;
+type Response = (i32, String);
+
+pub(super) fn run(
+    request: Request,
+    cancelled: &dyn Fn() -> bool,
+    invoke: &dyn Fn(&Value) -> io::Result<Value>,
+) -> Response {
+    dispatch(request, cancelled, &|job| {
+        let remote = matches!(
+            job["operation"].as_str(),
+            Some(
+                "Connected"
+                    | "Worker"
+                    | "Sync"
+                    | "Screenshot"
+                    | "Stream"
+                    | "Upload"
+                    | "Download"
+                    | "Call"
+            )
+        );
+        let call = |request: &Value| {
+            invoke(&json!({
+                "action":if remote {"Remote"} else {"Platform"}, "job":job, "request":request
+            }))
+        };
+        if remote {
+            cli_remote::run(job, &call, cancelled)
+        } else {
+            cli_platform::run(job, &call, cancelled)
+        }
+    })
+}
 
 fn failure(e: io::Error) -> (i32, String) {
     let code = match e.kind() {
@@ -30,7 +61,11 @@ fn failure(e: io::Error) -> (i32, String) {
     )
 }
 
-fn dispatch(request: Request, cancelled: &dyn Fn() -> bool) -> (i32, String) {
+fn dispatch(
+    request: Request,
+    cancelled: &dyn Fn() -> bool,
+    execute: &dyn Fn(&Value) -> io::Result<Response>,
+) -> Response {
     let Request {
         args,
         root,
@@ -174,45 +209,14 @@ fn dispatch(request: Request, cancelled: &dyn Fn() -> bool) -> (i32, String) {
         }
         Ok(job)
     })();
-    job.map_or_else(failure, |value| (HOST, value.to_string()))
-}
-
-type Cancel = extern "system" fn() -> i32;
-type Emit = extern "system" fn(*const u8, usize) -> i32;
-
-/// # Safety
-/// The caller lends a readable JSON request and both callbacks until return.
-/// Emit copies the UTF-8 bytes synchronously. A failed write is never retried.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_cli_dispatch(
-    input: *const u8,
-    len: usize,
-    cancel: Option<Cancel>,
-    emit: Option<Emit>,
-) -> i32 {
-    let (Some(cancel), Some(emit)) = (cancel, emit) else {
-        return -1;
-    };
-    if input.is_null() || !(1..=512 * 1024).contains(&len) {
-        return -1;
-    }
-    let Ok(request) = serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, len) })
-    else {
-        return -1;
-    };
-    let (code, text) = dispatch(request, &|| cancel() != 0);
-    if emit(text.as_ptr(), text.len()) == 1 {
-        code
-    } else {
-        -1
-    }
+    job.and_then(|job| execute(&job)).unwrap_or_else(failure)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn host_jobs_preserve_first_option_scope_and_input_ownership() {
+    fn commands_preserve_first_option_scope_and_input_ownership() {
         let run = |line: &str| {
             dispatch(
                 Request {
@@ -221,17 +225,18 @@ mod tests {
                     installed: false,
                 },
                 &|| false,
+                &|job| Ok((0, job.to_string())),
             )
         };
         let (code, output) = run(
             "cli connected --request - --connection first --connection second --cancel-on-stdin-close",
         );
-        assert_eq!(code, HOST);
+        assert_eq!(code, 0);
         let job: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(job["operation"], "Connected");
         assert_eq!(job["connection"], "first");
         assert_eq!(job["monitorInput"], true);
-        assert_eq!(run("cli call --request -").0, HOST);
+        assert_eq!(run("cli call --request -").0, 0);
         let (_, stream) =
             run("cli stream --fps 90 --seconds -1 --present-delay-ms 6000 --monitor -1");
         let stream: Value = serde_json::from_str(&stream).unwrap();

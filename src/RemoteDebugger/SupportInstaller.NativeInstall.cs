@@ -10,17 +10,19 @@ internal static partial class SupportInstaller
 {
     internal static partial class UpdateGuard
     {
-        // A staged user launch has no installed module yet. Reuse the
-        // preflight loader for one synchronous call, never a cached delegate.
-        internal static int InvokeStartup<T>(string name, Func<T, int> invoke) where T : Delegate
+        // A staged user launch must retain the verified embedded image until
+        // the UI, worker and workspace listener have all been disposed.
+        internal static IDisposable? StageApplication() =>
+            NativeStandby.Installed ? null : new NativeInstall(preflight: true, application: true);
+
+        // Unload the embedded routing image before setup or recovery can
+        // replace files or start its own guarded installation transaction.
+        internal static int ReadBootstrap<T>(Func<T, int> read) where T : Delegate
         {
-            if (NativeStandby.Installed) return invoke(NativeFrames.Export<T>(name));
-            using var staged = new NativeInstall(preflight: true);
-            return invoke(NativeInstall.Export<T>(name));
+            using var image = new NativeInstall(preflight: !Native.IsElevated(), bootstrap: true);
+            return read(NativeInstall.Export<T>("rd_application_run"));
         }
 
-        // Setup and recovery cannot depend on the desktop DLL. It might be
-        // missing, from the previous release, or about to be removed.
         private sealed class NativeInstall : IDisposable
         {
             [ThreadStatic] private static NativeInstall? active;
@@ -28,10 +30,17 @@ internal static partial class SupportInstaller
             private readonly string path;
             private readonly nint module;
 
-            internal NativeInstall(bool preflight = false)
+            private readonly bool application;
+            internal static nint ApplicationModule => active is { application: true } launch ? launch.module : 0;
+
+            internal NativeInstall(bool preflight = false, bool application = false, bool bootstrap = false)
             {
                 if (active != null || Native.IsElevated() == preflight) throw new InvalidOperationException("Invalid upgrade scope.");
+                this.application = application;
                 var folder = preflight ? Path.GetTempPath() : InstallDirectory;
+                // The first installer helper may precede the Support directory.
+                if (bootstrap && !preflight && !Directory.Exists(folder))
+                    folder = Directory.Exists(ProductDirectory) ? ProductDirectory : Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
                 path = PrivilegedPathSafety.RequireUnderNonReparseRoot(
                     Path.Combine(folder, $"install-{Guid.NewGuid():N}.dll"),
                     preflight ? folder : Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));

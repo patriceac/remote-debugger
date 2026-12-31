@@ -1,6 +1,6 @@
 //! Real Windows pipes in a fresh loopback-only workspace. Never address a
 //! running desktop, install a release or wake a receiver in these tests.
-use rd_local_api::{Event, Instance, Request, run_connected};
+use rd_local_api::{Claim, Event, Instance, Request, run_connected};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -18,6 +18,13 @@ const WAIT: Duration = Duration::from_secs(8);
 #[test]
 fn cli_child() {
     let Ok(root) = env::var(ROOT) else { return };
+    if env::var("RD_FIXTURE_ACTIVATE").as_deref() == Ok("panel") {
+        Claim::open(Some(Path::new(&root)))
+            .unwrap()
+            .activate(true)
+            .unwrap();
+        return;
+    }
     if env::var_os("RD_FIXTURE_ACTIVATE").is_some() {
         assert!(
             Instance::claim_loopback(Path::new(&root), false, |_| false)
@@ -164,15 +171,33 @@ fn different_executable_path_cannot_dispatch() -> io::Result<()> {
     io::copy(&mut fs::File::open(&exe)?, &mut copy)?;
     drop(copy);
     let (tx, rx) = mpsc::channel();
-    let _app =
-        Instance::claim_loopback(&root, false, move |event| tx.send(event).is_ok())?.unwrap();
+    let app = Instance::claim_loopback(&root, false, move |event| tx.send(event).is_ok())?.unwrap();
     let output = complete(call(
         &second,
         &root,
         json!({"operation":"local.status","id":ID,"timeoutSeconds":3}),
     ));
-    fs::remove_file(second)?;
     assert_eq!(output["ok"], false);
+    assert!(rx.try_recv().is_err());
+    drop(app);
+    // A second installed path can restore a panel, but it may not send
+    // commands even after a successful activation on that same pipe name.
+    let (tx, rx) = mpsc::channel();
+    let target = format!("local-{}", rd_local_api::identifier()?);
+    let _panel =
+        Claim::open(Some(&root))?.listen(Some(target), move |event| tx.send(event).is_ok())?;
+    let activated = child(&second, &root)
+        .env("RD_FIXTURE_ACTIVATE", "panel")
+        .output()?;
+    let result = complete(call(
+        &second,
+        &root,
+        json!({"operation":"local.status","id":ID,"timeoutSeconds":3}),
+    ));
+    fs::remove_file(second)?;
+    assert!(activated.status.success());
+    assert!(matches!(rx.recv_timeout(WAIT).unwrap(), Event::Activate));
+    assert_eq!(result["ok"], false);
     assert!(rx.try_recv().is_err());
     Ok(())
 }

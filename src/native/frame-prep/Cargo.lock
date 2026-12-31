@@ -983,6 +983,7 @@ dependencies = [
  "lzma-rust2",
  "rd-controller",
  "rd-desktop-cli",
+ "rd-local-api",
  "rd-update-job",
  "rd-video",
  "roxmltree",

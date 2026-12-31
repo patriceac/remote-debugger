@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use std::{
     io,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -65,6 +64,14 @@ pub struct Instance {
     target: String,
     stop: Option<oneshot::Sender<()>>,
     listener: Option<JoinHandle<()>>,
+}
+
+/// A host may need the GUI lock before it creates a window or can receive
+/// commands. Acquisition, transfer to the listener and release stay on its UI thread.
+pub struct Claim {
+    identity: Identity,
+    path: String,
+    workspace: Workspace,
 }
 
 fn runtime() -> io::Result<Runtime> {
@@ -145,27 +152,70 @@ impl Instance {
         scope: Option<&Path>,
         post: impl Fn(Event) -> bool + Send + 'static,
     ) -> io::Result<Option<Self>> {
-        let identity = Identity::current()?;
-        let name = identity.name(scope)?;
-        let path = pipe_path(&name);
-        let mut workspace = identity.mutex(&name)?;
-        let rt = runtime()?;
-        if !workspace.acquire()? {
-            if silent || rt.block_on(activate(&identity, &path)).is_ok() {
+        let mut claim = Claim::open(scope)?;
+        if !claim.acquire()? {
+            if silent || claim.activate(false).is_ok() {
                 return Ok(None);
             }
-            if !workspace.acquire()? {
+            if !claim.acquire()? {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "Could not activate the existing Remote Debugger workspace.",
                 ));
             }
         }
+        claim.listen(None, post).map(Some)
+    }
+
+    pub fn target_id(&self) -> &str {
+        &self.target
+    }
+}
+
+impl Claim {
+    pub fn open(scope: Option<&Path>) -> io::Result<Self> {
+        let identity = Identity::current()?;
+        let name = identity.name(scope)?;
+        let workspace = identity.mutex(&name)?;
+        Ok(Self {
+            identity,
+            path: pipe_path(&name),
+            workspace,
+        })
+    }
+
+    pub fn acquire(&mut self) -> io::Result<bool> {
+        self.workspace.acquire()
+    }
+
+    pub fn activate(&self, panel: bool) -> io::Result<()> {
+        runtime()?.block_on(activate(&self.identity, &self.path, panel))
+    }
+
+    pub fn listen(
+        mut self,
+        panel_target: Option<String>,
+        post: impl Fn(Event) -> bool + Send + 'static,
+    ) -> io::Result<Instance> {
+        if !self.acquire()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let Self {
+            identity,
+            path,
+            workspace,
+        } = self;
+        let rt = runtime()?;
         let pipe = {
             let _context = rt.enter();
             identity.server(&path)?
         };
-        let target = format!("local-{}", identifier()?);
+        let panel = panel_target.is_some();
+        let target = match panel_target {
+            Some(target) if protocol::local_id(&target) => target,
+            Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
+            None => format!("local-{}", identifier()?),
+        };
         let desktop = target.clone();
         let machine = machine_name()?;
         let (stop, closed) = oneshot::channel();
@@ -180,7 +230,8 @@ impl Instance {
                                 && pipe.connect().await.is_ok()
                             {
                                 let _ =
-                                    handle(&mut pipe, &identity, &desktop, &machine, &post).await;
+                                    handle(&mut pipe, &identity, &desktop, &machine, panel, &post)
+                                        .await;
                             }
                             // A closing peer can briefly retain the previous pipe.
                             // Do not fall back to a second, unverified pipe instance.
@@ -193,16 +244,12 @@ impl Instance {
                     tokio::select! { biased; _ = closed => {}, _ = serve => {} }
                 });
             })?;
-        Ok(Some(Self {
+        Ok(Instance {
             _workspace: workspace,
             target,
             stop: Some(stop),
             listener: Some(listener),
-        }))
-    }
-
-    pub fn target_id(&self) -> &str {
-        &self.target
+        })
     }
 }
 
@@ -251,12 +298,28 @@ async fn handle(
     identity: &Identity,
     target: &str,
     machine: &str,
+    panel: bool,
     post: &impl Fn(Event) -> bool,
 ) -> io::Result<()> {
-    let _peer = identity.verify(pipe, None)?;
+    // The pinned desktop probes a panel's PID to choose the CLI owner. For
+    // that same-user probe only, expose the PID before checking the image.
+    // No action or request acknowledgement precedes peer verification.
+    let mut peer = if panel {
+        None
+    } else {
+        Some(identity.verify(pipe, None)?)
+    };
     let command = timeout(Duration::from_secs(2), async {
         pipe.write_u32_le(std::process::id()).await?;
-        match pipe.read_u8().await? {
+        let opcode = pipe.read_u8().await?;
+        if peer.is_none() {
+            peer = Some(if opcode == 1 {
+                identity.panel_activation(pipe, None)?
+            } else {
+                identity.verify(pipe, None)?
+            });
+        }
+        match opcode {
             1 if post(Event::Activate) => {
                 pipe.write_u8(1).await?;
                 Ok::<_, io::Error>(None)
@@ -328,12 +391,16 @@ async fn open(path: &str, wait: Duration) -> io::Result<NamedPipeClient> {
     .await?
 }
 
-async fn activate(identity: &Identity, path: &str) -> io::Result<()> {
+async fn activate(identity: &Identity, path: &str, panel: bool) -> io::Result<()> {
     let wait = Duration::from_secs(5);
     timeout(wait, async {
         let mut pipe = open(path, wait).await?;
         let pid = pipe.read_u32_le().await?;
-        let _peer = identity.verify(&pipe, Some(pid))?;
+        let _peer = if panel {
+            identity.panel_activation(&pipe, Some(pid))?
+        } else {
+            identity.verify(&pipe, Some(pid))?
+        };
         // SAFETY: the OS confirmed this exact desktop PID for our session.
         unsafe {
             AllowSetForegroundWindow(pid);
@@ -347,12 +414,13 @@ async fn activate(identity: &Identity, path: &str) -> io::Result<()> {
     .await?
 }
 
-fn send(
+pub fn send(
     command: &Command,
     loopback_root: Option<&Path>,
-    cancel: &AtomicBool,
+    cancelled: impl Fn() -> bool,
     wake: impl FnOnce() -> bool,
 ) -> io::Result<Value> {
+    command.validate()?;
     let identity = Identity::current()?;
     let path = pipe_path(&identity.name(loopback_root)?);
     let duration = Duration::from_secs(command.timeout_seconds.into());
@@ -387,7 +455,7 @@ fn send(
             read_body(&mut pipe).await
         };
         let stopped = async {
-            while !cancel.load(Ordering::Acquire) {
+            while !cancelled() {
                 sleep(Duration::from_millis(10)).await;
             }
         };

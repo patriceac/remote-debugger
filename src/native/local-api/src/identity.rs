@@ -165,7 +165,17 @@ impl Identity {
     }
 
     pub fn verify(&self, pipe: &impl AsRawHandle, hello: Option<u32>) -> io::Result<OwnedHandle> {
-        self.verify_peer(pipe, hello, &self.image)
+        self.verify_peer(pipe, hello, Some(&self.image))
+    }
+
+    // Legacy workspace shortcuts can restore a panel across installation
+    // paths. No command, arguments, or result may use this activation check.
+    pub(super) fn panel_activation(
+        &self,
+        pipe: &impl AsRawHandle,
+        hello: Option<u32>,
+    ) -> io::Result<OwnedHandle> {
+        self.verify_peer(pipe, hello, None)
     }
 
     /// Probe only. Commands always go through verify() with the requesting
@@ -179,14 +189,14 @@ impl Identity {
         }
         let panel = product_path(&FOLDERID_ProgramFiles)?.join("RemoteDebugger.exe");
         let path: Vec<u16> = panel.as_os_str().encode_wide().collect();
-        self.verify_peer(pipe, Some(pid), &path).map(drop)
+        self.verify_peer(pipe, Some(pid), Some(&path)).map(drop)
     }
 
     fn verify_peer(
         &self,
         pipe: &impl AsRawHandle,
         hello: Option<u32>,
-        expected_image: &[u16],
+        expected_image: Option<&[u16]>,
     ) -> io::Result<OwnedHandle> {
         let mut pid = 0;
         let mut session = 0;
@@ -221,7 +231,7 @@ impl Identity {
             if self.sid != other.sid
                 || self.session != other.session
                 || self.elevated != other.elevated
-                || !same_path(expected_image, &other.image)
+                || expected_image.is_some_and(|image| !same_path(image, &other.image))
                 || WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_TIMEOUT
             {
                 return Err(io::Error::new(

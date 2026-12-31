@@ -71,7 +71,11 @@ internal static partial class SupportInstaller
             return LoadInstalledModule(NoticeName);
         }
 
-        internal static nint LoadFramePrep() => LoadInstalledModule(FrameName);
+        internal static nint LoadFramePrep()
+        {
+            nint staged = NativeInstall.ApplicationModule;
+            return staged != 0 ? staged : LoadInstalledModule(FrameName);
+        }
 
         internal static nint LoadService()
         {

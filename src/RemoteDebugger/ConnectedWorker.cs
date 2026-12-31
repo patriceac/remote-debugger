@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Text.Json;
 using RemoteDebugger.Core;
 
@@ -44,3 +45,4 @@ internal static class ConnectedWorker
         }
     }
 }
+#endif

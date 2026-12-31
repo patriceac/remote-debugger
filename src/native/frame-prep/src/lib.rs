@@ -12,7 +12,13 @@ mod catalog_sources;
 #[cfg(windows)]
 mod cli;
 #[cfg(windows)]
+mod cli_platform;
+#[cfg(windows)]
+mod cli_remote;
+#[cfg(windows)]
 mod cli_stream;
+#[cfg(windows)]
+mod host_instance;
 #[cfg(windows)]
 mod startup;
 #[cfg(windows)]

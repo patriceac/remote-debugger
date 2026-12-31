@@ -147,7 +147,7 @@ fn execute(
     }
     let reply = if local {
         let command = Command::from_request(request)?;
-        send(&command, scope, &cancel, wake)?
+        send(&command, scope, || cancel.load(Ordering::Acquire), wake)?
     } else {
         // Non-local requests stay with the signed client's existing dispatch.
         // Never reinterpret them as desktop IPC, even on failure.
