@@ -76,6 +76,8 @@ mod peer_discovery;
 #[cfg(windows)]
 mod power;
 #[cfg(windows)]
+mod restart_credential;
+#[cfg(windows)]
 #[path = "../../support-service/src/wts.rs"]
 mod wts;
 #[cfg(windows)]

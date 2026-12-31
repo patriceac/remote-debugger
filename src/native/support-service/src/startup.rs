@@ -4,7 +4,7 @@ pub(super) type Probe = extern "system" fn(i32) -> i32;
 
 const UPDATE: i32 = 1;
 const RESTART: i32 = 2;
-const POWER_JOURNAL: i32 = 3;
+pub(super) const POWER_JOURNAL: i32 = 3;
 pub(super) const TRIAL: i32 = 4;
 pub(super) const FEED: i32 = 5;
 const STANDBY: i32 = 7;
@@ -21,15 +21,14 @@ const ENROLL: i32 = 6;
 const CHECK: i32 = 7;
 const DONE: i32 = 8;
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_service_busy(read: Probe) -> i32 {
+pub(super) fn busy(mut read: impl FnMut(i32) -> i32) -> bool {
     // Stop at the first blocker. A failed probe must never authorize parking.
     for fact in [UPDATE, RESTART, POWER_JOURNAL, TRIAL, FEED, STANDBY] {
         if read(fact) != 0 {
-            return 1;
+            return true;
         }
     }
-    i32::from(crate::delivery::active())
+    crate::delivery::active()
 }
 
 #[unsafe(no_mangle)]
@@ -63,10 +62,10 @@ mod tests {
         extern "system" fn unavailable(_: i32) -> i32 {
             -1
         }
-        assert_eq!(rd_service_busy(unavailable), 1);
+        assert!(busy(|_| -1));
         assert_eq!(rd_service_startup(WAIT, unavailable), WAIT);
-        assert_eq!(rd_service_busy(pending), 1);
-        assert_eq!(rd_service_busy(committed), 0);
+        assert!(busy(|fact| i32::from(fact == FEED)));
+        assert!(!busy(|_| 0));
         assert_eq!(rd_service_startup(WAIT, pending), WAIT);
         assert_eq!(rd_service_startup(ENROLL, pending), DONE);
         for step in WAIT..DONE {

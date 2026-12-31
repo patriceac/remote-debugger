@@ -32,8 +32,9 @@ internal static class SupportService
     internal static bool UsingNativeBroker { get; private set; }
     internal enum Control
     {
-        Start = 1, Listen, Supervise, Standby, Background, ResetShares, Session,
-        PowerSession, Busy, KeepActive, Park, Stop, Shutdown
+        Start = 1, ClearWan, RecoverPower, Listen, Supervise, Standby, Background,
+        ResetShares, Session, PowerSession, Probe, KeepActive, Park, NotifyShutdown,
+        Cancel, Drain, StopPower, StopWorkers, StopUpdates, Release
     }
     private delegate int ControlHandler(Control action, SessionChangeReason reason, int id);
     private delegate int Dispatcher(ControlHandler handler);
@@ -52,9 +53,13 @@ internal static class SupportService
                 switch (action)
                 {
                     case Control.Start: Start(); break;
-                    case Control.Stop: Stop(false); break;
-                    case Control.Shutdown: Stop(true); break;
-                    default: return host!.Apply(action, new(reason, id));
+                    case Control.Cancel: lifetime?.Cancel(); break;
+                    case Control.Release:
+                        lifetime?.Dispose();
+                        host = null;
+                        lifetime = null;
+                        break;
+                    default: return host!.Apply(action, reason, id);
                 }
                 return 0;
             }
@@ -71,13 +76,14 @@ internal static class SupportService
         {
             lifetime = new CancellationTokenSource();
             host = new SupportBrokerHost(lifetime.Token);
+#if !RD_NATIVE_DESKTOP
             host.Start();
+#endif
             return host;
         }
 
 #if !RD_NATIVE_DESKTOP
         public void SessionChanged(SupportSessionChange change) => host?.SessionChanged(change);
-#endif
 
         public void Stop(bool windowsShutdown)
         {
@@ -88,6 +94,7 @@ internal static class SupportService
             host = null;
             lifetime = null;
         }
+#endif
     }
 
 #if !RD_NATIVE_DESKTOP
@@ -113,7 +120,10 @@ internal static class SupportService
 #endif
 }
 
-internal sealed partial class SupportBrokerHost : IDisposable
+internal sealed partial class SupportBrokerHost
+#if !RD_NATIVE_DESKTOP
+    : IDisposable
+#endif
 {
     private readonly CancellationToken lifetime;
     private readonly SupportConfiguration configuration;
@@ -125,12 +135,12 @@ internal sealed partial class SupportBrokerHost : IDisposable
     private readonly SemaphoreSlim clients = new(16, 16);
     private int sessionGeneration;
     private int Generation => Volatile.Read(ref sessionGeneration);
+    private int disposed;
 #else
     private static ulong Generation => NativeSupportBroker.Generation();
     private volatile Task delivery = Task.CompletedTask;
 #endif
     private Task? server;
-    private int disposed;
 
     public SupportBrokerHost(CancellationToken lifetime)
     {
@@ -151,23 +161,23 @@ internal sealed partial class SupportBrokerHost : IDisposable
         unattended.ReturnedRestart = power.ReturnedRestart;
     }
 
+#if !RD_NATIVE_DESKTOP
     public void Start()
     {
         WanFirewall.Remove(); // Prune a lease left by a previous service crash.
         power.Start();
-#if !RD_NATIVE_DESKTOP
         server = Task.Run(AcceptAsync);
         unattended.Start();
         if (NativeStandby.Installed) _ = Task.Run(() => NativeStandby.ListenAsync(unattended, lifetime), lifetime);
         _ = Task.Run(AfterServiceStartAsync, lifetime);
-#endif
     }
-
-#if RD_NATIVE_DESKTOP
-    internal int Apply(SupportService.Control action, SupportSessionChange change)
+#else
+    internal int Apply(SupportService.Control action, SessionChangeReason reason, int id)
     {
         switch (action)
         {
+            case SupportService.Control.ClearWan: WanFirewall.Remove(); break;
+            case SupportService.Control.RecoverPower: power.Start(); break;
             case SupportService.Control.Listen:
                 server = NativeSupportBroker.Start(configuration, unattended, DispatchAsync, lifetime);
                 break;
@@ -177,16 +187,23 @@ internal sealed partial class SupportBrokerHost : IDisposable
                 break;
             case SupportService.Control.Background: _ = Task.Run(AfterServiceStartAsync, lifetime); break;
             case SupportService.Control.ResetShares: shares.Reset(); break;
-            case SupportService.Control.Session: unattended.NoteSessionChange(change); break;
-            case SupportService.Control.PowerSession: power.SessionChanged(change); break;
-            case SupportService.Control.Busy: return CheckBusy(ReadStartupFact);
+            case SupportService.Control.Session: unattended.NoteSessionChange(new(reason, id)); break;
+            case SupportService.Control.PowerSession: power.SessionChanged(new(reason, id)); break;
+            case SupportService.Control.Probe: return ReadStartupFact((Fact)id);
             case SupportService.Control.KeepActive: unattended.KeepActive(); break;
             case SupportService.Control.Park: return unattended.TryPark() ? 1 : 0;
+            case SupportService.Control.NotifyShutdown: NotifySystemShutdown(); break;
+            case SupportService.Control.Drain: Drain(); break;
+            case SupportService.Control.StopPower: power.Stop(windowsShutdown: id == 1); break;
+            case SupportService.Control.StopWorkers: unattended.Dispose(); break;
+            case SupportService.Control.StopUpdates: updates.Dispose(); break;
             default: return -1;
         }
         return 0;
     }
-#else
+#endif
+
+#if !RD_NATIVE_DESKTOP
     private bool Busy => updates.HasActiveWork || power.RestartPending ||
         File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")) ||
         UpdateTrial.IsPending || File.Exists(WindowsFeed.Pending) || SoftwareDelivery.Active || NativeStandby.Busy;
@@ -587,11 +604,9 @@ internal sealed partial class SupportBrokerHost : IDisposable
         return reply;
     }
 
-    public void Dispose() => Dispose(windowsShutdown: false);
-    internal void Dispose(bool windowsShutdown)
-    {
-        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
 #if RD_NATIVE_DESKTOP
+    private void Drain()
+    {
         // Cancellation signals the listener and drains outstanding overlapped I/O.
         try
         {
@@ -603,10 +618,16 @@ internal sealed partial class SupportBrokerHost : IDisposable
             // A failed watcher must not prevent worker and lease cleanup.
             System.Diagnostics.Trace.WriteLine("Support shutdown: " + ex.GetBaseException().GetType().Name);
         }
-#endif
+    }
+#else
+    public void Dispose() => Dispose(windowsShutdown: false);
+    internal void Dispose(bool windowsShutdown)
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         WanFirewall.Remove();
         power.Stop(windowsShutdown);
         unattended.Dispose();
         updates.Dispose();
     }
+#endif
 }

@@ -26,7 +26,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 {
     private const string WinlogonPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
     private static readonly string[] LogonNames = ["AutoAdminLogon", "AutoLogonCount", "DefaultUserName", "DefaultDomainName"];
+#if !RD_NATIVE_DESKTOP
     private static string JournalPath => Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json");
+#endif
     private static string CancellationPath => Path.Combine(UnattendedSupport.Root, "cancelled-restart.dpapi");
     internal static CancelledRestart? ReadCancelledRestart() => File.Exists(CancellationPath)
         ? JsonSerializer.Deserialize<CancelledRestart>(Vault.Read(CancellationPath), Json.Options) : null;
@@ -104,10 +106,14 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             }
             if (journal.Issued && journal.BootId == WindowsBootIdentity.Current)
             {
+#if RD_NATIVE_DESKTOP
+                if (!NativePowerExecution.AbortOnStop()) return;
+#else
                 EnableShutdownPrivilege();
                 // Windows may already be shutting down. Preserve the recovery journal
                 // and automatic cleanup service until the next boot in that case.
                 if (!AbortSystemShutdown(null)) return;
+#endif
             }
             Cleanup();
         }
@@ -138,6 +144,14 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         lock (gate)
         {
+#if RD_NATIVE_DESKTOP
+            try { journal = NativePowerJournal.Load(); }
+            catch (InvalidDataException)
+            {
+                DisableOwnedOrphanLogin();
+                Trace.WriteLine("Power recovery journal unavailable; temporary automatic sign-in disabled.");
+            }
+#else
             if (File.Exists(JournalPath) || File.Exists(JournalPath + ".recovery"))
             {
                 try { journal = ReadJournal(JournalPath); }
@@ -151,6 +165,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                     }
                 }
             }
+#endif
         }
         _ = Task.Run(WatchAsync);
     }
@@ -180,21 +195,28 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         if (caller.UserSid == UnattendedSupport.SystemSid)
             return new(Environment.MachineName, "", false, "no_interactive_user", AccountSid: configuration.RegisteredUserSid, BootId: WindowsBootIdentity.Current, SignInScreenAvailable: signedOutSupport?.Invoke() == true);
         string account = ((NTAccount)new SecurityIdentifier(caller.UserSid).Translate(typeof(NTAccount))).Value;
-        string constraint = "";
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath);
         using var policy = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System");
         bool existingAuto = Convert.ToString(key?.GetValue("AutoAdminLogon")) == "1";
-        bool existingSecret = key?.GetValue("DefaultPassword") != null || LogonSecret.Exists();
+        bool existingSecret = key?.GetValueNames().Contains("DefaultPassword", StringComparer.OrdinalIgnoreCase) == true || LogonSecret.Exists();
         bool interactive = HasLogonNotice(Convert.ToString(policy?.GetValue("legalnoticetext"))) ||
             HasLogonNotice(Convert.ToString(policy?.GetValue("legalnoticecaption"))) || Convert.ToInt32(policy?.GetValue("scforceoption", 0)) != 0;
+        bool matching = existingAuto && existingSecret && !interactive &&
+            string.Equals(Convert.ToString(key?.GetValue("DefaultUserName")), account[(account.IndexOf('\\') + 1)..], StringComparison.OrdinalIgnoreCase) &&
+            Convert.ToString(key?.GetValue("DefaultDomainName")) is { } domain && (domain is "" or "." || domain.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) &&
+            Convert.ToInt32(key?.GetValue("AutoLogonCount", 1)) > 0;
+#if RD_NATIVE_DESKTOP
+        var (constraint, existingReturn) = NativePowerExecution.Preflight(
+            account.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase), journal != null,
+            existingAuto, existingSecret, interactive, matching, UnattendedBootAvailable);
+#else
+        string constraint = "";
         if (!account.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)) constraint = "local_account_required";
         else if (journal != null || existingAuto || existingSecret) constraint = "existing_logon_configuration";
         else if (interactive) constraint = "interactive_sign_in_policy";
         else if (!UnattendedBootAvailable()) constraint = "preboot_input_or_unknown";
-        bool existingReturn = existingAuto && existingSecret && !interactive &&
-            string.Equals(Convert.ToString(key?.GetValue("DefaultUserName")), account[(account.IndexOf('\\') + 1)..], StringComparison.OrdinalIgnoreCase) &&
-            Convert.ToString(key?.GetValue("DefaultDomainName")) is { } domain && (domain is "" or "." || domain.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) &&
-            Convert.ToInt32(key?.GetValue("AutoLogonCount", 1)) > 0 && UnattendedBootAvailable();
+        bool existingReturn = matching && UnattendedBootAvailable();
+#endif
         return new(Environment.MachineName, account, constraint.Length == 0, constraint, existingReturn ? "existing_automatic_desktop" : "manual_sign_in",
             AccountSid: caller.UserSid, BootId: signedOutSupport?.Invoke() == true ? WindowsBootIdentity.Current : "", SignInScreenAvailable: signedOutSupport?.Invoke() == true);
     }
@@ -258,27 +280,48 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         returnedRestart = null;
         restartClaimed = false;
         journal = new(id, caller.UserSid, boot, action, now.AddHours(1), now.AddSeconds(10), once, startMode, values, Restart: restart);
+        void PrepareLogin()
+        {
+            EnsureRecoveryStart(); // Cleanup must run after reboot even if the application never starts.
+            key.SetValue(OwnedLogonMarker, id, RegistryValueKind.String); key.Flush();
+            string account = ((NTAccount)new SecurityIdentifier(caller.UserSid).Translate(typeof(NTAccount))).Value;
+            key.SetValue("DefaultUserName", account[(account.IndexOf('\\') + 1)..], RegistryValueKind.String);
+            key.SetValue("DefaultDomainName", Environment.MachineName, RegistryValueKind.String);
+            key.SetValue("AutoLogonCount", 1, RegistryValueKind.DWord);
+            LogonSecret.Store(password);
+            key.SetValue("AutoAdminLogon", "1", RegistryValueKind.String);
+            key.Flush();
+        }
+        void StartCountdown()
+        {
+            restartSessionId = restart != null && !once && caller.UserSid == configuration.RegisteredUserSid ? caller.SessionId : 0;
+            restartWasUnlocked = restartSessionId > 0 && InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, caller.UserSid);
+            journal = journal with { CountdownEndUtc = DateTimeOffset.UtcNow.AddSeconds(10) };
+        }
+
+#if RD_NATIVE_DESKTOP
+        NativePowerExecution.Issue(caller, action, once, step =>
+        {
+            switch (step)
+            {
+                case NativePowerExecution.Step.Save: Save(); break;
+                case NativePowerExecution.Step.PrepareLogin: PrepareLogin(); break;
+                case NativePowerExecution.Step.Countdown: StartCountdown(); break;
+                case NativePowerExecution.Step.Commit: journal = journal! with { Issued = true }; Save(); break;
+                case NativePowerExecution.Step.Rollback: Cleanup(); break;
+                default: throw new InvalidDataException("Unexpected power transition.");
+            }
+        });
+        return Accepted(journal!);
+#else
         Save(); // Write the recovery journal before changing either the service or Winlogon.
         string recoveryPath = JournalPath + ".recovery";
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(recoveryPath, SupportPlatformPaths.StateDirectory, File.Exists(recoveryPath));
         File.Copy(JournalPath, recoveryPath, true);
         try
         {
-            if (once)
-            {
-                SetOwnServiceStart(2); // Cleanup must run after reboot even if the application never starts.
-                key.SetValue(OwnedLogonMarker, id, RegistryValueKind.String); key.Flush();
-                string account = ((NTAccount)new SecurityIdentifier(caller.UserSid).Translate(typeof(NTAccount))).Value;
-                key.SetValue("DefaultUserName", account[(account.IndexOf('\\') + 1)..], RegistryValueKind.String);
-                key.SetValue("DefaultDomainName", Environment.MachineName, RegistryValueKind.String);
-                key.SetValue("AutoLogonCount", 1, RegistryValueKind.DWord);
-                LogonSecret.Store(password);
-                key.SetValue("AutoAdminLogon", "1", RegistryValueKind.String);
-                key.Flush();
-            }
-            restartSessionId = restart != null && !once && caller.UserSid == configuration.RegisteredUserSid ? caller.SessionId : 0;
-            restartWasUnlocked = restartSessionId > 0 && InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, caller.UserSid);
-            journal = journal with { CountdownEndUtc = DateTimeOffset.UtcNow.AddSeconds(10) };
+            if (once) PrepareLogin();
+            StartCountdown();
             InteractiveProcessLauncher.AsConsoleUser(caller, () =>
             {
                 EnableShutdownPrivilege();
@@ -290,6 +333,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             return Accepted(journal);
         }
         catch { Cleanup(); throw; }
+#endif
     }
 
     private static object Accepted(PowerJournal current) => new
@@ -328,11 +372,15 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         bool cancelled = false;
         if (sameBoot && journal.Issued)
         {
+#if RD_NATIVE_DESKTOP
+            cancelled = NativePowerExecution.Cancel(caller);
+#else
             cancelled = InteractiveProcessLauncher.AsConsoleUser(caller, () =>
             {
                 EnableShutdownPrivilege();
                 return AbortSystemShutdown(null);
             });
+#endif
         }
         Cleanup();
         return new { cancelled, waitingStopped = true, restartMayAlreadyBeInProgress = !cancelled };
@@ -381,25 +429,52 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private void Cleanup()
     {
         if (journal == null) return;
-        if (journal.OneTimeLogin)
+        using var key = journal.OneTimeLogin
+            ? Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Cannot clean up temporary Windows sign-in.")
+            : null;
+
+        void Disable()
         {
-            using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Cannot clean up temporary Windows sign-in.");
-            // Disable first; the retained journal permits cleanup to retry after a crash.
-            key.SetValue("AutoAdminLogon", "0", RegistryValueKind.String); key.Flush();
-            LogonSecret.Store(null);
+            key!.SetValue("AutoAdminLogon", "0", RegistryValueKind.String);
+            key.Flush();
+        }
+        void Restore()
+        {
             foreach (var saved in journal.Values)
             {
-                if (saved.Kind == RegistryValueKind.None) key.DeleteValue(saved.Name, false);
-                else key.SetValue(saved.Name, (object?)saved.Number ?? saved.Text ?? "", saved.Kind);
+                if (saved.Kind == RegistryValueKind.None) key!.DeleteValue(saved.Name, false);
+                else key!.SetValue(saved.Name, (object?)saved.Number ?? saved.Text ?? "", saved.Kind);
             }
-            key.Flush();
-            SetOwnServiceStart(2);
-            key.DeleteValue(OwnedLogonMarker, false);
+            key!.Flush();
         }
-        File.Delete(JournalPath + ".recovery"); File.Delete(JournalPath); journal = null;
+#if RD_NATIVE_DESKTOP
+        NativePowerJournal.Complete(journal.OneTimeLogin, step =>
+        {
+            switch (step)
+            {
+                case NativePowerJournal.Cleanup.Disable: Disable(); break;
+                case NativePowerJournal.Cleanup.ClearSecret: LogonSecret.Store(null); break;
+                case NativePowerJournal.Cleanup.Restore: Restore(); break;
+                case NativePowerJournal.Cleanup.ReleaseOwner: key!.DeleteValue(OwnedLogonMarker, false); break;
+                default: throw new InvalidDataException("Unexpected recovery transition.");
+            }
+        });
+#else
+        if (journal.OneTimeLogin)
+        {
+            Disable();
+            LogonSecret.Store(null);
+            Restore();
+            EnsureRecoveryStart();
+            key!.DeleteValue(OwnedLogonMarker, false);
+        }
+        File.Delete(JournalPath + ".recovery"); File.Delete(JournalPath);
+#endif
+        journal = null;
         restartSessionId = 0; restartWasUnlocked = false;
     }
 
+#if !RD_NATIVE_DESKTOP
     private static PowerJournal ReadJournal(string path)
     {
         var saved = JsonSerializer.Deserialize<PowerJournal>(File.ReadAllText(path), Json.Options);
@@ -408,21 +483,26 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             throw new InvalidDataException("Invalid power recovery journal.");
         return saved;
     }
+#endif
     private static void DisableOwnedOrphanLogin()
     {
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true);
         if (!Guid.TryParseExact(Convert.ToString(key?.GetValue(OwnedLogonMarker)), "N", out _)) return;
         key!.SetValue("AutoAdminLogon", "0", RegistryValueKind.String); key.Flush();
         LogonSecret.Store(null); key.DeleteValue("AutoLogonCount", false); key.DeleteValue(OwnedLogonMarker, false);
-        SetOwnServiceStart(2);
+        EnsureRecoveryStart();
     }
 
     private void Save()
     {
+#if RD_NATIVE_DESKTOP
+        NativePowerJournal.Save(journal!);
+#else
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(JournalPath, SupportPlatformPaths.StateDirectory, File.Exists(JournalPath));
         string temp = JournalPath + ".new";
         _ = PrivilegedPathSafety.RequireUnderNonReparseRoot(temp, SupportPlatformPaths.StateDirectory, File.Exists(temp));
         File.WriteAllText(temp, JsonSerializer.Serialize(journal, Json.Options)); File.Move(temp, JournalPath, true);
+#endif
     }
 
     private static SavedLogonValue SaveValue(RegistryKey key, string name)
@@ -434,6 +514,16 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         return new(name, kind, value as string, value as int?);
     }
 
+#if RD_NATIVE_DESKTOP
+    private static int LoggedOnSession(string sid)
+    {
+        var console = NativeConsoleIdentity.Read();
+        return console.UserSid == sid ? console.Id : 0;
+    }
+
+    private static int OwnServiceStart() => NativePowerExecution.StartMode();
+    private static void EnsureRecoveryStart() => NativePowerExecution.EnsureRecoveryStart();
+#else
     private static int LoggedOnSession(string sid)
     {
         uint session = WTSGetActiveConsoleSessionId();
@@ -447,7 +537,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + SupportPlatformPaths.ServiceName);
         return Convert.ToInt32(key?.GetValue("Start") ?? throw new InvalidOperationException("Support service start mode unavailable."));
     }
-    private static void SetOwnServiceStart(int mode)
+    private static void EnsureRecoveryStart()
     {
         IntPtr manager = OpenSCManager(null, null, 1);
         if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -455,7 +545,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         {
             IntPtr service = OpenService(manager, SupportPlatformPaths.ServiceName, 2);
             if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
-            try { if (!ChangeServiceConfig(service, uint.MaxValue, (uint)mode, uint.MaxValue, null, null, IntPtr.Zero, null, null, null, null)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            try { if (!ChangeServiceConfig(service, uint.MaxValue, 2, uint.MaxValue, null, null, IntPtr.Zero, null, null, null, null)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
             finally { CloseServiceHandle(service); }
         }
         finally { CloseServiceHandle(manager); }
@@ -471,7 +561,6 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 
     [StructLayout(LayoutKind.Sequential)] private struct Luid { public uint Low; public int High; }
     [StructLayout(LayoutKind.Sequential)] private struct TokenPrivileges { public uint Count; public Luid Luid; public uint Attributes; }
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool LogonUser(string user, string domain, string password, int type, int provider, out SafeAccessTokenHandle token);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool InitiateSystemShutdownEx(string? machine, string message, uint seconds, bool force, bool reboot, uint reason);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool AbortSystemShutdown(string? machine);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool LookupPrivilegeValue(string? system, string name, out Luid luid);
@@ -482,6 +571,8 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     [DllImport("advapi32.dll")] private static extern bool CloseServiceHandle(IntPtr service);
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
     [DllImport("wtsapi32.dll", SetLastError = true)] private static extern bool WTSQueryUserToken(uint session, out SafeAccessTokenHandle token);
+#endif
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool LogonUser(string user, string domain, string password, int type, int provider, out SafeAccessTokenHandle token);
 }
 
 internal static class LogonSecret

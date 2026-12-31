@@ -9,6 +9,8 @@ mod delivery;
 mod dispatch;
 mod peer;
 mod pipe_io;
+mod power_execution;
+mod power_journal;
 mod share;
 mod standby;
 mod startup;
@@ -56,6 +58,8 @@ pub extern "system" fn rd_session_generation() -> u64 {
 #[repr(u32)]
 enum Action {
     Start = 1,
+    ClearWan,
+    RecoverPower,
     Listen,
     Supervise,
     Standby,
@@ -63,21 +67,34 @@ enum Action {
     ResetShares,
     Session,
     PowerSession,
-    Busy,
+    Probe,
     KeepActive,
     Park,
-    Stop,
-    Shutdown,
+    NotifyShutdown,
+    Cancel,
+    Drain,
+    StopPower,
+    StopWorkers,
+    StopUpdates,
+    Release,
 }
 
-const STARTUP: [Action; 5] = [
-    Action::Start,
+const STARTUP: [Action; 6] = [
+    Action::ClearWan,
+    Action::RecoverPower,
     Action::Listen,
     Action::Supervise,
     Action::Standby,
     Action::Background,
 ];
 const CHANGE: [Action; 3] = [Action::ResetShares, Action::Session, Action::PowerSession];
+const CLEANUP: [Action; 5] = [
+    Action::Drain,
+    Action::ClearWan,
+    Action::StopPower,
+    Action::StopWorkers,
+    Action::StopUpdates,
+];
 
 fn status(state: ServiceState, code: u32) -> ServiceStatus {
     use ServiceState::*;
@@ -115,13 +132,14 @@ fn serve(
     if !report(StartPending, 0) {
         return;
     }
-    let mut stop = Action::Stop;
+    let mut shutdown = false;
     let mut code = FAILED;
-    if STARTUP.into_iter().all(|step| host(step, 0, 0) == 0) && report(Running, 0) {
+    let created = host(Action::Start, 0, 0) == 0;
+    if created && STARTUP.into_iter().all(|step| host(step, 0, 0) == 0) && report(Running, 0) {
         loop {
             match next() {
                 Ok(ServiceControl::Shutdown) => {
-                    stop = Action::Shutdown;
+                    shutdown = true;
                     code = 0;
                     break;
                 }
@@ -138,10 +156,10 @@ fn serve(
                 }
                 Ok(_) => {}
                 Err(Timeout) => {
-                    let step = match host(Action::Busy, 0, 0) {
-                        0 => Action::Park,
-                        1 => Action::KeepActive,
-                        _ => break,
+                    let step = if startup::busy(|fact| host(Action::Probe, 0, fact)) {
+                        Action::KeepActive
+                    } else {
+                        Action::Park
                     };
                     match host(step, 0, 0) {
                         0 => continue,
@@ -157,9 +175,24 @@ fn serve(
         }
     }
     report(StopPending, 0);
-    if host(stop, 0, 0) != 0 {
-        code = FAILED;
+    // Only Windows shutdown preserves a pending restart. Cancellation also
+    // releases the token source allocated before a failed host constructor.
+    // Never let one failed watcher skip the remaining cleanup callbacks.
+    let mut finish = |step, id| {
+        if host(step, 0, id) != 0 {
+            code = FAILED;
+        }
+    };
+    if shutdown {
+        finish(Action::NotifyShutdown, 0);
     }
+    finish(Action::Cancel, 0);
+    if created {
+        for step in CLEANUP {
+            finish(step, i32::from(shutdown && step == Action::StopPower));
+        }
+    }
+    finish(Action::Release, 0);
     report(Stopped, code);
 }
 
@@ -185,7 +218,12 @@ fn service_main(_: Vec<OsString>) {
     };
     serve(
         |state, code| handle.set_service_status(status(state, code)).is_ok(),
-        |action, reason, id| host(action as u32, reason, id),
+        |action, reason, id| {
+            if action == Action::Probe && id == startup::POWER_JOURNAL {
+                return i32::from(power_journal::pending());
+            }
+            host(action as u32, reason, id)
+        },
         || events.recv_timeout(INTERVAL),
     );
 }
@@ -237,7 +275,9 @@ mod tests {
                 true
             },
             |a, r, id| {
-                calls.push((a, r, id));
+                if a != Action::Probe {
+                    calls.push((a, r, id));
+                }
                 0
             },
             || events.next().unwrap(),
@@ -246,6 +286,8 @@ mod tests {
             calls,
             [
                 (Action::Start, 0, 0),
+                (Action::ClearWan, 0, 0),
+                (Action::RecoverPower, 0, 0),
                 (Action::Listen, 0, 0),
                 (Action::Supervise, 0, 0),
                 (Action::Standby, 0, 0),
@@ -253,9 +295,15 @@ mod tests {
                 (Action::ResetShares, 7, 7),
                 (Action::Session, 7, 7),
                 (Action::PowerSession, 7, 7),
-                (Action::Busy, 0, 0),
                 (Action::Park, 0, 0),
-                (Action::Shutdown, 0, 0)
+                (Action::NotifyShutdown, 0, 0),
+                (Action::Cancel, 0, 0),
+                (Action::Drain, 0, 0),
+                (Action::ClearWan, 0, 0),
+                (Action::StopPower, 0, 1),
+                (Action::StopWorkers, 0, 0),
+                (Action::StopUpdates, 0, 0),
+                (Action::Release, 0, 0),
             ]
         );
         use ServiceState::*;
@@ -280,7 +328,10 @@ mod tests {
                     last = Some((state, code));
                     true
                 },
-                |action, _, _| {
+                |action, _, id| {
+                    if action == Action::StopPower {
+                        assert_eq!(id, 0);
+                    }
                     calls.push(action);
                     match action {
                         Action::Listen if failed => -1,
@@ -290,12 +341,52 @@ mod tests {
                 },
                 || Err(mpsc::RecvTimeoutError::Timeout),
             );
-            assert_eq!(calls.last(), Some(&Action::Stop));
-            assert_eq!(calls.len(), if failed { 3 } else { STARTUP.len() + 3 });
+            assert!(!calls.contains(&Action::NotifyShutdown));
+            assert_eq!(calls.contains(&Action::Park), !failed);
+            assert_eq!(calls.iter().filter(|&&a| a == Action::Cancel).count(), 1);
+            assert!(calls.ends_with(&[
+                Action::Cancel,
+                Action::Drain,
+                Action::ClearWan,
+                Action::StopPower,
+                Action::StopWorkers,
+                Action::StopUpdates,
+                Action::Release,
+            ]));
             assert_eq!(
                 last,
                 Some((ServiceState::Stopped, if failed { FAILED } else { 0 }))
             );
         }
+    }
+
+    #[test]
+    fn busy_probe_failure_prevents_parking_and_cleanup_survives_a_failed_step() {
+        let mut events = [
+            Err(mpsc::RecvTimeoutError::Timeout),
+            Ok(ServiceControl::Stop),
+        ]
+        .into_iter();
+        let mut calls = Vec::new();
+        let mut last = None;
+        serve(
+            |state, code| {
+                last = Some((state, code));
+                true
+            },
+            |action, _, _| {
+                calls.push(action);
+                if matches!(action, Action::Probe | Action::Drain) {
+                    -1
+                } else {
+                    0
+                }
+            },
+            || events.next().unwrap(),
+        );
+        assert!(calls.contains(&Action::KeepActive));
+        assert!(!calls.contains(&Action::Park));
+        assert!(calls.ends_with(&[Action::StopWorkers, Action::StopUpdates, Action::Release]));
+        assert_eq!(last, Some((ServiceState::Stopped, FAILED)));
     }
 }

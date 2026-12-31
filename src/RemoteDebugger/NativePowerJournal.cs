@@ -1,0 +1,69 @@
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using RemoteDebugger.Core;
+
+namespace RemoteDebugger;
+
+internal static class NativePowerJournal
+{
+    private delegate int Accept(nint bytes, int length);
+    private delegate int Read(Accept accept);
+    private delegate int Write(byte[] data, int length);
+    internal enum Cleanup { Disable = 1, ClearSecret, Restore, ReleaseOwner }
+    private delegate int Apply(Cleanup step);
+    private delegate int Finish(int once, Apply apply);
+    private static T Export<T>(string name) where T : Delegate =>
+        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name));
+    private static readonly Read ReadRecord = Export<Read>("rd_power_journal_load");
+    private static readonly Write WriteRecord = Export<Write>("rd_power_journal_save");
+    private static readonly Finish FinishRecord = Export<Finish>("rd_power_journal_finish");
+
+    // Bind exactly the same camel-case fields that Rust validates before
+    // offering a candidate. Reject malformed nested records and try the backup.
+    private static readonly JsonSerializerOptions Format = new(Json.Options) { PropertyNameCaseInsensitive = false };
+    internal static unsafe PowerJournal? Load()
+    {
+        PowerJournal? journal = null;
+        int Decode(nint bytes, int length)
+        {
+            try
+            {
+                journal = JsonSerializer.Deserialize<PowerJournal>(new ReadOnlySpan<byte>((void*)bytes, length), Format);
+                return journal == null ? 0 : 1;
+            }
+            catch (Exception) { return 0; } // Never unwind across the native callback.
+        }
+        return ReadRecord(Decode) switch
+        {
+            0 => null,
+            1 when journal != null => journal,
+            _ => throw new InvalidDataException("Invalid power recovery journal.")
+        };
+    }
+
+    internal static void Save(PowerJournal journal)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(journal, Format);
+        Check(WriteRecord(data, data.Length));
+    }
+
+    internal static void Complete(bool once, Action<Cleanup> perform)
+    {
+        ExceptionDispatchInfo? failure = null;
+        int error = FinishRecord(once ? 1 : 0, step =>
+        {
+            try { perform(step); return 1; }
+            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); return 0; }
+        });
+        failure?.Throw();
+        Check(error);
+    }
+
+    private static void Check(int error)
+    {
+        if (error != 0) throw new IOException("Cannot update the power recovery journal.", new System.ComponentModel.Win32Exception(error));
+    }
+}
+#endif

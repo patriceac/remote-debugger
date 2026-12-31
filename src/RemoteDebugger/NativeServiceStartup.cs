@@ -8,18 +8,15 @@ namespace RemoteDebugger;
 
 internal sealed partial class SupportBrokerHost
 {
-    private enum Fact { Update = 1, Restart, PowerJournal, Trial, Feed, Standby = 7, Ready, Enrolled }
+    private enum Fact { Update = 1, Restart, Trial = 4, Feed, Standby = 7, Ready, Enrolled }
     private enum Step { Wait, QueryAccess, ApplicationAccess, AfterCommit, Migrate, Listen, Enroll, Check, Done }
     private delegate int Probe(Fact fact);
-    private delegate int BusyCheck(Probe read);
     private delegate Step Advance(Step completed, Probe read);
     private delegate nint CheckNow(Probe read);
     private delegate int UpdateListener(byte[] security, SafeWaitHandle stop,
         [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Probe read);
     private delegate int Worker(int session, nint sid, nint order);
     private delegate int DeliveryListener(SafeWaitHandle stop, Probe read, Worker run);
-    private static readonly BusyCheck CheckBusy = Marshal.GetDelegateForFunctionPointer<BusyCheck>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_service_busy"));
     private static readonly Advance Next = Marshal.GetDelegateForFunctionPointer<Advance>(
         NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_service_startup"));
     private static readonly CheckNow RequestCheck = Marshal.GetDelegateForFunctionPointer<CheckNow>(
@@ -74,7 +71,6 @@ internal sealed partial class SupportBrokerHost
             {
                 Fact.Update => updates.HasActiveWork,
                 Fact.Restart => power.RestartPending,
-                Fact.PowerJournal => File.Exists(Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json")),
                 Fact.Trial => UpdateTrial.IsPending,
                 Fact.Feed => File.Exists(WindowsFeed.Pending),
                 Fact.Standby => NativeStandby.Busy,
