@@ -18,8 +18,8 @@ internal static class InteractiveProcessLauncher
     internal static (int Id, string? UserSid) ConsoleSession()
     {
 #if RD_NATIVE_DESKTOP
-        if (SupportService.UsingNativeBroker) return NativeConsole.Read();
-#endif
+        return NativeConsoleIdentity.Read();
+#else
         uint session = WTSGetActiveConsoleSessionId();
         if (session == uint.MaxValue || session == 0) return (0, null);
         if (!WTSQueryUserToken(session, out var token))
@@ -31,6 +31,7 @@ internal static class InteractiveProcessLauncher
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
             return (checked((int)session), identity.User?.Value ?? throw new UnauthorizedAccessException("Console user identity unavailable."));
+#endif
     }
 
     // Fixed Windows actions requested through the service still use the console user's own token.
@@ -61,8 +62,8 @@ internal static class InteractiveProcessLauncher
     internal static bool? SessionLocked(int sessionId)
     {
 #if RD_NATIVE_DESKTOP
-        if (SupportService.UsingNativeBroker) return NativeConsole.Locked(sessionId) switch { 0 => false, 1 => true, _ => null };
-#endif
+        return NativeConsoleIdentity.Locked(sessionId) switch { 0 => false, 1 => true, _ => null };
+#else
         if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return null;
         try
         {
@@ -72,6 +73,7 @@ internal static class InteractiveProcessLauncher
             return Marshal.ReadInt32(info, 16) switch { 0 => true, 1 => false, _ => null };
         }
         finally { WTSFreeMemory(info); }
+#endif
     }
 
     internal static int StartUnattendedAgent(int sessionId, IReadOnlyList<string> arguments)
@@ -181,11 +183,13 @@ internal static class InteractiveProcessLauncher
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);
 
+#if !RD_NATIVE_DESKTOP
     [DllImport("wtsapi32.dll", ExactSpelling = true)]
     private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int kind, out IntPtr buffer, out uint bytes);
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr buffer);
+#endif
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();

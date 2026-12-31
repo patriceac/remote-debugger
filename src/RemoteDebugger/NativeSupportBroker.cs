@@ -49,11 +49,6 @@ internal static class NativeSupportBroker
     private static readonly Schedule Check = Export<Schedule>("rd_broker_route");
     internal delegate ulong Epoch();
     internal static readonly Epoch Generation = Export<Epoch>("rd_session_generation");
-    private delegate int AdminRole(int elevation, int member, int denyOnly);
-    private static readonly AdminRole ConsoleRole = Export<AdminRole>("rd_broker_admin_role");
-    internal static bool IsAdmin(int kind, bool member, bool denyOnly) =>
-        ConsoleRole(kind, member ? 1 : 0, denyOnly ? 1 : 0) == 1;
-
     private delegate int Target(int pid);
     private delegate int Receive(int worker, nint payload, int length);
     private delegate int Standby(byte[] security, SafeWaitHandle stop, Target target, Receive receive);

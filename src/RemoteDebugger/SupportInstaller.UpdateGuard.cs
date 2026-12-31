@@ -357,7 +357,7 @@ internal static partial class SupportInstaller
                 if (File.Exists(Backup(record.Id, "build"))) Restore("build", BuildInfo);
                 if (remote != null) PrivilegedUpdateManager.RecordRollback(remote);
                 ConfigureService();
-                RunSc(true, "start", ServiceName);
+                StartConfiguredService();
                 WaitForServiceReady();
                 VerifyServicePipe();
                 if (record.PreviousUpdater != null)

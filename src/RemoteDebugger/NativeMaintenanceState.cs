@@ -20,17 +20,12 @@ internal sealed class NativeMaintenanceState
 
     private delegate int Advance(ref Lease lease, Event action, ulong attempt, int facts);
     private delegate int ReadStatus(int enabled, int admin, int worker, int desktop);
-    private delegate int AdminRole(int type, int member, int denyOnly);
     private delegate int Scope(int worker, int presence, int shared, int admin);
     private static readonly Advance Step = NativeFrames.Export<Advance>("rd_maintenance_step");
     private static readonly ReadStatus Read = NativeFrames.Export<ReadStatus>("rd_maintenance_status");
-    private static readonly AdminRole Role = NativeFrames.Export<AdminRole>("rd_broker_admin_role");
     private static readonly Scope Check = NativeFrames.Export<Scope>("rd_maintenance_scope");
     private Lease lease;
     internal ulong Generation => lease.Generation;
-
-    internal static bool IsAdmin(int type, bool member, bool denyOnly) =>
-        Role(type, member ? 1 : 0, denyOnly ? 1 : 0) == 1;
 
     internal static bool CanMaintain(bool admin, bool shared) =>
         Check(UnattendedSupport.IsWorker ? 1 : 0, UnattendedSupport.IsPresence ? 1 : 0, shared ? 1 : 0, admin ? 1 : 0) == 1;

@@ -2,13 +2,18 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using Wire = RemoteDebugger.NativeRpc;
+#endif
 
 namespace RemoteDebugger;
 
 internal static class WanFirewall
 {
+#if !RD_NATIVE_DESKTOP
     private const string RuleName = "Remote Debugger - Temporary WAN TCP";
     private const int PrivateProfile = 2; // NET_FW_PROFILE2_PRIVATE
+#endif
     internal const int ReceiverPort = 45832, CallbackPort = 45834;
     private static readonly object Gate = new();
     private static Stream? owner;
@@ -33,12 +38,16 @@ internal static class WanFirewall
     // The verified interactive caller can request a purpose, never a port or port range.
     internal static int LeasePort(JsonElement args, bool nativeStandby)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeFirewall.LeasePort(args, nativeStandby);
+#else
         if (args.EnumerateObject().Any(p => p.Name is not ("local" or "controller" or "phoneCallback")))
             throw new ArgumentException("Unexpected WAN lease parameter.");
         if (!args.TryGetProperty("phoneCallback", out var callback)) return ReceiverPort;
         if (!nativeStandby || callback.ValueKind != JsonValueKind.True)
             throw new ArgumentException("Dedicated phone callbacks require native standby.");
         return CallbackPort;
+#endif
     }
 
     internal static async Task ServeAsync(Stream pipe, Request request, string applicationPath, CancellationToken lifetime)
@@ -64,6 +73,10 @@ internal static class WanFirewall
         finally { Remove(pipe); }
     }
 
+#if RD_NATIVE_DESKTOP
+    private static void Add(string applicationPath, IPAddress local, IPAddress controller, int port) =>
+        NativeFirewall.Add(applicationPath, local, controller, port);
+#else
     private static dynamic Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, throwOnError: true)!)!;
 
     private static void Add(string applicationPath, IPAddress local, IPAddress controller, int port)
@@ -92,6 +105,7 @@ internal static class WanFirewall
         policy.Rules.Remove(RuleName);
         policy.Rules.Add(rule);
     }
+#endif
 
     internal static void Remove(Stream? pipe = null)
     {
@@ -99,7 +113,11 @@ internal static class WanFirewall
         {
             if (pipe != null && !ReferenceEquals(owner, pipe)) return;
             owner = null;
+#if RD_NATIVE_DESKTOP
+            try { NativeFirewall.Remove(); }
+#else
             try { Create("HNetCfg.FwPolicy2").Rules.Remove(RuleName); }
+#endif
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex); }
         }
     }

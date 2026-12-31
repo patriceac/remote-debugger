@@ -23,9 +23,21 @@ internal static partial class SupportInstaller
             return read(NativeInstall.Export<T>("rd_application_run"));
         }
 
+        // The installer can run before the first desktop slot exists. Keep the
+        // verified image alive only for the duration of a synchronous call.
+        internal static TResult WithInstallModule<T, TResult>(string name, Func<T, TResult> call) where T : Delegate
+        {
+            if (NativeInstall.HasScope) return call(NativeInstall.Export<T>(name));
+            if (!Environment.UserInteractive && Environment.ProcessPath is { } path && PathsEqual(path, ServiceExecutable))
+                return call(NativeFrames.Export<T>(name));
+            using var image = new NativeInstall(preflight: !Native.IsElevated(), bootstrap: true);
+            return call(NativeInstall.Export<T>(name));
+        }
+
         private sealed class NativeInstall : IDisposable
         {
             [ThreadStatic] private static NativeInstall? active;
+            internal static bool HasScope => active != null;
             private static readonly Lazy<nint> reader = new(LoadFramePrep);
             private readonly string path;
             private readonly nint module;

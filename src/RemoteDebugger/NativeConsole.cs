@@ -42,20 +42,6 @@ internal static class NativeConsole
     internal delegate void ExitedCall(ref Lease lease, long now, int code);
     internal delegate Launch HelperCall(in Lease lease, ReceiverMode mode, int session, int running, long now, long signedOutAt);
     internal delegate int ConnectionCall(ReceiverMode mode, int session, int owner, int alive);
-    internal delegate int LockCall(int session);
-    private unsafe delegate int IdentityCall(out int session, char* sid);
-    private static readonly IdentityCall Identity = Export<IdentityCall>("rd_console_identity");
-    internal static readonly LockCall Locked = Export<LockCall>("rd_console_locked");
-
-    internal static unsafe (int Id, string? UserSid) Read()
-    {
-        char* sid = stackalloc char[256];
-        new Span<char>(sid, 256).Clear();
-        int error = Identity(out int id, sid);
-        if (error != 0) throw new System.ComponentModel.Win32Exception(error, "Cannot determine the console user.");
-        return (id, sid[0] == 0 ? null : new string(sid));
-    }
-
     private static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name));
     internal static readonly ObserveCall Observe = Export<ObserveCall>("rd_console_observe");
@@ -64,5 +50,34 @@ internal static class NativeConsole
     internal static readonly ConnectionCall Connection = Export<ConnectionCall>("rd_console_connection");
     internal static readonly CurrentCall Current = Export<CurrentCall>("rd_console_current");
     internal static readonly AttachCall Attach = Export<AttachCall>("rd_console_attach");
+}
+
+// Broker and desktop export the same read-only token and WTS functions.
+// An installer may run before the first verified desktop is installed.
+internal static class NativeConsoleIdentity
+{
+    internal static TResult Call<T, TResult>(string name, Func<T, TResult> call) where T : Delegate
+    {
+        if (SupportService.UsingNativeBroker)
+            return call(Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name)));
+        if (NativeStandby.Installed) return call(NativeFrames.Export<T>(name));
+        return SupportInstaller.UpdateGuard.WithInstallModule(name, call);
+    }
+
+    internal delegate int LockCall(int session);
+    private unsafe delegate int IdentityCall(out int session, char* sid);
+
+    internal static int Locked(int session) => Call<LockCall, int>("rd_console_locked", query => query(session));
+    internal static (int Id, string? UserSid) Read() =>
+        Call<IdentityCall, (int, string?)>("rd_console_identity", ReadIdentity);
+
+    private static unsafe (int, string?) ReadIdentity(IdentityCall query)
+    {
+        char* sid = stackalloc char[256];
+        new Span<char>(sid, 256).Clear();
+        int error = query(out int id, sid);
+        if (error != 0) throw new System.ComponentModel.Win32Exception(error, "Cannot determine the console user.");
+        return (id, sid[0] == 0 ? null : new string(sid));
+    }
 }
 #endif

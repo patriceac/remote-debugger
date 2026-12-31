@@ -47,6 +47,8 @@ mod encoder;
 mod explorer;
 #[cfg(windows)]
 mod file_drop;
+#[cfg(windows)]
+mod firewall;
 mod fingerprint;
 #[cfg(windows)]
 mod gdi;
@@ -71,6 +73,13 @@ mod desktop_state;
 mod network;
 #[cfg(windows)]
 mod peer_discovery;
+#[cfg(windows)]
+mod power;
+#[cfg(windows)]
+#[path = "../../support-service/src/wts.rs"]
+mod wts;
+#[cfg(windows)]
+mod service_control;
 #[cfg(windows)]
 mod routing;
 #[cfg(windows)]

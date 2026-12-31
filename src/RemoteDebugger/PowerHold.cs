@@ -10,6 +10,13 @@ namespace RemoteDebugger;
 /// asynchronous session work resumes on a different thread. The user's saved
 /// power plan is never changed.
 /// </summary>
+#if RD_NATIVE_DESKTOP
+internal sealed class PowerHold : NativePower.Lease
+{
+    private PowerHold() : base(update: false) { }
+    public static PowerHold Acquire() => new();
+}
+#else
 internal sealed class PowerHold : IDisposable
 {
     private const uint SimpleReason = 0x1;
@@ -76,3 +83,4 @@ internal sealed class PowerHold : IDisposable
         protected override bool ReleaseHandle() => CloseHandle(handle);
     }
 }
+#endif

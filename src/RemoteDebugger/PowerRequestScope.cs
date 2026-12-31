@@ -4,6 +4,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace RemoteDebugger;
 
+#if RD_NATIVE_DESKTOP
+internal sealed class PowerRequestScope : NativePower.Lease
+{
+    private PowerRequestScope() : base(update: true) { }
+    public static PowerRequestScope HoldSystemAwakeForUpdate() => new();
+}
+#else
 internal sealed class PowerRequestScope : IDisposable
 {
     // POWER_REQUEST_TYPE: DisplayRequired = 0, SystemRequired = 1.
@@ -55,3 +62,4 @@ internal sealed class PowerRequestScope : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool PowerClearRequest(SafeFileHandle powerRequest, int requestType);
 }
+#endif

@@ -1,15 +1,61 @@
 //! Read-only console observations. A failed query must never be treated
 //! as evidence of either an unlocked desktop or a signed-out console.
 use std::{
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
 };
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_INVALID_DATA, ERROR_NO_TOKEN, ERROR_RETRY, GetLastError,
+        LocalFree,
     },
+    Security::{Authorization::ConvertSidToStringSidW, *},
     System::RemoteDesktop::*,
 };
+
+pub(super) fn token_sid(token: &OwnedHandle, session: u32) -> Option<Vec<u16>> {
+    #[repr(C)]
+    struct User {
+        token: TOKEN_USER,
+        storage: [u8; SECURITY_MAX_SID_SIZE as usize],
+    }
+
+    unsafe {
+        let mut actual = u32::MAX;
+        let mut size = 0;
+        let mut user: User = std::mem::zeroed();
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenSessionId,
+            (&raw mut actual).cast(),
+            4,
+            &mut size,
+        ) == 0
+            || actual != session
+            || GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                (&raw mut user).cast(),
+                size_of::<User>() as u32,
+                &mut size,
+            ) == 0
+        {
+            return None;
+        }
+        let mut text = null_mut();
+        if ConvertSidToStringSidW(user.token.User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let mut n = 0;
+        while *text.add(n) != 0 {
+            n += 1;
+        }
+        let sid = std::slice::from_raw_parts(text, n + 1).to_vec();
+        LocalFree(text.cast());
+
+        Some(sid)
+    }
+}
 
 /// # Safety
 /// The caller supplies writable space for one session ID and 256 UTF-16 units.
@@ -37,7 +83,7 @@ pub unsafe extern "system" fn rd_console_identity(session: &mut i32, sid: &mut [
                 return ERROR_ACCESS_DENIED;
             }
             let token = OwnedHandle::from_raw_handle(raw);
-            let Some(name) = crate::peer::token_sid(&token, id) else {
+            let Some(name) = token_sid(&token, id) else {
                 return ERROR_ACCESS_DENIED;
             };
             if name.len() < 2 || name.len() > sid.len() {

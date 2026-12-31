@@ -9,9 +9,14 @@ internal static class WindowsAdmin
 {
     internal const string Required = "An administrator must be signed in and unlocked on the receiving PC.";
     internal static bool IsInstallationTask(string operation) => operation is "maintenance.verifyRD" or "maintenance.repairRD";
+#if RD_NATIVE_DESKTOP
+    private delegate int CheckToken(SafeAccessTokenHandle token, int session);
+    private delegate int Role(int elevation, int member, int denyOnly);
+#else
     private const int TokenSessionId = 12, TokenElevationType = 18;
     private const int Default = 1, Full = 2, Limited = 3;
     private const string Administrators = "S-1-5-32-544";
+#endif
 
     internal static bool CurrentUserIsAdministrator()
     {
@@ -53,42 +58,48 @@ internal static class WindowsAdmin
                 !WTSQueryUserToken((uint)sessionId, out var token)) return false;
             using (token)
             using (var user = new WindowsIdentity(token.DangerousGetHandle()))
-                return user.User?.Value == sid && Read(token, TokenSessionId) == sessionId &&
-                    IsAdministrator(user) && InteractiveProcessLauncher.ActiveConsoleSessionId == sessionId;
+                return user.User?.Value == sid && IsAdministrator(user, sessionId) && InteractiveProcessLauncher.ActiveConsoleSessionId == sessionId;
         }
         catch (Exception) { return false; }
     }
 
-    private static bool IsAdministrator(WindowsIdentity user)
+    private static bool IsAdministrator(WindowsIdentity user, int sessionId = 0)
     {
         if (user.User == null || user.IsSystem || user.IsAnonymous || !user.IsAuthenticated) return false;
+#if RD_NATIVE_DESKTOP
+        return NativeConsoleIdentity.Call<CheckToken, int>("rd_admin_token", check => check(user.AccessToken, sessionId)) == 1;
+#else
+        if (sessionId != 0 && Read(user.AccessToken, TokenSessionId) != sessionId) return false;
         int type = Read(user.AccessToken, TokenElevationType);
         bool member = new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
         // UAC's filtered desktop token marks Administrators as deny-only. A deny-only
         // SID by itself must never authorize an ordinary restricted token.
         return HasAdminRole(type, member, type == Limited &&
             user.UserClaims.Any(c => c.Type == ClaimTypes.DenyOnlySid && c.Value == Administrators));
+#endif
     }
 
     internal static bool HasAdminRole(int type, bool member, bool denyOnly)
     {
 #if RD_NATIVE_DESKTOP
-        if (SupportService.UsingNativeBroker) return NativeSupportBroker.IsAdmin(type, member, denyOnly);
-        if (NativeStandby.Installed) return NativeMaintenanceState.IsAdmin(type, member, denyOnly);
-#endif
+        return NativeFrames.Export<Role>("rd_broker_admin_role")(type, member ? 1 : 0, denyOnly ? 1 : 0) == 1;
+#else
         return type switch
         {
             Default or Full => member && !denyOnly,
             Limited => !member && denyOnly,
             _ => false
         };
+#endif
     }
 
+#if !RD_NATIVE_DESKTOP
     private static int Read(SafeAccessTokenHandle token, int field) =>
         GetTokenInformation(token, field, out int value, sizeof(int), out int length) && length == sizeof(int) ? value : -1;
 
     [DllImport("advapi32.dll", ExactSpelling = true)]
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int field, out int value, int size, out int length);
+#endif
 
     [DllImport("wtsapi32.dll", ExactSpelling = true)]
     private static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);

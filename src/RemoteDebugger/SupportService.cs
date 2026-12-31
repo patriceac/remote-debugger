@@ -530,6 +530,14 @@ internal sealed partial class SupportBrokerHost : IDisposable
 
     private async Task<Reply?> RefreshAsync(NamedPipeServerStream pipe, MaintenanceLease lease, Request request)
     {
+#if RD_NATIVE_DESKTOP
+        // The Rust lease handler has already bounded the timeout and validated
+        // the argument list. Keep the installation path anchored in this host.
+        if (!Guid.TryParse(request.Id, out _))
+            return Reply.Failure(request.Id, "maintenance_invalid_request", "Only bounded explicit maintenance commands are accepted.");
+        if (request.Args.Str("file") != SupportPlatformPaths.ApplicationExecutable)
+            return Reply.Failure(request.Id, "maintenance_invalid_request", "Only a Remote Debugger service refresh is allowed.");
+#else
         try
         {
             MaintenanceLease.ValidateCommand(request);
@@ -542,6 +550,7 @@ internal sealed partial class SupportBrokerHost : IDisposable
         {
             return Reply.Failure(request.Id, "maintenance_invalid_request", ex.Message);
         }
+#endif
 
         // A lease can outlive a lock or fast user switch. Check the actual console
         // token for every command, including requests from older desktop clients.

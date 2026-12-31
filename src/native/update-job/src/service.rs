@@ -7,10 +7,8 @@ use std::{
     os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
     },
-    path::{Path, PathBuf},
-    process::Command,
+    path::Path,
     ptr::{null, null_mut},
     thread,
     time::{Duration, Instant},
@@ -22,77 +20,24 @@ use windows_service::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SERVICE_DOES_NOT_EXIST,
-        ERROR_SERVICE_EXISTS, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     System::{
         Diagnostics::ToolHelp::*,
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
         Registry::*,
         RemoteDesktop::*,
-        SystemInformation::GetSystemDirectoryW,
         Threading::*,
     },
     UI::WindowsAndMessaging::*,
 };
 
-const BROKER: &str = "RemoteDebuggerSupport";
-const STANDBY: &str = "RemoteDebuggerStandby";
-
-fn read_key(key: &str, field: &str, flags: u32) -> io::Result<String> {
-    let mut buffer = vec![0u16; 32768];
-    let mut length = (buffer.len() * 2) as u32;
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            wide(key).as_ptr(),
-            wide(field).as_ptr(),
-            flags,
-            null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut length,
-        )
-    };
-    if code != 0 {
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-    require(length >= 2 && length % 2 == 0 && length as usize <= buffer.len() * 2)?;
-    String::from_utf16(&buffer[..length as usize / 2 - 1])
-        .map_err(|_| io::ErrorKind::InvalidData.into())
-}
-
-fn registered(name: &str, command: &str) -> io::Result<bool> {
-    let key = format!(r"SYSTEM\CurrentControlSet\Services\{name}");
-    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
-    let mut kind = 0u32;
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            wide(&key).as_ptr(),
-            wide("Type").as_ptr(),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut kind).cast(),
-            &mut 4,
-        )
-    };
-    if code != 0 {
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-    Ok(kind == ServiceType::OWN_PROCESS.bits()
-        && read_key(&key, "ObjectName", flags)?.eq_ignore_ascii_case("LocalSystem")
-        && read_key(&key, "ImagePath", flags)?.eq_ignore_ascii_case(command))
-}
+#[path = "registration.rs"]
+mod registration;
+use registration::{BROKER, read_key, registered};
 
 pub fn standby(paths: &Paths) -> io::Result<bool> {
-    let exe = paths.support.join("RemoteDebugger.Standby.exe");
-    match registered(STANDBY, &format!("\"{}\"", exe.display())) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        result => result,
-    }
-}
-
-fn command(paths: &Paths) -> String {
-    format!("\"{}\" --platform-service", paths.broker().display())
+    registration::standby(&paths.support)
 }
 
 fn broker(paths: &Paths, access: ServiceAccess) -> io::Result<Option<Service>> {
@@ -101,7 +46,7 @@ fn broker(paths: &Paths, access: ServiceAccess) -> io::Result<Option<Service>> {
     match manager.open_service(BROKER, ServiceAccess::QUERY_STATUS | access) {
         Ok(service) => {
             if !access.is_empty() {
-                require(registered(BROKER, &command(paths))?)?;
+                require(registered(BROKER, &registration::command(&paths.support))?)?;
             }
             Ok(Some(service))
         }
@@ -225,67 +170,9 @@ pub fn start(paths: &Paths) -> io::Result<()> {
     owned_broker(&s, &running, paths, false).map(drop)
 }
 
-/// Only explicit signed repair restores the one existing support registration.
-/// The registered user may query/start it, never stop or reconfigure it.
+/// Only explicit signed repair restores the existing support registration.
 pub fn configure(paths: &Paths, user: &security::Registration) -> io::Result<()> {
-    let mut buffer = [0u16; 260];
-    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    require(len > 0 && len < buffer.len())?;
-    let sc = PathBuf::from(OsString::from_wide(&buffer[..len])).join("sc.exe");
-    let run = |action: &str, args: &[&str]| -> io::Result<()> {
-        let status = Command::new(&sc)
-            .args([action, BROKER])
-            .args(args)
-            .current_dir(sc.parent().unwrap())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()?
-            .status;
-        require(
-            status.success()
-                || (action == "create" && status.code() == Some(ERROR_SERVICE_EXISTS as i32)),
-        )
-    };
-    let mode = if standby(paths)? { "demand" } else { "auto" };
-    let image = command(paths);
-    let params = [
-        "type=",
-        "own",
-        "binPath=",
-        &image,
-        "start=",
-        mode,
-        "obj=",
-        "LocalSystem",
-        "DisplayName=",
-        "Remote Debugger support",
-    ];
-    run("create", &params)?;
-    run("config", &params)?;
-    run(
-        "description",
-        &[
-            "Remote Debugger signed-out support, desktop handoff, maintenance, and transactional updates.",
-        ],
-    )?;
-    run("sidtype", &["unrestricted"])?;
-    run(
-        "failure",
-        &[
-            "reset=",
-            "86400",
-            "actions=",
-            "restart/5000/restart/15000//",
-        ],
-    )?;
-    let full = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
-    run(
-        "sdset",
-        &[&format!(
-            "D:(A;;{full};;;SY)(A;;{full};;;BA)(A;;CCLCRPRC;;;{})(A;;CCLC;;;IU)",
-            user.sid
-        )],
-    )?;
-    require(registered(BROKER, &image)?)
+    registration::configure(&paths.support, &user.sid)
 }
 
 fn close_window(id: u32) -> bool {

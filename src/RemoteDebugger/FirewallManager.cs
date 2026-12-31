@@ -6,13 +6,19 @@ namespace RemoteDebugger;
 
 internal static class FirewallManager
 {
+#if !RD_NATIVE_DESKTOP
     private const string TcpName = "RemoteDebugger-Private-TCP";
     private const string UdpName = "RemoteDebugger-Private-UDP";
+#endif
 
     internal static async Task RemoveAsync(CancellationToken ct)
     {
         WanFirewall.Remove();
+#if RD_NATIVE_DESKTOP
+        var result = Json.Element(await RunPowerShellAsync(NativeFirewall.PrivatePlan("", remove: true), ct));
+#else
         var result = Json.Element(await RunPowerShellAsync("$ErrorActionPreference='Stop'; Get-NetFirewallRule -Name 'RemoteDebugger-Private-TCP','RemoteDebugger-Private-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule", ct));
+#endif
         if (result.Int("exitCode") != 0) throw new IOException("Could not remove the support firewall rules.");
     }
 
@@ -45,6 +51,9 @@ internal static class FirewallManager
         if (NativeStandby.Installed && File.Exists(NativeStandby.ServicePath) &&
             string.Equals(applicationPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
             applicationPath = NativeStandby.ServicePath;
+#if RD_NATIVE_DESKTOP
+        return NativeFirewall.PrivatePlan(applicationPath, ensure);
+#else
         string escaped = applicationPath.Replace("'", "''");
         string ensureLiteral = ensure ? "$true" : "$false";
         return "$ErrorActionPreference='Stop';" +
@@ -62,6 +71,7 @@ internal static class FirewallManager
             $"New-NetFirewallRule -Name '{UdpName}' -DisplayName 'Remote Debugger - Private UDP' -Direction Inbound -Action Allow -Enabled True -Profile Private -RemoteAddress LocalSubnet -Program $program -Protocol UDP -LocalPort 45833|Out-Null;" +
             "$changed=$true;$tcp=Test-Rule 'RemoteDebugger-Private-TCP' 'TCP' 45832;$udp=Test-Rule 'RemoteDebugger-Private-UDP' 'UDP' 45833};" +
             "[pscustomobject]@{ready=($tcp -and $udp);changed=$changed}|ConvertTo-Json -Compress";
+#endif
     }
 
     private static Task<object> RunPowerShellAsync(string script, CancellationToken ct) =>

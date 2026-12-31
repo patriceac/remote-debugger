@@ -39,8 +39,14 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private bool restartWasUnlocked;
     internal bool RestartPending
     {
+#if RD_NATIVE_DESKTOP
+        get { lock (gate) return journal is { } pending &&
+            NativePower.Evaluate(pending, DateTimeOffset.UtcNow).HasFlag(NativePower.Plan.Pending) &&
+            pending.BootId == WindowsBootIdentity.Current; }
+#else
         get { lock (gate) return journal is { Issued: true, Action: "restart" } pending &&
             pending.BootId == WindowsBootIdentity.Current && pending.ExpiresUtc > DateTimeOffset.UtcNow; }
+#endif
     }
 
     internal RestartAuthorization? ReturningRestart()
@@ -74,11 +80,20 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         {
             if (journal == null) return;
             var now = DateTimeOffset.UtcNow;
+#if RD_NATIVE_DESKTOP
+            var plan = NativePower.Evaluate(journal, now, restartSessionId, windowsShutdown: windowsShutdown, unlocked: restartWasUnlocked);
+            if (plan.HasFlag(NativePower.Plan.Preserve))
+#else
             if (windowsShutdown && journal.Issued && now < journal.ExpiresUtc)
+#endif
             {
                 // The interactive session can already be torn down here. Commit the state observed
                 // through the countdown. An interrupted service or journal write leaves it false.
+#if RD_NATIVE_DESKTOP
+                if (plan.HasFlag(NativePower.Plan.RememberUnlocked) && journal.Restart is { } restart)
+#else
                 if (restartSessionId > 0 && restartWasUnlocked && now >= journal.CountdownEndUtc && journal.Restart is { } restart)
+#endif
                 {
                     journal = journal with { Restart = restart with { RestoreUnlocked = true } };
                     try { Save(); }
@@ -99,7 +114,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     }
 
     internal static bool TracksRestartSession(PowerJournal? pending, int trackedSession, int changedSession, DateTimeOffset now) =>
+#if RD_NATIVE_DESKTOP
+        pending != null && NativePower.Evaluate(pending, now, trackedSession, changedSession).HasFlag(NativePower.Plan.Track);
+#else
         pending is { Issued: true, Restart: not null } && trackedSession > 0 && trackedSession == changedSession && now < pending.CountdownEndUtc;
+#endif
 
     internal void SessionChanged(SupportSessionChange change)
     {
@@ -293,8 +312,13 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     }
 
     internal static bool CanAbandonRestart(PowerJournal? pending, string id, string registeredSid, string boot, DateTimeOffset now) =>
+#if RD_NATIVE_DESKTOP
+        pending != null && pending.Id == id && pending.UserSid == registeredSid && boot.Length > 0 && pending.BootId != boot &&
+        NativePower.Evaluate(pending, now).HasFlag(NativePower.Plan.Abandon);
+#else
         pending is { Issued: true, Action: "restart", OneTimeLogin: false } && pending.Id == id &&
         pending.UserSid == registeredSid && boot.Length > 0 && pending.BootId != boot && pending.ExpiresUtc > now;
+#endif
 
     private object Cancel(VerifiedProcessIdentity caller, string id)
     {
@@ -339,7 +363,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                             bool returned = session > 0;
                             if (returned && NativeStandby.Installed && !restartClaimed && ReturningRestart() is { } restart)
                                 returnedRestart = (session, restart);
+#if RD_NATIVE_DESKTOP
+                            if (NativePower.Evaluate(journal, DateTimeOffset.UtcNow, returned: returned).HasFlag(NativePower.Plan.Cleanup)) Cleanup();
+#else
                             if (!journal.Issued || returned || DateTimeOffset.UtcNow >= journal.ExpiresUtc) Cleanup();
+#endif
                         }
                     }
                 }

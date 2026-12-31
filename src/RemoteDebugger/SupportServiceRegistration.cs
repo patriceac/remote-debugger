@@ -18,12 +18,16 @@ internal static class SupportServiceRegistration
     {
         get
         {
+#if RD_NATIVE_DESKTOP
+            return NativeServiceControl.HasStandby;
+#else
             using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\RemoteDebuggerStandby");
             return key != null && key.GetValue("Type") is int type && type == (int)ServiceType.Win32OwnProcess &&
                 string.Equals(key.GetValue("ObjectName", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
                     "LocalSystem", StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
                     Image("RemoteDebugger.Standby.exe"), StringComparison.OrdinalIgnoreCase);
+#endif
         }
     }
 
@@ -32,6 +36,9 @@ internal static class SupportServiceRegistration
     internal static void Configure(string registeredUserSid)
     {
         string sid = new SecurityIdentifier(registeredUserSid).Value;
+#if RD_NATIVE_DESKTOP
+        NativeServiceControl.Configure(sid);
+#else
         string start = HasStandby ? "demand" : "auto";
         var create = RunSc(false, "create", Name, "type=", "own", "binPath=", Command, "start=", start, "obj=", "LocalSystem", "DisplayName=", "Remote Debugger support");
         if (create.ExitCode != 0 && !create.Stdout.Contains("1073", StringComparison.Ordinal) && !create.Stderr.Contains("1073", StringComparison.Ordinal))
@@ -45,6 +52,7 @@ internal static class SupportServiceRegistration
         string fullControl = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
         string sddl = $"D:(A;;{fullControl};;;SY)(A;;{fullControl};;;BA)(A;;CCLCRPRC;;;{sid})(A;;CCLC;;;IU)";
         RunSc(true, "sdset", Name, sddl);
+#endif
     }
 
     internal static (int ExitCode, string Stdout, string Stderr) RunSc(bool required, params string[] arguments)

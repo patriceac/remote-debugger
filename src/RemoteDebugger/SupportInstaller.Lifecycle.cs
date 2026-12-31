@@ -82,8 +82,12 @@ internal static partial class SupportInstaller
                 RemoveUpdater();
                 StopKnownApplicationProcesses();
                 StopExistingService();
+#if RD_NATIVE_DESKTOP
+                NativeServiceControl.Remove();
+#else
                 var removed = RunSc(false, "delete", SupportPlatformPaths.ServiceName);
                 if (removed.ExitCode != 0 && !removed.Stdout.Contains("1060") && !removed.Stderr.Contains("1060")) throw new IOException("Could not remove the support service.");
+#endif
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 FirewallManager.RemoveAsync(deadline.Token).GetAwaiter().GetResult();
                 if (configuration != null) RemoveRegisteredStartup(configuration.RegisteredUserSid);

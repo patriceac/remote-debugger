@@ -329,6 +329,10 @@ public static class SupportPlatform
         return await GetStatusAsync(ct);
     }
 
+#if RD_NATIVE_DESKTOP
+    private static Task StartServiceAsync(CancellationToken ct) =>
+        Task.Run(() => NativeServiceControl.EnsureRunning(ct), ct);
+#else
     private static Task StartServiceAsync(CancellationToken ct) => Task.Run(async () =>
     {
         using var service = new ServiceController(SupportPlatformPaths.ServiceName);
@@ -354,6 +358,7 @@ public static class SupportPlatform
             await Task.Delay(100, ct);
         }
     }
+#endif
 
     public static async Task<AgentSynchronizationResult> SynchronizeAgentAsync(
         RemoteClient client,

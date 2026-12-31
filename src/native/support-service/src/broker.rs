@@ -318,19 +318,31 @@ mod tests {
                     .write(true)
                     .open(name)
                     .unwrap();
-                for op in [
-                    "maintenance.open",
-                    "maintenance.command",
-                    "maintenance.command",
+                for (op, args, allowed) in [
+                    ("maintenance.open", serde_json::json!({}), true),
+                    ("maintenance.command", serde_json::json!({}), false),
+                    (
+                        "maintenance.command",
+                        serde_json::json!({
+                            "file":"app","arguments":["--support-refresh-launch","signal"]
+                        }),
+                        true,
+                    ),
                 ] {
                     let frame =
-                        serde_json::json!({"id":"test","operation":op,"args":{}}).to_string();
+                        serde_json::json!({"id":"test","operation":op,"args":args}).to_string();
                     file.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
                     file.write_all(frame.as_bytes()).unwrap();
                     let mut len = [0; 4];
                     file.read_exact(&mut len).unwrap();
                     let mut out = vec![0; u32::from_be_bytes(len) as usize];
                     file.read_exact(&mut out).unwrap();
+                    if !allowed {
+                        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+                        assert_eq!(reply["error"], "maintenance_invalid_request");
+                        assert_eq!(reply["ok"], false);
+                        continue;
+                    }
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
                         serde_json::json!({"id":"test","ok":true,"data":{},"error":null,"message":null,"keepAlive":false})

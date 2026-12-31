@@ -171,13 +171,15 @@ internal static class SupportPipeIdentity
 /// </summary>
 internal static class ServiceProcessIdentity
 {
+#if !RD_NATIVE_DESKTOP
     private const uint ScManagerConnect = 0x0001;
     private const uint ServiceQueryConfig = 0x0001;
     private const uint ServiceQueryStatus = 0x0004;
     private const int ScStatusProcessInfo = 0;
+    private const int ErrorInsufficientBuffer = 122;
     private const uint ServiceRunning = 0x00000004;
     private const uint ServiceWin32OwnProcess = 0x00000010;
-    private const int ErrorInsufficientBuffer = 122;
+#endif
 
     public static string VerifyRunningService(int pipeServerProcessId) =>
         VerifyProcess(pipeServerProcessId, SupportPlatformPaths.ServiceName);
@@ -186,6 +188,27 @@ internal static class ServiceProcessIdentity
         VerifyProcess(clientProcessId, NativeStandby.ServiceName);
 
     private static string VerifyProcess(int pipeServerProcessId, string name)
+    {
+#if RD_NATIVE_DESKTOP
+        bool standby = name == NativeStandby.ServiceName;
+        NativeServiceControl.Verify(standby, pipeServerProcessId);
+        return standby ? NativeStandby.ServicePath : SupportPlatformPaths.ServiceExecutable;
+#else
+        var status = Inspect(name);
+        if (name == NativeStandby.ServiceName)
+        {
+            VerifyServiceIdentity(pipeServerProcessId, status.CurrentState, status.ProcessId, status.ServiceType, status.StartName);
+            if (!string.Equals(status.BinaryPath, "\"" + NativeStandby.ServicePath + "\"", StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("Unexpected RD standby service path.");
+            return NativeStandby.ServicePath;
+        }
+        return ValidateScmAttestation(pipeServerProcessId, status.CurrentState, status.ProcessId,
+            status.ServiceType, status.StartName, status.BinaryPath);
+#endif
+    }
+
+#if !RD_NATIVE_DESKTOP
+    private static (uint CurrentState, uint ProcessId, uint ServiceType, string StartName, string BinaryPath) Inspect(string name)
     {
         nint manager = OpenSCManager(null, null, ScManagerConnect);
         if (manager == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
@@ -197,15 +220,7 @@ internal static class ServiceProcessIdentity
             {
                 var status = QueryStatus(service);
                 var config = QueryConfiguration(service);
-                if (name == NativeStandby.ServiceName)
-                {
-                    VerifyServiceIdentity(pipeServerProcessId, status.CurrentState, status.ProcessId, status.ServiceType, config.StartName);
-                    if (!string.Equals(config.BinaryPath, "\"" + NativeStandby.ServicePath + "\"", StringComparison.OrdinalIgnoreCase))
-                        throw new UnauthorizedAccessException("Unexpected RD standby service path.");
-                    return NativeStandby.ServicePath;
-                }
-                return ValidateScmAttestation(pipeServerProcessId, status.CurrentState, status.ProcessId,
-                    status.ServiceType, config.StartName, config.BinaryPath);
+                return (status.CurrentState, status.ProcessId, status.ServiceType, config.StartName, config.BinaryPath);
             }
             finally
             {
@@ -355,4 +370,5 @@ internal static class ServiceProcessIdentity
 
     [DllImport("kernel32.dll")]
     private static extern nint LocalFree(nint memory);
+#endif
 }

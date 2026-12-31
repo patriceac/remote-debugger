@@ -188,7 +188,7 @@ internal static partial class SupportInstaller
                 };
                 WriteConfiguration(updated);
                 ConfigureService();
-                RunSc(true, "start", SupportPlatformPaths.ServiceName);
+                StartConfiguredService();
                 WaitForServiceReady();
                 VerifyServicePipe();
                 WriteReceipt(new(true, SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ServiceExecutable,
@@ -213,7 +213,7 @@ internal static partial class SupportInstaller
                     MoveServiceBinary(serviceTemp);
                     WriteConfiguration(configuration);
                     ConfigureService();
-                    RunSc(true, "start", SupportPlatformPaths.ServiceName);
+                    StartConfiguredService();
                     WaitForServiceReady();
                     VerifyServicePipe();
                     restoredOrUpdated = true;
@@ -426,7 +426,7 @@ internal static partial class SupportInstaller
                 typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown");
             WriteConfiguration(configuration);
             ConfigureService();
-            RunSc(true, "start", SupportPlatformPaths.ServiceName);
+            StartConfiguredService();
             WaitForServiceReady();
             WriteReceipt(new(true, SupportPlatformPaths.ApplicationExecutable, SupportPlatformPaths.ServiceExecutable,
                 enrolled.SignerThumbprint, request.RegisteredUserSid, "auto", DateTimeOffset.UtcNow));
@@ -493,8 +493,20 @@ internal static partial class SupportInstaller
     private static bool PathsEqual(string left, string right) =>
         string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
 
+    private static void StartConfiguredService()
+    {
+#if RD_NATIVE_DESKTOP
+        NativeServiceControl.Start();
+#else
+        RunSc(true, "start", SupportPlatformPaths.ServiceName);
+#endif
+    }
+
     private static void StopExistingService()
     {
+#if RD_NATIVE_DESKTOP
+        NativeServiceControl.StopExisting();
+#else
         RunSc(false, "stop", SupportPlatformPaths.ServiceName);
         for (int attempt = 0; attempt < 120; attempt++)
         {
@@ -503,6 +515,7 @@ internal static partial class SupportInstaller
             Thread.Sleep(250);
         }
         throw new InvalidOperationException("The previous support service did not stop in time.");
+#endif
     }
 
     private static void ConfigureService()
@@ -515,11 +528,16 @@ internal static partial class SupportInstaller
     // helper needs to attest the broker's command line and PID before it can show a notice.
     internal static void EnsureInteractiveQueryAccess()
     {
+#if RD_NATIVE_DESKTOP
+        NativeServiceControl.EnsureQueryAccess();
+#else
         string current = RunSc(true, "sdshow", SupportPlatformPaths.ServiceName).Stdout.Trim();
         if (WithInteractiveQueryAccess(current) is { } updated)
             RunSc(true, "sdset", SupportPlatformPaths.ServiceName, updated);
+#endif
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static string? WithInteractiveQueryAccess(string sddl)
     {
         const int query = 0x0001 | 0x0004; // SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS
@@ -531,9 +549,13 @@ internal static partial class SupportInstaller
         acl.InsertAce(acl.Count, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, query, interactive, false, null));
         return descriptor.GetSddlForm(AccessControlSections.Access);
     }
+#endif
 
     private static void WaitForServiceReady()
     {
+#if RD_NATIVE_DESKTOP
+        NativeServiceControl.WaitReady();
+#else
         using var service = new ServiceController(SupportPlatformPaths.ServiceName);
         var deadline = Stopwatch.StartNew();
         ServiceControllerStatus? last = null;
@@ -547,6 +569,7 @@ internal static partial class SupportInstaller
             Thread.Sleep(250);
         }
         throw new System.TimeoutException($"Support service remained {last?.ToString() ?? "unavailable"} and did not reach RUNNING within 60 seconds.");
+#endif
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunSc(bool required, params string[] arguments) =>

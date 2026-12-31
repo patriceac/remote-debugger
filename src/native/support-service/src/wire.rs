@@ -141,6 +141,38 @@ fn decode(bytes: &[u8]) -> Option<Request<'_>> {
     Some(req)
 }
 
+// A maintenance connection never returns to ordinary dispatch. Limit callbacks
+// to the fixed refresh protocol. The signed host checks the GUID and registered
+// application path before it starts a job under the current console lease.
+fn validate_refresh(req: &Request<'_>) -> Result<(), &'static str> {
+    const BOUNDS: &str = "Only bounded explicit maintenance commands are accepted.";
+    const PURPOSE: &str = "Only a Remote Debugger service refresh is allowed.";
+    #[derive(Deserialize)]
+    struct Refresh {
+        file: String,
+        arguments: Vec<String>,
+    }
+
+    if req.operation != "maintenance.command" || !(1..=300).contains(&req.seconds) {
+        return Err(BOUNDS);
+    }
+    let args: Refresh = serde_json::from_str(req.args.ok_or(BOUNDS)?.get()).map_err(|_| BOUNDS)?;
+    if args.file.trim().is_empty()
+        || args.file.encode_utf16().count() > 32767
+        || args
+            .arguments
+            .iter()
+            .any(|a| a.encode_utf16().count() > 32767)
+    {
+        return Err(BOUNDS);
+    }
+    // At most three bounded arguments also satisfy the aggregate size limit.
+    if !(2..=3).contains(&args.arguments.len()) || args.arguments[0] != "--support-refresh-launch" {
+        return Err(PURPOSE);
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Reply<'a> {
@@ -200,6 +232,17 @@ pub(super) unsafe fn respond(
     let Some(req) = decode(bytes) else {
         return Some((malformed(bytes.len())?, false));
     };
+    if *lease && let Err(message) = validate_refresh(&req) {
+        let reply = Reply {
+            id: &req.id,
+            ok: false,
+            data: None,
+            error: Some("maintenance_invalid_request"),
+            message: Some(message),
+            keep_alive: false,
+        };
+        return Some((reply.encode()?, true));
+    }
     let call = Call {
         id: Text::new(&req.id),
         operation: Text::new(&req.operation),
@@ -295,8 +338,28 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"id":"original","ok":false,"data":null,"error":"maintenance_invalid_request",
-                "message":"unavailable","keepAlive":false})
+                "message":"Only bounded explicit maintenance commands are accepted.","keepAlive":false})
         );
+        for (arguments, timeout, allowed) in [
+            (r#"["--support-refresh-launch","signal"]"#, 1, true),
+            (
+                r#"["--support-refresh-launch","signal","transaction"]"#,
+                300,
+                true,
+            ),
+            (r#"["--support-refresh-launch","signal"]"#, 301, false),
+            (r#"["--support-refresh-launch"]"#, 30, false),
+            (r#"["--other","signal"]"#, 30, false),
+            (r#"["--support-refresh-launch","a","b","c"]"#, 30, false),
+        ] {
+            let frame = format!(
+                r#"{{"id":"id","operation":"maintenance.command","timeoutSeconds":{timeout},"args":{{"file":"app","arguments":{arguments}}}}}"#
+            );
+            let (body, more) = unsafe { respond(frame.as_bytes(), &mut lease, reject) }.unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["message"] == "unavailable", allowed);
+            assert!(more && lease);
+        }
         let (body, more) = unsafe { respond(&[], &mut lease, reject) }.unwrap();
         assert!(!more);
         let err: serde_json::Value = serde_json::from_slice(&body).unwrap();
