@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
 
@@ -162,3 +163,4 @@ internal abstract class MaintenanceDialog : Forms.Form
         base.Dispose(disposing);
     }
 }
+#endif

@@ -1,4 +1,6 @@
 //! Windows maintenance jobs for the desktop and its command line.
+mod dialog;
+
 use rd_controller::{Controller, jobs::Submission};
 use rd_update_job::{
     MaintenanceOrder, Publisher, WindowsManifest, digest_id, user_package::UserPackage,
@@ -11,19 +13,13 @@ const GAME: &str = "solitaire-collection";
 const DEBUGGER: &str = "remote-debugger";
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Request {
-    Status,
-    Software,
-    Debugger,
-    Submit(Submission),
-    Command {
-        verb: String,
-        device: String,
-        account: String,
-        package: String,
-        id: String,
-    },
+#[serde(deny_unknown_fields)]
+pub(super) struct Request {
+    verb: String,
+    device: String,
+    account: String,
+    package: String,
+    id: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,7 +36,7 @@ struct Device {
     updater_version: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
     order: MaintenanceOrder,
@@ -49,7 +45,7 @@ struct Job {
     updated_utc: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Status {
     devices: Vec<Device>,
     jobs: Vec<Job>,
@@ -76,7 +72,6 @@ impl Status {
     }
 }
 
-#[derive(Serialize)]
 struct Release {
     product: String,
     version: String,
@@ -119,26 +114,13 @@ impl Request {
         client: &Controller,
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Value> {
-        let (verb, device, account, package, id) = match self {
-            Self::Status => return Ok(json!(status(client, cancelled)?)),
-            Self::Software | Self::Debugger => {
-                return Ok(json!(release(
-                    client,
-                    matches!(self, Self::Software),
-                    cancelled
-                )?));
-            }
-            Self::Submit(request) => {
-                return Ok(json!(client.maintenance_submit(request, cancelled)?));
-            }
-            Self::Command {
-                verb,
-                device,
-                account,
-                package,
-                id,
-            } => (verb, device, account, package, id),
-        };
+        let Self {
+            verb,
+            device,
+            account,
+            package,
+            id,
+        } = self;
         if verb == "maintenance-cancel" {
             client.maintenance_cancel(&id, cancelled)?;
             return Ok(json!({"ok":true,"id":id,"state":"cancelled"}));

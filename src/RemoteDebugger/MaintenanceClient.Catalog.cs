@@ -7,13 +7,6 @@ namespace RemoteDebugger;
 internal sealed partial class MaintenanceClient
 {
 #if RD_NATIVE_DESKTOP
-    internal async Task<CatalogEntry[]> CatalogAsync(CancellationToken ct) =>
-        (await NativeMaintenanceClient.RequestAsync(new { action = "list", root = Path.GetFullPath(root) }, ct)).Entries
-            ?? throw new InvalidDataException();
-
-    internal Task RemoveAsync(string id, CancellationToken ct) =>
-        NativeMaintenanceClient.RequestAsync(new { action = "remove", root = Path.GetFullPath(root), id }, ct);
-
     internal async Task<CatalogEntry> AddAsync(CatalogCandidate candidate, CancellationToken ct, IProgress<int>? progress = null) =>
         (await NativeMaintenanceClient.RequestAsync(new { action = "add", root = Path.GetFullPath(root) }, ct, candidate.Review, progress)).Entry
             ?? throw new InvalidDataException();

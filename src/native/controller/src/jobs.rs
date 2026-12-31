@@ -4,13 +4,10 @@ use super::{Controller, invalid, is_hex};
 use bytes::Bytes;
 use p256::ecdsa::SigningKey;
 use rd_update_job::{MaintenanceOrder, digest_id};
-use serde::Deserialize;
 use std::io;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submission {
     pub target: String,
     pub operation: String,

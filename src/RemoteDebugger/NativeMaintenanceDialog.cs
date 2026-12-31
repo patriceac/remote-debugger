@@ -5,8 +5,8 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-// Rust owns the modal window and its message loop. The signed caller owns the
-// catalog, selection, authorization checks and cancellable service requests.
+// Both pages use the same Rust window. The application picker still supplies
+// its own view, while the main page passes through Rust's localized snapshot.
 internal abstract class NativeMaintenanceDialog : IDisposable
 {
     private delegate int Tick(nint host, ulong token);
@@ -51,22 +51,18 @@ internal abstract class NativeMaintenanceDialog : IDisposable
         public string Title = "", Target = "", Close = "", First = "", Second = "", Heading = "", Identity = "",
             Caption = "", VersionLabel = "", Version = "", Hint = "", Action = "", Status = "", Detail = "";
         public List<string> Options = [];
-        public int Selected;
+        public int Selected = 0;
         public bool Debugger, Busy, CanChoose, CanSubmit, Failed, Done, Dark, HighContrast;
         public ApplicationView? Add;
     }
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
-    private readonly Display view;
+    private Display view;
     private readonly nint owner;
     private ulong token;
     private bool accepted;
     protected nint Handle { get; private set; }
     protected bool IsDisposed => Lifetime.IsCancellationRequested;
     protected event EventHandler? Shown;
-    protected Action? OnTick;
-    private Action<bool>? switchTab;
-    private Action<int>? choose;
-    private Func<Task>? submit;
     protected readonly CancellationTokenSource Lifetime = new();
     protected static string T(string key) => UiText.Get("Maint" + key);
     protected bool CanSubmit
@@ -81,8 +77,19 @@ internal abstract class NativeMaintenanceDialog : IDisposable
         view = new() { Title = title, Target = target, First = first, Second = second, Close = UiText.Get("Close") };
     }
 
-    protected void Bind(Action<bool> tabs, Action<int> choice, Func<Task> primary) =>
-        (switchTab, choose, submit) = (tabs, choice, primary);
+    protected NativeMaintenanceDialog(nint owner)
+    {
+        this.owner = owner;
+        view = new();
+    }
+
+    protected virtual void PageEvent(ulong action) => Cancel();
+    protected void SetDisplay(JsonElement display)
+    {
+        view = display.Deserialize<Display>(Json) ?? throw new InvalidDataException();
+        Present();
+    }
+
     protected void SetPage(ApplicationView page, string hint, string primary)
     {
         view.Add = page;
@@ -106,11 +113,6 @@ internal abstract class NativeMaintenanceDialog : IDisposable
         }
     }
     protected virtual Task<bool> ApplicationEvent(ulong action) => Task.FromResult(false);
-    protected void SetChoices(bool second, string heading, string caption, List<string> options, int index) =>
-        (view.Debugger, view.Heading, view.Caption, view.Options, view.Selected) = (second, heading, caption, options, index);
-    protected void SetFields(string account, string label, string available, string hint, string action, bool enabled) =>
-        (view.Identity, view.VersionLabel, view.Version, view.Hint, view.Action, view.CanChoose) =
-        (account, label, available, hint, action, enabled);
     protected void SetBusyState(bool busy)
     {
         view.Busy = busy;
@@ -156,23 +158,10 @@ internal abstract class NativeMaintenanceDialog : IDisposable
                 Cancel();
                 return;
             }
-            switch (action)
-            {
-                case 1: return;
-                case 3 or 4 when !view.Busy && switchTab != null: switchTab(action == 4); return;
-                case 6 when CanSubmit && submit != null: await submit(); return;
-                default:
-                    if ((uint)action == 5 && view.CanChoose && !view.Busy &&
-                        (action >> 32) < (uint)view.Options.Count && choose != null)
-                    {
-                        choose((int)(action >> 32));
-                        return;
-                    }
-                    break;
-            }
+            if (action is 0 or 2) Cancel();
+            else PageEvent(action);
         }
-        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); }
-        Cancel();
+        catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); Cancel(); }
     }
 
     protected bool Confirm(string message) => token != 0 && Window.Confirm(token, message, T("Title")) == 1;
@@ -196,11 +185,7 @@ internal abstract class NativeMaintenanceDialog : IDisposable
                 token = id;
                 Shown?.Invoke(this, EventArgs.Empty);
             }
-            else
-            {
-                OnTick?.Invoke();
-                Read();
-            }
+            else Read();
             return IsDisposed || accepted ? 0 : 1;
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 0; }

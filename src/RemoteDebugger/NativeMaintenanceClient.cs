@@ -58,7 +58,7 @@ internal static class NativeMaintenanceClient
     }
 
     internal sealed record Response(WingetResult[]? Results, CatalogEntry? Entry, string? FileName,
-        CatalogEntry[]? Entries, JsonElement? Result, string? Error, bool Cancelled);
+        JsonElement? Result, string? Error, bool Cancelled);
 
     internal static Task<Response> RequestAsync(object request, CancellationToken ct,
         SafeHandle? review = null, IProgress<int>? progress = null) => Task.Run(() =>

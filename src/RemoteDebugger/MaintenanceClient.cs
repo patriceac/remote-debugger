@@ -6,48 +6,27 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
+#if !RD_NATIVE_DESKTOP
 internal sealed record MaintenanceDevice(string Fingerprint, string Target, string Account, string AccountName,
     bool Active, DateTimeOffset? SeenUtc, string? Version, string? Sha256, string? UpdaterVersion);
 internal sealed record MaintenanceJob(MaintenanceOrder Order, string State, string Detail, DateTimeOffset UpdatedUtc);
 internal sealed record MaintenanceStatus(MaintenanceDevice[] Devices, MaintenanceJob[] Jobs)
 {
-#if !RD_NATIVE_DESKTOP
     internal MaintenanceDevice Find(string fingerprint) =>
         Devices.SingleOrDefault(x => x.Fingerprint == fingerprint && MaintenanceOrder.Hash(fingerprint)) ??
         throw new InvalidOperationException("This PC has no enrolled independent updater.");
-#endif
 }
-
-#if RD_NATIVE_DESKTOP
-internal sealed record MaintenanceRelease(string Product, string Version, string Sha256);
 #endif
 
 internal sealed partial class MaintenanceClient(string root)
 {
 #if RD_NATIVE_DESKTOP
-    private async Task<T> JobAsync<T>(object job, CancellationToken ct)
+    internal async Task<JsonElement> CommandAsync(string verb, string device, string account, string package, string id, CancellationToken ct)
     {
+        var job = new { verb, device, account, package, id };
         var response = await NativeMaintenanceClient.RequestAsync(new { action = "jobs", root = Path.GetFullPath(root), job }, ct);
-        var result = response.Result ?? throw new InvalidDataException();
-        return result.Deserialize<T>(Json.Options) ?? throw new InvalidDataException();
+        return response.Result ?? throw new InvalidDataException();
     }
-
-    internal Task<MaintenanceStatus> StatusAsync(CancellationToken ct) =>
-        JobAsync<MaintenanceStatus>(new { kind = "status" }, ct);
-
-    internal Task<MaintenanceRelease> SoftwareAsync(CancellationToken ct) =>
-        JobAsync<MaintenanceRelease>(new { kind = "software" }, ct);
-
-    internal Task<MaintenanceRelease> DebuggerAsync(CancellationToken ct) =>
-        JobAsync<MaintenanceRelease>(new { kind = "debugger" }, ct);
-
-    internal Task<string> SubmitAsync(MaintenanceDevice device, string operation, string version, string sha256,
-        string account, CancellationToken ct, string packageId) =>
-        JobAsync<string>(new { kind = "submit", device.Target, operation, packageId, version, sha256,
-            account, deviceAccount = device.Account }, ct);
-
-    internal Task<JsonElement> CommandAsync(string verb, string device, string account, string package, string id, CancellationToken ct) =>
-        JobAsync<JsonElement>(new { kind = "command", verb, device, account, package, id }, ct);
 #else
     private static readonly HttpClient Http = new(new HttpClientHandler
     {

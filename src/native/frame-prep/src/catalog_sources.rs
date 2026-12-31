@@ -34,13 +34,6 @@ enum Request {
         id: String,
         version: String,
     },
-    List {
-        root: PathBuf,
-    },
-    Remove {
-        root: PathBuf,
-        id: String,
-    },
     Add {
         root: PathBuf,
     },
@@ -275,14 +268,6 @@ fn execute(
         Request::Download { id, version } => candidate
             .insert(Candidate::winget(&id, &version, cancelled)?)
             .view()?,
-        Request::List { root } => {
-            let client = catalog::online(catalog::authorize(&root)?)?;
-            json!({"entries": client.catalog_list(cancelled)?})
-        }
-        Request::Remove { root, id } => {
-            catalog::online(catalog::authorize(&root)?)?.catalog_remove(&id, cancelled)?;
-            json!({"ok":true})
-        }
         Request::Add { root } => {
             let candidate = reviewed.ok_or(io::ErrorKind::InvalidInput)?;
             let client = catalog::online(catalog::authorize(&root)?)?;

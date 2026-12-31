@@ -20,7 +20,7 @@ roxmltree = "0.21"
 rd-controller = { path = "../controller" }
 rd-update-job = { path = "../update-job" }
 tempfile = "3"
-time = "0.3"
+time = { version = "0.3", features = ["parsing"] }
 windows-sys = { version = "0.61", features = [
     "Win32_System_ApplicationInstallationAndServicing", "Win32_System_LibraryLoader",
     "Win32_Networking_WinHttp", "Win32_Security_Authorization", "Win32_System_RemoteDesktop",
@@ -45,6 +45,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [build-dependencies]
+roxmltree = "0.21"
 winresource = "0.1"
 
 [profile.release]

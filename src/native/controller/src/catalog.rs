@@ -60,6 +60,11 @@ pub fn list_command(
 }
 
 impl Entry {
+    /// Validate a signed result returned by the nested application dialog.
+    pub fn verify_signed(&self) -> io::Result<()> {
+        self.verify(&entry::authority()?)
+    }
+
     pub fn for_cli(mut self) -> Self {
         self.signature.clear();
         self
