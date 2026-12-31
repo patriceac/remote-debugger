@@ -4,6 +4,7 @@
 mod acl;
 mod broker;
 mod cache;
+mod cim;
 mod console;
 mod delivery;
 mod dispatch;
@@ -11,6 +12,7 @@ mod peer;
 mod pipe_io;
 mod power_execution;
 mod power_journal;
+mod attention;
 mod service_launch;
 mod share;
 mod standby;

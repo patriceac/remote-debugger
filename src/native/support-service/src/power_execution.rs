@@ -58,10 +58,7 @@ fn preflight(facts: u32, boot_ready: impl FnOnce() -> bool) -> i32 {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn rd_power_preflight(facts: u32, boot_ready: extern "system" fn() -> i32) -> i32 {
-    preflight(facts, || boot_ready() == 1)
-}
+mod preflight;
 
 // Only start changing Windows after durable recovery is available. If Windows
 // rejects the request or the final journal write fails, undo temporary state.

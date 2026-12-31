@@ -17,24 +17,14 @@ public sealed record ProtectedSetup(string Format, string ProfileId, string Salt
     private delegate int Transform(int op, byte[] document, nuint len, byte[] data, nuint size,
         byte[] password, nuint count, NativeSecurity.Emit emit);
 
-    internal static void Activate(string root, string trusted, string passphrase, NativeSecurity.Emit publish)
-    {
-        byte[] profile = Encoding.UTF8.GetBytes(root), authority = Encoding.ASCII.GetBytes(trusted);
-        if (TransformSetup(4, profile, authority, passphrase, publish) != 1)
-            throw new CryptographicException("Administrator setup failed.");
-    }
-
-    internal static byte[] Run(int op, byte[] document, byte[] data, string passphrase) =>
-        NativeSecurity.Receive(emit => TransformSetup(op, document, data, passphrase, emit));
-
-    private static int TransformSetup(int op, byte[] document, byte[] data, string passphrase, NativeSecurity.Emit emit)
+    internal static byte[] Run(int op, byte[] document, byte[] data, string passphrase)
     {
         var transform = NativeSecurity.Export<Transform>("rd_protected_setup");
         byte[] password = Encoding.UTF8.GetBytes(passphrase);
         try
         {
-            return transform(op, document, (nuint)document.Length,
-                data, (nuint)data.Length, password, (nuint)password.Length, emit);
+            return NativeSecurity.Receive(emit => transform(op, document, (nuint)document.Length,
+                data, (nuint)data.Length, password, (nuint)password.Length, emit));
         }
         finally { CryptographicOperations.ZeroMemory(password); }
     }

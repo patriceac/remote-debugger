@@ -2,7 +2,13 @@ using System.Diagnostics;
 using System.Security.Principal;
 using Microsoft.Win32;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+#else
 using Forms = System.Windows.Forms;
+#endif
 
 namespace RemoteDebugger;
 
@@ -14,6 +20,32 @@ internal static class WindowsSharing
     private const string Value = "AllWindowsUsers";
     internal static bool Installed => string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase);
 
+#if RD_NATIVE_DESKTOP
+    // Keep uninstall independent of the desktop slot. The installer may
+    // already have removed it before clearing the machine preferences.
+    private static class Consent
+    {
+        internal delegate int Bind(byte[] input, nuint length, [Out] byte[] scope);
+        internal delegate int Read([MarshalAs(UnmanagedType.LPWStr)] string scope, int length);
+        internal delegate int Administrator();
+        internal delegate int Prompt(int enable);
+        internal delegate int Decide([MarshalAs(UnmanagedType.LPWStr)] string scope, int length, int choice,
+            Administrator administrator, Prompt prompt);
+        internal static readonly Bind Scope = NativeFrames.Export<Bind>("rd_sharing_scope");
+        internal static readonly Read Enabled = NativeFrames.Export<Read>("rd_sharing_enabled");
+        internal static readonly Decide Confirm = NativeFrames.Export<Decide>("rd_sharing_confirm");
+    }
+
+    internal static string? Scope(InternetSettings? profile, string? device)
+    {
+        if (profile is not { IsProtected: true } || device == null) return null;
+        var fields = JsonSerializer.SerializeToUtf8Bytes(new[] { profile.RelayUrl, profile.SecurityId, profile.GroupId, device });
+        byte[] scope = new byte[64];
+        return Consent.Scope(fields, (nuint)fields.Length, scope) == 1 ? Encoding.ASCII.GetString(scope) : null;
+    }
+
+    internal static bool Enabled(string? scope) => scope != null && Consent.Enabled(scope, scope.Length) == 1;
+#else
     internal static string? Scope(InternetSettings? profile, string? device) =>
         profile is { IsProtected: true } && AgentServer.ValidPrivateIdentity(device)
             ? Safety.Hash($"{profile.RelayUrl}/{profile.SecurityId}/{profile.GroupId}/{device}") : null;
@@ -31,6 +63,7 @@ internal static class WindowsSharing
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
+#endif
 
     internal static void Clear(bool uninstall = false)
     {
@@ -54,6 +87,28 @@ internal static class WindowsSharing
 
     internal static int Confirm(string scope, string choice, string language)
     {
+#if RD_NATIVE_DESKTOP
+        static int Administrator()
+        {
+            try
+            {
+                using var user = WindowsIdentity.GetCurrent();
+                return Environment.UserInteractive && !user.IsSystem && Native.IsElevated() ? 1 : 0;
+            }
+            catch { return 0; }
+        }
+        int Prompt(int enable)
+        {
+            try
+            {
+                UiCulture.Initialize(language);
+                return NativeSessionNotice.ConfirmSharing(UiText.Get(enable == 1 ? "WindowsSharingConfirm" : "WindowsSharingDisable"),
+                    "Remote Debugger — " + UiText.Get("WindowsSharing")) ? 1 : 0;
+            }
+            catch { return -1; }
+        }
+        return Consent.Confirm(scope, scope.Length, choice switch { "on" => 1, "off" => 0, _ => -1 }, Administrator, Prompt);
+#else
         using var self = Process.GetCurrentProcess();
         using var user = WindowsIdentity.GetCurrent();
         bool Local() => self.SessionId > 0 && InteractiveProcessLauncher.ActiveConsoleSessionId == self.SessionId &&
@@ -64,14 +119,9 @@ internal static class WindowsSharing
         {
             UiCulture.Initialize(language);
             bool enable = choice == "on";
-#if RD_NATIVE_DESKTOP
-            if (!NativeSessionNotice.ConfirmSharing(UiText.Get(enable ? "WindowsSharingConfirm" : "WindowsSharingDisable"),
-                "Remote Debugger — " + UiText.Get("WindowsSharing"))) return 1;
-#else
             if (Forms.MessageBox.Show(UiText.Get(enable ? "WindowsSharingConfirm" : "WindowsSharingDisable"),
                 "Remote Debugger — " + UiText.Get("WindowsSharing"), Forms.MessageBoxButtons.YesNo,
                 Forms.MessageBoxIcon.Question, Forms.MessageBoxDefaultButton.Button2) != Forms.DialogResult.Yes) return 1;
-#endif
             if (!Local()) return 3;
             if (enable)
             {
@@ -82,5 +132,6 @@ internal static class WindowsSharing
             return 0;
         }
         catch (Exception) { return 2; }
+#endif
     }
 }

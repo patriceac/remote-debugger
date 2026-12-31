@@ -25,8 +25,8 @@ internal sealed record PowerJournal(string Id, string UserSid, string BootId, st
 internal sealed class PrivilegedPowerManager(SupportConfiguration configuration, CancellationToken lifetime, Func<bool>? signedOutSupport = null)
 {
     private const string WinlogonPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
-    private static readonly string[] LogonNames = ["AutoAdminLogon", "AutoLogonCount", "DefaultUserName", "DefaultDomainName"];
 #if !RD_NATIVE_DESKTOP
+    private static readonly string[] LogonNames = ["AutoAdminLogon", "AutoLogonCount", "DefaultUserName", "DefaultDomainName"];
     private static string JournalPath => Path.Combine(SupportPlatformPaths.StateDirectory, "power-operation.json");
 #endif
     private static string CancellationPath => Path.Combine(UnattendedSupport.Root, "cancelled-restart.dpapi");
@@ -209,6 +209,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     }
 
     private PowerPreflight Preflight(VerifiedProcessIdentity caller)
+#if RD_NATIVE_DESKTOP
+        => NativePowerExecution.Preflight(caller.UserSid, configuration.RegisteredUserSid, journal != null, signedOutSupport?.Invoke() == true);
+#else
     {
         if (caller.UserSid == UnattendedSupport.SystemSid)
             return new(Environment.MachineName, "", false, "no_interactive_user", AccountSid: configuration.RegisteredUserSid, BootId: WindowsBootIdentity.Current, SignInScreenAvailable: signedOutSupport?.Invoke() == true);
@@ -223,18 +226,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             string.Equals(Convert.ToString(key?.GetValue("DefaultUserName")), account[(account.IndexOf('\\') + 1)..], StringComparison.OrdinalIgnoreCase) &&
             Convert.ToString(key?.GetValue("DefaultDomainName")) is { } domain && (domain is "" or "." || domain.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) &&
             Convert.ToInt32(key?.GetValue("AutoLogonCount", 1)) > 0;
-#if RD_NATIVE_DESKTOP
-        var (constraint, existingReturn) = NativePowerExecution.Preflight(
-            account.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase), journal != null,
-            existingAuto, existingSecret, interactive, matching, UnattendedBootAvailable);
-#else
         string constraint = "";
         if (!account.StartsWith(Environment.MachineName + "\\", StringComparison.OrdinalIgnoreCase)) constraint = "local_account_required";
         else if (journal != null || existingAuto || existingSecret) constraint = "existing_logon_configuration";
         else if (interactive) constraint = "interactive_sign_in_policy";
         else if (!UnattendedBootAvailable()) constraint = "preboot_input_or_unknown";
         bool existingReturn = matching && UnattendedBootAvailable();
-#endif
         return new(Environment.MachineName, account, constraint.Length == 0, constraint, existingReturn ? "existing_automatic_desktop" : "manual_sign_in",
             AccountSid: caller.UserSid, BootId: signedOutSupport?.Invoke() == true ? WindowsBootIdentity.Current : "", SignInScreenAvailable: signedOutSupport?.Invoke() == true);
     }
@@ -254,6 +251,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or Win32Exception) { return false; }
     }
+#endif
 
     private object ValidateLogin(VerifiedProcessIdentity caller, string password)
     {
@@ -284,7 +282,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         if (once) _ = ValidateLogin(caller, password);
         var now = DateTimeOffset.UtcNow;
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Windows sign-in configuration is unavailable.");
+#if RD_NATIVE_DESKTOP
+        var values = once ? NativePowerJournal.Snapshot() : [];
+#else
         var values = once ? LogonNames.Select(name => SaveValue(key, name)).ToArray() : [];
+#endif
         int startMode = OwnServiceStart();
         string boot = WindowsBootIdentity.Current;
         var restart = args.TryGetProperty("restart", out var authorization) && authorization.ValueKind == JsonValueKind.Object
@@ -544,6 +546,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 #endif
     }
 
+#if !RD_NATIVE_DESKTOP
     private static SavedLogonValue SaveValue(RegistryKey key, string name)
     {
         object? value = key.GetValue(name);
@@ -552,6 +555,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         if (kind is not (RegistryValueKind.String or RegistryValueKind.DWord)) throw new InvalidOperationException("Unsupported existing Windows sign-in setting.");
         return new(name, kind, value as string, value as int?);
     }
+#endif
 
 #if RD_NATIVE_DESKTOP
     private static int LoggedOnSession(string sid)

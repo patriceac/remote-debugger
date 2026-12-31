@@ -14,12 +14,30 @@ internal static class NativePowerJournal
     private delegate int Apply(Cleanup step);
     private delegate int Finish(int once, Apply apply);
     private static readonly Read ReadRecord = NativeSupportBroker.Export<Read>("rd_power_journal_load");
+    private static readonly Read ReadSnapshot = NativeSupportBroker.Export<Read>("rd_logon_snapshot");
     private static readonly Write WriteRecord = NativeSupportBroker.Export<Write>("rd_power_journal_save");
     private static readonly Finish FinishRecord = NativeSupportBroker.Export<Finish>("rd_power_journal_finish");
 
     // Bind exactly the same camel-case fields that Rust validates before
     // offering a candidate. Reject malformed nested records and try the backup.
     private static readonly JsonSerializerOptions Format = new(Json.Options) { PropertyNameCaseInsensitive = false };
+    internal static unsafe SavedLogonValue[] Snapshot()
+    {
+        SavedLogonValue[]? values = null;
+        int Decode(nint bytes, int length)
+        {
+            try
+            {
+                values = JsonSerializer.Deserialize<SavedLogonValue[]>(new ReadOnlySpan<byte>((void*)bytes, length), Format);
+                return values is { Length: 4 } ? 1 : 0;
+            }
+            catch (Exception) { return 0; }
+        }
+        if (ReadSnapshot(Decode) != 1 || values == null)
+            throw new InvalidOperationException("Unsupported existing Windows sign-in setting.");
+        return values;
+    }
+
     internal static unsafe PowerJournal? Load()
     {
         PowerJournal? journal = null;

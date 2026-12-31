@@ -228,7 +228,9 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
     }
 
 #if RD_NATIVE_DESKTOP
-    internal void ActivatePending(string password)
+    private delegate int Prompt(byte[] input, nuint length, NativeSecurity.Emit publish);
+
+    internal bool ActivatePending()
     {
         int Publish(nint data, nuint length)
         {
@@ -244,7 +246,13 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
             catch { return 0; }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
-        ProtectedSetup.Activate(Path.GetFullPath(root), trustedPublicKey, password, Publish);
+        var input = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            root = Path.GetFullPath(root), trusted = trustedPublicKey, dark = AppTheme.Dark,
+            title = UiText.AdminSetupTitle, help = UiText.AdminSetupHelp, label = UiText.SecurityPassphrase,
+            button = UiText.ActivateAdmin, rejected = UiText.AdminCredentialRejected
+        }, Json.Options);
+        return NativeSecurity.Export<Prompt>("rd_admin_setup")(input, (nuint)input.Length, Publish) == 1;
     }
 #else
     internal void ActivatePending(string password)

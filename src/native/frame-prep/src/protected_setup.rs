@@ -219,7 +219,7 @@ fn handle(op: i32, document: &[u8], input: &[u8], password: &[u8], emit: Emit) -
 // Pin the exact pending envelope through profile validation and publication.
 // The callback receives only the validated settings and a DPAPI-wrapped key.
 // A failed or interrupted restore must leave the pending file available.
-fn activate(root: &[u8], trusted: &[u8], password: &[u8], publish: Emit) -> Option<i32> {
+pub(super) fn activate(root: &[u8], trusted: &[u8], password: &[u8], publish: Emit) -> Option<i32> {
     use std::{
         fs::OpenOptions,
         io::Read,
@@ -272,7 +272,7 @@ pub unsafe extern "system" fn rd_protected_setup(
     count: usize,
     emit: Emit,
 ) -> i32 {
-    if len > 65536 || size > 8192 || count > 4096 {
+    if !(0..=3).contains(&op) || len > 65536 || size > 8192 || count > 4096 {
         return -3;
     }
     let (Some(document), Some(input), Some(password)) = (
@@ -282,11 +282,7 @@ pub unsafe extern "system" fn rd_protected_setup(
     ) else {
         return 0;
     };
-    if op == 4 {
-        activate(document, input, password, emit).unwrap_or_default()
-    } else {
-        handle(op, document, input, password, emit).unwrap_or_default()
-    }
+    handle(op, document, input, password, emit).unwrap_or_default()
 }
 
 #[cfg(test)]

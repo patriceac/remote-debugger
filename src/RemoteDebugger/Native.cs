@@ -92,11 +92,19 @@ public static partial class Native
         if (focused != pid) throw new InvalidOperationException("Windows refused foreground focus; no input was sent."); return h;
 #endif
     }
+#if RD_NATIVE_DESKTOP
+    private static class SignIn
+    {
+        internal delegate int Verify([MarshalAs(UnmanagedType.LPWStr)] string expectedSid, int length, int pin);
+        internal static readonly Verify Tile = NativeFrames.Export<Verify>("rd_signin_tile");
+    }
+#else
     private static readonly Guid PinProvider = new("D6886603-9D2F-4EB2-B667-1971041FA96B");
     private static readonly Guid PasswordProvider = new("60B78E88-EAD8-445C-9CFD-0B87F74EA6CD");
     internal static bool MatchesRestartSignInTile(string expectedSid, string? selectedSid, string? provider, bool pin) =>
         expectedSid.Length > 0 && string.Equals(expectedSid, selectedSid, StringComparison.OrdinalIgnoreCase) &&
         Guid.TryParse(provider, out var selectedProvider) && selectedProvider == (pin ? PinProvider : PasswordProvider);
+#endif
 
     // Inspect identity and focus only. Windows owns and validates the field contents.
     internal static (string Field, bool LockScreen) RestartSignInStatus(JsonElement request)
@@ -117,12 +125,21 @@ public static partial class Native
             GetWindowThreadProcessId(GetForegroundWindow(), out uint foreground);
             if (foreground == 0 || field.Current.ProcessId != foreground) return ("", false);
             using var process = Process.GetProcessById((int)foreground);
+#if RD_NATIVE_DESKTOP
+            string sid = request.Str("restartAccountSid");
+            if (!SignedOutDesktop.IsLogonUi((int)InteractiveProcessLauncher.ActiveConsoleSessionId, process.SessionId,
+                    process.MainModule?.FileName) || SignIn.Tile(sid, sid.Length, pin.GetBoolean() ? 1 : 0) != 1 ||
+                process.HasExited || !DesktopCapture.OnSignInDesktop ||
+                GetWindowThreadProcessId(GetForegroundWindow(), out var current) == 0 || current != foreground)
+                return ("", false);
+#else
             if (!string.Equals(process.MainModule?.FileName, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"), StringComparison.OrdinalIgnoreCase)) return ("", false);
             using var logon = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI");
             using var tiles = logon?.OpenSubKey("UserTile");
             string sid = request.Str("restartAccountSid");
             if (!MatchesRestartSignInTile(sid, logon?.GetValue("SelectedUserSID") as string, tiles?.GetValue(sid) as string, pin.GetBoolean()))
                 return ("", false);
+#endif
             return (Safety.Hash($"{process.Id}/{process.StartTime.ToUniversalTime().Ticks}/{string.Join(".", field.GetRuntimeId())}"), false);
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or Win32Exception or COMException or ArgumentException or IOException or UnauthorizedAccessException)

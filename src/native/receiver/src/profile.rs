@@ -3,7 +3,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::Uri;
 use rd_device_proof::Identity;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+#[path = "sharing.rs"]
+mod sharing;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
@@ -70,13 +71,8 @@ struct Internet {
 }
 
 impl Internet {
-    // Match WindowsSharing.Scope exactly, including the original relay URL.
     fn sharing_scope(&self, fingerprint: &str) -> String {
-        let value = format!(
-            "{}/{}/{}/{}",
-            self.relay_url, self.security_id, self.group_id, fingerprint
-        );
-        format!("{:X}", Sha256::digest(value))
+        sharing::scope(&self.relay_url, &self.security_id, &self.group_id, fingerprint)
     }
 
     fn needs_migration(&self) -> bool {

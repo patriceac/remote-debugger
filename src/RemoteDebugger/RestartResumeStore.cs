@@ -97,6 +97,14 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
 
 internal static class WindowsBootIdentity
 {
+#if RD_NATIVE_DESKTOP
+    private delegate long Ticks();
+    private static readonly Ticks Boot = NativeFrames.Export<Ticks>("rd_boot_ticks");
+    internal static string Current => Read();
+    internal static string Read() => Boot() is > 0 and var ticks
+        ? ticks.ToString(CultureInfo.InvariantCulture)
+        : throw new IOException("Windows boot time is unavailable; restart recovery cannot be armed.");
+#else
     private static readonly object gate = new();
     private static string? current;
     internal static string Current { get { lock (gate) return current ??= Read(); } }
@@ -119,4 +127,5 @@ internal static class WindowsBootIdentity
         catch (Exception ex) when (ex is OperationCanceledException or Win32Exception)
         { throw new IOException("Windows boot time is unavailable; restart recovery cannot be armed.", ex); }
     }
+#endif
 }

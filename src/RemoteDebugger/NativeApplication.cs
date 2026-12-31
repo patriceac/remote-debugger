@@ -143,7 +143,7 @@ internal sealed class NativeApplication(string[] args) : IDisposable
                     Forms.Application.Run(attended);
                 return 0;
             case "SetupAdmin":
-                using (var setup = new AdminSetupForm(Root)) return setup.ShowDialog() == Forms.DialogResult.OK;
+                return new UpdateAdminStore(Root).ActivatePending();
             case "Relaunch": return SupportPlatform.TryRelaunchManagedAgentAsync(args).GetAwaiter().GetResult();
             case "MachineReceiver": return UnattendedSupport.UsesMachineReceiver(Root);
             case "ReceiverParent": return ConsoleShare.VerifyParent(request.Int("pid"));

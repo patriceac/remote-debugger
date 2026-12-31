@@ -17,34 +17,40 @@ internal static class NativePowerExecution
     private delegate int CancelCall(int session, nint stopToken, out int aborted);
     private delegate int ModeCall(out int mode);
     private delegate int RecoverCall();
-    private delegate int BootReady();
-    private delegate int PreflightCall(int facts, BootReady probe);
+    private delegate int SecretPresent();
+    private unsafe delegate int PreflightCall([MarshalAs(UnmanagedType.LPWStr)] string sid, int length,
+        int pending, SecretPresent probe, char* account);
     private static readonly IssueCall Begin = NativeSupportBroker.Export<IssueCall>("rd_power_issue");
     private static readonly CancelCall Abort = NativeSupportBroker.Export<CancelCall>("rd_power_abort");
     private static readonly ModeCall Mode = NativeSupportBroker.Export<ModeCall>("rd_power_start_mode");
     private static readonly RecoverCall Recovery = NativeSupportBroker.Export<RecoverCall>("rd_power_recovery_start");
-    private static readonly PreflightCall Inspect = NativeSupportBroker.Export<PreflightCall>("rd_power_preflight");
+    private static readonly PreflightCall Inspect = NativeSupportBroker.Export<PreflightCall>("rd_power_preflight_v2");
 
-    internal static (string Constraint, bool ExistingReturn) Preflight(bool local, bool pending, bool automatic,
-        bool secret, bool interactive, bool matching, Func<bool> bootReady)
+    internal static unsafe PowerPreflight Preflight(string sid, string registered, bool pending, bool screen)
     {
-        int facts = (local ? 1 : 0) | (pending ? 2 : 0) | (automatic ? 4 : 0) |
-            (secret ? 8 : 0) | (interactive ? 16 : 0) | (matching ? 32 : 0);
-        int result = Inspect(facts, () =>
+        char* account = stackalloc char[520];
+        new Span<char>(account, 520).Clear();
+        int result = Inspect(sid, sid.Length, pending ? 1 : 0, static () =>
         {
-            try { return bootReady() ? 1 : 0; }
-            catch (Exception) { return 0; }
-        });
-        string constraint = (result & 255) switch
+            try { return LogonSecret.Exists() ? 1 : 0; }
+            catch (Exception) { return -1; }
+        }, account);
+        if (result == 5)
+            return new(Environment.MachineName, "", false, "no_interactive_user", AccountSid: registered,
+                BootId: WindowsBootIdentity.Current, SignInScreenAvailable: screen);
+        const int existingDesktop = 2 | 0x100;
+        string constraint = result switch
         {
             0 => "",
             1 => "local_account_required",
-            2 => "existing_logon_configuration",
+            2 or existingDesktop => "existing_logon_configuration",
             3 => "interactive_sign_in_policy",
             4 => "preboot_input_or_unknown",
             _ => throw new InvalidDataException("Invalid power preflight response.")
         };
-        return (constraint, (result & 256) != 0);
+        return new(Environment.MachineName, new string(account), result == 0, constraint,
+            result == existingDesktop ? "existing_automatic_desktop" : "manual_sign_in",
+            AccountSid: sid, BootId: screen ? WindowsBootIdentity.Current : "", SignInScreenAvailable: screen);
     }
 
     private static void Check(int error)

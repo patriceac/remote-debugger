@@ -14,10 +14,31 @@ internal static class SignedOutDesktop
     private static extern nint DefWindowProc(nint window, uint message, nuint command, nint parameter);
     [DllImport("user32.dll")] private static extern nint GetDesktopWindow();
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
-    internal static bool SessionEnding => GetSystemMetrics(0x2000 /* SM_SHUTTINGDOWN */) != 0;
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     internal static volatile string ClockState = "waiting";
+#if RD_NATIVE_DESKTOP
+    private static class Session
+    {
+        internal delegate int Verify(int session, int owner, [MarshalAs(UnmanagedType.LPWStr)] string path, int length, int clock);
+        internal delegate int Current(int session, int locked);
+        internal delegate int State(int session);
+        internal delegate int Query();
+        internal delegate int Guard(long started, int captured);
+        internal static readonly Verify Image = NativeFrames.Export<Verify>("rd_signin_image");
+        internal static readonly Current Active = NativeFrames.Export<Current>("rd_signin_current");
+        internal static readonly State Locked = NativeFrames.Export<State>("rd_signin_locked");
+        internal static readonly Query Ending = NativeFrames.Export<Query>("rd_session_ending");
+        internal static readonly Guard Clock = NativeFrames.Export<Guard>("rd_signin_clock");
+    }
+
+    internal static bool SessionEnding => Session.Ending() != 0;
+    internal static bool IsClock(int session, int owner, string? image) =>
+        image != null && Session.Image(session, owner, image, image.Length, 1) == 1;
+    internal static bool IsLogonUi(int session, int owner, string? image) =>
+        image != null && Session.Image(session, owner, image, image.Length, 0) == 1;
+#else
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    internal static bool SessionEnding => GetSystemMetrics(0x2000 /* SM_SHUTTINGDOWN */) != 0;
     internal static readonly string ClockImage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
         "SystemApps", "Microsoft.LockApp_cw5n1h2txyewy", "LockApp.exe");
     internal static bool IsClock(int session, int owner, string? image) =>
@@ -28,14 +49,19 @@ internal static class SignedOutDesktop
     internal static bool IsLogonUi(int session, int owner, string? image) =>
         session > 0 && session == owner && string.Equals(image, Path.Combine(Environment.SystemDirectory, "LogonUI.exe"),
             StringComparison.OrdinalIgnoreCase);
+#endif
 
     internal static EncodedJpeg? CaptureLogonUi(int session, GdiFrameBuffer pixels, CaptureBuffer scaler, Action<string> stage, out bool blank)
     {
         blank = false;
+#if RD_NATIVE_DESKTOP
+        bool Current() => Session.Active(session, UnattendedSupport.LockScreenSession ?? 0) == 1;
+#else
         bool Current() => InteractiveProcessLauncher.ActiveConsoleSessionId == session &&
             DesktopCapture.OnSignInDesktop &&
             (UnattendedSupport.LockScreenSession is not { } locked ||
                 session == locked && InteractiveProcessLauncher.SessionLocked(locked) == true);
+#endif
         stage("foreground");
         if (!bound || !UnattendedSupport.IsWorker || UnattendedSupport.IsPresence || !Current()) return null;
         var window = GetForegroundWindow();
@@ -80,9 +106,14 @@ internal static class SignedOutDesktop
 
     internal sealed class ClockGuard
     {
+#if RD_NATIVE_DESKTOP
+        internal bool Take(long session) => Session.Clock(session, 0) == 1;
+        internal void FrameCaptured(long session) => Session.Clock(session, 1);
+#else
         private long dismissed;
         internal bool Take(long session) => session > 0 && Interlocked.Exchange(ref dismissed, session) != session;
         internal void FrameCaptured(long session) => Interlocked.CompareExchange(ref dismissed, 0, session);
+#endif
     }
     internal static readonly ClockGuard Clock = new();
     internal static bool DismissClock(long started)
@@ -98,8 +129,7 @@ internal static class SignedOutDesktop
             ClockState = "unverified foreground";
             if (!IsClock(session, owner.SessionId, owner.MainModule?.FileName)) return false;
             ClockState = "clock changed";
-            if (!CanWakeLockedDisplay(session, InteractiveProcessLauncher.ActiveConsoleSessionId,
-                    InteractiveProcessLauncher.SessionLocked(session)) ||
+            if (!LockedConsole(session) ||
                 !DesktopCapture.UserDesktopIsActive || window != GetForegroundWindow() ||
                 GetWindowThreadProcessId(window, out var current) == 0 || current != pid || owner.HasExited ||
                 !Clock.Take(started)) return false;
@@ -112,14 +142,18 @@ internal static class SignedOutDesktop
         return false;
     }
 
+#if RD_NATIVE_DESKTOP
+    private static bool LockedConsole(int session) => Session.Locked(session) == 1;
+#else
+    private static bool LockedConsole(int session) => CanWakeLockedDisplay(session,
+        InteractiveProcessLauncher.ActiveConsoleSessionId, InteractiveProcessLauncher.SessionLocked(session));
     internal static bool CanWakeLockedDisplay(int? session, uint active, bool? locked) =>
         session is > 0 && session == active && locked == true;
+#endif
 
     internal static void WakeLockedDisplay()
     {
-        if (UnattendedSupport.LockScreenSession is not { } session ||
-            !CanWakeLockedDisplay(session, InteractiveProcessLauncher.ActiveConsoleSessionId,
-                InteractiveProcessLauncher.SessionLocked(session))) return;
+        if (UnattendedSupport.LockScreenSession is not { } session || !LockedConsole(session)) return;
         WakeDisplay();
         // Ask Windows to power on the monitor. Never send input or switch desktops.
         _ = DefWindowProc(GetDesktopWindow(), 0x0112 /* WM_SYSCOMMAND */, 0xF170 /* SC_MONITORPOWER */, -1);
@@ -142,9 +176,14 @@ internal static class SignedOutDesktop
 
     private static void CheckDesktop()
     {
+#if RD_NATIVE_DESKTOP
+        if (UnattendedSupport.IsWorker && Session.Active((int)InteractiveProcessLauncher.ActiveConsoleSessionId,
+                UnattendedSupport.LockScreenSession ?? 0) != 1)
+#else
         if (UnattendedSupport.IsWorker && (!DesktopCapture.OnSignInDesktop ||
             UnattendedSupport.LockScreenSession is { } session && (InteractiveProcessLauncher.ActiveConsoleSessionId != session ||
                 InteractiveProcessLauncher.SessionLocked(session) != true)))
+#endif
             throw new InputBlockedException("Waiting for the registered Windows desktop agent.");
     }
 

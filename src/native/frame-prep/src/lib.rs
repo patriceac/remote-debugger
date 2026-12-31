@@ -38,6 +38,15 @@ mod private_access;
 #[cfg(windows)]
 mod protected_setup;
 #[cfg(windows)]
+mod admin_setup;
+#[cfg(windows)]
+mod sharing;
+#[cfg(windows)]
+mod sign_in;
+#[cfg(windows)]
+#[path = "../../support-service/src/cim.rs"]
+mod cim;
+#[cfg(windows)]
 mod startup;
 #[cfg(windows)]
 mod clipboard;

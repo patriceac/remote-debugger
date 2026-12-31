@@ -16,6 +16,12 @@ use windows_sys::Win32::{
 
 const LIMIT: usize = 1024 * 1024;
 const FILE: &str = "power-operation.json";
+pub(crate) const NAMES: [&str; 4] = [
+    "AutoAdminLogon",
+    "AutoLogonCount",
+    "DefaultUserName",
+    "DefaultDomainName",
+];
 
 fn path() -> io::Result<PathBuf> {
     let mut buffer = [0; 260];
@@ -62,6 +68,8 @@ struct Record<'a> {
     service_start: i32,
     #[serde(default)]
     issued: bool,
+    #[serde(default)]
+    one_time_login: bool,
     #[serde(borrow)]
     values: Vec<Setting<'a>>,
 }
@@ -70,6 +78,8 @@ struct Record<'a> {
 struct Setting<'a> {
     name: &'a str,
     kind: i32,
+    text: Option<String>,
+    number: Option<i32>,
 }
 
 fn validate(bytes: &[u8]) -> io::Result<bool> {
@@ -78,12 +88,19 @@ fn validate(bytes: &[u8]) -> io::Result<bool> {
         || !record.id.bytes().all(|n| n.is_ascii_hexdigit())
         || !matches!(record.action, "restart" | "shutdown")
         || !(2..=4).contains(&record.service_start)
-        || record.values.len() > 4
+        || record.values.len() > NAMES.len()
+        || record.one_time_login
+            && (record.action != "restart" || record.values.len() != NAMES.len())
+        || NAMES
+            .iter()
+            .any(|name| record.values.iter().filter(|v| v.name == *name).count() > 1)
         || record.values.iter().any(|value| {
-            !matches!(
-                value.name,
-                "AutoAdminLogon" | "AutoLogonCount" | "DefaultUserName" | "DefaultDomainName"
-            ) || !matches!(value.kind, -1 | 1 | 4)
+            !NAMES.contains(&value.name)
+                || !matches!(
+                    (value.kind, &value.text, value.number),
+                    (-1, None, None) | (1, Some(_), None) | (4, None, Some(_))
+                )
+                || value.text.as_ref().is_some_and(|s| s.contains('\0'))
         })
     {
         return Err(io::ErrorKind::InvalidData.into());
@@ -236,6 +253,15 @@ mod tests {
         assert!(!load(&path, |_| true).unwrap());
         let first = r#"{"id":"0123456789abcdef0123456789abcdef","action":"restart","serviceStart":3,"values":[{"name":"DefaultUserName","kind":-1}],"issued":false}"#;
         let issued = first.replace("false", "true");
+        assert!(validate(first.replace("\"kind\":-1", "\"kind\":4").as_bytes()).is_err());
+        assert!(
+            validate(
+                first
+                    .replace("\"issued\"", "\"oneTimeLogin\":true,\"issued\"")
+                    .as_bytes()
+            )
+            .is_err()
+        );
         save(&path, first.as_bytes()).unwrap();
         save(&path, issued.as_bytes()).unwrap();
         assert!(load(&path, |data| data == issued.as_bytes()).unwrap());

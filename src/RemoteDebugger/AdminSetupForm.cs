@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
 
@@ -30,3 +31,4 @@ internal sealed class AdminSetupForm : Forms.Form
         AppTheme.Apply(this);
     }
 }
+#endif
