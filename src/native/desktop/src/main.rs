@@ -16,6 +16,7 @@ mod icons;
 mod input;
 mod installed;
 mod local;
+mod maintenance;
 mod model;
 mod phone;
 mod playback;
@@ -24,6 +25,7 @@ mod presence;
 mod role;
 mod scroller;
 mod settings;
+mod support;
 mod tray;
 mod update_display;
 mod viewer;
@@ -78,7 +80,7 @@ struct App {
     input: input::InputState,
     sharing: clipboard::Sharing,
     view: View,
-    handoff: Option<(installed::Installed, installed::Dialog)>,
+    maintenance: Option<installed::Maintenance>,
     installed_busy: bool,
     hwnd: HWND,
     controller: Option<Controller>,
@@ -183,7 +185,7 @@ impl App {
         Self {
             drag_scroll: None,
             view_only,
-            handoff: None,
+            maintenance: None,
             installed_busy: false,
             selection_writer: Default::default(),
             local: local::Local::default(),
@@ -215,6 +217,7 @@ impl App {
     }
     fn list_visible(&self) -> bool {
         !self.minimized
+            && !self.installed_busy
             && !self.view.modal
             && !self.closing
             && self.local.hidden_since.is_none()
@@ -240,6 +243,7 @@ impl App {
 
     fn refresh(&mut self) {
         if self.isolated
+            || self.installed_busy
             || self.view.status.refreshing
             || self.view.status.connecting
             || self.view.status.connected
@@ -425,7 +429,8 @@ impl App {
             }
         }
         if Instant::now() >= self.next_presence {
-            let presence = Presence::for_user(&self.view.root);
+            let mut presence = Presence::for_user(&self.view.root);
+            presence.busy |= self.installed_busy;
             if presence != self.view.presence {
                 self.view.presence = presence;
                 self.dirty = true;
@@ -670,6 +675,14 @@ impl App {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| {
+        let arg = arg.to_ascii_lowercase();
+        arg.starts_with("--trial-support-settings")
+            || arg.starts_with("--trial-maintenance-dialog")
+            || arg.starts_with("--sync-support-preference")
+    }) {
+        std::process::exit(2);
+    }
     let Some(appdata) = std::env::var_os("LOCALAPPDATA") else {
         std::process::exit(1)
     };

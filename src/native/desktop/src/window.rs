@@ -105,20 +105,21 @@ pub fn run(mut app: App) -> io::Result<()> {
                     }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let pending = STATE.with(|slot| {
+                        slot.borrow_mut().as_mut().and_then(App::take_maintenance)
+                    });
+                    if let Some(show) = pending {
+                        let error = show().err().map(|_| "MaintUnavailable");
+                        STATE.with(|slot| {
+                            if let Some(app) = slot.borrow_mut().as_mut() {
+                                app.finish_panel(error);
+                            }
+                        });
+                    }
                 }
             }
         }
-        // Drop the mutex and pipe before activating the verified installed UI.
-        let handoff = STATE.with(|slot| {
-            slot.borrow_mut().take().and_then(|mut app| {
-                app.handoff
-                    .take()
-                    .map(|(image, dialog)| (image, dialog, app.view.language))
-            })
-        });
-        if let Some((image, dialog, language)) = handoff {
-            image.show(dialog, language)?;
-        }
+        STATE.with(|slot| slot.borrow_mut().take());
     }
     Ok(())
 }
@@ -295,6 +296,11 @@ impl App {
     }
 
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.installed_busy && matches!(msg, WM_CLOSE | crate::tray::NOTIFY)
+            && unsafe { IsWindowEnabled(self.hwnd) } == 0
+        {
+            return Some(0);
+        }
         let mut pos = POINT {
             x: lp as i16 as i32,
             y: (lp >> 16) as i16 as i32,

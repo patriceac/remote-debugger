@@ -6,10 +6,23 @@ namespace RemoteDebugger;
 
 public static class Program
 {
+    // Unknown switches otherwise fall through to a normal workspace launch.
+    internal static bool RetiredPanelRequest(string[] args) => args.Any(a =>
+        a.StartsWith("--trial-support-settings", StringComparison.OrdinalIgnoreCase) ||
+        a.StartsWith("--trial-maintenance-dialog", StringComparison.OrdinalIgnoreCase));
+
     [STAThread]
     public static int Main(string[] args)
     {
-        if (TrialPanel.Requested(args)) return TrialPanel.Open(args);
+        if (RetiredPanelRequest(args)) return 2;
+        if (args.Any(a => a.StartsWith("--sync-support-preference", StringComparison.OrdinalIgnoreCase)))
+        {
+#if RD_NATIVE_DESKTOP
+            return args is ["--sync-support-preference"] ? UnattendedSupport.SyncPreference() : 2;
+#else
+            return 2;
+#endif
+        }
         if (SupportInstaller.UpdateGuard.TryOpenTrialDesktop(args)) return 0;
         if (args is ["--startup"] && NativeStandby.StartTray()) return 0;
         if (args is ["--restore-standby"] && NativeStandby.Trial) return SupportInstaller.UpdateGuard.RestoreStandby();

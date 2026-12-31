@@ -36,7 +36,7 @@ pub(super) struct Network {
 }
 
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
-const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
+pub(super) const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
 const JOBS: &str = "/v1/windows/jobs";
 const CATALOG: &str = "/v1/windows/jobs/catalog";
 

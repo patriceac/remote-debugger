@@ -121,6 +121,35 @@ internal static class UnattendedSupport
     internal static Task ConfigureAsync(string root, bool enabled, CancellationToken ct = default) =>
         ApplyConfigurationAsync((root, enabled), ct);
 
+#if RD_NATIVE_DESKTOP
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nint GetStdHandle(int standardHandle);
+
+    // The broker accepts only the registered application. Authenticate the
+    // native desktop on its inherited pipe before synchronizing its saved choice.
+    internal static int SyncPreference()
+    {
+        try
+        {
+            if (!NativeStandby.Trial || !NativeStandby.Installed ||
+                !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
+                return 2;
+            using var pipe = new Microsoft.Win32.SafeHandles.SafePipeHandle(GetStdHandle(-10), ownsHandle: false);
+            if (pipe.IsInvalid || !SupportPipeIdentity.GetNamedPipeServerProcessId(pipe, out uint pid)) return 2;
+            var desktop = ProcessIdentity.Capture(checked((int)pid));
+            var self = ProcessIdentity.Capture(Environment.ProcessId);
+            if (desktop.SessionId != self.SessionId || desktop.UserSid != self.UserSid ||
+                !SupportInstaller.UpdateGuard.UsesTrialDesktop(desktop.ExecutablePath, false)) return 2;
+            string root = Vault.DefaultRoot;
+            if (!SupportInstaller.UpdateGuard.CanOpenTrial() || !new UpdateAdminStore(root).CanControl || NativeStandby.Busy)
+                return 3;
+            ConfigureAsync(root, AdminMaintenancePreference.Load(root)).GetAwaiter().GetResult();
+            return 0;
+        }
+        catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); return 1; }
+    }
+#endif
+
     internal static Task ReplayConfigurationAsync(CancellationToken ct = default) =>
         ApplyConfigurationAsync(null, ct);
 

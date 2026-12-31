@@ -402,7 +402,46 @@ pub struct RosterChange {
     pub cache: io::Result<()>,
 }
 
+fn maintenance_name(reply: &Value, local: &str, target: &str) -> io::Result<String> {
+    if !is_hex(local, 64) || local.eq_ignore_ascii_case(target) {
+        return Err(denied());
+    }
+    roster(reply, local)?
+        .into_iter()
+        .find(|row| row.platform == "windows" && row.fingerprint == target)
+        .map(|row| row.name)
+        .ok_or_else(denied)
+}
+
 impl super::Controller {
+    /// Fetch just the authenticated roster. A cached or LAN-only match is
+    /// insufficient to open the installed maintenance dialog.
+    pub fn maintenance_target(&self, peer: &Peer) -> io::Result<String> {
+        let network = &self.network;
+        let _guard = network
+            .roster_gate
+            .try_read()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        network.check()?;
+        if network.profile.relay_url.trim_end_matches('/') != super::relay::WINDOWS_ORIGIN
+            || peer.platform != "windows"
+            || !self.may_manage(peer)
+        {
+            return Err(denied());
+        }
+        let reply = self.runtime.block_on(async {
+            timeout(Duration::from_secs(5), network.roster())
+                .await
+                .map_err(super::relay::expired)?
+        })?;
+        network.check()?;
+        maintenance_name(
+            &reply,
+            network.profile.identity.fingerprint(),
+            &peer.fingerprint,
+        )
+    }
+
     /// Managed profiles only. Called exclusively after the local desktop's
     /// default-No unpair warning for this exact, still-selected identity.
     pub fn remove_confirmed(&self, peer: &Peer, displayed: Vec<Peer>) -> io::Result<RosterChange> {
@@ -1149,6 +1188,20 @@ mod tests {
         assert!(roster(&json!({"devices":[row,row]}), "self").is_err());
         assert!(roster(&json!({"devices":[{"name":"untrusted\u{202e}","fingerprint":fp,"platform":"windows"}]}),"self").is_err());
     }
+    #[test]
+    fn maintenance_requires_a_unique_remote_windows_member() {
+        let local = "A".repeat(64);
+        let target = "B".repeat(64);
+        let mut row = json!({"fingerprint":target,"platform":"windows","name":"PC"});
+        let reply = json!({"devices":[row]});
+        assert_eq!(maintenance_name(&reply, &local, &target).unwrap(), "PC");
+        assert!(maintenance_name(&reply, &target, &target).is_err());
+        assert!(maintenance_name(&reply, &local, &"C".repeat(64)).is_err());
+        assert!(maintenance_name(&json!({"devices":[row,row]}), &local, &target).is_err());
+        row["platform"] = "android".into();
+        assert!(maintenance_name(&json!({"devices":[row]}), &local, &target).is_err());
+    }
+
     #[test]
     fn cached_device_is_offline_and_removed_identity_stays_removed() {
         let id = "A".repeat(64);

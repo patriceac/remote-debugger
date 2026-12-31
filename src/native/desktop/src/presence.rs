@@ -181,7 +181,7 @@ impl Presence {
 
 // The controller's inbound opt-in is a separate, per-login preference.
 // Absence, a legacy maintenance file or any parse error means no opt-in.
-fn support_preference(root: &std::path::Path) -> bool {
+pub(super) fn support_preference(root: &std::path::Path) -> bool {
     #[derive(serde::Deserialize)]
     struct Saved {
         #[serde(rename = "Enabled")]

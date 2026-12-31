@@ -160,6 +160,7 @@ impl Roster {
 #[derive(Default)]
 pub struct Status {
     last_take: Option<Page>,
+    pub preference_notice: Option<&'static str>,
     pub message: String,
     pub connecting: bool,
     pub connected: bool,
@@ -387,6 +388,7 @@ impl View {
             self.status.last_take = Some(page);
         }
         self.dropdown = None;
+        self.status.preference_notice = None;
         self.page = page;
         self.focus = None;
         self.pointer = None;

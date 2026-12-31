@@ -693,6 +693,10 @@ impl Tree {
                 ));
             }
         }
+        if !overlay && let Some(key) = view.status.preference_notice {
+            root.description.push(' ');
+            root.description.push_str(view.text(key));
+        }
         if !overlay && view.page == Page::Connection {
             let mut list = Node::new(view.text("ConnectionComputers"), ROLE_SYSTEM_LIST, view.list_area);
             list.value = view.roster.devices.len().to_string();

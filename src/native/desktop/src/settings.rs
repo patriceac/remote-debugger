@@ -167,11 +167,9 @@ impl View {
                     if field == Locale {
                         self.language = self.prefs.language.resolved();
                     }
-                    if result.is_err() {
-                        self.status.message = self
-                            .text(if field == Appearance { "ThemeSaveFailed" } else { "LanguageSaveFailed" })
-                            .into();
-                    }
+                    self.status.preference_notice = result.err().map(|_| {
+                        if field == Appearance { "ThemeSaveFailed" } else { "LanguageSaveFailed" }
+                    });
                 }
             }
             _ => {}
@@ -696,6 +694,15 @@ mod tests {
         for file in ["language.json", "theme.txt"] {
             std::fs::remove_file(root.join(file)).unwrap();
         }
+        // A failed save still applies immediately, with localised feedback.
+        v.root = root.join("file");
+        std::fs::write(&v.root, b"").unwrap();
+        v.settings_command(Action::Settings, true);
+        v.settings_command(Appearance, true);
+        v.settings_command(SetChoice(1), true);
+        assert_eq!(v.prefs.theme, Theme::Light);
+        assert_eq!(v.status.preference_notice, Some("ThemeSaveFailed"));
+        std::fs::remove_file(&v.root).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 

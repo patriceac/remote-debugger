@@ -43,7 +43,7 @@ function Build-TrialComponent([string]$Name,[string]$Destination) {
     return $proof.Sha256
 }
 $original=@{}
-foreach ($key in 'PATH','CARGO_HOME','CARGO_TARGET_DIR','RUSTUP_HOME','RD_PUBLISHER_PIN','RD_DESKTOP_SHA256') {
+foreach ($key in 'PATH','CARGO_HOME','CARGO_TARGET_DIR','RUSTUP_HOME','RD_PUBLISHER_PIN','RD_NOTICE_SHA256','RD_FRAME_PREP_SHA256','RD_DESKTOP_SHA256') {
     $original[$key]=[Environment]::GetEnvironmentVariable($key)
 }
 try {
@@ -52,11 +52,14 @@ try {
     $env:PATH="$env:CARGO_HOME\bin;$env:PATH"
     $env:CARGO_TARGET_DIR=Join-Path $rust 'desktop-target'
     $env:RD_PUBLISHER_PIN=$pin
+    # Pin the exact signed dialog modules in the desktop before the tray pins it.
+    $env:RD_NOTICE_SHA256=Build-TrialComponent 'notice' $notice
+    $env:RD_FRAME_PREP_SHA256=Build-TrialComponent 'frame-prep' $framePrep
     $env:RD_DESKTOP_SHA256=Build-TrialComponent 'desktop' $native
     $trayHash=Build-TrialComponent 'tray' $tray
     $hashes=[ordered]@{'RemoteDebugger.Desktop.exe'=$env:RD_DESKTOP_SHA256;'RemoteDebugger.Tray.exe'=$trayHash}
-    $hashes['RemoteDebugger.Notice.dll']=Build-TrialComponent 'notice' $notice
-    $hashes['RemoteDebugger.FramePrep.dll']=Build-TrialComponent 'frame-prep' $framePrep
+    $hashes['RemoteDebugger.Notice.dll']=$env:RD_NOTICE_SHA256
+    $hashes['RemoteDebugger.FramePrep.dll']=$env:RD_FRAME_PREP_SHA256
     $hashes['RemoteDebugger.Service.dll']=Build-TrialComponent 'support-service' $service
     foreach($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt'){
         $source=if ($name -eq 'LICENSE.txt') { "$ffmpeg\build\native\$name" } else { "$ffmpeg\runtimes\win-x64\native\$name" }

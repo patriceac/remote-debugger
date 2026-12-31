@@ -452,7 +452,7 @@ impl Devices {
 }
 
 impl App {
-    fn current_device(&self) -> Option<&Peer> {
+    pub(super) fn current_device(&self) -> Option<&Peer> {
         let d = self.view.roster.current()?;
         self.peers
             .get(self.view.roster.selected)
@@ -816,7 +816,7 @@ impl App {
             }
             Action::Device(Maintenance) if !session && d.overlay == Overlay::Menu => {
                 self.close_device_dialog();
-                self.open_installed_workspace(Page::Connection);
+                self.open_maintenance();
             }
             Action::Device(Edit(k)) if d.loaded => self.device_focus(edit(k)),
             Action::Device(Save(field @ (Field::Nickname | Field::Direct))) if d.loaded => {

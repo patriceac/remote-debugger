@@ -14,11 +14,15 @@ pub struct Installed {
     _image: File,
 }
 pub fn product() -> io::Result<PathBuf> {
+    folder(&FOLDERID_ProgramFiles)
+}
+pub fn user_root() -> io::Result<PathBuf> {
+    folder(&FOLDERID_LocalAppData)
+}
+fn folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
     let mut raw = std::ptr::null_mut();
     unsafe {
-        if SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut raw) < 0
-            || raw.is_null()
-        {
+        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) < 0 || raw.is_null() {
             return Err(io::ErrorKind::NotFound.into());
         }
         let mut len = 0;
@@ -68,9 +72,8 @@ use crate::{
     App, Event,
     draw::wide,
     model::{Action, Page},
-    preferences::Language,
 };
-use std::process::{Command, Stdio};
+use std::process::Command;
 use windows_sys::{
     Win32::{Foundation::*, System::Threading::*},
     core::w,
@@ -87,77 +90,33 @@ pub fn busy() -> bool {
         result
     }
 }
-#[derive(PartialEq)]
-pub enum Dialog {
-    Support,
-    Maintenance(String),
+pub struct Maintenance {
+    _image: Installed,
+    modules: crate::maintenance::Modules,
+    target: String,
+    computer: String,
+    revision: u64,
 }
-impl Dialog {
-    fn failure(&self) -> &'static str {
-        match self {
-            Self::Support => "AdminMaintenanceChangeFailedPrefix",
-            Self::Maintenance(_) => "MaintUnavailable",
-        }
-    }
-}
+
 pub enum Transition {
-    Workspace(io::Result<Installed>, Dialog),
-    Refresh(io::Result<()>),
+    Maintenance(io::Result<Maintenance>),
+    Support(io::Result<bool>),
+    Sharing(io::Result<()>),
 }
-impl Installed {
-    /// Only show the original locally installed, protected settings surface.
-    /// No action, installer, account, permission, or connection is passed.
-    pub fn show(&self, dialog: Dialog, language: Language) -> io::Result<()> {
-        if self.launch_panel(&dialog).is_ok() {
-            return Ok(());
-        }
-        // The signed host rechecks the account, install and GUI mutex.
-        // A failed recheck must not leave the operator with a vanished app.
-        // Reopen only the originating page. Never retry a settings action.
-        let page = if dialog == Dialog::Support {
-            "--give-control"
-        } else {
-            "--take-control"
-        };
-        let restored = Command::new(std::env::current_exe()?).arg(page).spawn();
-        warning(0, language.text(dialog.failure()));
-        restored.map(|_| ())
+
+fn checked_install(root: &std::path::Path) -> io::Result<Installed> {
+    let image = Installed::open()?;
+    verify_desktop()?;
+    if user_root()? != root
+        || !crate::presence::ready_for_trial()
+        || crate::presence::setup_pending(root, &product()?)
+        || busy()
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    fn launch_panel(&self, dialog: &Dialog) -> io::Result<()> {
-        let mut cmd = Command::new(&self.path);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(dir) = self.path.parent() {
-            cmd.current_dir(dir);
-        }
-        match dialog {
-            Dialog::Support => {
-                cmd.arg("--trial-support-settings");
-            }
-            Dialog::Maintenance(id) if rd_update_job::digest_id(id) => {
-                cmd.arg("--trial-maintenance-dialog").arg(id);
-            }
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
-        }
-        let mut child = cmd.spawn()?;
-        // Wait just through the startup checks, not through the modal dialog.
-        for _ in 0..50 {
-            if let Some(code) = child.try_wait()? {
-                return if code.success() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("Panel startup failed."))
-                };
-            }
-            if rd_local_api::installed_panel_running(crate::model::VERSION) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        Ok(())
-    }
+    Ok(image)
 }
+
 fn warning(owner: usize, message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe {
@@ -169,92 +128,169 @@ fn warning(owner: usize, message: &str) {
         );
     }
 }
+
 impl App {
-    fn approved_dialog(&self, page: Page) -> Option<Dialog> {
-        if self.isolated
-            || self.view_only
-            || !self.view.can_control
-            || self.view.status.connecting
-            || self.playback.is_some()
-            || self.view.page != page
-            || self.closing
-            || self.view.modal
-            || self.view.phone_modal()
-            || self.local.hidden_since.is_some()
-            || self.view.status.ending
-            || !self.local.pending_discovery.is_empty()
-            || busy()
-        {
+    fn panel_allowed(&self, page: Page) -> bool {
+        !self.isolated
+            && !self.view_only
+            && self.view.can_control
+            && !self.view.status.connecting
+            && !self.view.status.connected
+            && !self.view.status.ending
+            && self.playback.is_none()
+            && self.view.page == page
+            && !self.closing
+            && !self.minimized
+            && !self.view.modal
+            && !self.view.device_modal()
+            && !self.view.phone_modal()
+            && self.local.hidden_since.is_none()
+            && self.local.pending_discovery.is_empty()
+            && !self.local.discovering
+            && !busy()
+    }
+
+    fn maintenance_peer(&self) -> Option<&crate::Peer> {
+        if !self.panel_allowed(Page::Connection) {
             return None;
         }
-        match page {
-            Page::Give => Some(Dialog::Support),
-            Page::Connection => {
-                let d = self.view.roster.current()?;
-                let peer = self.peers.get(self.view.roster.selected)?;
-                (!d.android
-                    && d.fingerprint == peer.fingerprint
-                    && rd_update_job::digest_id(&d.fingerprint)
-                    && self.controller.as_ref()?.may_manage(peer))
-                .then(|| Dialog::Maintenance(d.fingerprint.clone()))
-            }
-            _ => None,
-        }
+        let peer = self.current_device()?;
+        (peer.platform == "windows"
+            && rd_update_job::digest_id(&peer.fingerprint)
+            && self.controller.as_ref()?.may_manage(peer))
+        .then_some(peer)
     }
-    pub fn open_installed_workspace(&mut self, page: Page) {
+
+    pub fn open_maintenance(&mut self) {
         if self.installed_busy {
             return;
         }
-        let Some(dialog) = self.approved_dialog(page) else {
+        let Some(peer) = self.maintenance_peer().cloned() else {
+            return;
+        };
+        let Some(client) = self.controller.clone() else {
             return;
         };
         self.installed_busy = true;
         self.invalidate_discovery();
+        let revision = self.local.selection_revision;
+        let root = self.view.root.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Event::Installed(Transition::Workspace(
-                Installed::open(),
-                dialog,
-            )));
+            let prepare = || {
+                let image = checked_install(&root)?;
+                let modules = crate::maintenance::Modules::load(&image)?;
+                let computer = client.maintenance_target(&peer)?;
+                Ok(Maintenance {
+                    _image: image,
+                    modules,
+                    target: peer.fingerprint,
+                    computer,
+                    revision,
+                })
+            };
+            let _ = tx.send(Event::Installed(Transition::Maintenance(prepare())));
         });
     }
+
+    // Called after DispatchMessageW. The nested modal loop must be able to
+    // borrow and repaint its owner without re-entering an existing App borrow.
+    pub fn take_maintenance(&mut self) -> Option<impl FnOnce() -> io::Result<()> + use<>> {
+        let ready = self.maintenance.take()?;
+        let root = self.view.root.clone();
+        if self.local.selection_revision != ready.revision
+            || self
+                .maintenance_peer()
+                .is_none_or(|peer| peer.fingerprint != ready.target)
+            || self
+                .controller
+                .as_ref()
+                .is_none_or(|client| client.check_role().is_err())
+            || !crate::presence::ready_for_trial()
+            || !product().is_ok_and(|dir| !crate::presence::setup_pending(&root, &dir))
+        {
+            self.installed_busy = false;
+            return None;
+        }
+        let owner = self.hwnd;
+        let prefs = self.view.prefs;
+        Some(move || {
+            let result = ready
+                .modules
+                .show(owner, &root, &ready.computer, &ready.target, prefs);
+            drop(ready._image);
+            result
+        })
+    }
+
     pub fn installed_result(&mut self, change: Transition) {
-        self.installed_busy = false;
-        let message = match change {
-            Transition::Workspace(Ok(image), dialog)
-                if self.approved_dialog(self.view.page).as_ref() == Some(&dialog) =>
-            {
-                self.handoff = Some((image, dialog));
-                self.closing = true;
-                self.finish_close();
+        let error = match change {
+            Transition::Maintenance(Ok(ready)) => {
+                self.maintenance = Some(ready);
                 return;
             }
-            Transition::Workspace(Ok(_), _) => return,
-            Transition::Workspace(Err(_), dialog) => self.view.text(dialog.failure()),
-            Transition::Refresh(Err(_)) => self.view.text("WindowsSharingFailed"),
-            Transition::Refresh(Ok(())) => {
-                self.next_presence = std::time::Instant::now();
-                return;
+            Transition::Maintenance(Err(_)) => Some("MaintUnavailable"),
+            Transition::Support(Err(_)) => Some("AdminMaintenanceChangeFailedPrefix"),
+            Transition::Sharing(Err(_)) => Some("WindowsSharingFailed"),
+            Transition::Support(Ok(enabled)) => {
+                if self.view.page == Page::Give {
+                    self.view.status.preference_notice = Some(if enabled {
+                        "AdminMaintenanceEnabledMessage"
+                    } else {
+                        "AdminMaintenanceDisabledMessage"
+                    });
+                }
+                None
             }
+            Transition::Sharing(Ok(())) => None,
         };
+        self.finish_panel(error);
+    }
+
+    pub fn finish_panel(&mut self, error: Option<&'static str>) {
+        self.installed_busy = false;
         self.next_presence = std::time::Instant::now();
-        if !self.closing && self.local.hidden_since.is_none() {
+        self.dirty = true;
+        if let Some(key) = error
+            && !self.closing
+            && self.local.hidden_since.is_none()
+        {
             let owner = self.hwnd as usize;
+            let message = self.view.text(key);
             std::thread::spawn(move || warning(owner, message));
         }
     }
+
     pub fn permissions(&mut self, a: Action) {
         if self.installed_busy
+            || self.view.page != Page::Give
             || self.closing
             || self.isolated
+            || self.view_only
             || self.view.status.connecting
             || self.playback.is_some()
             || busy()
         {
             return;
         }
+        let tx = self.tx.clone();
         match a {
-            Action::Support if self.view.can_control => self.open_installed_workspace(Page::Give),
+            Action::Support if self.panel_allowed(Page::Give) => {
+                let Some(client) = self.controller.clone() else {
+                    return;
+                };
+                let root = self.view.root.clone();
+                let previous = self.view.presence.support_enabled;
+                self.view.status.preference_notice = None;
+                self.installed_busy = true;
+                self.view.presence.busy = true;
+                std::thread::spawn(move || {
+                    let result = checked_install(&root)
+                        .and_then(|image| crate::support::change(&root, previous, &image, &client))
+                        .map(|()| !previous);
+                    let _ = tx.send(Event::Installed(Transition::Support(result)));
+                });
+            }
             Action::Sharing => {
                 let Some(scope) = self.view.presence.scope.clone() else {
                     return;
@@ -263,10 +299,10 @@ impl App {
                 let language = self.view.language.resolved().code().unwrap_or("en");
                 let hwnd = self.hwnd as usize;
                 self.installed_busy = true;
-                let tx = self.tx.clone();
+                self.view.presence.busy = true;
                 std::thread::spawn(move || {
                     let result = confirm_sharing(hwnd as _, &scope, old, language);
-                    let _ = tx.send(Event::Installed(Transition::Refresh(result)));
+                    let _ = tx.send(Event::Installed(Transition::Sharing(result)));
                 });
             }
             _ => {}
@@ -331,27 +367,36 @@ fn confirm_sharing(hwnd: HWND, scope: &str, old: bool, language: &str) -> io::Re
     Ok(())
 }
 
-pub fn verify_build(pending: bool) -> io::Result<()> {
-    let _locked_base = Installed::open()?;
-    let pin = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
-    if cfg!(feature = "lab") {
+fn verify_desktop() -> io::Result<()> {
+    let path = std::env::current_exe()?;
+    if cfg!(feature = "lab") || path != product()?.join("RemoteDebugger.Desktop.exe") {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let path = std::env::current_exe()?;
+    let pin = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
     rd_update_job::verify_pinned(&path, pin)?;
+    let meta: serde_json::Value = serde_json::from_reader(rd_update_job::pin_file(
+        &path.with_file_name("build-info.json"),
+    )?)?;
+    if meta["desktopSha256"] != rd_update_job::digest(rd_update_job::pin_file(&path)?)? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+pub fn verify_build(pending: bool) -> io::Result<()> {
+    let _locked_base = Installed::open()?;
+    let path = std::env::current_exe()?;
     if pending {
-        if path != product()?.join("RemoteDebugger.Desktop.exe") {
+        verify_desktop()?;
+    } else {
+        if cfg!(feature = "lab") {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let meta: serde_json::Value = serde_json::from_reader(rd_update_job::pin_file(
-            &path.with_file_name("build-info.json"),
-        )?)?;
-        if meta["desktopSha256"] != rd_update_job::digest(rd_update_job::pin_file(&path)?)? {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-    } else {
+        let pin = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
+        rd_update_job::verify_pinned(&path, pin)?;
         rd_update_job::verify_pinned(&path.with_file_name("RemoteDebugger.Tray.exe"), pin)?;
     }
+    crate::maintenance::verify(&path)?;
     rd_video::check_runtime()
 }
 

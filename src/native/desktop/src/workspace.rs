@@ -120,7 +120,7 @@ impl View {
             }
         }
         c.unclip(saved);
-        if self.page == Screen {
+        if self.page == Screen && self.status.preference_notice.is_none() {
             self.viewer_footer(c, w, h);
         } else {
             c.glyph(
@@ -128,17 +128,28 @@ impl View {
                 "Shield",
                 if p.dark { p.muted } else { 0x8794a1 },
             );
+            let notice = self.status.preference_notice;
+            let right = self.text(if notice.is_some() {
+                "CloseToTrayShort"
+            } else {
+                "CloseToTray"
+            });
+            let left_width = if notice.is_some() {
+                (w - 334 - c.measure(right, 16, false, 0).0).max(0)
+            } else {
+                (w - 298) / 2
+            };
             c.text(
-                Rect(282, h - 47, (w - 298) / 2, 48),
-                self.text("ConnectionPrivateNetwork"),
+                Rect(282, h - 47, left_width, 48),
+                self.text(notice.unwrap_or("ConnectionPrivateNetwork")),
                 16,
                 false,
                 p.muted,
                 LEFT,
             );
             c.text(
-                Rect(282 + (w - 298) / 2, h - 47, w - 312 - (w - 298) / 2, 48),
-                self.text("CloseToTray"),
+                Rect(282 + left_width, h - 47, w - 312 - left_width, 48),
+                right,
                 16,
                 false,
                 p.muted,
