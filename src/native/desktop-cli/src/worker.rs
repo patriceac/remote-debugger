@@ -1,4 +1,4 @@
-//! Newline-delimited, read-only connected CLI. Keep stdin on the calling thread
+//! Newline-delimited connected CLI. Keep stdin on the calling thread
 //! so a cancellation can reach the one active request without a second client.
 use crate::attached;
 use serde_json::{Value, json};
@@ -133,10 +133,15 @@ pub fn run_worker(root: &Path) -> i32 {
 }
 
 pub fn run_worker_with(root: &Path, next: impl FnMut() -> io::Result<Option<Value>>) -> i32 {
+    run_worker_dispatch(next, |request, cancel| dispatch(root, request, cancel))
+}
+
+pub fn run_worker_dispatch(
+    next: impl FnMut() -> io::Result<Option<Value>>,
+    handle: impl Fn(&Value, Cancel) -> Value + Send,
+) -> i32 {
     let mut output = io::stdout();
-    match serve(next, &mut output, |request, cancel| {
-        dispatch(root, request, cancel)
-    }) {
+    match serve(next, &mut output, handle) {
         Ok(()) => 0,
         Err(e) => {
             let _ = write(

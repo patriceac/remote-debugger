@@ -1,6 +1,10 @@
-//! The calling thread owns CLI input, cancellation, dispatch and output. Only
-//! the signed client can open a scoped or managed transport.
+//! The CLI owns its protected grant, request validation, cancellation and output.
+use rd_controller::SavedClient;
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     io,
     path::Path,
@@ -18,10 +22,9 @@ fn output(reply: Value) -> Output {
     Ok((i32::from(reply["ok"] != true), format!("{reply}\r\n")))
 }
 
-fn ready(invoke: &Invoke<'_>) -> io::Result<()> {
-    let state = invoke(&json!({"action":"heartbeat"}))?;
+fn needs_upgrade(state: &Value) -> io::Result<bool> {
     if state["compatible"] == true {
-        return Ok(());
+        return Ok(false);
     }
     if state["android"] == true {
         return Err(io::Error::other(
@@ -33,8 +36,7 @@ fn ready(invoke: &Invoke<'_>) -> io::Result<()> {
             "The Windows support session is not ready.",
         ));
     }
-    invoke(&json!({"action":"sync"}))?;
-    Ok(())
+    Ok(true)
 }
 
 fn needs_session(operation: &str) -> bool {
@@ -53,18 +55,12 @@ fn needs_session(operation: &str) -> bool {
     )
 }
 
-fn parse(line: &Value) -> io::Result<Value> {
-    let text = line
-        .as_str()
-        .ok_or_else(|| invalid("Missing CLI request."))?;
-    serde_json::from_str(text).map_err(|_| invalid("Invalid request JSON."))
-}
-
-fn call(line: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Output {
-    let request = parse(line)?;
-    if !request.is_object() {
-        return Err(invalid("Expected a request object."));
-    }
+fn call(
+    request: &Value,
+    ready: impl FnOnce() -> io::Result<()>,
+    send: impl Fn(&str, Value, &str, i32) -> io::Result<Value>,
+    cancelled: &dyn Fn() -> bool,
+) -> Output {
     let op = match &request["operation"] {
         Value::Null => "",
         Value::String(value) => value.as_str(),
@@ -74,8 +70,8 @@ fn call(line: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Outp
         return Err(invalid("Use the dedicated pair or stream CLI verb."));
     }
     let id = match &request["id"] {
-        Value::Null => rd_desktop_cli::request_id()?.into(),
-        Value::String(value) => json!(value),
+        Value::Null => rd_desktop_cli::request_id()?,
+        Value::String(value) => value.clone(),
         _ => return Err(invalid("Expected a request id.")),
     };
     let seconds = match request.get("timeoutSeconds") {
@@ -86,16 +82,16 @@ fn call(line: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Outp
             .ok_or_else(|| invalid("Invalid timeoutSeconds."))?,
     };
     if needs_session(op) {
-        ready(invoke)?;
+        ready()?;
     }
-    // Preserve the original args JSON, including integer and decimal precision.
-    let result =
-        invoke(&json!({"action":"call","operation":op,"id":id,"seconds":seconds,"line":line}));
+    let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    let result = send(op, args, &id, seconds);
     if let Err(e) = &result
         && e.kind() == io::ErrorKind::Interrupted
         && cancelled()
+        && let Ok(cancel_id) = rd_desktop_cli::request_id()
     {
-        let _ = invoke(&json!({"action":"cancelCall","id":id}));
+        let _ = send("cancel", json!({"id":id}), &cancel_id, 5);
     }
     output(result?)
 }
@@ -214,6 +210,15 @@ impl Input {
     }
 }
 
+pub(super) fn read_pairing_code(
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<zeroize::Zeroizing<String>> {
+    let line = Input::open()?
+        .read(true, 128, || check(cancelled))?
+        .unwrap_or_default();
+    Ok(zeroize::Zeroizing::new(line))
+}
+
 fn decode(bytes: Vec<u8>) -> io::Result<String> {
     if let Some(data) = bytes
         .strip_prefix(&[0xff, 0xfe])
@@ -250,70 +255,35 @@ fn check(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     }
 }
 
-fn finish(invoke: &Invoke<'_>, cancel: bool) -> io::Result<Value> {
-    let signal = if cancel {
-        invoke(&json!({"action":"cancelWorker"}))
-    } else {
-        Ok(Value::Null)
-    };
-    let reply = invoke(&json!({"action":"drain"}))?;
-    signal?;
-    Ok(reply)
-}
-
-fn flush(invoke: &Invoke<'_>, active: &mut Option<String>, cancel: bool) -> io::Result<()> {
-    if active.take().is_some() {
-        let reply = finish(invoke, cancel)?;
-        if !rd_desktop_cli::console::write(&format!("{reply}\r\n")) {
-            return Err(io::ErrorKind::BrokenPipe.into());
+// Poll the host only from the entry thread. Every blocking operation is
+// joined before the signed application can unload the module.
+fn monitored<T: Send>(
+    mut interrupted: impl FnMut() -> io::Result<bool>,
+    work: impl FnOnce(Arc<AtomicBool>) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    let flag = Arc::new(AtomicBool::new(interrupted()?));
+    std::thread::scope(|scope| {
+        let signal = flag.clone();
+        let handle = std::thread::Builder::new().spawn_scoped(scope, move || work(signal))?;
+        let mut poll_error = None;
+        while !handle.is_finished() {
+            match interrupted() {
+                Ok(false) => std::thread::sleep(Duration::from_millis(12)),
+                stop => {
+                    flag.store(true, Ordering::Release);
+                    poll_error = stop.err();
+                    break;
+                }
+            }
         }
-    }
-    Ok(())
-}
-
-fn worker(invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Output {
-    let mut input = Input::open()?;
-    let pipe = input.pipe.is_some();
-    let mut active = None;
-    let result = read_worker(invoke, &mut active, |pending| {
-        input.read(true, rd_desktop_cli::WORKER_LINE_BYTES, || {
-            check(cancelled)?;
-            if pending.is_some() && (!pipe || invoke(&json!({"action":"complete"}))? == true) {
-                flush(invoke, pending, false)?;
-            }
-            Ok(())
-        })
-    });
-    flush(invoke, &mut active, true)?;
-    result
-}
-
-fn read_worker(
-    invoke: &Invoke<'_>,
-    active: &mut Option<String>,
-    mut next: impl FnMut(&mut Option<String>) -> io::Result<Option<String>>,
-) -> Output {
-    while let Some(text) = next(active)? {
-        let request = rd_desktop_cli::parse_worker_line(&text)?;
-        if let Some(cancel) = request.get("cancel") {
-            if !cancel.is_null() && !cancel.is_string() {
-                return Err(invalid("Expected a cancellation id."));
-            }
-            if active.is_some() && cancel.as_str() == active.as_deref() {
-                invoke(&json!({"action":"cancelWorker"}))?;
-            }
-            continue;
+        let result = handle
+            .join()
+            .map_err(|_| io::Error::other("Client operation stopped."))?;
+        match poll_error {
+            Some(e) => Err(e),
+            None => result,
         }
-        flush(invoke, active, false)?;
-        let id = match &request["id"] {
-            Value::Null => String::new(),
-            Value::String(id) => id.clone(),
-            _ => return Err(invalid("Expected a request id.")),
-        };
-        invoke(&json!({"action":"startWorker","line":text}))?;
-        *active = Some(id);
-    }
-    Ok((0, String::new()))
+    })
 }
 
 fn unscoped(job: &Value) -> bool {
@@ -324,96 +294,48 @@ fn native_owner(job: &Value) -> bool {
     unscoped(job) && !rd_local_api::installed_panel_running(env!("CARGO_PKG_VERSION"))
 }
 
-fn connected(
-    job: &Value,
-    root: &Path,
-    line: Value,
-    input: Option<Input>,
-    invoke: &Invoke<'_>,
-    cancelled: &dyn Fn() -> bool,
-) -> Output {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let mut request = parse(&line)?;
-    if !request.is_object() {
-        return Err(invalid("Expected a request object."));
-    }
-    let interrupted = || -> io::Result<bool> {
-        Ok(cancelled()
-            || match &input {
-                Some(source) => source.available()?.is_none(),
-                None => false,
-            })
-    };
-    let operation = request["operation"].as_str().unwrap_or_default();
-    if native_owner(job)
-        && !operation.starts_with("local.")
-        && (operation == "reports" || rd_controller::Controller::native_grant(root)?)
-    {
-        if request.get("id").is_none() {
-            request["id"] = rd_desktop_cli::request_id()?.into();
-        }
-        let cancel = AtomicBool::new(interrupted()?);
-        let reply = std::thread::scope(|scope| -> io::Result<Value> {
-            let handle = scope.spawn(|| rd_desktop_cli::connected(&request, root, &cancel));
-            while !handle.is_finished() {
-                if interrupted()? {
-                    cancel.store(true, Ordering::Release);
-                }
-                std::thread::sleep(Duration::from_millis(12));
-            }
-            handle
-                .join()
-                .map_err(|_| io::Error::other("Connected request stopped."))?
-                .unwrap_or_else(|| {
-                    Err(invalid(
-                        "This operation is unavailable on the native trial session.",
-                    ))
-                })
-        })?;
-        return output(reply);
-    }
-    invoke(&json!({"action":"connected","line":line}))?;
-    let result = (|| -> io::Result<bool> {
-        while input.is_some() && invoke(&json!({"action":"complete"}))? != true {
-            if interrupted()? {
-                return Ok(true);
-            }
-            std::thread::sleep(Duration::from_millis(12));
-        }
-        Ok(false)
-    })();
-    let reply = finish(invoke, !matches!(result, Ok(false)))?;
-    result?;
-    output(reply)
-}
-
 pub(super) fn run(
     job: &Value,
-    invoke: &Invoke<'_>,
+    deploy: &Invoke<'_>,
     cancelled: &dyn Fn() -> bool,
     root: &Path,
+    interactive: bool,
 ) -> Output {
     let op = job["operation"]
         .as_str()
         .ok_or_else(|| invalid("Missing CLI operation."))?;
+    let config = match job["connection"].as_str() {
+        Some(path) => std::path::absolute(path)?,
+        None => root.join("controller.connection"),
+    };
+    let scope = rd_desktop_cli::SavedScope {
+        config: &config,
+        root: job["root"].as_str().map(Path::new),
+        default_root: root,
+        loopback: job["loopback"] == true,
+        interactive,
+        worker: op == "Worker",
+    };
     if op == "Worker" {
-        if native_owner(job) && rd_controller::Controller::native_grant(root)? {
-            let mut input = Input::open()?;
-            let status = rd_desktop_cli::run_worker_with(root, || {
-                input
-                    .read(true, rd_desktop_cli::WORKER_LINE_BYTES, || check(cancelled))?
-                    .as_deref()
-                    .map(rd_desktop_cli::parse_worker_line)
-                    .transpose()
-            });
-            return Ok((status, String::new()));
-        }
-        return worker(invoke, cancelled);
+        let mut input = Input::open()?;
+        let next = || {
+            input
+                .read(true, rd_desktop_cli::WORKER_LINE_BYTES, || check(cancelled))?
+                .as_deref()
+                .map(rd_desktop_cli::parse_worker_line)
+                .transpose()
+        };
+        let status = if native_owner(job) && rd_controller::Controller::native_grant(root)? {
+            rd_desktop_cli::run_worker_with(root, next)
+        } else {
+            rd_desktop_cli::run_worker_dispatch(next, |request, cancel| {
+                scope.dispatch(request, cancel)
+            })
+        };
+        return Ok((status, String::new()));
     }
+    let path = job["request"].as_str().unwrap_or_default();
     if op == "Call" && job["nativeCall"] == true && unscoped(job) {
-        let path = job["request"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing CLI request."))?;
         let stdin = || {
             Input::open()?
                 .read(false, 8 * 1024 * 1024, || check(cancelled))?
@@ -423,44 +345,110 @@ pub(super) fn run(
             return Ok(response);
         }
     }
-    if op != "Connected" {
-        // Snapshot once before a blocking read so that a later desktop switch
-        // cannot redirect a pending call to another machine.
-        invoke(&json!({"action":"load"}))?;
-    }
-    if matches!(op, "Call" | "Connected") {
-        let path = job["request"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing CLI request."))?;
-        let monitor = op == "Connected" && job["monitorInput"] == true && path == "-";
-        let mut input = None;
-        let line = if path == "-" {
+    let read = || -> io::Result<(Value, Option<Input>)> {
+        let monitor = op == "Connected" && job["monitorInput"] == true;
+        let (text, input) = if path == "-" {
             let mut reader = Input::open()?;
             let text = reader
                 .read(monitor, 8 * 1024 * 1024, || check(cancelled))?
                 .ok_or_else(|| invalid("Missing CLI request."))?;
-            if monitor {
-                input = Some(reader)
-            }
-            json!(text)
+            (text, monitor.then_some(reader))
         } else {
-            decode(std::fs::read(path)?)?.into()
+            (decode(std::fs::read(path)?)?, None)
         };
         check(cancelled)?;
-        return if op == "Call" {
-            call(&line, invoke, cancelled)
-        } else {
-            connected(job, root, line, input, invoke, cancelled)
+        let request: Value =
+            serde_json::from_str(&text).map_err(|_| invalid("Invalid request JSON."))?;
+        if !request.is_object() {
+            return Err(invalid("Expected a request object."));
+        }
+        Ok((request, input))
+    };
+    if op == "Connected" {
+        let (mut request, input) = read()?;
+        if request.get("id").is_none() {
+            request["id"] = rd_desktop_cli::request_id()?.into();
+        }
+        if request.get("timeoutSeconds").is_none() {
+            request["timeoutSeconds"] = 60.into();
+        }
+        let operation = request["operation"].as_str().unwrap_or_default();
+        let viewer = native_owner(job)
+            && !operation.starts_with("local.")
+            && operation != "reports"
+            && rd_controller::Controller::native_grant(root)?;
+        let interrupted = || {
+            Ok(cancelled()
+                || match &input {
+                    Some(source) => source.available()?.is_none(),
+                    None => false,
+                })
         };
+        return output(monitored(interrupted, |cancel| {
+            if viewer {
+                rd_desktop_cli::connected(&request, root, &cancel).unwrap_or_else(|| {
+                    Err(invalid(
+                        "This operation is unavailable on the native trial session.",
+                    ))
+                })
+            } else {
+                Ok(scope.dispatch(&request, cancel))
+            }
+        })?);
+    }
+
+    // Snapshot once before reading stdin. Deployment rechecks the same grant
+    // and never receives a bearer, key or pairing code across the host ABI.
+    let client = Arc::new(SavedClient::load(&config, None)?);
+    let interrupted = || Ok(cancelled());
+    let sync = || {
+        deploy(
+            &json!({"action":"CliSynchronize","connection":config,"connectionId":client.connection_id()}),
+        )
+    };
+    let ready = || {
+        let state = monitored(interrupted, |cancel| client.heartbeat(&cancel))?;
+        if needs_upgrade(&state)? {
+            sync()?;
+        }
+        Ok(())
+    };
+    if op == "Call" {
+        let (request, _) = read()?;
+        return call(
+            &request,
+            ready,
+            |operation, args, id, seconds| {
+                if operation == "cancel" && cancelled() {
+                    return client.call(operation, args, id, seconds, &AtomicBool::new(false));
+                }
+                monitored(interrupted, |cancel| {
+                    client.call(operation, args, id, seconds, &cancel)
+                })
+            },
+            cancelled,
+        );
     }
     if op == "Sync" {
-        let result = invoke(&json!({"action":"sync"}))?;
-        return output(json!({"ok":true,"synchronization":result}));
+        return output(json!({"ok":true,"synchronization":sync()?}));
     }
-    ready(invoke)?;
+    ready()?;
+    let monitor = job["monitor"].as_i64().unwrap_or_default() as i32;
+    let file = job["file"].as_str().unwrap_or_default();
+    let remote = job["path"].as_str().unwrap_or_default();
     match op {
         "Stream" => {
-            let report = crate::cli_stream::collect(job, invoke, cancelled)?.to_string();
+            let report = monitored(interrupted, |cancel| {
+                let mut frames = client.frames(
+                    job["fps"].as_u64().unwrap_or_default() as u32,
+                    monitor,
+                    job["seconds"].as_u64().unwrap_or_default() as u32,
+                )?;
+                crate::cli_stream::collect(job, || frames.next_frame(&cancel), &|| {
+                    cancel.load(Ordering::Acquire)
+                })
+            })?
+            .to_string();
             if let Some(path) = job["report"].as_str().filter(|s| !s.is_empty()) {
                 check(cancelled)?;
                 std::fs::write(path, &report)?;
@@ -469,20 +457,21 @@ pub(super) fn run(
         }
         "Screenshot" => {
             let start = Instant::now();
-            let frame = invoke(&json!({"action":"screenshot"}))?;
+            let frame = monitored(interrupted, |cancel| client.screenshot(monitor, &cancel))?;
             check(cancelled)?;
-            let path = job["file"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing screenshot file."))?;
-            output(rd_desktop_cli::save_screenshot(&frame, path, start)?)
+            output(rd_desktop_cli::save_screenshot(&frame, file, start)?)
         }
         "Upload" => {
-            let data = invoke(&json!({"action":"upload"}))?;
+            let data = monitored(interrupted, |cancel| {
+                client.upload(Path::new(file), remote, &cancel, root)
+            })?;
             output(json!({"ok":true,"data":data}))
         }
         "Download" => {
-            invoke(&json!({"action":"download"}))?;
-            output(json!({"ok":true,"file":job["file"]}))
+            monitored(interrupted, |cancel| {
+                client.download(remote, Path::new(file), &cancel)
+            })?;
+            output(json!({"ok":true,"file":file}))
         }
         _ => Err(invalid("Unknown remote operation.")),
     }
@@ -491,56 +480,14 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, collections::VecDeque};
+    use std::cell::RefCell;
 
     #[test]
     fn only_a_legacy_windows_heartbeat_can_trigger_sync_before_transfer() {
-        let actions = RefCell::new(Vec::new());
-        let job = json!({"operation":"Upload"});
-        for android in [true, false] {
-            let result = run(
-                &job,
-                &|q| {
-                    actions
-                        .borrow_mut()
-                        .push(q["action"].as_str().unwrap().to_owned());
-                    Ok(json!({"android":android,"legacy":true,"compatible":false}))
-                },
-                &|| false,
-                &std::env::temp_dir(),
-            );
-            if android {
-                assert!(result.is_err());
-                assert_eq!(actions.take(), ["load", "heartbeat"]);
-            } else {
-                assert_eq!(result.unwrap().0, 0);
-                assert_eq!(actions.take(), ["load", "heartbeat", "sync", "upload"]);
-            }
-        }
-    }
-
-    #[test]
-    fn worker_cancels_only_its_active_id_and_drains_before_next_job() {
-        let mut lines = VecDeque::from([r#"{"id":"a"}"#, r#"{"cancel":"b"}"#, r#"{"cancel":"a"}"#]);
-        let actions = RefCell::new(Vec::new());
-        let invoke = |q: &Value| {
-            actions
-                .borrow_mut()
-                .push(q["action"].as_str().unwrap().to_owned());
-            Ok(Value::Null)
-        };
-        let mut active = None;
-        let result = read_worker(&invoke, &mut active, |_| {
-            Ok(lines.pop_front().map(str::to_owned))
-        })
-        .unwrap();
-        assert_eq!(result, (0, String::new()));
-        assert_eq!(active.as_deref(), Some("a"));
-        finish(&invoke, true).unwrap();
-        assert_eq!(
-            actions.take(),
-            ["startWorker", "cancelWorker", "cancelWorker", "drain"]
-        );
+        assert!(!needs_upgrade(&json!({"compatible":true})).unwrap());
+        assert!(needs_upgrade(&json!({"android":true,"legacy":true})).is_err());
+        assert!(needs_upgrade(&json!({"legacy":true})).unwrap());
+        assert!(needs_upgrade(&json!({"compatible":false})).is_err());
     }
 
     #[test]
@@ -558,27 +505,52 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_args_preserve_large_and_fractional_numbers() {
+        let request: Value = serde_json::from_str(
+            r#"{"operation":"status","args":[1234567890123456789012,0.1234567890123456789]}"#,
+        )
+        .unwrap();
+        call(
+            &request,
+            || panic!(),
+            |_, args, _, _| {
+                assert_eq!(
+                    args.to_string(),
+                    "[1234567890123456789012,0.1234567890123456789]"
+                );
+                Ok(json!({"ok":true}))
+            },
+            &|| false,
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn cancelled_call_preserves_request_id_and_never_retries() {
-        let line = json!(r#"{"id":"abc","operation":"status"}"#);
         let actions = RefCell::new(Vec::new());
         let result = call(
-            &line,
-            &|q| {
-                assert_eq!(q["id"], "abc");
-                actions
-                    .borrow_mut()
-                    .push(q["action"].as_str().unwrap().to_owned());
+            &json!({"id":"abc","operation":"status"}),
+            || panic!(),
+            |op, args, id, _| {
+                actions.borrow_mut().push(op.to_owned());
+                if op == "cancel" {
+                    assert_eq!(args["id"], "abc");
+                    assert_ne!(id, "abc");
+                } else {
+                    assert_eq!(id, "abc");
+                }
                 Err(io::ErrorKind::Interrupted.into())
             },
             &|| true,
         );
         assert!(result.is_err());
-        assert_eq!(actions.take(), ["call", "cancelCall"]);
+        assert_eq!(actions.take(), ["status", "cancel"]);
         for op in ["pair", "screen.stream"] {
             assert!(
                 call(
-                    &json!(json!({"operation":op}).to_string()),
-                    &|_| panic!(),
+                    &json!({"operation":op}),
+                    || panic!(),
+                    |_, _, _, _| panic!(),
                     &|| false
                 )
                 .is_err()

@@ -1,5 +1,5 @@
-//! Windows CLI workflows. Only live host services and the existing protected
-//! connection store need callbacks. Parsing and profile selection stay here.
+//! Windows CLI workflows. Only provisioning and live host services need
+//! callbacks. Pairing secrets and grants stay within the native controller.
 use rd_controller::Controller;
 use serde_json::{Value, json};
 use std::{
@@ -59,8 +59,11 @@ fn stage(
     Ok(())
 }
 
-fn pairing_target(job: &Value, peers: &Value, pin: &str) -> io::Result<(Value, String)> {
+fn pairing_target(job: &Value, peers: &Value, pin: &str) -> io::Result<rd_controller::Peer> {
     let host = text(job, "host")?;
+    if host.trim().is_empty() {
+        return Err(io::Error::other("Missing pairing host."));
+    }
     let discovered = peers
         .as_array()
         .ok_or(io::ErrorKind::InvalidData)?
@@ -72,21 +75,64 @@ fn pairing_target(job: &Value, peers: &Value, pin: &str) -> io::Result<(Value, S
                     .is_some_and(|v| v.eq_ignore_ascii_case(host))
             })
         });
-    if let Some(peer) = discovered {
-        return Ok((peer.clone(), pin.to_owned()));
-    }
     let is_id = host
         .trim()
         .get(..3)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("RD-"));
-    let id = job["supportId"]
-        .as_str()
-        .unwrap_or(if is_id { host } else { "" });
-    Ok((
-        json!({"name":host,"host":host,"port":job["port"],
-        "fingerprint":job["fingerprint"],"supportId":id,"platform":""}),
-        String::new(),
-    ))
+    let selected = discovered.unwrap_or(job);
+    let fingerprint = if discovered.is_some() {
+        let actual = text(selected, "fingerprint")?.to_ascii_uppercase();
+        if !pin.is_empty() && actual != pin {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The selected device's identity changed.",
+            ));
+        }
+        actual
+    } else {
+        pin.to_owned()
+    };
+    Ok(rd_controller::Peer {
+        host: text(selected, "host")?.to_owned(),
+        port: selected["port"]
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p != 0)
+            .ok_or(io::ErrorKind::InvalidInput)?,
+        support_id: selected["supportId"]
+            .as_str()
+            .unwrap_or(if is_id { host } else { "" })
+            .to_owned(),
+        platform: selected["platform"].as_str().unwrap_or_default().to_owned(),
+        fingerprint,
+        online: true,
+        ..Default::default()
+    })
+}
+
+fn pairing_code(cancelled: &dyn Fn() -> bool) -> io::Result<zeroize::Zeroizing<String>> {
+    use std::{io::IsTerminal, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::{Foundation::HANDLE, System::Console::*};
+    struct Restore(HANDLE, u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe { SetConsoleMode(self.0, self.1) };
+        }
+    }
+    let stdin = io::stdin();
+    let _guard = if stdin.is_terminal() {
+        let handle = stdin.as_raw_handle();
+        let mut mode = 0;
+        if unsafe { GetConsoleMode(handle, &mut mode) } == 0
+            || unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Some(Restore(handle, mode))
+    } else {
+        None
+    };
+    crate::cli_remote::read_pairing_code(cancelled)
 }
 
 pub(super) fn run(
@@ -115,7 +161,7 @@ pub(super) fn run(
     let reply = match operation {
         "CheckLocal" => check_local(default_root, &call)?,
         "Reactivate" => {
-            call(&json!({"action":"CliReactivate","root":root}))?;
+            Controller::reactivate(root, None, cancelled)?;
             let fingerprint = rd_controller::device_fingerprint(root).map_err(|_| {
                 io::Error::other("Start the receiver to create this device's identity.")
             })?;
@@ -125,8 +171,7 @@ pub(super) fn run(
             let device =
                 json!({"fingerprint":job["fingerprint"],"name":job["name"],"platform":"windows"});
             rd_controller::roster(&json!({"devices":[device]}), "")?;
-            Controller::open(root)?.check_role()?;
-            call(&json!({"action":"CliApprove","root":root,"device":device}))?;
+            Controller::open(root)?.approve_windows(&device, cancelled)?;
             json!({"ok":true,"device":device})
         }
         "AdminImport" => {
@@ -201,15 +246,28 @@ pub(super) fn run(
                     "When supplied, --fingerprint must be a SHA-256 certificate fingerprint.",
                 ));
             }
-            let (_, peers) = crate::peer_discovery::nearby(root, 1500, cancelled)?;
-            let (peer, expected) = pairing_target(job, &peers, &pin)?;
+            let (private, peers) = crate::peer_discovery::nearby(root, 1500, cancelled)?;
+            let peer = pairing_target(job, &peers, &pin)?;
+            let controller = Controller::open_desktop(root)?;
+            if private == controller.lan_only() || private && peer.support_id.is_empty() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
             let path = job["connection"]
                 .as_str()
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_root.join("controller.connection"));
-            let connection = call(&json!({"action":"CliPair","root":root,"peer":peer,
-                "pin":expected,"connection":path}))?;
-            json!({"ok":true,"paired":true,"connection":connection})
+            let code = controller
+                .lan_only()
+                .then(|| pairing_code(cancelled))
+                .transpose()?;
+            controller.pair_saved(
+                peer,
+                code.as_ref().map(|value| value.trim()),
+                &rd_local_api::machine_name()?,
+                &path,
+                cancelled,
+            )?;
+            json!({"ok":true,"paired":true,"connection":path})
         }
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
@@ -223,11 +281,14 @@ mod tests {
     #[test]
     fn pairing_preserves_the_selected_pin_and_scoped_import_rejects_plaintext() -> io::Result<()> {
         let pin = "AD".repeat(32);
-        let peers =
-            json!([{"host":"192.0.2.1","supportId":"RD-test","fingerprint":"AB".repeat(32)}]);
-        let (peer, expected) = pairing_target(&json!({"host":"rd-test"}), &peers, &pin)?;
-        assert_eq!(peer["host"], "192.0.2.1");
-        assert_eq!(expected, pin);
+        let peers = json!([{"host":"192.0.2.1","port":45832,"supportId":"RD-test","fingerprint":"AB".repeat(32)}]);
+        let selected = json!({"host":"rd-test"});
+        assert!(pairing_target(&selected, &peers, &pin).is_err());
+        let peer = pairing_target(&selected, &peers, &"AB".repeat(32))?;
+        assert_eq!(peer.host, "192.0.2.1");
+        assert_eq!(peer.fingerprint, "AB".repeat(32));
+        let manual = pairing_target(&json!({"host":"manual","port":45832}), &peers, &pin)?;
+        assert_eq!(manual.fingerprint, pin);
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("scoped");
         let file = dir.path().join("setup");

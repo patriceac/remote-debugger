@@ -45,7 +45,7 @@ pub struct VerifiedTransfer {
     pub sha256: String,
 }
 
-fn path_check(value: &str, workspace: bool) -> io::Result<()> {
+pub(crate) fn path_check(value: &str, workspace: bool) -> io::Result<()> {
     if workspace && value.is_empty() {
         return Ok(());
     }
@@ -182,7 +182,10 @@ impl Session {
     }
 
     pub fn drag_cache_name(&self, remote: &str) -> String {
-        format!("{}.bin", transfer_key(self.state(), remote))
+        format!(
+            "{}.bin",
+            transfer_key(&self.state().route.peer.fingerprint, remote)
+        )
     }
 
     pub fn file_manifest(&self, paths: &[String]) -> io::Result<Value> {
@@ -321,8 +324,8 @@ pub fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashS
     Ok(names)
 }
 
-fn transfer_key(state: &State, remote: &str) -> String {
-    digest(format!("{}|{remote}", state.route.peer.fingerprint))
+pub(crate) fn transfer_key(fingerprint: &str, remote: &str) -> String {
+    digest(format!("{fingerprint}|{remote}"))
 }
 
 fn check_local(path: &Path) -> io::Result<()> {
@@ -429,8 +432,19 @@ impl<'a> Current<'a> {
         Ok(op)
     }
 
+    async fn guarded<T>(&self, op: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+        tokio::select! {
+            biased;
+            _=cancelled(self.canceled)=>Err(io::ErrorKind::Interrupted.into()),
+            e=self.state.lost(&self.desktop)=>Err(e),
+            r=op=>r
+        }
+    }
+}
+
+impl TransferContext for Current<'_> {
     fn key(&self, remote: &str) -> String {
-        transfer_key(self.state, remote)
+        transfer_key(&self.state.route.peer.fingerprint, remote)
     }
 
     fn check(&self) -> io::Result<()> {
@@ -440,42 +454,24 @@ impl<'a> Current<'a> {
         self.state.current(&self.desktop)
     }
 
-    async fn guarded(
-        &self,
-        op: impl Future<Output = io::Result<VerifiedTransfer>>,
-    ) -> io::Result<VerifiedTransfer> {
-        tokio::select! {
-            biased;
-            _=cancelled(self.canceled)=>Err(io::ErrorKind::Interrupted.into()),
-            e=self.state.lost(&self.desktop)=>Err(e),
-            r=op=>r
-        }
+    async fn open(&self) -> io::Result<Channel> {
+        self.state
+            .route
+            .open(false)
+            .await
+            .map(|(channel, _)| channel)
     }
 
-    async fn channel(&self, upload: bool, args: Value) -> io::Result<(Channel, String, Value)> {
-        self.check()?;
-        let (mut client, _) = timeout(Duration::from_secs(30), self.state.route.open(false))
-            .await
-            .map_err(expired)??;
-        self.check()?;
-        let mut req = self.state.request(
-            if upload {
-                "file.upload"
-            } else {
-                "file.download"
-            },
-            args,
-            300,
-        )?;
+    fn request(&self, op: &'static str, args: Value) -> io::Result<wire::Request<'_>> {
+        let mut req = self.state.request(op, args, 300)?;
         req.desktop_generation = self.desktop.generation;
-        timeout(Duration::from_secs(30), wire::send(&mut client, &req))
+        Ok(req)
+    }
+
+    async fn invoke(&self, op: &'static str, args: Value, seconds: u32) -> io::Result<Value> {
+        self.state
+            .on_desktop(&self.desktop, op, args, seconds)
             .await
-            .map_err(expired)??;
-        let ready = timeout(bulk::IDLE, wire::reply(&mut client, &req.id))
-            .await
-            .map_err(expired)??;
-        self.check()?;
-        Ok((client, req.id, ready))
     }
 }
 
@@ -526,21 +522,53 @@ impl Resume {
     }
 }
 
-impl Current<'_> {
+// A viewer lease and a saved connection authenticate separately. Share the
+// transfer protocol, resume records, verification and local filesystem policy.
+pub(crate) trait TransferContext {
+    fn key(&self, remote: &str) -> String;
+    fn check(&self) -> io::Result<()>;
+    async fn open(&self) -> io::Result<Channel>;
+    fn request(&self, op: &'static str, args: Value) -> io::Result<wire::Request<'_>>;
+    async fn invoke(&self, op: &'static str, args: Value, seconds: u32) -> io::Result<Value>;
+
+    async fn channel(&self, upload: bool, args: Value) -> io::Result<(Channel, String, Value)> {
+        self.check()?;
+        let mut client = timeout(Duration::from_secs(30), self.open())
+            .await
+            .map_err(expired)??;
+        self.check()?;
+        let req = self.request(
+            if upload {
+                "file.upload"
+            } else {
+                "file.download"
+            },
+            args,
+        )?;
+        timeout(Duration::from_secs(30), wire::send(&mut client, &req))
+            .await
+            .map_err(expired)??;
+        let ready = timeout(bulk::IDLE, wire::reply(&mut client, &req.id))
+            .await
+            .map_err(expired)??;
+        self.check()?;
+        Ok((client, req.id, ready))
+    }
+
     async fn upload(
         &self,
         local: &Path,
         remote: &str,
         overwrite: bool,
         progress: &mut impl FnMut(TransferProgress),
-    ) -> io::Result<VerifiedTransfer> {
+        root: &Path,
+    ) -> io::Result<(VerifiedTransfer, Value)> {
         let file = open_local(local, false, false)?;
         let size = file.metadata()?.len();
         bulk::check(0, size)?;
         let mut input = File::from_std(file);
         let hash = hash_file(&mut input).await?;
         self.check()?;
-        let root = &self.state.route.network.profile.root;
         let key = self.key(remote);
         let uploads = root.join("uploads");
         let resume = uploads.join(format!("{key}.state"));
@@ -566,13 +594,7 @@ impl Current<'_> {
         let mut transfer = None;
         if let Some(old) = previous.filter(|p| p.matches(remote, &hash, size, overwrite)) {
             let status = self
-                .state
-                .on_desktop(
-                    &self.desktop,
-                    "upload.status",
-                    json!({"transfer":old.transfer}),
-                    30,
-                )
+                .invoke("upload.status", json!({"transfer":old.transfer}), 30)
                 .await;
             match status {
                 Ok(data) => {
@@ -583,11 +605,7 @@ impl Current<'_> {
                 }
                 Err(e) if wire::remote_error_code(&e) == Some("operation_failed") => {
                     // A previous attempt may have completed before its reply arrived.
-                    match self
-                        .state
-                        .on_desktop(&self.desktop, "file.info", json!({"path":remote}), 60)
-                        .await
-                    {
+                    match self.invoke("file.info", json!({"path":remote}), 60).await {
                         Ok(data) if data["sha256"] == hash && data["size"] == size => {
                             let completed = verified(&data, &hash, size)?;
                             fs::remove_file(resume)?;
@@ -595,7 +613,7 @@ impl Current<'_> {
                                 transferred: size,
                                 total: size,
                             });
-                            return Ok(completed);
+                            return Ok((completed, data));
                         }
                         Ok(_) => (),
                         Err(e) if wire::remote_error_code(&e) == Some("operation_failed") => (),
@@ -619,13 +637,7 @@ impl Current<'_> {
             let mut protected = Zeroizing::new(serde_json::to_vec(&metadata)?);
             enrollment::save_upload(root, &key, &mut protected)?;
             let reply = self
-                .state
-                .on_desktop(
-                    &self.desktop,
-                    "upload.begin",
-                    serde_json::to_value(&metadata)?,
-                    30,
-                )
+                .invoke("upload.begin", serde_json::to_value(&metadata)?, 30)
                 .await?;
             if reply["transfer"] != metadata.transfer || reply["offset"] != 0 {
                 return Err(invalid("Invalid upload reservation."));
@@ -645,7 +657,7 @@ impl Current<'_> {
         self.check()?;
         let done = verified(&commit, &hash, size)?;
         fs::remove_file(resume)?;
-        Ok(done)
+        Ok((done, commit))
     }
 
     async fn download(
@@ -748,12 +760,15 @@ impl Session {
         mut progress: impl FnMut(TransferProgress),
     ) -> io::Result<VerifiedTransfer> {
         let op = Current::new(self, remote, cancel)?;
-        self.runtime.block_on(op.guarded(op.upload(
-            local.as_ref(),
-            remote,
-            overwrite,
-            &mut progress,
-        )))
+        self.runtime
+            .block_on(op.guarded(op.upload(
+                local.as_ref(),
+                remote,
+                overwrite,
+                &mut progress,
+                &op.state.route.network.profile.root,
+            )))
+            .map(|(transfer, _)| transfer)
     }
     pub fn download(
         &self,
@@ -776,6 +791,20 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_cli_resume_key_and_state_are_reusable() {
+        let path = "folder/é.txt";
+        assert_eq!(
+            transfer_key(&"F".repeat(64), path),
+            "BF2CF21640F19635D225944A1A4BE4DA7758F8035EC96EC5903344992510D17C"
+        );
+        let state: Resume = serde_json::from_value(json!({
+            "transfer":"a".repeat(32), "sha256":"B".repeat(64), "size":9, "path":path, "overwrite":true
+        })).unwrap();
+        assert!(state.matches(path, &"B".repeat(64), 9, true));
+        assert!(!state.matches(path, &"B".repeat(64), 9, false));
+    }
+
     #[test]
     fn path_boundaries_and_upload_policy_are_preserved() {
         assert!(valid_transfer_name(r"folder\café.txt"));

@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Text.Json;
 using RemoteDebugger.Core;
 
@@ -46,9 +47,6 @@ internal sealed class ConnectedRemote : IConnectedRemote
         return Json.Element(await client.DownloadAsync(remote, local, ct));
     }
 }
-
-internal sealed record ConnectedReply(string Id, bool Ok, string? TargetId, string? Machine,
-    JsonElement Data, string? Error = null, string? Message = null, bool? RpcOk = null, int? ExitCode = null);
 
 internal static class ConnectedCli
 {
@@ -260,3 +258,4 @@ internal static class ConnectedCli
         return null;
     }
 }
+#endif

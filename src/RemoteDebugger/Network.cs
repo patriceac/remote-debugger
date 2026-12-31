@@ -2766,12 +2766,14 @@ public sealed partial class RemoteClient
             await stream.DisposeAsync().ConfigureAwait(false);
         }
     }
+#if !RD_NATIVE_DESKTOP
     public async Task StreamAsync(Func<ScreenFrame, Task> present, int fps = StreamPolicy.MaximumFps, int monitor = 0, int seconds = 300, CancellationToken ct = default)
     {
         await LatestFrameStream.RunAsync<ScreenFrame>(
             (publish, receiveToken) => ReceiveFramesAsync(publish, fps, monitor, seconds, receiveToken), present, ct);
     }
 
+#endif
     internal async Task StreamAdaptiveAsync(Func<DecodedStreamFrame, Task> present, Action<string, string?>? codecChanged, int fps = StreamPolicy.MaximumFps,
         int monitor = 0, int seconds = 300, CancellationToken ct = default, bool relayEconomy = false, Action? desktopSwitching = null)
     {
@@ -3062,6 +3064,7 @@ public sealed partial class RemoteClient
         }
     }
 
+#if !RD_NATIVE_DESKTOP
     internal async Task ReceiveFramesAsync(Action<ScreenFrame> publish, int fps, int monitor, int seconds, CancellationToken ct)
     {
         using var connecting = CancellationTokenSource.CreateLinkedTokenSource(ct); connecting.CancelAfter(TimeSpan.FromSeconds(30));
@@ -3074,6 +3077,7 @@ public sealed partial class RemoteClient
             publish(frame); await Wire.WriteAsync(tls, new { sequence = frame.Sequence }, ct);
         }
     }
+#endif
     public static JsonElement Require(Reply reply) => reply.Ok ? reply.Data : throw new RemoteOperationException(reply.Error ?? "operation_failed", reply.Message ?? "Remote operation failed.");
     private sealed record UploadState(string Transfer, string Sha256, long Size, string Path, bool Overwrite = true);
     public async Task<JsonElement> UploadAsync(string file, string relativePath, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null, bool overwrite = true)

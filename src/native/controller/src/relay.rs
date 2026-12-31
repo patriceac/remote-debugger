@@ -286,6 +286,32 @@ impl Network {
         self.json(&path, Some(body), 128 * 1024).await
     }
 
+    pub async fn approve_windows(&self, device: &Value) -> io::Result<()> {
+        let local = self.profile.fingerprint();
+        let row = super::roster(&json!({"devices":[device]}), local)?
+            .pop()
+            .filter(|row| row.platform == "windows")
+            .ok_or_else(denied)?;
+        let body = serde_json::to_vec(&json!({
+            "controllerFingerprint":local,
+            "approve":{"name":row.name, "fingerprint":row.fingerprint, "platform":row.platform}
+        }))?;
+        let path = format!("/v1/roster?sha256={}", digest(&body));
+        let (status, data) = self.http(&path, Some(body), true, 128 * 1024).await?;
+        if status == StatusCode::GONE {
+            self.revoked.store(true, Ordering::Release);
+            self.profile.mark_removed()?;
+        }
+        if status != StatusCode::OK
+            || !super::roster(&serde_json::from_slice(&data)?, local)?
+                .iter()
+                .any(|d| d.fingerprint == row.fingerprint && d.platform == row.platform)
+        {
+            return Err(denied());
+        }
+        self.check()
+    }
+
     pub async fn clients(&self) -> io::Result<Value> {
         self.json("/v1/clients", None, 16 * 1024).await
     }
@@ -359,8 +385,7 @@ impl Network {
     }
 
     pub async fn access(&self, fingerprint: &str) -> io::Result<()> {
-        if !is_hex(fingerprint, 64)
-            || fingerprint.eq_ignore_ascii_case(self.profile.fingerprint())
+        if !is_hex(fingerprint, 64) || fingerprint.eq_ignore_ascii_case(self.profile.fingerprint())
         {
             return Err(denied());
         }
@@ -374,11 +399,15 @@ impl Network {
         match call(fingerprint, true).await? {
             StatusCode::NO_CONTENT => Ok(()),
             StatusCode::GONE => {
-                if matches!(
-                    call(self.profile.fingerprint(), false).await,
-                    Ok(StatusCode::GONE)
-                ) {
-                    self.revoked.store(true, Ordering::Release);
+                match call(self.profile.fingerprint(), false).await {
+                    Ok(StatusCode::GONE) => {
+                        self.revoked.store(true, Ordering::Release);
+                        let _ = self.profile.mark_removed();
+                    }
+                    Ok(StatusCode::NO_CONTENT) if self.check().is_ok() => {
+                        let _ = crate::saved::remove_peer(&self.profile.root, fingerprint);
+                    }
+                    _ => (),
                 }
                 Err(denied())
             }

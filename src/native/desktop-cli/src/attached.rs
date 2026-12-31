@@ -1,5 +1,8 @@
 //! A typed, borrowed session has no grant creation or session-end path. Only
 //! diagnostics are accepted. Argument errors never fall back to another client.
+mod saved;
+pub use saved::SavedScope;
+
 use crate::reports;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_controller::Controller;
@@ -321,6 +324,22 @@ impl Reply<'_> {
     }
 }
 
+fn timeout(request: &Value) -> io::Result<u64> {
+    if !request["id"].as_str().is_some_and(rd_local_api::uuid) {
+        return Err(invalid("id must be a UUID."));
+    }
+    if request.get("targetId").is_some_and(|s| !s.is_string()) {
+        return Err(invalid("Invalid targetId."));
+    }
+    match request.get("timeoutSeconds") {
+        None => Ok(60),
+        Some(n) => n
+            .as_u64()
+            .filter(|n| (1..=300).contains(n))
+            .ok_or_else(|| invalid("timeoutSeconds must be between 1 and 300.")),
+    }
+}
+
 fn changed() -> io::Error {
     io::ErrorKind::Interrupted.into()
 }
@@ -338,22 +357,8 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
         return None;
     }
     let mut reply = Reply::for_request(request);
-    let result = (|| {
-        if !rd_local_api::uuid(reply.id) {
-            return Err(invalid("id must be a UUID."));
-        }
-        if request.get("targetId").is_some_and(|s| !s.is_string()) {
-            return Err(invalid("Invalid targetId."));
-        }
-        let seconds = match request.get("timeoutSeconds") {
-            None => 60,
-            Some(n) => n
-                .as_u64()
-                .filter(|n| (1..=300).contains(n))
-                .ok_or_else(|| invalid("timeoutSeconds must be between 1 and 300."))?,
-        };
-        reply.query(parse(operation, request)?, root, seconds, cancel)
-    })();
+    let result = timeout(request)
+        .and_then(|seconds| reply.query(parse(operation, request)?, root, seconds, cancel));
     Some(Ok(reply.finish(result, cancel)))
 }
 

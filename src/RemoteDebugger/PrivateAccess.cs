@@ -183,9 +183,13 @@ internal static class PrivateAccess
         lock (StateLock)
         {
             if (!IsRemoved(root, settings)) return;
+#if RD_NATIVE_DESKTOP
+            UpdateAdminProof.Query(10, new { root = Path.GetFullPath(root), settings.SecurityId });
+#else
             AgentServer.CreateIdentity(root);
             File.Delete(Path.Combine(root, "internet-invitation.dpapi"));
             File.Delete(Marker(root, settings));
+#endif
         }
     }
 

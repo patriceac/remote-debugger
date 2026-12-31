@@ -1,45 +1,6 @@
 //! Policy for the signed host's authenticated route. The host keeps the
 //! stream and semaphore across awaits. A failed heartbeat is never replayed.
-use serde_json::Value;
-
-const WINDOWS: i32 = 1;
-const ANDROID: i32 = 2;
-const NEEDS_UPDATE: i32 = 4;
-const SHUTDOWN: i32 = 8;
-const PERSISTENT: i32 = 16;
-
-fn inspect(reply: &Value) -> i32 {
-    if !reply.is_object()
-        || !matches!(reply["platform"], Value::Null | Value::String(_))
-        || !matches!(reply["error"], Value::Null | Value::String(_))
-    {
-        return -1;
-    }
-    let mut flags = if reply["persistent"] == true {
-        PERSISTENT
-    } else {
-        0
-    };
-    if reply["shuttingDown"] == true || reply["error"] == "device_shutting_down" {
-        flags |= SHUTDOWN;
-    }
-    let session = &reply["session"];
-    if session["connected"] == true {
-        if reply["platform"] == "android" {
-            if session["ready"] == true {
-                flags |= ANDROID;
-            }
-        } else if session.get("ready").map_or_else(
-            || session["state"].is_null() || session["state"] == "connected",
-            |ready| ready == true,
-        ) {
-            flags |= WINDOWS;
-        } else if session["state"] == "synchronizing" && reply["binaryMatched"] == false {
-            flags |= NEEDS_UPDATE;
-        }
-    }
-    flags
-}
+use rd_controller::inspect_heartbeat;
 
 /// # Safety
 /// Input must remain readable for the supplied length until return.
@@ -49,7 +10,7 @@ pub unsafe extern "system" fn rd_heartbeat_reply(input: *const u8, len: usize) -
         return -1;
     }
     serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, len) })
-        .map_or(-1, |value| inspect(&value))
+        .map_or(-1, |value| inspect_heartbeat(&value))
 }
 
 const START: i32 = 0;
@@ -155,26 +116,6 @@ pub extern "system" fn rd_heartbeat_step(step: i32, facts: u32, plan: &mut Plan)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn ready_requires_the_correct_platform_and_legacy_requires_an_explicit_mismatch() {
-        let mut reply = json!({"session":{"connected":true}});
-        assert_eq!(inspect(&reply), WINDOWS);
-        assert_eq!(
-            inspect(&json!({"platform":42,"session":{"connected":true}})),
-            -1
-        );
-        reply["session"]["state"] = json!("synchronizing");
-        assert_eq!(inspect(&reply), 0);
-        reply["binaryMatched"] = json!(false);
-        assert_eq!(inspect(&reply), NEEDS_UPDATE);
-        reply["platform"] = json!("android");
-        assert_eq!(inspect(&reply), 0);
-        reply["session"]["ready"] = json!(true);
-        assert_eq!(inspect(&reply), ANDROID);
-        assert_eq!(inspect(&json!({"error":"device_shutting_down"})), SHUTDOWN);
-    }
 
     #[test]
     fn route_change_discards_the_channel_and_legacy_uses_the_probe_reply() {

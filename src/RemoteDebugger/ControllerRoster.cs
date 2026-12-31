@@ -50,12 +50,14 @@ internal static class ControllerRoster
     }
 #endif
 
+#if !RD_NATIVE_DESKTOP
     internal static async Task ApproveAsync(string root, Row device, CancellationToken ct)
     {
         var roster = await ExchangeAsync(root, ct, approve: device);
         if (roster == null || !roster.ContainsKey(device.Fingerprint)) throw new UnauthorizedAccessException("Device approval failed.");
     }
 
+#endif
     internal static async Task<Dictionary<string, Row>?> ExchangeAsync(string root, CancellationToken ct,
         string? remove = null, Row? approve = null)
     {

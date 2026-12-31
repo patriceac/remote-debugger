@@ -1,5 +1,5 @@
-//! Same-user CLI access to a grant owned by the active viewer. A CLI process
-//! cannot pair, publish, keep a session alive in the background, or end a viewer.
+//! Same-user CLI access to a grant owned by the active viewer. Attached
+//! commands cannot pair, publish, keep a session alive or end a viewer.
 use super::{AtomicBool, Controller, Duration, Instant, Peer, Route, Session, State};
 use crate::{denied, digest, discovery::session_id, enrollment, invalid, is_hex};
 use serde::{Deserialize, Serialize};
@@ -21,22 +21,24 @@ use zeroize::Zeroizing;
 const CONNECTION: &str = "controller.connection";
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Saved<'a> {
-    host: &'a str,
-    port: u16,
-    fingerprint: &'a str,
-    token: &'a str,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Saved<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub fingerprint: &'a str,
+    pub token: &'a str,
     #[serde(default)]
-    relay_url: &'a str,
+    pub relay_url: &'a str,
     #[serde(default)]
-    direct_host: &'a str,
+    pub direct_host: &'a str,
     #[serde(default)]
-    direct_port: u16,
+    pub direct_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_endpoint: Option<crate::discovery::Endpoint>,
     #[serde(default)]
-    platform: &'a str,
-    #[serde(default)]
-    native_lease: &'a str,
+    pub platform: &'a str,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub native_lease: &'a str,
 }
 
 fn lease_path(root: &Path, lease: &str) -> io::Result<PathBuf> {
@@ -46,7 +48,7 @@ fn lease_path(root: &Path, lease: &str) -> io::Result<PathBuf> {
     Ok(root.join(format!("controller-{lease}.active")))
 }
 
-fn identifier(fingerprint: &str, token: &str) -> String {
+pub(crate) fn identifier(fingerprint: &str, token: &str) -> String {
     format!(
         "{:X}",
         Sha256::new()
@@ -64,7 +66,7 @@ fn changed() -> io::Error {
     )
 }
 
-fn target(id: &str, phone: bool, report: &Value) -> io::Result<String> {
+pub(crate) fn target(id: &str, phone: bool, report: &Value) -> io::Result<String> {
     let detail = if phone {
         let name = report["machine"]
             .as_str()
@@ -92,7 +94,7 @@ fn target(id: &str, phone: bool, report: &Value) -> io::Result<String> {
 }
 
 impl<'a> Saved<'a> {
-    fn parse(data: &'a [u8]) -> io::Result<Self> {
+    pub(crate) fn parse(data: &'a [u8]) -> io::Result<Self> {
         let grant: Self =
             serde_json::from_slice(data).map_err(|_| invalid("Invalid local session grant."))?;
         if !is_hex(grant.fingerprint, 64)
@@ -105,7 +107,7 @@ impl<'a> Saved<'a> {
         Ok(grant)
     }
 
-    fn peer(&self, origin: &hyper::Uri) -> io::Result<Peer> {
+    pub(crate) fn peer(&self, origin: &hyper::Uri) -> io::Result<Peer> {
         let (host, port, support_id) = if self.relay_url.is_empty() {
             (self.host, self.port, String::new())
         } else {
@@ -117,7 +119,11 @@ impl<'a> Saved<'a> {
             session_id(self.host)?;
             (self.direct_host, self.direct_port, self.host.to_owned())
         };
-        if support_id.is_empty() && (host.parse::<std::net::Ipv4Addr>().is_err() || port == 0) {
+        if support_id.is_empty()
+            && (port == 0
+                || crate::preferences::host(host).is_err()
+                || !self.native_lease.is_empty() && host.parse::<std::net::Ipv4Addr>().is_err())
+        {
             return Err(denied());
         }
         Ok(Peer {
@@ -144,14 +150,30 @@ impl<'a> Saved<'a> {
 // Read, compare and mark the *same handle* for deletion. A switch of viewers
 // can never cause a prior owner to remove another session's file by name.
 fn forget_matching(root: &Path, lease: &str, id: &str) -> io::Result<()> {
+    forget_if(&root.join(CONNECTION), |saved| {
+        saved.native_lease == lease && saved.matches(id)
+    })
+}
+
+pub(crate) fn remove_unleased(path: &Path) -> io::Result<()> {
+    forget_if(path, |saved| saved.native_lease.is_empty())
+}
+
+pub(crate) fn remove_peer(root: &Path, fingerprint: &str) -> io::Result<()> {
+    forget_if(&root.join(CONNECTION), |saved| {
+        saved.native_lease.is_empty() && saved.fingerprint.eq_ignore_ascii_case(fingerprint)
+    })
+}
+
+fn forget_if(path: &Path, matches: impl FnOnce(&Saved<'_>) -> bool) -> io::Result<()> {
     let file = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | DELETE)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(root.join(CONNECTION))?;
+        .open(path)?;
     let data = enrollment::unprotect(&file)?;
     let saved = Saved::parse(&data)?;
-    if saved.native_lease != lease || !saved.matches(id) {
+    if !matches(&saved) {
         return Err(changed());
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -267,6 +289,7 @@ impl Session {
             relay_url: if relay { &origin } else { "" },
             direct_host: if relay { direct } else { "" },
             direct_port: if relay { port } else { 0 },
+            wan_endpoint: None,
             native_lease: &lease,
         };
         saved.peer(&profile.origin)?;
@@ -278,7 +301,7 @@ impl Session {
             let data = enrollment::read(&profile.root.join(CONNECTION))?;
             let old = Saved::parse(&data)?;
             // Only a dead native owner can be swept. Never replace a live
-            // viewer's grant or infer liveness for a managed client's file.
+            // viewer's grant or infer liveness for a standalone client's file.
             if old.native_lease.is_empty()
                 || lease_path(&profile.root, old.native_lease)?.try_exists()?
             {
@@ -302,8 +325,8 @@ impl Session {
 }
 
 impl Controller {
-    /// Select a handler before opening a socket. A legacy grant is tied to the
-    /// signed managed client. A native grant must never be replayed by it.
+    /// A viewer lease can only be borrowed through the viewer's bounded
+    /// attachment path. A standalone connection must use its issuing image.
     pub fn native_grant(root: &Path) -> io::Result<bool> {
         Ok(Self::native_connection_id(root)?.is_some())
     }
@@ -426,6 +449,13 @@ mod tests {
         let mut data=serde_json::to_vec(&json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease})).unwrap();
         enrollment::save_grant(&root, &mut data).unwrap();
         assert!(Controller::native_grant(&root).unwrap());
+        let failure = crate::SavedClient::load(&root.join(CONNECTION), None)
+            .err()
+            .unwrap();
+        assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+        assert!(failure.to_string().contains("viewer"));
+        assert!(remove_unleased(&root.join(CONNECTION)).is_err());
+        assert!(enrollment::save_pair(&root.join(CONNECTION), &data).is_err());
         assert_eq!(
             Controller::native_connection_id(&root).unwrap(),
             Some(identifier(&fp, &token))
@@ -445,8 +475,20 @@ mod tests {
         )
         .unwrap();
         enrollment::save_grant(&root, &mut managed).unwrap();
+        enrollment::save_pair(&root.join(CONNECTION), &managed).unwrap();
         assert!(!Controller::native_grant(&root).unwrap());
-        std::fs::remove_file(root.join(CONNECTION)).unwrap();
-        std::fs::remove_dir(&root).unwrap();
+        assert!(remove_peer(&root, &"C".repeat(64)).is_err());
+        remove_peer(&root, &fp).unwrap();
+        assert!(!root.join(CONNECTION).try_exists().unwrap());
+        // Windows may briefly retain the delete-pending directory entry.
+        std::fs::remove_dir(&root)
+            .or_else(|e| {
+                if e.kind() != io::ErrorKind::DirectoryNotEmpty {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::remove_dir(&root)
+            })
+            .unwrap();
     }
 }

@@ -5,12 +5,7 @@ namespace RemoteDebugger;
 #if RD_NATIVE_DESKTOP
 internal sealed record NativeStartup(
     string? DataRoot, string? Language, string? RestartTarget, string? Transaction, string? Ticket,
-    bool StartInTray, bool LoopbackOnly, bool ControllerOnly, bool EnableSupport, bool Security)
-{
-    internal sealed record Job(
-        string? Root, string? Connection, bool Loopback, string File, string Path,
-        int Monitor, int Seconds, int Fps);
-}
+    bool StartInTray, bool LoopbackOnly, bool ControllerOnly, bool EnableSupport, bool Security);
 #else
 internal sealed record NativeStartup(
     string Route, string? DataRoot, string? Language, string? RestartTarget, int? WaitPid, long? WaitTicks,

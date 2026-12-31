@@ -1,12 +1,11 @@
 //! The UI thread owns both phases of the same workspace lock. Local commands
 //! use the same authenticated pipe implementation as the native desktop.
-use rd_local_api::{Claim, Command, Event, Instance, Request};
-use serde::Deserialize;
+use rd_local_api::{Claim, Event, Instance, Request};
 use serde_json::Value;
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::{Path, PathBuf},
+    path::Path,
     ptr,
 };
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
@@ -17,8 +16,6 @@ pub struct Host {
 }
 
 type Post = extern "system" fn(*mut Request, *const u8, usize) -> i32;
-type Signal = extern "system" fn() -> i32;
-type Emit = extern "system" fn(*const u8, usize) -> i32;
 
 // SAFETY: all callers borrow the input for the duration of one synchronous call.
 unsafe fn bytes<'a>(input: *const u8, len: usize) -> Option<&'a [u8]> {
@@ -176,59 +173,6 @@ pub unsafe extern "system" fn rd_instance_close(host: *mut Host) {
     if !host.is_null() {
         unsafe { drop(Box::from_raw(host)) };
     }
-}
-
-#[derive(Deserialize)]
-struct Local {
-    root: Option<PathBuf>,
-    command: Command,
-    interactive: bool,
-}
-
-/// # Safety
-/// Input and both callbacks are lent until return. No UI lock is taken.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_instance_send_v2(
-    input: *const u8,
-    len: usize,
-    cancel: Option<Signal>,
-    emit: Option<Emit>,
-) -> i32 {
-    let (Some(cancel), Some(emit)) = (cancel, emit) else {
-        return 0;
-    };
-    let Some(Local {
-        root,
-        command,
-        interactive,
-    }) = unsafe { bytes(input, len) }.and_then(|b| serde_json::from_slice(b).ok())
-    else {
-        return 0;
-    };
-    let reply = match rd_local_api::send(
-        &command,
-        root.as_deref(),
-        || cancel() != 0,
-        || interactive && rd_local_api::wake_self(),
-    ) {
-        Ok(value) => value,
-        Err(e) => {
-            return match e.kind() {
-                io::ErrorKind::PermissionDenied => -1,
-                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => -2,
-                _ => 0,
-            };
-        }
-    };
-    if reply["id"] != command.id
-        || reply["ok"] == true
-            && !command.target_id.is_empty()
-            && reply["targetId"] != command.target_id
-    {
-        return -3;
-    }
-    let body = reply.to_string();
-    emit(body.as_ptr(), body.len())
 }
 
 fn same_process(start: FILETIME, expected: i64) -> bool {

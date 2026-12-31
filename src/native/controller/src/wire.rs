@@ -14,9 +14,9 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub struct Request<'a> {
     pub id: String,
     token: &'a str,
-    operation: &'static str,
+    operation: &'a str,
     args: Value,
-    timeout_seconds: u32,
+    timeout_seconds: i64,
     binary_sha256: &'a str,
     pub desktop_generation: i64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -25,18 +25,18 @@ pub struct Request<'a> {
 
 impl<'a> Request<'a> {
     pub fn new(
-        operation: &'static str,
+        operation: &'a str,
         token: &'a str,
         binary: &'a str,
         args: Value,
-        seconds: u32,
+        seconds: impl Into<i64>,
     ) -> Self {
         Self {
             id: uuid::Uuid::new_v4().to_string(),
             token,
             operation,
             args,
-            timeout_seconds: seconds,
+            timeout_seconds: seconds.into(),
             binary_sha256: binary,
             desktop_generation: 0,
             sign_in_desktop: false,
@@ -69,11 +69,22 @@ pub async fn read(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub async fn reply(stream: &mut (impl AsyncRead + Unpin), id: &str) -> io::Result<Value> {
-    let mut reply = read(stream).await?;
+pub async fn raw_reply(stream: &mut (impl AsyncRead + Unpin), id: &str) -> io::Result<Value> {
+    let reply = read(stream).await?;
     if reply["id"].as_str() != Some(id) {
         return Err(invalid("Reply did not match the request."));
     }
+    if !reply["ok"].is_boolean() {
+        return Err(invalid("Invalid reply status."));
+    }
+    Ok(reply)
+}
+
+pub async fn reply(stream: &mut (impl AsyncRead + Unpin), id: &str) -> io::Result<Value> {
+    require(raw_reply(stream, id).await?)
+}
+
+pub fn require(mut reply: Value) -> io::Result<Value> {
     if reply["ok"].as_bool() != Some(true) {
         return Err(remote_error(&reply));
     }
@@ -228,6 +239,17 @@ mod tests {
         assert_eq!(
             reply(&mut frame.as_slice(), "a").await.unwrap_err().kind(),
             io::ErrorKind::ConnectionAborted
+        );
+        frame.clear();
+        let failure = json!({"id":"b","ok":false,"error":"permission_denied","message":"denied"});
+        send(&mut frame, &failure).await.unwrap();
+        assert_eq!(
+            raw_reply(&mut frame.as_slice(), "b").await.unwrap(),
+            failure
+        );
+        assert_eq!(
+            reply(&mut frame.as_slice(), "b").await.unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
         );
     }
 }

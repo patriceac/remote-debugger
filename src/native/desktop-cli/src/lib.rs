@@ -14,10 +14,12 @@ mod reports;
 mod user_context;
 mod wake;
 mod worker;
-pub use attached::save_screenshot;
+pub use attached::{SavedScope, save_screenshot};
 pub use call::diagnostic;
 pub use reports::recent_errors;
-pub use worker::{WORKER_LINE_BYTES, parse_worker_line, run_worker, run_worker_with};
+pub use worker::{
+    WORKER_LINE_BYTES, parse_worker_line, run_worker, run_worker_dispatch, run_worker_with,
+};
 
 pub fn request_id() -> io::Result<String> {
     let id = rd_local_api::identifier()?;

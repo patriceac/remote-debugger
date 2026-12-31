@@ -141,6 +141,7 @@ struct Request {
     certificate: String,
     relay: String,
     binding: String,
+    security_id: String,
 }
 
 impl Request {
@@ -211,6 +212,10 @@ fn query(op: i32, args: Request, emit: Emit) -> Option<i32> {
         ) && !args.relay.is_empty()
             && args.relay == args.binding),
         9 => send(rd_controller::device_fingerprint(root).ok()?.as_bytes()),
+        10 => {
+            rd_controller::Controller::reactivate(root, Some(&args.security_id), &|| false).ok()?;
+            yes(true)
+        }
         _ => return None,
     })
 }

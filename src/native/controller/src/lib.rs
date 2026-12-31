@@ -16,6 +16,7 @@ pub mod pairing;
 pub mod phone;
 mod preferences;
 mod relay;
+mod saved;
 mod session;
 mod stream;
 mod transport;
@@ -27,6 +28,7 @@ pub use phone::{PhoneMatch, PhonePairing, PhoneQr};
 pub use preferences::{DeviceOptions, WakeSettings};
 use relay::Network;
 pub use relay::relay_websocket_config;
+pub use saved::{SavedClient, SavedFrames, inspect_heartbeat};
 pub use session::Session;
 pub use session::clipboard::Clipboard;
 pub use session::files::{

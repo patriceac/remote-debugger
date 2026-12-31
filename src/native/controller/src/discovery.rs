@@ -1110,7 +1110,7 @@ impl Peer {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 pub(super) struct Endpoint {
     pub host: String,
     pub port: u16,

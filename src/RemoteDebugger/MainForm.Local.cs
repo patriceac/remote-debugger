@@ -1,6 +1,10 @@
+using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
+
+internal sealed record ConnectedReply(string Id, bool Ok, string? TargetId, string? Machine,
+    JsonElement Data, string? Error = null, string? Message = null, bool? RpcOk = null, int? ExitCode = null);
 
 internal sealed record LocalCommand(string Id, string Operation, string TargetId, string View, string Role, string SessionId, int TimeoutSeconds, string DeviceId = "",
     string FrameId = "", int X = -1, int Y = -1, string Key = "")

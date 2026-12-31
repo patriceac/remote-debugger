@@ -290,8 +290,8 @@ fn run(
         "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
         "UiJob" => return crate::ui_job::execute(args[1]),
         "Cli" => {
-            invoke(&json!({"action":"Cli"}))?;
-            let (code, text) = cli::run(request, cancel, invoke);
+            let interactive = invoke(&json!({"action":"Cli"}))? == true;
+            let (code, text) = cli::run(request, cancel, invoke, interactive);
             return Ok(if text.is_empty() || emit(&text) {
                 code
             } else {
@@ -414,38 +414,31 @@ mod tests {
 
     #[test]
     fn cli_never_enters_a_window_or_retries_a_failed_request() {
-        let mut steps = ["Cli", "Remote"].into_iter();
-        let calls = std::cell::RefCell::new(&mut steps);
+        let scratch = tempfile::tempdir().unwrap();
+        let config = scratch.path().join("missing.connection");
         let request = cli::Request {
-            args: ["cli", "upload", "--connection", "scope"]
-                .map(String::from)
-                .to_vec(),
-            root: std::env::temp_dir(),
+            args: vec![
+                "cli".into(),
+                "upload".into(),
+                "--connection".into(),
+                config.display().to_string(),
+            ],
+            root: scratch.path().to_owned(),
             installed: true,
         };
+        let invocations = std::cell::Cell::new(0);
         let code = run(
             request,
             &|request| {
-                let action = calls.borrow_mut().next().expect("unexpected retry");
-                assert_eq!(request["action"], action);
-                if action == "Cli" {
-                    return Ok(Value::Null);
-                }
-                assert_eq!(request["job"]["connection"], "scope");
-                assert_eq!(request["request"]["action"], "load");
-                Err(io::ErrorKind::PermissionDenied.into())
+                assert_eq!(request["action"], "Cli");
+                invocations.set(invocations.get() + 1);
+                Ok(Value::Bool(false))
             },
             &|| false,
-            &|text| {
-                assert_eq!(
-                    serde_json::from_str::<Value>(text).unwrap()["error"],
-                    "access_denied"
-                );
-                true
-            },
+            &|text| serde_json::from_str::<Value>(text).unwrap()["ok"] == false,
         );
         assert_eq!(code.unwrap(), 2);
-        assert!(steps.next().is_none());
+        assert_eq!(invocations.get(), 1);
     }
 
     #[test]

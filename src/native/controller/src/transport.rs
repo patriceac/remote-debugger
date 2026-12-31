@@ -94,7 +94,7 @@ impl ServerCertVerifier for Pin {
 // Match the existing Schannel endpoint's TLS 1.2/1.3 suite profile. rustls
 // deprecates this provider for users who require hybrid post-quantum suites.
 #[allow(deprecated)]
-fn provider() -> crypto::CryptoProvider {
+pub(super) fn provider() -> crypto::CryptoProvider {
     crypto::ring::default_provider()
 }
 
@@ -102,19 +102,26 @@ fn client_config(key: SecretKey, fingerprint: &str) -> io::Result<ClientConfig> 
     if !is_hex(fingerprint, 64) {
         return Err(denied());
     }
+    let pin = Pin {
+        fingerprint: fingerprint.to_ascii_uppercase(),
+        algorithms: provider().signature_verification_algorithms,
+    };
+    tls_config(key, Arc::new(pin))
+}
+
+pub(super) fn tls_config(
+    key: SecretKey,
+    verifier: Arc<dyn ServerCertVerifier>,
+) -> io::Result<ClientConfig> {
     let der = key.to_pkcs8_der().map_err(|_| denied())?;
     let private = PrivatePkcs8KeyDer::from(der.as_bytes());
     let certificate = controller_certificate(&private)?;
     let builder = ClientConfig::builder_with_provider(Arc::new(provider()))
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?;
-    let pin = Pin {
-        fingerprint: fingerprint.to_ascii_uppercase(),
-        algorithms: builder.crypto_provider().signature_verification_algorithms,
-    };
     builder
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(pin))
+        .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![certificate], private.clone_key().into())
         .map_err(io::Error::other)
 }
@@ -138,8 +145,14 @@ pub fn controller_certificate(
     Ok(certificate.into())
 }
 
+enum Source {
+    Roster,
+    LanSelection,
+    Saved(Option<super::discovery::Endpoint>),
+}
+
 pub(super) struct Route {
-    code_pairing: bool,
+    source: Source,
     pub network: Arc<Network>,
     pub peer: Peer,
     pub row: Option<usize>,
@@ -219,7 +232,7 @@ impl Route {
 
     pub fn new(network: Arc<Network>, peer: Peer) -> Self {
         Self {
-            code_pairing: false,
+            source: Source::Roster,
             network,
             peer,
             row: None,
@@ -228,6 +241,38 @@ impl Route {
             cooldown: Default::default(),
         }
     }
+    /// CLI routes use the explicitly selected host or the encrypted grant's
+    /// fallback. A different WAN address from the GUI must never replace it.
+    pub fn from_saved(
+        network: Arc<Network>,
+        peer: Peer,
+        wan: Option<super::discovery::Endpoint>,
+    ) -> io::Result<Self> {
+        if !is_hex(&peer.fingerprint, 64) {
+            return Err(denied());
+        }
+        if peer.support_id.is_empty() {
+            super::preferences::host(&peer.host)?;
+            if peer.port == 0 {
+                return Err(denied());
+            }
+        } else {
+            if network.profile.lan_only() {
+                return Err(denied());
+            }
+            super::discovery::session_id(&peer.support_id)?;
+            if let Some(address) = &wan {
+                super::preferences::host(&address.host)?;
+                if address.port == 0 {
+                    return Err(denied());
+                }
+            }
+        }
+        let mut route = Self::new(network, peer);
+        route.source = Source::Saved(wan);
+        Ok(route)
+    }
+
     pub fn from_lan_selection(network: Arc<Network>, peer: Peer) -> io::Result<Self> {
         if !network.profile.lan_only()
             || !peer.support_id.is_empty()
@@ -238,13 +283,13 @@ impl Route {
             return Err(denied());
         }
         let mut route = Self::new(network, peer);
-        route.code_pairing = true;
+        route.source = Source::LanSelection;
         Ok(route)
     }
 
     pub async fn require(&self) -> io::Result<()> {
         self.network.check()?;
-        if self.code_pairing {
+        if !matches!(self.source, Source::Roster) && self.network.profile.lan_only() {
             return Ok(());
         }
         let mut verified = self.verified.lock().await;
@@ -305,7 +350,15 @@ impl Route {
             host.parse::<Ipv4Addr>()
                 .is_ok_and(|ip| lan_address(ip, &adapters))
         };
-        if self.code_pairing {
+        if matches!(self.source, Source::Saved(_)) && peer.support_id.is_empty() {
+            let label = if near(&peer.host) {
+                "Direct LAN"
+            } else {
+                "Direct WAN"
+            };
+            return Ok((self.tcp(&peer.host, peer.port).await?, label));
+        }
+        if matches!(self.source, Source::LanSelection) {
             if !near(&peer.host) {
                 return Err(denied());
             }
@@ -320,7 +373,11 @@ impl Route {
                 candidates.push((host.clone(), port, "Direct LAN"));
             }
         }
-        if let Some(address) = wan(&self.network.profile.root, &peer.fingerprint) {
+        let fallback_address = match &self.source {
+            Source::Saved(address) => address.clone(),
+            _ => wan(&self.network.profile.root, &peer.fingerprint),
+        };
+        if let Some(address) = fallback_address {
             let label = if near(&address.host) {
                 "Direct LAN"
             } else {

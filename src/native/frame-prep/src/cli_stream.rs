@@ -57,7 +57,7 @@ fn cpu_ticks() -> io::Result<u64> {
 
 pub(super) fn collect(
     job: &Value,
-    invoke: &dyn Fn(&Value) -> io::Result<Value>,
+    mut next: impl FnMut() -> io::Result<Value>,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Value> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid stream frame.");
@@ -74,7 +74,7 @@ pub(super) fn collect(
     let mut samples = Vec::new();
     let mut last = None;
     while Instant::now() < end && !cancelled() {
-        let frame = invoke(&json!({"action":"nextFrame"}))?;
+        let frame = next()?;
         if frame.is_null() {
             break;
         }
@@ -162,8 +162,7 @@ mod tests {
     fn collection_stops_on_stream_end_or_cancellation() {
         let job = json!({"fps":30,"seconds":5,"delay":0});
         let i = std::cell::Cell::new(0);
-        let next = |request: &Value| {
-            assert_eq!(request["action"], "nextFrame");
+        let next = || {
             let sequence = i.get();
             i.set(sequence + 1);
             if sequence > 1 {

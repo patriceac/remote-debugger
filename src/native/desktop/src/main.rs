@@ -744,10 +744,10 @@ pub fn run_standalone() {
             if args == ["cli", "connected", "--worker"] && !panel {
                 std::process::exit(rd_desktop_cli::run_worker(&root));
             }
-            let managed_scope = args
+            let signed_host_scope = args
                 .iter()
                 .any(|a| matches!(a.as_str(), "--connection" | "--data-root" | "--worker"));
-            if !loopback && (managed_scope || panel) {
+            if !loopback && (signed_host_scope || panel) {
                 // Both peers must be the same signed image. Decide once,
                 // before consuming stdin or attempting the command.
                 std::process::exit(installed::forward_cli(&args));

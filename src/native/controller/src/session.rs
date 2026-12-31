@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 pub(super) mod clipboard;
 pub(super) mod files;
-mod grant;
+pub(super) mod grant;
 pub(super) mod input;
 
 #[derive(Clone, Debug)]

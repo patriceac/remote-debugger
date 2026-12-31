@@ -140,6 +140,71 @@ pub(super) fn save_grant(root: &Path, data: &mut [u8]) -> io::Result<()> {
     save_protected(root, "controller.connection", data, true)
 }
 
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+// Only clear the current user's startup entry owned by this executable and root.
+fn clear_restart(root: &Path) -> io::Result<()> {
+    use windows_sys::{Win32::System::Registry::*, w};
+    let expected = format!(
+        r#""{}" --startup --resume-restart --data-root "{}""#,
+        std::env::current_exe()?.display(),
+        root.display().to_string().trim_end_matches('\\')
+    );
+    let mut buffer = vec![0u16; expected.encode_utf16().count() + 1];
+    let mut size = size_of_val(buffer.as_slice()) as u32;
+    let key = w!(r"Software\Microsoft\Windows\CurrentVersion\RunOnce");
+    let name = w!("RemoteDebuggerResumeSupport");
+    // SAFETY: all string arguments are NUL-terminated. The buffer remains
+    // writable for the supplied byte count, and HKEY_CURRENT_USER is borrowed.
+    unsafe {
+        if RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        ) == 0
+            && String::from_utf16_lossy(&buffer[..buffer.len() - 1]).eq_ignore_ascii_case(&expected)
+        {
+            let result = RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name);
+            if result != 0 {
+                return Err(io::Error::from_raw_os_error(result as i32));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn save_pair(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = std::path::absolute(path)?;
+    let folder = path.parent().ok_or_else(denied)?;
+    fs::create_dir_all(folder)?;
+    stage_protected(folder, bytes, |temp| {
+        match fs::hard_link(temp, &path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            result => return result,
+        }
+        // Check the actual handle before removal. Neither publication nor
+        // rollback may replace a viewer which acquired the slot in between.
+        let backup = folder.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+        fs::hard_link(&path, &backup)?;
+        let result = crate::saved::remove_unleased(&path).and_then(|_| {
+            fs::hard_link(temp, &path).inspect_err(|_| {
+                let _ = fs::hard_link(&backup, &path);
+            })
+        });
+        let _ = fs::remove_file(backup);
+        result
+    })
+}
+
 pub(super) fn save_upload(root: &Path, key: &str, data: &mut [u8]) -> io::Result<()> {
     if !is_hex(key, 64) {
         return Err(denied());
@@ -148,26 +213,32 @@ pub(super) fn save_upload(root: &Path, key: &str, data: &mut [u8]) -> io::Result
 }
 
 fn save_protected(root: &Path, name: &str, data: &mut [u8], exclusive: bool) -> io::Result<()> {
+    stage_protected(root, data, |temp| {
+        if exclusive {
+            // Same-directory hard link makes the complete encrypted record
+            // visible atomically, and cannot replace another user's grant.
+            fs::hard_link(temp, root.join(name))
+        } else {
+            fs::rename(temp, root.join(name))
+        }
+    })
+}
+
+fn stage_protected(
+    root: &Path,
+    data: &[u8],
+    publish: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let payload = dpapi(data, true)?;
-    let temp = root.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let temp = root.join(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut f = File::create_new(&temp)?;
     let result = (|| {
         f.write_all(&payload)?;
         f.sync_all()?;
         drop(f);
-        if exclusive {
-            // Same-directory hard link makes the complete encrypted record
-            // visible atomically, and cannot replace another user's grant.
-            fs::hard_link(&temp, root.join(name))?;
-            let _ = fs::remove_file(&temp);
-            Ok(())
-        } else {
-            fs::rename(&temp, root.join(name))
-        }
+        publish(&temp)
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
+    let _ = fs::remove_file(temp);
     result
 }
 
@@ -273,7 +344,28 @@ pub fn admin_message(nonce: &str, target: &str, operation: &str, hash: &str) -> 
 }
 
 impl Enrollment {
-    // Only the interactive desktop can opt into code-based LAN pairing.
+    pub(super) fn mark_removed(&self) -> io::Result<()> {
+        // A delayed 410 must not remove a replacement identity or profile.
+        self.key()?;
+        let name = self
+            .marker
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or_else(denied)?;
+        let mut fingerprint = hex::decode(self.fingerprint()).map_err(|_| denied())?;
+        save_protected(&self.root, name, &mut fingerprint, false)?;
+        let _ = crate::saved::remove_unleased(&self.root.join("controller.connection"));
+        for name in [
+            "update-session.resume",
+            "restart-session.resume",
+            "agent.auth",
+        ] {
+            remove_if_present(&self.root.join(name))?;
+        }
+        clear_restart(&self.root)
+    }
+
+    // Code-based pairing is limited to LAN profiles on the desktop and CLI.
     // A bad private profile, a dangling link or a revocation marker is never
     // a reason to reinterpret a private controller as a LAN controller.
     pub fn desktop(root: &Path) -> io::Result<Self> {

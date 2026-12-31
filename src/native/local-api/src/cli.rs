@@ -252,9 +252,29 @@ pub fn worker_local_read(request: &Value, cancel: Cancel) -> io::Result<Value> {
     ) {
         return Err(malformed("Expected a local status or device list request."));
     }
-    execute(request, None, cancel, crate::wake_self, |_, _| {
-        Err(malformed(INVALID))
-    })
+    local_request(request, None, cancel, true)
+}
+
+/// Send one local command without interpreting any non-local operation as IPC.
+pub fn local_request(
+    request: &Value,
+    scope: Option<&Path>,
+    cancel: Cancel,
+    interactive: bool,
+) -> io::Result<Value> {
+    if !request["operation"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("local."))
+    {
+        return Err(malformed(INVALID));
+    }
+    execute(
+        request,
+        scope,
+        cancel,
+        || interactive && crate::wake_self(),
+        |_, _| Err(malformed(INVALID)),
+    )
 }
 
 pub fn run_connected(args: &[String], wake: impl FnOnce() -> bool) -> i32 {

@@ -88,29 +88,6 @@ public sealed partial class InternetAgent
 
 public sealed partial class RemoteClient
 {
-    // The local profile, saved grant lock, and any resumed transport must
-    // share one owner. A pairing code or bearer never crosses the host ABI.
-    internal static async Task<string> PairFromConsoleAsync(string root, Peer peer, string pin,
-        string connection, CancellationToken ct)
-    {
-        new UpdateAdminStore(root).RequireController();
-        if (pin.Length > 0 && !Safety.Equal(peer.Fingerprint, pin))
-            throw new System.Security.Authentication.AuthenticationException("The selected device's identity changed.");
-        bool privateProfile = InternetSettings.Load(root) != null;
-        if (privateProfile && peer.SupportId.Length == 0) throw new InvalidOperationException(UiText.PrivateLanPeerNeedsUpdate);
-        var client = new RemoteClient(InternetSettings.Target(peer, root)) { AdminRoot = root };
-        string code = privateProfile ? "" : (await Console.In.ReadLineAsync(ct) ?? "").Trim();
-        await client.PairAsync(code, ct);
-        if (client.Connection.RelayUrl.Length > 0)
-        {
-            try { await client.TryPreferDirectAsync(await client.GetDirectEndpointsAsync(ct), ct); }
-            catch (Exception) when (!ct.IsCancellationRequested) { } // The paired relay remains valid.
-        }
-        ct.ThrowIfCancellationRequested();
-        client.Save(connection);
-        return connection;
-    }
-
     private sealed record Attempt(string Kind, string Name, DirectEndpoint? Endpoint, int Timeout);
     private sealed record ProbeGroup(int Index, int Timeout, DirectEndpoint[] Endpoints);
 

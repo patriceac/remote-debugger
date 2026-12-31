@@ -85,6 +85,22 @@ impl RouteCooldown {
 }
 
 impl Route {
+    // CLI grants may remember a successfully probed LAN endpoint. A temporary
+    // WAN mapping belongs to the current process and must never be serialized.
+    pub async fn prefer_persistent_lan(
+        &self,
+        data: &Value,
+        status: &wire::Request<'_>,
+    ) -> io::Result<Option<Endpoint>> {
+        self.prefer_candidates(data, status, false).await?;
+        Ok(self
+            .cooldown
+            .lock()
+            .map_err(|_| super::denied())?
+            .nearby
+            .clone())
+    }
+
     pub fn advertised_due(&self) -> bool {
         let Ok(adapters) = interfaces() else {
             return false;

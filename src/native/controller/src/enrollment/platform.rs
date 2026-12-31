@@ -34,6 +34,42 @@ fn authority(root: &Path) -> io::Result<SigningKey> {
 }
 
 impl Controller {
+    /// Only a removed device may rotate its identity here. This does not
+    /// enroll or authorize it. A controller still has to approve the new pin.
+    pub fn reactivate(
+        root: &Path,
+        expected: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<()> {
+        let Some(current) = profile(root)? else {
+            return if expected.is_some() {
+                Err(denied())
+            } else {
+                Ok(())
+            };
+        };
+        if expected.is_some_and(|id| id != current.security_id) {
+            return Err(denied());
+        }
+        let marker = current.marker(root);
+        if !marker.try_exists()? {
+            return Ok(());
+        }
+        let mut identity = rd_update_job::identity::receiver()?;
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !marker.try_exists()?
+            || profile(root)?.is_none_or(|p| p.security_id != current.security_id)
+        {
+            return Err(denied());
+        }
+        // Keep the removal marker in place if any part of the rotation fails.
+        save_protected(root, "identity.pfx.dpapi", &mut identity, false)?;
+        remove_if_present(&root.join("internet-invitation.dpapi"))?;
+        fs::remove_file(marker)
+    }
+
     pub fn wake_from_profile(root: &Path, settings: crate::WakeSettings) -> io::Result<Value> {
         if !settings.helper_fingerprint.is_empty() {
             return Err(denied());

@@ -19,9 +19,6 @@ internal sealed partial class SingleInstance
     private delegate int Listen(nint host, byte[] target, nuint length, Post post);
     private delegate void Reply(nint request, byte[] json, nuint length);
     private delegate void Close(nint host);
-    private delegate int Signal();
-    private delegate int Emit(nint json, nuint length);
-    private delegate int Send(byte[] json, nuint length, Signal cancel, Emit emit);
 
     private static readonly Open Create = NativeFrames.Export<Open>("rd_instance_open");
     private static readonly ActionCall Acquire = NativeFrames.Export<ActionCall>("rd_instance_acquire");
@@ -30,7 +27,6 @@ internal sealed partial class SingleInstance
     private static readonly Listen Start = NativeFrames.Export<Listen>("rd_instance_listen");
     private static readonly Reply Complete = NativeFrames.Export<Reply>("rd_instance_reply");
     private static readonly Close Release = NativeFrames.Export<Close>("rd_instance_close");
-    private static readonly Send Dispatch = NativeFrames.Export<Send>("rd_instance_send_v2");
     private readonly CancellationTokenSource lifetime = new();
     // The single native listener is the only writer. Release joins it before
     // Dispose waits for any outstanding reply to leave the staged module.
@@ -103,25 +99,6 @@ internal sealed partial class SingleInstance
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); }
         finally { Complete(request, response, (nuint)response.Length); }
     }
-
-    internal Task<ConnectedReply> SendLocalAsync(LocalCommand request, CancellationToken ct) => Task.Run(() =>
-    {
-        byte[] input = JsonSerializer.SerializeToUtf8Bytes(new { root, command = request, interactive = Environment.UserInteractive }, Json.Options);
-        string? output = null;
-        int Copy(nint json, nuint length)
-        {
-            try { output = Marshal.PtrToStringUTF8(json, checked((int)length)); return 1; }
-            catch { return 0; }
-        }
-        return Dispatch(input, (nuint)input.Length, () => ct.IsCancellationRequested ? 1 : 0, Copy) switch
-        {
-            1 when output != null => JsonSerializer.Deserialize<ConnectedReply>(output, Json.Options) ?? throw new InvalidDataException(),
-            -1 => throw new UnauthorizedAccessException("Cannot verify the local desktop."),
-            -2 => throw new OperationCanceledException(ct),
-            -3 => throw new RemoteOperationException("invalid_reply", "The local desktop did not confirm the requested target."),
-            _ => throw new IOException("Cannot reach the local desktop.")
-        };
-    }, ct);
 
     public void Dispose()
     {

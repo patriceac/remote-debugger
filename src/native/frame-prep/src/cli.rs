@@ -18,6 +18,7 @@ pub(super) fn run(
     request: Request,
     cancelled: &dyn Fn() -> bool,
     invoke: &dyn Fn(&Value) -> io::Result<Value>,
+    interactive: bool,
 ) -> Response {
     let default_root = request.root.clone();
     dispatch(request, cancelled, &|job| {
@@ -35,9 +36,7 @@ pub(super) fn run(
             )
         );
         if remote {
-            let call =
-                |request: &Value| invoke(&json!({"action":"Remote", "job":job, "request":request}));
-            cli_remote::run(job, &call, cancelled, &default_root)
+            cli_remote::run(job, invoke, cancelled, &default_root, interactive)
         } else {
             cli_platform::run(job, invoke, cancelled, &default_root)
         }
@@ -126,8 +125,7 @@ fn dispatch(
         return result;
     }
 
-    // These are platform operations, not a second CLI invocation. Keep
-    // explicit connection files and workers with their original owners.
+    // Resolve the CLI operation once before reading any redirected input.
     let operation = match verb {
         "maintenance-check-local" => "CheckLocal",
         "device-id" if has("--new") => "Reactivate",

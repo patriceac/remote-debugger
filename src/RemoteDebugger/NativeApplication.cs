@@ -7,7 +7,7 @@ using Forms = System.Windows.Forms;
 namespace RemoteDebugger;
 
 // The signed single-file container lends the entry STA and the remaining
-// WinForms, deployment and legacy transport objects to the Rust host.
+// WinForms and deployment operations to the Rust host.
 internal sealed class NativeApplication(string[] args) : IDisposable
 {
     private delegate int Reply(nint slot, byte[] bytes, nuint length);
@@ -16,8 +16,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     private delegate int Entry(byte[] input, nuint length, int setupOnly, Invoke invoke, Cancelled cancelled);
 
     private readonly CancellationTokenSource ct = new();
-    private readonly NativeCliRemote remote = new();
-    private NativeStartup.Job? job;
     private NativeStartup plan = null!;
     private bool console;
     private JsonElement? setup;
@@ -97,31 +95,19 @@ internal sealed class NativeApplication(string[] args) : IDisposable
             case "Cli":
                 console = true;
                 Console.CancelKeyPress += Cancel;
-                return null;
-            case "Remote":
-                job ??= request.GetProperty("job").Deserialize<NativeStartup.Job>(Json.Options)
-                    ?? throw new InvalidDataException("Missing CLI operation.");
-                return remote.Invoke(job, request.GetProperty("request"), ct);
+                return Environment.UserInteractive;
+            case "CliSynchronize":
+                // Deployment must use the same protected grant the Rust caller pinned.
+                var client = RemoteClient.Load(request.Str("connection"));
+                if (!Safety.Equal(request.Str("connectionId"), Safety.Hash(client.Connection.Fingerprint + "|" + client.Connection.Token)))
+                    throw new UnauthorizedAccessException("The selected device changed. Reconnect before synchronizing.");
+                return SupportPlatform.SynchronizeAgentAsync(client, ct.Token).GetAwaiter().GetResult();
             case "CliPlatformStatus": return SupportPlatform.GetStatusAsync(ct.Token).GetAwaiter().GetResult();
             case "CliProvision": return SupportPlatform.ProvisionAsync(ct.Token).GetAwaiter().GetResult();
             case "CliCheckNow":
                 var local = new Peer(Environment.MachineName, "127.0.0.1", 45832, request.Str("fingerprint"));
                 return RemoteClient.ForDiscoveredPeer(local, Vault.DefaultRoot, directOnly: true)
                     .AdminRequestAsync("admin.checkNow", ct.Token, new { updater = request.Str("updater") }).GetAwaiter().GetResult();
-            case "CliApprove":
-                var device = request.GetProperty("device").Deserialize<ControllerRoster.Row>(Json.Options)
-                    ?? throw new InvalidDataException("Missing device.");
-                ControllerRoster.ApproveAsync(request.Str("root"), device, ct.Token).GetAwaiter().GetResult();
-                return null;
-            case "CliPair":
-                var peer = request.GetProperty("peer").Deserialize<Peer>(Json.Options)
-                    ?? throw new InvalidDataException("Missing pairing target.");
-                return RemoteClient.PairFromConsoleAsync(request.Str("root"), peer, request.Str("pin"),
-                    request.Str("connection"), ct.Token).GetAwaiter().GetResult();
-            case "CliReactivate":
-                if (InternetSettings.Load(request.Str("root")) is { } profile)
-                    PrivateAccess.Reactivate(request.Str("root"), profile);
-                return null;
             case "CliImportNetwork":
                 var imported = request.GetProperty("profile").Deserialize<NetworkProfile>(Json.Options)
                     ?? throw new InvalidDataException("Missing network profile.");
@@ -175,7 +161,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     public void Dispose()
     {
         if (console) Console.CancelKeyPress -= Cancel;
-        remote.Dispose();
         ct.Dispose();
     }
 }

@@ -2,6 +2,7 @@
 //! Use the standard J-PAKE participant for all rounds and key confirmation.
 //! This layer only converts wire representations and binds the transcript to
 //! the already-pinned TLS certificate and the true running controller image.
+mod cli;
 mod gate;
 use super::{denied, invalid, is_hex, wire};
 pub use gate::Gate;
@@ -296,6 +297,18 @@ pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
     binary: &str,
     machine: &str,
 ) -> io::Result<Zeroizing<String>> {
+    Ok(pair_grant(stream, credential, fingerprint, binary, machine)
+        .await?
+        .0)
+}
+
+async fn pair_grant<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    credential: Credential<'_>,
+    fingerprint: &str,
+    binary: &str,
+    machine: &str,
+) -> io::Result<(Zeroizing<String>, bool)> {
     let (secret, ticket) = credential.parts()?;
     let mut exchange = Exchange::new(false, secret, fingerprint, binary)?;
     let round = exchange.round(1)?;
@@ -324,7 +337,7 @@ pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(denied());
     }
     exchange.verify(grant["proof"].as_str().ok_or_else(denied)?, &token)?;
-    Ok(token)
+    Ok((token, grant["platform"] == "android"))
 }
 
 #[cfg(test)]
