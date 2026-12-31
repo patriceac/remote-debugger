@@ -240,28 +240,15 @@ internal sealed record BitmapCaptureResult(CapturedDesktop? Capture, string Fing
 internal sealed record EncodedJpeg(ScreenFrame Frame, byte[] Bytes);
 public static class DesktopCapture
 {
+#if !RD_NATIVE_DESKTOP
     private static readonly object layoutGate = new();
-#if RD_NATIVE_DESKTOP
-    private readonly record struct Display(string DeviceName, Rectangle Bounds, bool Primary);
-    private sealed record DisplayLayout(Display[] Screens, Rectangle Virtual, string Id);
-    private static DisplayLayout? lastLayout;
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct NativeDisplay
-    {
-        public int X, Y, Width, Height, Primary;
-        public fixed char Name[32];
-        public readonly Rectangle Bounds => new(X, Y, Width, Height);
-    }
-    private static class DisplayApi
-    {
-        internal delegate int Read(nint output, int capacity);
-        internal static readonly Read Enumerate = NativeFrames.Export<Read>("rd_frame_monitors");
-    }
-#else
     private static (string Device, Rectangle Bounds, bool Primary)[] previousLayout = [];
     private static string previousLayoutId = "";
 #endif
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+#if RD_NATIVE_DESKTOP
+    private static (string Input, string Thread, bool Available) ReadDesktopState() => NativeCapture.DesktopState();
+#else
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint thread);
@@ -273,9 +260,13 @@ public static class DesktopCapture
         IntPtr desktop = OpenInputDesktop(0, false, 1); string inputName = DesktopName(desktop), threadName = DesktopName(GetThreadDesktop(GetCurrentThreadId())); if (desktop != IntPtr.Zero) CloseDesktop(desktop);
         return (inputName, threadName, inputName != "<unavailable>" && inputName == threadName);
     }
+#endif
     public static object State() { var state = ReadDesktopState(); return new { inputDesktop = state.Input, threadDesktop = state.Thread, available = state.Available }; }
     internal static bool UserDesktopIsActive => ReadDesktopState() is { Available: true, Input: "Default" };
     internal static bool SignInDesktopIsActive => ReadDesktopState().Input.Equals("Winlogon", StringComparison.OrdinalIgnoreCase);
+#if RD_NATIVE_DESKTOP
+    internal static bool OnInputDesktop(string name) => NativeCapture.OnInputDesktop(name);
+#else
     [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", ExactSpelling = true)]
     private static extern bool GetDesktopFlag(IntPtr desktop, int index, out int value, int size, out int needed);
 
@@ -286,6 +277,7 @@ public static class DesktopCapture
         return desktop != IntPtr.Zero && DesktopName(desktop).Equals(name, StringComparison.OrdinalIgnoreCase) &&
             GetDesktopFlag(desktop, 6 /* UOI_IO */, out int active, sizeof(int), out _) && active != 0;
     }
+#endif
     internal static bool OnSignInDesktop => OnInputDesktop("Winlogon");
     internal static bool IsAvailable => ReadDesktopState().Available;
     public static void RequireDesktop()
@@ -293,57 +285,8 @@ public static class DesktopCapture
         if (!ReadDesktopState().Available) throw new InvalidOperationException("Interactive desktop unavailable or secure desktop active; unlock or handle the Windows prompt locally.");
     }
 #if RD_NATIVE_DESKTOP
-    private static object Describe(Display[] screens) => screens.Select((s, i) => new { index = i, device = s.DeviceName, primary = s.Primary, x = s.Bounds.X, y = s.Bounds.Y, width = s.Bounds.Width, height = s.Bounds.Height }).ToArray();
-    public static object Monitors() => Describe(ReadLayout().Screens);
-    public static string LayoutId() => ReadLayout().Id;
-
-    private static unsafe DisplayLayout ReadLayout()
-    {
-        nint old = SetThreadDpiAwarenessContext(-4);
-        if (old == 0) throw new InvalidOperationException("Display DPI context unavailable.");
-        try
-        {
-            // Slot zero holds the virtual desktop bounds for this same snapshot.
-            const int capacity = 9;
-            NativeDisplay* records = stackalloc NativeDisplay[capacity];
-            int count = DisplayApi.Enumerate((nint)records, capacity);
-            if (count <= 1) throw new InvalidOperationException("Display layout unavailable.");
-            if (count <= capacity) return Snapshot(records, count - 1);
-            fixed (NativeDisplay* all = new NativeDisplay[count])
-            {
-                if (DisplayApi.Enumerate((nint)all, count) != count)
-                    throw new InvalidOperationException("Display layout changed during enumeration.");
-                return Snapshot(all, count - 1);
-            }
-        }
-        finally { SetThreadDpiAwarenessContext(old); }
-    }
-
-    private static unsafe DisplayLayout Snapshot(NativeDisplay* records, int count)
-    {
-        lock (layoutGate)
-        {
-            if (lastLayout is { } cached && cached.Screens.Length == count)
-            {
-                int i = 0;
-                for (; i < count; i++)
-                {
-                    var item = cached.Screens[i];
-                    var entry = records + i + 1;
-                    if (item.Bounds != entry->Bounds || item.Primary != (entry->Primary == 1) ||
-                        !MemoryMarshal.CreateReadOnlySpanFromNullTerminated(entry->Name).SequenceEqual(item.DeviceName)) break;
-                }
-                if (i == count) return cached;
-            }
-            var screens = new Display[count];
-            for (int i = 0; i < count; i++)
-            {
-                var entry = records + i + 1;
-                screens[i] = new(new string(entry->Name), entry->Bounds, entry->Primary == 1);
-            }
-            return lastLayout = new(screens, records->Bounds, Safety.Hash(Json.Text(Describe(screens))));
-        }
-    }
+    public static object Monitors() => NativeCapture.Monitors();
+    public static string LayoutId() => NativeCapture.DisplayAt(-1).Id;
 #else
     public static object Monitors() => Forms.Screen.AllScreens.Select((s, i) => new { index = i, device = s.DeviceName, primary = s.Primary, x = s.Bounds.X, y = s.Bounds.Y, width = s.Bounds.Width, height = s.Bounds.Height }).ToArray();
     public static string LayoutId()
@@ -396,17 +339,14 @@ public static class DesktopCapture
                 throw new InputBlockedException("The Windows sign-in desktop changed.");
 #if RD_NATIVE_DESKTOP
             if (old == 0) throw new InvalidOperationException("Display DPI context unavailable.");
-            var layout = ReadLayout();
-            var screens = layout.Screens;
-            if (monitor < -1 || monitor >= screens.Length) throw new ArgumentException("Monitor index unavailable. Refresh monitors.");
-            var r = monitor == -1 ? layout.Virtual : screens[monitor].Bounds;
-            string layoutId = layout.Id;
+            var (r, deviceName, layoutId) = NativeCapture.DisplayAt(monitor);
             buffer?.BindDisplay(layoutId, monitor);
 #else
             var screens = Forms.Screen.AllScreens;
             if (monitor < -1 || monitor >= screens.Length) throw new ArgumentException("Monitor index unavailable. Refresh monitors.");
             var r = monitor == -1 ? Forms.SystemInformation.VirtualScreen : screens[monitor].Bounds;
             string layoutId = LayoutId();
+            string deviceName = monitor < 0 ? "" : screens[monitor].DeviceName;
 #endif
             DateTimeOffset captured = DateTimeOffset.UtcNow;
             double copyStart = sw.Elapsed.TotalMilliseconds;
@@ -418,23 +358,15 @@ public static class DesktopCapture
             var bmp = surface?.Capture(r) ?? buffer?.Get(r.Size) ?? new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
             if (buffer == null) standalone = bmp;
 #endif
-            string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(screens[monitor].DeviceName, ref bmp) : null;
+            string? fingerprint = monitor >= 0 && !SignedOutDesktop.IsPrivileged ? buffer?.CaptureGpu(deviceName, ref bmp) : null;
             if (fingerprint == null && surface == null)
             {
                 using var g = Graphics.FromImage(bmp);
 #if RD_NATIVE_DESKTOP
-                if (!SignedOutDesktop.IsPrivileged && OnInputDesktop("Default"))
-                {
-                    [DllImport("user32.dll", SetLastError = true)] static extern nint GetDC(nint window);
-                    [DllImport("user32.dll")] static extern int ReleaseDC(nint window, nint dc);
-                    nint screen = GetDC(0);
-                    if (screen == 0) throw new System.ComponentModel.Win32Exception();
-                    try { NativeFrames.CopyGdi(g, screen, r); }
-                    finally { ReleaseDC(0, screen); }
-                }
-                else
+                NativeFrames.CopyGdi(g, r);
+#else
+                g.CopyFromScreen(r.Location, Point.Empty, r.Size);
 #endif
-                    g.CopyFromScreen(r.Location, Point.Empty, r.Size);
             }
 #if RD_NATIVE_DESKTOP
             try

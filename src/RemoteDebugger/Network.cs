@@ -13,6 +13,7 @@ using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
 using AdaptiveFrameRate = RemoteDebugger.NativePacing;
+using BulkTransfer = RemoteDebugger.NativeTransfer;
 using TcpClient = RemoteDebugger.NativeTcp;
 using TcpListener = RemoteDebugger.NativeTcpListener;
 using UdpClient = RemoteDebugger.NativeUdp;
@@ -3074,19 +3075,25 @@ public sealed partial class RemoteClient
         }
     }
     public static JsonElement Require(Reply reply) => reply.Ok ? reply.Data : throw new RemoteOperationException(reply.Error ?? "operation_failed", reply.Message ?? "Remote operation failed.");
-    private sealed record UploadState(string Transfer, string Sha256, long Size, string Path);
+    private sealed record UploadState(string Transfer, string Sha256, long Size, string Path, bool Overwrite = true);
     public async Task<JsonElement> UploadAsync(string file, string relativePath, CancellationToken ct = default, IProgress<FileTransferProgress>? progress = null, bool overwrite = true)
     {
         long generation = DesktopGeneration;
-        await using var input = File.OpenRead(file); string hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct)); input.Position = 0;
+#if RD_NATIVE_DESKTOP
+        await using var input = NativeTransfer.OpenSource(file);
+        if (!NativeTransfer.ValidSize(input.Length)) throw new IOException("Invalid upload size.");
+        string hash = await NativeTransfer.HashAsync(input, ct);
+#else
+        await using var input = File.OpenRead(file); string hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
+#endif
         string resume = Path.Combine(Vault.DefaultRoot, "uploads", Safety.Hash(Connection.Fingerprint + "|" + relativePath) + ".state");
-        UploadState? state = File.Exists(resume) ? JsonSerializer.Deserialize<UploadState>(Vault.Read(resume), Json.Options) : null; long offset = 0;
-        if (state != null && (state.Sha256 != hash || state.Size != input.Length)) { File.Delete(resume); state = null; }
+        UploadState? state = File.Exists(resume) ? JsonSerializer.Deserialize<UploadState>(Vault.Read(resume), Json.Options) : null;
+        if (state != null && (state.Sha256 != hash || state.Size != input.Length || state.Path != relativePath || state.Overwrite != overwrite))
+        { File.Delete(resume); state = null; }
         if (state != null)
         {
             var status = await CallAsync("upload.status", new { transfer = state.Transfer }, ct);
-            if (status.Ok) offset = status.Data.Long("offset");
-            else
+            if (!status.Ok)
             {
                 var target = await CallAsync("file.info", new { path = relativePath }, ct);
                 if (target.Ok && target.Data.Str("sha256") == hash && target.Data.Long("size") == input.Length) { File.Delete(resume); return target.Data; }
@@ -3095,15 +3102,19 @@ public sealed partial class RemoteClient
         }
         if (state == null)
         {
-            state = new UploadState(Guid.NewGuid().ToString("N"), hash, input.Length, relativePath); Vault.Save(resume, JsonSerializer.SerializeToUtf8Bytes(state, Json.Options));
+            state = new UploadState(Guid.NewGuid().ToString("N"), hash, input.Length, relativePath, overwrite); Vault.Save(resume, JsonSerializer.SerializeToUtf8Bytes(state, Json.Options));
             Require(await CallAsync("upload.begin", new { transfer = state.Transfer, path = relativePath, size = input.Length, sha256 = hash, overwrite }, ct));
         }
         await using var channel = await OpenTransportAsync(ct);
         var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.upload", Json.Element(new { transfer = state.Transfer }), 300, controllerBinarySha256, DesktopGeneration: generation);
         await Wire.WriteAsync(channel, request, ct);
         var ready = Require(await Wire.ReadAsync<Reply>(channel, ct));
-        offset = ready.Long("offset");
+        long offset = ready.Long("offset");
+#if RD_NATIVE_DESKTOP
+        if (ready.Long("size", -1) != input.Length || !NativeTransfer.ValidSize(input.Length, offset)) throw new IOException("Invalid upload resume offset.");
+#else
         if (ready.Long("size") != input.Length || offset < 0 || offset > input.Length) throw new IOException("Invalid upload resume offset.");
+#endif
         input.Position = offset;
         progress?.Report(new(offset, input.Length, 0));
         await BulkTransfer.SendAsync(input, channel, offset, input.Length, value => progress?.Report(new(value, input.Length, value - offset)), ct);
@@ -3124,18 +3135,32 @@ public sealed partial class RemoteClient
         var request = new Request(Guid.NewGuid().ToString(), Connection.Token, "file.download", Json.Element(new { path = remote, offset, sha256 = hash }), 300, controllerBinarySha256, DesktopGeneration: generation);
         await Wire.WriteAsync(channel, request, ct);
         var info = Require(await Wire.ReadAsync<Reply>(channel, ct));
+#if RD_NATIVE_DESKTOP
+        long length = info.Long("size", -1);
+        offset = NativeTransfer.DownloadOffset(offset, info.Long("offset", -1), length, hash, info.Str("sha256"));
+        hash = info.Str("sha256");
+        await using (var output = new FileStream(temp, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, NativeTransfer.FileBufferSize, FileOptions.Asynchronous))
+#else
         long length = info.Long("size"); offset = info.Long("offset"); hash = info.Str("sha256");
         if (!PairingExchange.ValidHash(hash) || offset < 0 || offset > length) throw new IOException("Invalid download metadata.");
         await using (var output = new FileStream(temp, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, BulkTransfer.ChunkSize, FileOptions.Asynchronous))
+#endif
         {
             output.SetLength(offset); output.Position = offset;
             await File.WriteAllTextAsync(metadata, hash, ct);
             progress?.Report(new(offset, length, 0));
             await BulkTransfer.ReceiveAsync(channel, output, offset, length, value => progress?.Report(new(value, length, value - offset)), ct);
         }
+#if RD_NATIVE_DESKTOP
+        var completed = Require(await Wire.ReadAsync<Reply>(channel, ct));
+        await using (var verify = NativeTransfer.OpenSource(temp))
+            if (!completed.TryGetProperty("verified", out var verified) || verified.ValueKind != JsonValueKind.True ||
+                completed.Str("sha256") != hash || verify.Length != length || !Safety.Equal(await NativeTransfer.HashAsync(verify, ct), hash))
+#else
         Require(await Wire.ReadAsync<Reply>(channel, ct));
         await using (var verify = File.OpenRead(temp))
             if (!Safety.Equal(Convert.ToHexString(await SHA256.HashDataAsync(verify, ct)), hash))
+#endif
             { File.Delete(metadata); throw new IOException("Download hash mismatch; retry to restart the transfer."); }
         ct.ThrowIfCancellationRequested();
         File.Move(temp, local, overwrite); File.Delete(metadata);

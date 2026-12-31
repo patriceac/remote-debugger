@@ -1,6 +1,12 @@
 //! Read-only topology in EnumDisplayMonitors order, matching Screen.AllScreens.
-//! The caller sets per-monitor DPI awareness for enumeration and capture.
-use std::ptr;
+use sha2::{Digest, Sha256};
+use std::{
+    ptr,
+    sync::{LazyLock, Mutex},
+};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{
@@ -8,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Monitor {
     x: i32,
@@ -91,40 +97,151 @@ unsafe extern "system" fn visit(monitor: HMONITOR, _: HDC, rect: *mut RECT, data
     1
 }
 
-/// Returns the required record count, including virtual bounds at slot zero.
-/// A failed or partial enumeration never writes a layout.
-/// # Safety
-/// The caller lends a writable array of `capacity` monitor records for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_monitors(output: *mut Monitor, capacity: i32) -> i32 {
-    if output.is_null() || capacity <= 0 {
-        return -1;
+// An ID is the SHA-256 of the existing compact monitor response, in display
+// order. Cache both representations together, never the live enumeration.
+#[derive(serde::Serialize)]
+struct Description {
+    index: usize,
+    device: String,
+    primary: bool,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    screens: Vec<Monitor>,
+    description: Vec<u8>,
+    hash: [u8; 32],
+}
+
+impl Snapshot {
+    fn refresh(&mut self, layout: Layout) -> Option<Monitor> {
+        let desktop = bounds(layout.union)?;
+        if self.screens != layout.screens {
+            let entries: Vec<_> = layout
+                .screens
+                .iter()
+                .enumerate()
+                .map(|(index, screen)| {
+                    let name = &screen.device[..screen.device.iter().position(|&c| c == 0)?];
+                    Some(Description {
+                        index,
+                        device: String::from_utf16(name).ok()?,
+                        primary: screen.primary != 0,
+                        x: screen.x,
+                        y: screen.y,
+                        width: screen.width,
+                        height: screen.height,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            let json = serde_json::to_vec(&entries).ok()?;
+            self.hash = Sha256::digest(&json).into();
+            self.description = json;
+            self.screens = layout.screens;
+        }
+        Some(desktop)
     }
+
+    fn target(&self, index: i32, desktop: Monitor) -> Option<Monitor> {
+        if index == -1 {
+            Some(desktop)
+        } else {
+            self.screens.get(usize::try_from(index).ok()?).copied()
+        }
+    }
+
+    fn contains(&self, x: i32, y: i32) -> bool {
+        self.screens.iter().any(|s| {
+            (0..s.width).contains(&x.saturating_sub(s.x))
+                && (0..s.height).contains(&y.saturating_sub(s.y))
+        })
+    }
+}
+
+fn snapshot<T>(read: impl FnOnce(&Snapshot, Monitor) -> T) -> Option<T> {
+    static CACHE: LazyLock<Mutex<Snapshot>> = LazyLock::new(Mutex::default);
     let mut layout = Layout::default();
+    let old = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if old.is_null() {
+        return None;
+    }
     let ok = unsafe {
-        EnumDisplayMonitors(
+        let result = EnumDisplayMonitors(
             ptr::null_mut(),
             ptr::null(),
             Some(visit),
             ptr::from_mut(&mut layout) as isize,
-        )
+        );
+        SetThreadDpiAwarenessContext(old);
+        result
     };
     if ok == 0 || layout.failed || !layout.primary {
+        return None;
+    }
+    let mut cache = CACHE.lock().ok()?;
+    let desktop = cache.refresh(layout)?;
+    Some(read(&cache, desktop))
+}
+
+/// # Safety
+/// Caller lends separate writable storage for a monitor and the 32-byte ID.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_capture_target(
+    index: i32,
+    output: *mut Monitor,
+    digest: *mut [u8; 32],
+) -> i32 {
+    if output.is_null() || digest.is_null() {
         return -1;
     }
-    let Some(virtual_bounds) = bounds(layout.union) else {
-        return -1;
-    };
-    let Ok(count) = i32::try_from(layout.screens.len() + 1) else {
-        return -1;
-    };
-    if count <= capacity {
+    snapshot(|current, desktop| {
+        let Some(screen) = current.target(index, desktop) else {
+            return 0;
+        };
         unsafe {
-            output.write(virtual_bounds);
-            ptr::copy_nonoverlapping(layout.screens.as_ptr(), output.add(1), layout.screens.len());
+            output.write(screen);
+            digest.write(current.hash);
         }
+        1
+    })
+    .unwrap_or(-1)
+}
+
+/// Validate against the same snapshot used for the layout ID. The virtual
+/// rectangle alone includes gaps between monitors.
+/// # Safety
+/// digest points to 32 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_capture_point(x: i32, y: i32, digest: *mut [u8; 32]) -> i32 {
+    if digest.is_null() {
+        return -1;
     }
-    count
+    snapshot(|current, _| {
+        unsafe {
+            digest.write(current.hash);
+        }
+        i32::from(current.contains(x, y))
+    })
+    .unwrap_or(-1)
+}
+
+/// # Safety
+/// Output is writable for capacity bytes. A short buffer receives only the
+/// required length as the return value.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_capture_monitors(output: *mut u8, capacity: usize) -> i32 {
+    snapshot(|current, _| {
+        let bytes = &current.description;
+        if capacity >= bytes.len() && !output.is_null() {
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
+        }
+        i32::try_from(bytes.len()).unwrap_or(-1)
+    })
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]
@@ -161,5 +278,15 @@ mod tests {
         assert_eq!(layout.screens[1].primary, 1);
         let v = bounds(layout.union).unwrap();
         assert_eq!((v.x, v.y, v.width, v.height), (-1600, -300, 3520, 1380));
+        let mut current = Snapshot::default();
+        let desktop = current.refresh(layout).unwrap();
+        assert!(current.contains(-1600, -300) && current.contains(1919, 1079));
+        assert!(!current.contains(-1, 600) && !current.contains(1920, 0));
+        assert_eq!(current.target(-1, desktop).unwrap().width, 3520);
+        assert_eq!(current.target(1, desktop).unwrap().device[0], 66);
+        assert!(current.target(-2, desktop).is_none() && current.target(2, desktop).is_none());
+        let wire = br#"[{"index":0,"device":"A","primary":false,"x":-1600,"y":-300,"width":1600,"height":900},{"index":1,"device":"B","primary":true,"x":0,"y":0,"width":1920,"height":1080}]"#;
+        assert_eq!(current.description, wire);
+        assert_eq!(current.hash, <[u8; 32]>::from(Sha256::digest(wire)));
     }
 }

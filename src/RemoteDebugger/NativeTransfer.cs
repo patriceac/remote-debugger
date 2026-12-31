@@ -19,6 +19,7 @@ internal static class NativeTransfer
     private delegate void Free(nint handle);
     private delegate int Digest(nint handle, int count, [Out] byte[] result);
     private delegate int Chunk(long offset, int count, long written, long size);
+    private unsafe delegate long Resume(long requested, long offered, long size, char* previous, char* current);
     private static readonly Start Open = NativeFrames.Export<Start>("rd_transfer_start");
     private static readonly Next Take = NativeFrames.Export<Next>("rd_transfer_next");
     private static readonly Ack Confirm = NativeFrames.Export<Ack>("rd_transfer_ack");
@@ -26,10 +27,24 @@ internal static class NativeTransfer
     private static readonly Free Close = NativeFrames.Export<Free>("rd_transfer_close");
     private static readonly Digest Hash = NativeFrames.Export<Digest>("rd_transfer_hash");
     private static readonly Chunk Classify = NativeFrames.Export<Chunk>("rd_transfer_chunk");
+    private static readonly Resume Negotiate = NativeFrames.Export<Resume>("rd_transfer_resume");
 
     // Disable FileStream's duplicate buffer. Each I/O already uses a full native chunk.
     internal const int FileBufferSize = 1;
-    internal static bool ValidSize(long size) => Open(out _, 0, size) > 0;
+    internal static FileStream OpenSource(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        FileBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+    internal static bool ValidSize(long size, long offset = 0) => Open(out _, offset, size) > 0;
+
+    internal static unsafe long DownloadOffset(long requested, long? offered, long size, string previous, string current)
+    {
+        fixed (char* old = previous, hash = current)
+        {
+            if (offered < 0) throw new IOException("Invalid download metadata.");
+            long offset = Negotiate(requested, offered ?? -1, size,
+                previous.Length == 64 ? old : null, current.Length == 64 ? hash : null);
+            return offset >= 0 ? offset : throw new IOException("Invalid download metadata.");
+        }
+    }
     internal static bool Retry(long offset, int count, long written, long size) =>
         Classify(offset, count, written, size) switch
         {
@@ -89,8 +104,13 @@ internal static class NativeTransfer
         return Convert.ToHexString(digest);
     }
 
-    internal static async Task CopyAsync(Stream source, Stream destination, long offset, long length,
-        bool sending, Action<long> progress, CancellationToken ct)
+    internal static Task SendAsync(Stream source, Stream channel, long offset, long length, Action<long>? progress, CancellationToken ct) =>
+        CopyAsync(source, channel, offset, length, true, progress, ct);
+    internal static Task ReceiveAsync(Stream channel, Stream destination, long offset, long length, Action<long>? progress, CancellationToken ct) =>
+        CopyAsync(channel, destination, offset, length, false, progress, ct);
+
+    private static async Task CopyAsync(Stream source, Stream destination, long offset, long length,
+        bool sending, Action<long>? progress, CancellationToken ct)
     {
         int flight = Open(out var cursor, offset, length);
         if (flight <= 0) throw new ArgumentOutOfRangeException(nameof(offset));
@@ -118,7 +138,7 @@ internal static class NativeTransfer
                     await flushed.WaitAsync(lifetime.Token).ConfigureAwait(false);
                     confirmed = await NativeRpc.ReadAsync<long>(destination, lifetime.Token).ConfigureAwait(false);
                     Acknowledge(confirmed);
-                    progress(confirmed);
+                    progress?.Invoke(confirmed);
                     credits.Release();
                 } while (confirmed != length);
             }
@@ -147,7 +167,7 @@ internal static class NativeTransfer
                     int size = Acknowledge(end);
                     await source.WriteAsync(frame.AsMemory(0, size), ct).ConfigureAwait(false);
                     await source.FlushAsync(ct).ConfigureAwait(false);
-                    progress(end);
+                    progress?.Invoke(end);
                 }
             } while (end < length);
             await responses.ConfigureAwait(false);

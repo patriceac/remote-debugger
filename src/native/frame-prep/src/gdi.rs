@@ -1,5 +1,5 @@
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, GdiFlush, GetObjectType, HDC, OBJ_DC, OBJ_MEMDC, SRCCOPY,
+    BitBlt, GdiFlush, GetDC, GetObjectType, HDC, OBJ_DC, OBJ_MEMDC, ReleaseDC, SRCCOPY,
 };
 
 /// Copy the requested region to the origin of a caller-owned bitmap, matching
@@ -9,15 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 /// # Safety
 /// The caller must own both DCs for the duration of this synchronous call and
 /// must not access their selected bitmaps concurrently.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_gdi_copy(
-    dst: HDC,
-    src: HDC,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> i32 {
+unsafe fn copy_dc(dst: HDC, src: HDC, x: i32, y: i32, width: i32, height: i32) -> i32 {
     if dst.is_null()
         || src.is_null()
         || dst == src
@@ -112,42 +104,78 @@ impl Drop for Surface {
     }
 }
 
+// A persistent surface owns its screen DC for the lifetime of the bound
+// capture thread. An ordinary frame borrows a DC for exactly one copy.
+struct Screen(HDC);
+impl Screen {
+    fn open() -> Option<Self> {
+        let dc = unsafe { GetDC(null_mut()) };
+        if dc.is_null() { None } else { Some(Self(dc)) }
+    }
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseDC(null_mut(), self.0);
+        }
+    }
+}
+
 /// # Safety
-/// Caller retains its authorized source DC. The result and its top-down
-/// bitmap stay on the owner thread until the matching close.
+/// Caller lends the selected target DC on the authorized capture thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_create(
-    src: HDC,
+pub unsafe extern "system" fn rd_capture_gdi(
+    dst: HDC,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> i32 {
+    let Some(screen) = Screen::open() else {
+        return 0;
+    };
+    unsafe { copy_dc(dst, screen.0, x, y, width, height) }
+}
+
+pub struct DesktopSurface(Surface, Screen);
+
+/// # Safety
+/// The output pointer is writable. Close the returned surface on its creating
+/// thread once all borrowed views of its pixels have been disposed.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_surface_open(
     width: i32,
     height: i32,
     bits: *mut *mut u32,
-) -> *mut Surface {
+) -> *mut DesktopSurface {
     let Some(bits) = (unsafe { bits.as_mut() }) else {
         return null_mut();
     };
     *bits = null_mut();
-    if src.is_null() {
+    let Some(screen) = Screen::open() else {
         return null_mut();
-    }
-    let Some(surface) = Surface::new(src, width, height) else {
+    };
+    let Some(surface) = Surface::new(screen.0, width, height) else {
         return null_mut();
     };
     *bits = surface.pixels;
-    Box::into_raw(Box::new(surface))
+    Box::into_raw(Box::new(DesktopSurface(surface, screen)))
 }
+
 /// # Safety
-/// The owner must hold an exclusive lease on its bitmap for this copy.
-/// Clear every pixel before copying so a clipped region cannot leak a prior frame.
+/// The caller owns the live surface on its creating thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_copy(
-    surface: *mut Surface,
-    src: HDC,
-    x: i32,
-    y: i32,
-) -> i32 {
+pub unsafe extern "system" fn rd_surface_read(surface: *mut DesktopSurface, x: i32, y: i32) -> i32 {
     let Some(s) = (unsafe { surface.as_mut() }) else {
         return 0;
     };
+    unsafe { copy_surface(&mut s.0, s.1.0, x, y) }
+}
+
+/// # Safety
+/// The owner must hold an exclusive lease on its bitmap for this copy.
+/// Clear every pixel before copying so a clipped region cannot leak a prior frame.
+unsafe fn copy_surface(s: &mut Surface, src: HDC, x: i32, y: i32) -> i32 {
     unsafe {
         s.pixels.write_bytes(0, (s.width * s.height) as usize);
         i32::from(
@@ -172,7 +200,7 @@ pub unsafe extern "system" fn rd_surface_copy(
 /// # Safety
 /// Close once on the creating thread after releasing all borrowed views.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_close(surface: *mut Surface) {
+pub unsafe extern "system" fn rd_surface_close(surface: *mut DesktopSurface) {
     if !surface.is_null() {
         unsafe {
             drop(Box::from_raw(surface));
@@ -188,16 +216,13 @@ mod tests {
     #[test]
     fn discarded_surface_has_no_pixels_from_an_earlier_copy() {
         let src = Surface::new(null_mut(), 5, 3).unwrap();
-        let mut pixels = null_mut();
+        let mut buffer = Surface::new(src.dc, 5, 3).unwrap();
         unsafe {
-            let buffer = rd_surface_create(src.dc, 5, 3, &mut pixels);
-            assert!(!buffer.is_null());
-            pixels.write_bytes(255, 15);
-            assert_eq!(rd_surface_copy(buffer, null_mut(), 0, 0), 0);
-            assert_eq!(std::slice::from_raw_parts(pixels, 15), &[0; 15]);
-            rd_surface_close(buffer);
-            assert!(rd_surface_create(src.dc, 65536, 65536, &mut pixels).is_null());
+            buffer.pixels.write_bytes(255, 15);
+            assert_eq!(copy_surface(&mut buffer, null_mut(), 0, 0), 0);
+            assert_eq!(std::slice::from_raw_parts(buffer.pixels, 15), &[0; 15]);
         }
+        assert!(Surface::new(src.dc, 65536, 65536).is_none());
     }
 
     #[test]
@@ -211,10 +236,10 @@ mod tests {
                 *dst.pixels.add(i) = 0xabab_abab;
             }
             assert_ne!(SetViewportOrgEx(src.dc, 4, 2, null_mut()), 0);
-            assert_eq!(rd_frame_gdi_copy(dst.dc, src.dc, -3, -1, 3, 2), 1);
-            assert_eq!(rd_frame_gdi_copy(dst.dc, src.dc, 0, 0, 0, 1), -1);
-            assert_eq!(rd_frame_gdi_copy(dst.dc, src.dc, i32::MAX, 0, 1, 1), -1);
-            assert_eq!(rd_frame_gdi_copy(dst.dc, null_mut(), 0, 0, 1, 1), -1);
+            assert_eq!(copy_dc(dst.dc, src.dc, -3, -1, 3, 2), 1);
+            assert_eq!(copy_dc(dst.dc, src.dc, 0, 0, 0, 1), -1);
+            assert_eq!(copy_dc(dst.dc, src.dc, i32::MAX, 0, 1, 1), -1);
+            assert_eq!(copy_dc(dst.dc, null_mut(), 0, 0, 1, 1), -1);
             for i in 0..15 {
                 let expected = if i < 10 && i % 5 < 3 {
                     0xff12_3406 + i as u32

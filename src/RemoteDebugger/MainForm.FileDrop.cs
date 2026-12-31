@@ -1,6 +1,9 @@
 using System.Text.Json;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
+#if RD_NATIVE_DESKTOP
+using TransferTree = RemoteDebugger.NativeDrop;
+#endif
 
 namespace RemoteDebugger;
 
@@ -131,12 +134,16 @@ public sealed partial class MainForm
             if (items.Length == 0 || entries.Count + items.Length > TransferTree.MaximumEntries) throw new IOException("Invalid remote file manifest.");
             entries.AddRange(items);
         }
+#if RD_NATIVE_DESKTOP
+        if (entries.Count > 0) NativeDrop.ValidateManifest(entries);
+#else
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
             TransferTree.ValidateRelativePath(entry.RelativePath);
             if (entry.Size < 0 || !Path.IsPathFullyQualified(entry.SourcePath) || !names.Add(entry.RelativePath)) throw new IOException("Invalid remote file manifest.");
         }
+#endif
         return entries.ToArray();
     }
 
@@ -153,15 +160,26 @@ public sealed partial class MainForm
     private async Task DownloadSelectionAsync(RemoteClient target, string[] paths, string directory, CancellationToken ct, IProgress<FileTransferProgress> progress)
     {
         var entries = await RemoteManifestAsync(target, paths, ct);
+#if RD_NATIVE_DESKTOP
+        var conflicts = await Task.Run(() => NativeDrop.Destinations(directory, entries, false, ct), ct);
+        var approved = ConfirmReplacements(directory, conflicts, ct);
+        await Task.Run(() => NativeDrop.Destinations(directory, entries, true, ct), ct);
+#else
         var conflicts = await Task.Run(() => TransferTree.Conflicts(directory, entries, ct), ct);
         var approved = ConfirmReplacements(directory, conflicts, ct);
+#endif
         long done = 0, total = entries.Sum(entry => entry.Size);
         var aggregate = new ForwardFileProgress(value => progress.Report(value with { TransferredBytes = done + value.TransferredBytes, TotalBytes = total }));
         foreach (var entry in entries)
         {
             ct.ThrowIfCancellationRequested();
+#if RD_NATIVE_DESKTOP
+            if (entry.Directory) continue;
+#endif
             string local = TransferTree.Destination(directory, entry.RelativePath);
+#if !RD_NATIVE_DESKTOP
             if (entry.Directory) { Directory.CreateDirectory(local); continue; }
+#endif
             var result = await target.DownloadAsync(entry.SourcePath, local, ct, aggregate, overwrite: approved.Contains(entry.RelativePath));
             done += result.Size;
         }

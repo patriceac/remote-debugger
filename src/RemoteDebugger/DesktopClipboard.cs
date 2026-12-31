@@ -18,10 +18,10 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
 #else
     private readonly SessionClipboard state = new();
     private long appliedVersion;
+    private string session = "";
 #endif
     private Task<ClipboardWindow>? window;
     private TaskCompletionSource pulse = NewPulse();
-    private string session = "";
     private bool disposed, applying;
     private static TaskCompletionSource NewPulse() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -34,18 +34,26 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
                 if (!authorized()) throw new InvalidOperationException("Clipboard sharing requires a connected support session.");
                 ObjectDisposedException.ThrowIf(disposed, this);
 #if RD_NATIVE_DESKTOP
-                state.Begin();
+                var session = state.Begin();
 #else
                 state.Begin(GetClipboardSequenceNumber()); appliedVersion = 0;
+                session = Guid.NewGuid().ToString("N");
 #endif
-                session = Guid.NewGuid().ToString("N"); Signal(); return session;
+                Signal(); return session;
             }
         }, ct);
     }
 
     public void Pause()
     {
-        lock (gate) { state.Pause(); session = ""; Signal(); }
+        lock (gate)
+        {
+            state.Pause();
+#if !RD_NATIVE_DESKTOP
+            session = "";
+#endif
+            Signal();
+        }
     }
 
     public async Task<ClipboardChange?> ReadAsync(string id, long after, CancellationToken ct)
@@ -81,18 +89,18 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
         // before each attempt and never sleeping under the session lock.
         for (int attempt = 0; ; attempt++)
         {
-            if (await InvokeAsync(control =>
+            int delay = await InvokeAsync(control =>
             {
                 lock (gate)
                 {
                     RequireSession(id);
                     applying = true;
-                    try { return state.Apply(control.Handle, change); }
+                    try { return state.Apply(control.Handle, change, attempt); }
                     finally { applying = false; }
                 }
-            }, ct)) return;
-            if (attempt == 10) throw new ExternalException("Clipboard is busy.");
-            await Task.Delay(100, ct);
+            }, ct);
+            if (delay == 0) return;
+            await Task.Delay(delay, ct);
         }
 #else
         await InvokeAsync(_ =>
@@ -144,7 +152,11 @@ internal sealed class DesktopClipboard(Func<bool> authorized) : IDisposable
     private void RequireSession(string id)
     {
         if (!authorized()) Pause();
+#if RD_NATIVE_DESKTOP
+        if (disposed || !state.Active(id))
+#else
         if (disposed || session.Length == 0 || id != session || !state.Connected)
+#endif
             throw new InvalidOperationException("Clipboard connection ended; establish a fresh baseline.");
     }
     private void Signal() { var previous = pulse; pulse = NewPulse(); previous.TrySetResult(); }

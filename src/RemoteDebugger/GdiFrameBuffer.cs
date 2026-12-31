@@ -8,17 +8,17 @@ namespace RemoteDebugger;
 internal sealed class GdiFrameBuffer : IDisposable
 {
     private readonly int thread = Environment.CurrentManagedThreadId;
-    private nint screen, pixels;
+    private nint pixels;
 #if RD_NATIVE_DESKTOP
     private nint surface;
-    private delegate nint CreateBuffer(nint screen, int width, int height, out nint pixels);
-    private delegate int CopyBuffer(nint surface, nint screen, int x, int y);
+    private delegate nint CreateBuffer(int width, int height, out nint pixels);
+    private delegate int CopyBuffer(nint surface, int x, int y);
     private delegate void FreeBuffer(nint surface);
-    private static readonly CreateBuffer Create = NativeFrames.Export<CreateBuffer>("rd_surface_create");
-    private static readonly CopyBuffer Copy = NativeFrames.Export<CopyBuffer>("rd_surface_copy");
+    private static readonly CreateBuffer Create = NativeFrames.Export<CreateBuffer>("rd_surface_open");
+    private static readonly CopyBuffer Copy = NativeFrames.Export<CopyBuffer>("rd_surface_read");
     private static readonly FreeBuffer Free = NativeFrames.Export<FreeBuffer>("rd_surface_close");
 #else
-    private nint memory, dib, original;
+    private nint screen, memory, dib, original;
 #endif
     private Rectangle region;
     private Bitmap? frame;
@@ -36,12 +36,12 @@ internal sealed class GdiFrameBuffer : IDisposable
             {
                 Release();
                 region = bounds;
-                screen = GetDC(0);
-                if (screen == 0) throw new Win32Exception();
 #if RD_NATIVE_DESKTOP
-                surface = Create(screen, bounds.Width, bounds.Height, out pixels);
+                surface = Create(bounds.Width, bounds.Height, out pixels);
                 if (surface == 0) throw new InvalidOperationException("GDI backing surface unavailable.");
 #else
+                screen = GetDC(0);
+                if (screen == 0) throw new Win32Exception();
                 memory = CreateCompatibleDC(screen);
                 if (memory == 0) throw new Win32Exception();
                 var header = new BitmapInfoHeader { Size = 40, Width = bounds.Width, Height = -bounds.Height, Planes = 1, Bits = 32 };
@@ -53,7 +53,7 @@ internal sealed class GdiFrameBuffer : IDisposable
                 frame = new Bitmap(bounds.Width, bounds.Height, bounds.Width * 4, PixelFormat.Format32bppRgb, pixels);
             }
 #if RD_NATIVE_DESKTOP
-            if (Copy(surface, screen, bounds.X, bounds.Y) != 1)
+            if (Copy(surface, bounds.X, bounds.Y) != 1)
                 throw new InvalidOperationException("GDI did not finish copying the screen.");
 #else
             // A clipped copy during a mode change must never expose an earlier frame.
@@ -88,9 +88,10 @@ internal sealed class GdiFrameBuffer : IDisposable
             if (memory != 0) DeleteDC(memory);
             if (dib != 0) DeleteObject(dib);
             memory = dib = original = 0;
-#endif
             if (screen != 0) ReleaseDC(0, screen);
-            screen = pixels = 0;
+            screen = 0;
+#endif
+            pixels = 0;
         }
     }
 
@@ -105,10 +106,8 @@ internal sealed class GdiFrameBuffer : IDisposable
     // Remaining BITMAPINFOHEADER fields are zero, including BI_RGB (uncompressed).
     [StructLayout(LayoutKind.Sequential, Size = 40)]
     private struct BitmapInfoHeader { internal uint Size; internal int Width, Height; internal ushort Planes, Bits; }
-#endif
     [DllImport("user32.dll", SetLastError = true)] private static extern nint GetDC(nint window);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint window, nint dc);
-#if !RD_NATIVE_DESKTOP
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateCompatibleDC(nint dc);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint CreateDIBSection(nint dc, in BitmapInfoHeader header, uint usage, out nint bits, nint section, uint offset);
     [DllImport("gdi32.dll", SetLastError = true)] private static extern nint SelectObject(nint dc, nint value);

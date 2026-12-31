@@ -1,5 +1,6 @@
 //! Text-only clipboard for a single authorized interactive desktop. A new
 //! session records the current Windows sequence without opening the clipboard.
+use rand_core::{OsRng, RngCore};
 use std::{ptr, slice};
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
@@ -14,6 +15,7 @@ const STOP: u32 = WM_APP + 2;
 
 #[derive(Default)]
 pub struct Session {
+    id: [u16; 32],
     baseline: u32,
     applied: i64,
     version: i64,
@@ -21,11 +23,23 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(baseline: u32) -> Self {
-        Self {
+    fn new(baseline: u32) -> Option<Self> {
+        let mut bytes = [0u8; 16];
+        OsRng.try_fill_bytes(&mut bytes).ok()?;
+        // Keep the existing lowercase, unhyphenated UUIDv4 wire format.
+        bytes[6] = (bytes[6] & 15) | 0x40;
+        bytes[8] = (bytes[8] & 63) | 0x80;
+        let hex = b"0123456789abcdef";
+        let mut id = [0u16; 32];
+        for (pair, b) in id.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+            pair[0] = hex[(b >> 4) as usize] as u16;
+            pair[1] = hex[(b & 15) as usize] as u16;
+        }
+        Some(Self {
+            id,
             baseline,
             ..Self::default()
-        }
+        })
     }
 
     fn capture(&mut self, sequence: u32, observed: u32, text: Option<&[u16]>) -> bool {
@@ -57,10 +71,19 @@ fn valid(text: &[u16]) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_begin() -> *mut Session {
-    Box::into_raw(Box::new(Session::new(unsafe {
-        GetClipboardSequenceNumber()
-    })))
+pub extern "system" fn rd_clipboard_begin(id: &mut *const u16) -> *mut Session {
+    *id = ptr::null();
+    let Some(session) = Session::new(unsafe { GetClipboardSequenceNumber() }) else {
+        return ptr::null_mut();
+    };
+    let session = Box::new(session);
+    *id = session.id.as_ptr();
+    Box::into_raw(session)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn rd_clipboard_matches(session: &Session, id: &[u16; 32]) -> i32 {
+    i32::from(session.id == *id)
 }
 
 /// # Safety
@@ -149,6 +172,7 @@ pub unsafe extern "system" fn rd_clipboard_apply(
     version: i64,
     data: *const u16,
     len: i32,
+    attempt: u32,
 ) -> i32 {
     if version <= session.applied {
         return 0;
@@ -161,7 +185,9 @@ pub unsafe extern "system" fn rd_clipboard_apply(
         return -1;
     }
     let Some(_open) = Open::acquire(hwnd) else {
-        return -2;
+        // Return a delay to the host. A retry must reacquire authorization
+        // and can be cancelled while waiting without holding the gate.
+        return if attempt < 10 { 100 } else { -2 };
     };
     unsafe {
         if text.is_empty() {
@@ -220,14 +246,18 @@ pub extern "system" fn rd_clipboard_window() -> HWND {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_next(hwnd: HWND) -> i32 {
+pub extern "system" fn rd_clipboard_run(hwnd: HWND, dispatch: extern "system" fn(i32) -> i32) {
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
             if msg.hwnd == hwnd {
                 match msg.message {
-                    WM_CLIPBOARDUPDATE => return 1,
-                    WORK => return 2,
+                    WM_CLIPBOARDUPDATE | WORK => {
+                        if dispatch(i32::from(msg.message == WM_CLIPBOARDUPDATE)) == 0 {
+                            break;
+                        }
+                        continue;
+                    }
                     STOP => break,
                     _ => {}
                 }
@@ -235,7 +265,6 @@ pub extern "system" fn rd_clipboard_next(hwnd: HWND) -> i32 {
             DispatchMessageW(&msg);
         }
     }
-    0
 }
 
 #[unsafe(no_mangle)]
@@ -257,7 +286,7 @@ mod tests {
 
     #[test]
     fn fresh_baselines_exclude_old_copies_echo_and_racing_updates() {
-        let mut session = Session::new(100);
+        let mut session = Session::new(100).unwrap();
         let copy: Vec<_> = "new copy ☃🙂".encode_utf16().collect();
         let mut data = ptr::null();
         let mut len = 0;
@@ -272,10 +301,10 @@ mod tests {
         assert!(!session.capture(103, 103, Some(&copy)));
         // A replay must never try opening the Windows clipboard.
         assert_eq!(
-            unsafe { rd_clipboard_apply(&mut session, ptr::null_mut(), 9, ptr::null(), 0) },
+            unsafe { rd_clipboard_apply(&mut session, ptr::null_mut(), 9, ptr::null(), 0, 0) },
             0
         );
-        session = Session::new(105);
+        session = Session::new(105).unwrap();
         assert_eq!(rd_clipboard_read(&session, 0, &mut data, &mut len), 0);
         assert!(!session.capture(105, 105, Some(&copy)));
         assert!(session.capture(106, 106, Some(&[])));
@@ -285,7 +314,7 @@ mod tests {
 
     #[test]
     fn non_text_invalid_and_oversized_copies_never_become_payloads() {
-        let mut session = Session::new(u32::MAX);
+        let mut session = Session::new(u32::MAX).unwrap();
         assert!(!session.capture(0, 0, None));
         assert!(!session.capture(1, 1, Some(&[0xd800])));
         assert!(!session.capture(2, 2, Some(&[1, 0, 2])));
@@ -296,5 +325,25 @@ mod tests {
         assert!(session.capture(4, 4, Some(&text[..LIMIT])));
         assert_eq!(session.latest.len(), LIMIT);
         assert_eq!(session.version, 1);
+    }
+
+    #[test]
+    fn reconnect_invalidates_the_old_token_and_busy_writes_are_bounded() {
+        let old = Session::new(42).unwrap();
+        let mut session = Session::new(42).unwrap();
+        assert_eq!(rd_clipboard_matches(&session, &old.id), 0);
+        assert_eq!(rd_clipboard_matches(&session, &session.id), 1);
+        assert!(session.id.iter().all(|&c| (c as u8).is_ascii_hexdigit()));
+        // A null window fails acquisition before calling OpenClipboard.
+        let text = [65u16];
+        for (attempt, expected) in [(0, 100), (9, 100), (10, -2)] {
+            assert_eq!(
+                unsafe {
+                    rd_clipboard_apply(&mut session, ptr::null_mut(), 1, text.as_ptr(), 1, attempt)
+                },
+                expected
+            );
+        }
+        assert_eq!(session.applied, 0);
     }
 }

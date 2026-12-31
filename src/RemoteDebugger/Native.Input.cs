@@ -7,15 +7,8 @@ namespace RemoteDebugger;
 
 public static partial class Native
 {
-    // Serialized by InputLock. The shared cursor has its own message thread
-    // and owns its drag buttons separately from this ordinary input ledger.
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct HeldInput
-    {
-        internal int Count;
-        private fixed uint presses[250];
-    }
-    private static HeldInput held;
+    // The watchdog also runs in host processes that never open the input module.
+    private static bool inputStarted;
 
     [Flags]
     internal enum Gesture { Applied = 1, Send = 2, Focus = 4, Restore = 8, Hold = 16, Release = 32 }
@@ -27,64 +20,52 @@ public static partial class Native
     internal static Gesture PlanGesture(string kind, string button, int local, int remote, bool pressed) =>
         InputApi.GesturePlan(PointerKind(kind), ButtonId(button), local, remote, pressed ? 1 : 0);
 
-    private static unsafe class InputApi
+    private static class InputApi
     {
-        internal delegate int KeyFn(int vk, int scan, int extended, int up, out INPUT result);
-        internal delegate int TextFn(char* text, int length, INPUT* result);
-        internal delegate int PointerFn(int kind, int button, int delta, int x, int y, in Rectangle bounds, INPUT* result);
-        internal delegate void RecordFn(ref HeldInput state, in INPUT item);
-        internal delegate int ReleasesFn(in HeldInput state, INPUT* result);
+        internal delegate int KeyFn(int vk, int scan, int extended, int up);
+        internal delegate int TextFn([MarshalAs(UnmanagedType.LPWStr)] string text, int length);
+        internal delegate int ChordFn([MarshalAs(UnmanagedType.LPWStr)] string chord, int length, int send);
+        internal delegate int PressFn(int vk);
+        internal delegate int PointerFn(int kind, int button, int delta, int x, int y, int shared);
+        internal delegate int LedgerFn();
         internal delegate Gesture GestureFn(int kind, int button, int local, int remote, int pressed);
-        internal static readonly KeyFn Key = NativeFrames.Export<KeyFn>("rd_input_key");
-        internal static readonly TextFn Text = NativeFrames.Export<TextFn>("rd_input_text");
-        internal static readonly PointerFn Pointer = NativeFrames.Export<PointerFn>("rd_input_pointer");
-        internal static readonly RecordFn Record = NativeFrames.Export<RecordFn>("rd_input_record");
-        internal static readonly ReleasesFn Releases = NativeFrames.Export<ReleasesFn>("rd_input_releases");
+        internal static readonly KeyFn Key = NativeFrames.Export<KeyFn>("rd_input_send_key");
+        internal static readonly TextFn Text = NativeFrames.Export<TextFn>("rd_input_send_text");
+        internal static readonly ChordFn Chord = NativeFrames.Export<ChordFn>("rd_input_chord");
+        internal static readonly PressFn Press = NativeFrames.Export<PressFn>("rd_input_press");
+        internal static readonly PointerFn Pointer = NativeFrames.Export<PointerFn>("rd_input_send_pointer");
+        internal static readonly LedgerFn Pending = NativeFrames.Export<LedgerFn>("rd_input_pending");
+        internal static readonly LedgerFn Release = NativeFrames.Export<LedgerFn>("rd_input_release");
         internal static readonly GestureFn GesturePlan = NativeFrames.Export<GestureFn>("rd_input_gesture");
     }
 
-    private static unsafe void SendText(string text)
+    private static void RequireSent(int result)
     {
-        var inputs = new INPUT[checked(text.Length * 2)];
-        fixed (char* source = text)
-        fixed (INPUT* target = inputs)
-            if (InputApi.Text(source, text.Length, target) != 1) throw new ArgumentException("Invalid input text.");
-        Input(inputs);
+        if (result != 1) throw new InputBlockedException(Blocked);
     }
+
+    private static void SendText(string text) => RequireSent(InputApi.Text(text, text.Length));
 
     private static void SendKey(JsonElement a, bool up)
     {
         int extended = a.TryGetProperty("extended", out var ext) ? ext.GetBoolean() ? 1 : 0 : -1;
-        int result = InputApi.Key(a.Int("virtualKey"), a.Int("scanCode"), extended, up ? 1 : 0, out var item);
-        if (result != 1) throw new ArgumentException(result == -2 ? "Invalid scan code." : "Invalid virtual key.");
-        Input(item);
-        InputApi.Record(ref held, item);
+        inputStarted = true;
+        int result = InputApi.Key(a.Int("virtualKey"), a.Int("scanCode"), extended, up ? 1 : 0);
+        if (result < 0) throw new ArgumentException(result == -2 ? "Invalid scan code." : "Invalid virtual key.");
+        RequireSent(result);
     }
 
-    private static unsafe void SendPointer(Point point, string kind, string button, int delta, bool shared)
+    private static void SendPointer(Point point, string kind, string button, int delta, bool shared)
     {
-        var bounds = shared ? System.Windows.Forms.SystemInformation.VirtualScreen : Rectangle.Empty;
-        if (shared && (bounds.Width <= 0 || bounds.Height <= 0)) throw new InputBlockedException("Display geometry unavailable.");
-        INPUT* items = stackalloc INPUT[3];
-        new Span<INPUT>(items, 3).Clear();
-        int n = InputApi.Pointer(PointerKind(kind), ButtonId(button), delta, point.X, point.Y, bounds, items);
-        if (n is < 1 or > 3) throw new ArgumentException("Invalid mouse button.");
-        if (Dispatch((uint)n, items, sizeof(INPUT)) != n) throw new InputBlockedException(Blocked);
-        if (!shared) InputApi.Record(ref held, items[0]);
+        if (!shared) inputStarted = true;
+        int result = InputApi.Pointer(PointerKind(kind), ButtonId(button), delta, point.X, point.Y, shared ? 1 : 0);
+        if (result < 0) throw new ArgumentException("Invalid mouse button.");
+        RequireSent(result);
     }
 
-    [DllImport("user32.dll", EntryPoint = "SendInput", SetLastError = true)]
-    private static extern unsafe uint Dispatch(uint count, INPUT* events, int size);
-    private static unsafe void ReleasePending(bool requireSuccess)
+    private static void ReleasePending(bool requireSuccess)
     {
-        if (held.Count == 0) return;
-        INPUT* pending = stackalloc INPUT[250];
-        new Span<INPUT>(pending, 250).Clear();
-        int count = InputApi.Releases(held, pending);
-        if (count is < 0 or > 250) throw new InvalidDataException("Invalid held input state.");
-        for (int i = 0; i < count; i++)
-            if (Dispatch(1, pending + i, sizeof(INPUT)) == 1) InputApi.Record(ref held, pending[i]);
-        if (requireSuccess && held.Count != 0)
+        if (inputStarted && InputApi.Release() != 1 && requireSuccess)
             throw new InputBlockedException("Windows has not released held input; return to the interactive desktop.");
     }
 }

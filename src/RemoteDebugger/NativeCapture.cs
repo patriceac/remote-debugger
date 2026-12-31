@@ -9,6 +9,70 @@ namespace RemoteDebugger;
 internal sealed class NativeCapture : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct Display
+    {
+        public int X, Y, Width, Height, Primary;
+        public fixed char Name[32];
+    }
+    private unsafe delegate int Select(int index, Display* record, byte* hash);
+    private unsafe delegate int HitTest(int x, int y, byte* hash);
+    private unsafe delegate int ListDisplays(byte* bytes, nuint capacity);
+    private unsafe delegate int State(char* active, char* thread);
+    private unsafe delegate int Bound(char* name, int length);
+    private static readonly Select Target = NativeFrames.Export<Select>("rd_capture_target");
+    private static readonly HitTest PointOnScreen = NativeFrames.Export<HitTest>("rd_capture_point");
+    private static readonly ListDisplays List = NativeFrames.Export<ListDisplays>("rd_capture_monitors");
+    private static readonly State Query = NativeFrames.Export<State>("rd_capture_desktop");
+    private static readonly Bound IsBound = NativeFrames.Export<Bound>("rd_capture_bound");
+
+    internal static unsafe (Rectangle Bounds, string DeviceName, string Id) DisplayAt(int monitor)
+    {
+        Display record;
+        byte* digest = stackalloc byte[32];
+        int result = Target(monitor, &record, digest);
+        if (result == 0) throw new ArgumentException("Monitor index unavailable. Refresh monitors.");
+        if (result != 1) throw new InvalidOperationException("Display layout unavailable.");
+        return (new(record.X, record.Y, record.Width, record.Height), new string(record.Name),
+            Convert.ToHexString(new ReadOnlySpan<byte>(digest, 32)));
+    }
+
+    internal static unsafe (string Id, bool Inside) CheckPoint(int x, int y)
+    {
+        byte* digest = stackalloc byte[32];
+        int result = PointOnScreen(x, y, digest);
+        if (result < 0) throw new InvalidOperationException("Display layout unavailable.");
+        return (Convert.ToHexString(new ReadOnlySpan<byte>(digest, 32)), result == 1);
+    }
+
+    internal static unsafe object Monitors()
+    {
+        byte[] bytes = new byte[2048];
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int length;
+            fixed (byte* p = bytes) length = List(p, (nuint)bytes.Length);
+            if (length <= 0) break;
+            if (length <= bytes.Length) return System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(bytes.AsSpan(0, length));
+            if (attempt == 0) bytes = new byte[length];
+        }
+        throw new InvalidOperationException("Display layout unavailable.");
+    }
+
+    internal static unsafe (string Input, string Thread, bool Available) DesktopState()
+    {
+        char* input = stackalloc char[256];
+        char* thread = stackalloc char[256];
+        int available = Query(input, thread);
+        return (input[0] == 0 ? "<unavailable>" : new string(input),
+            thread[0] == 0 ? "<unavailable>" : new string(thread), available == 1);
+    }
+
+    internal static unsafe bool OnInputDesktop(string name)
+    {
+        fixed (char* p = name) return IsBound(p, name.Length) == 1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Bounds(int Width, int Height);
     private delegate nint Create(Bounds full, int jpegWidth);
     private delegate int View(Storage pool, int preview, out Bounds size, out nint pixels);

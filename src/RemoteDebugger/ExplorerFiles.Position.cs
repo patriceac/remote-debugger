@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
+#if RD_NATIVE_DESKTOP
+using TransferTree = RemoteDebugger.NativeDrop;
+#endif
 
 namespace RemoteDebugger;
 
@@ -70,7 +73,6 @@ internal static partial class ExplorerFiles
         if (names.Length is < 1 or > 256) throw new ArgumentException("Select between 1 and 256 desktop items.");
         return names.Select(name =>
         {
-            TransferTree.ValidateRelativePath(name);
             if (name.Contains('\\') || name.Contains('/')) throw new ArgumentException("Only top-level desktop items can be positioned.");
             return TransferTree.Destination(desktop, name);
         }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

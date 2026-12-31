@@ -74,9 +74,12 @@ fn path_check(value: &str, workspace: bool) -> io::Result<()> {
                     name.as_str(),
                     "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
                 )
-                || ((name.starts_with("COM") || name.starts_with("LPT"))
-                    && name.len() == 4
-                    && name.as_bytes()[3].is_ascii_digit())
+                || name
+                    .strip_prefix("COM")
+                    .or_else(|| name.strip_prefix("LPT"))
+                    .is_some_and(|suffix| {
+                        suffix.chars().count() == 1 && suffix.chars().any(char::is_numeric)
+                    })
         })
         || (!workspace && value.ends_with(['/', '\\']))
     {
@@ -222,7 +225,16 @@ fn drop_directory(reply: &Value) -> io::Result<&str> {
     Ok(path)
 }
 
-fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashSet<String>> {
+/// Relative names are shared by the standalone controller and the Explorer
+/// bridge. Never accept device aliases, empty components or rooted paths.
+pub fn valid_transfer_name(relative: &str) -> bool {
+    relative.encode_utf16().count() <= 259
+        && !relative.contains(':')
+        && !relative.split(['/', '\\']).any(str::is_empty)
+        && path_check(relative, false).is_ok()
+}
+
+pub fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashSet<String>> {
     if !(1..=10000).contains(&entries.len()) {
         return Err(invalid("Invalid transfer manifest length."));
     }
@@ -231,12 +243,8 @@ fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashSet<S
         let source = item["sourcePath"].as_str().ok_or_else(denied)?;
         let relative = item["relativePath"].as_str().ok_or_else(denied)?;
         path_check(source, false)?;
-        path_check(relative, false)?;
         if !Path::new(source).is_absolute()
-            || Path::new(relative).has_root()
-            || relative.contains(':')
-            || relative.encode_utf16().count() > 259
-            || relative.split(['/', '\\']).any(str::is_empty)
+            || !valid_transfer_name(relative)
             || !item["directory"].is_boolean()
             || item["size"].as_u64().is_none_or(|n| n > bulk::LIMIT)
             || !names.insert(relative.replace('/', "\\").to_uppercase())
@@ -700,6 +708,17 @@ mod tests {
     use super::*;
     #[test]
     fn path_boundaries_and_upload_policy_are_preserved() {
+        assert!(valid_transfer_name(r"folder\café.txt"));
+        for invalid in [
+            r"\file",
+            "a//b",
+            "C:/file",
+            "dir/LPT².txt",
+            "a/../b",
+            &"x".repeat(260),
+        ] {
+            assert!(!valid_transfer_name(invalid));
+        }
         assert_eq!(
             drop_directory(&json!({"directory":r"C:\Test"})).unwrap(),
             r"C:\Test"

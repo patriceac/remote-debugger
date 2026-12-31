@@ -2,12 +2,18 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
 internal static unsafe class NativeDrop
 {
+    internal const int MaximumEntries = TransferTree.MaximumEntries;
+    private delegate int CheckName(char* data, int length);
+    private delegate int CheckManifest(byte* data, nuint length);
+    private static readonly CheckName Name = NativeFrames.Export<CheckName>("rd_drop_name");
+    private static readonly CheckManifest Validate = NativeFrames.Export<CheckManifest>("rd_drop_validate");
     private delegate int Collect(char* path, int length, int kind);
     private delegate int Context(int x, int y, int target, char* desktop, int length, Collect collect);
     private delegate int Arrange(int x, int y, char* paths, int length, Cancelled cancelled);
@@ -21,7 +27,7 @@ internal static unsafe class NativeDrop
     private delegate int Check(char* path, int length, int directory, int create);
     private delegate int Describe(char* name, int length, int directory, long size, long modified, byte* output);
     private static readonly Walk Manifest = NativeFrames.Export<Walk>("rd_drop_manifest");
-    private static readonly Check Destination = NativeFrames.Export<Check>("rd_drop_destination");
+    private static readonly Check CheckDestination = NativeFrames.Export<Check>("rd_drop_destination");
     private static readonly Describe Descriptor = NativeFrames.Export<Describe>("rd_drop_descriptor");
 
     private static void VerifyExplorer(int hr, CancellationToken ct)
@@ -80,8 +86,26 @@ internal static unsafe class NativeDrop
         };
     }
 
+    internal static void ValidateRelativePath(string name)
+    {
+        fixed (char* p = name) Verify(Name(p, name?.Length ?? 0), name ?? "");
+    }
+
+    internal static string Destination(string directory, string relative)
+    {
+        ValidateRelativePath(relative);
+        return Safety.UnderRoot(directory, relative);
+    }
+
+    internal static void ValidateManifest(List<TransferEntry> entries)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(entries, Json.Options);
+        fixed (byte* p = bytes)
+            if (Validate(p, (nuint)bytes.Length) != 0) throw new IOException("Invalid remote file manifest.");
+    }
+
     internal static object Listing(string folder, CancellationToken ct) =>
-        Read([Path.GetFullPath(folder)], ct, listing: true).Select(entry => new {
+        Read([folder], ct, listing: true).Select(entry => new {
             Name = entry.RelativePath, path = entry.SourcePath, directory = entry.Directory,
             size = entry.Directory ? (long?)null : entry.Size, modifiedUtc = entry.ModifiedUtc.UtcDateTime
         }).ToArray();
@@ -96,24 +120,20 @@ internal static unsafe class NativeDrop
             try
             {
                 string relative = new(name, 0, count);
-                if (!listing)
-                {
-                    TransferTree.ValidateRelativePath(relative);
-                    if (!names.Add(relative)) throw new IOException("Selected items contain duplicate destination names.");
-                }
+                if (!listing && !names.Add(relative)) throw new IOException("Selected items contain duplicate destination names.");
                 entries.Add(new(new string(path, 0, length), relative, folder != 0, size, DateTime.FromFileTimeUtc(modified)));
                 return 0;
             }
             catch (Exception ex) { error = ex; return 1; } // Never unwind through the native walker.
         }
-        foreach (var source in paths.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var source in paths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
             fixed (char* path = source)
             {
                 int Cancel() => ct.IsCancellationRequested ? 1 : 0;
                 int result = listing ? List(path, source.Length, Add, Cancel) :
-                    Manifest(path, source.Length, TransferTree.MaximumEntries - entries.Count, Add, Cancel);
+                    Manifest(path, source.Length, MaximumEntries - entries.Count, Add, Cancel);
                 if (error != null) throw error;
                 ct.ThrowIfCancellationRequested();
                 Verify(result, source);
@@ -131,10 +151,10 @@ internal static unsafe class NativeDrop
         foreach (var entry in entries)
         {
             ct.ThrowIfCancellationRequested();
-            string target = TransferTree.Destination(directory, entry.RelativePath);
+            string target = Destination(directory, entry.RelativePath);
             fixed (char* path = target)
             {
-                int result = Destination(path, target.Length, entry.Directory ? 1 : 0, 0);
+                int result = CheckDestination(path, target.Length, entry.Directory ? 1 : 0, 0);
                 if (result == -4) conflicts.Add(entry.RelativePath);
                 else Verify(result, entry.RelativePath);
             }
@@ -143,14 +163,14 @@ internal static unsafe class NativeDrop
         foreach (string target in folders)
         {
             ct.ThrowIfCancellationRequested();
-            fixed (char* path = target) Verify(Destination(path, target.Length, 1, 1), target);
+            fixed (char* path = target) Verify(CheckDestination(path, target.Length, 1, 1), target);
         }
         return conflicts.ToArray();
     }
 
     internal static byte[] DescriptorBytes(TransferEntry[] entries)
     {
-        if (entries.Length is < 1 or > TransferTree.MaximumEntries) throw new ArgumentException("Invalid file list.");
+        if (entries.Length is < 1 or > MaximumEntries) throw new ArgumentException("Invalid file list.");
         var data = new byte[4 + entries.Length * 592];
         BinaryPrimitives.WriteInt32LittleEndian(data, entries.Length);
         fixed (byte* bytes = data)
@@ -158,7 +178,6 @@ internal static unsafe class NativeDrop
             for (int i = 0; i < entries.Length; i++)
             {
                 var entry = entries[i];
-                TransferTree.ValidateRelativePath(entry.RelativePath);
                 fixed (char* name = entry.RelativePath)
                     Verify(Descriptor(name, entry.RelativePath.Length, entry.Directory ? 1 : 0, entry.Size,
                         entry.ModifiedUtc.UtcDateTime.ToFileTimeUtc(), bytes + 4 + i * 592), entry.RelativePath);

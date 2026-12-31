@@ -1,5 +1,6 @@
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
+using BulkTransfer = RemoteDebugger.NativeTransfer;
 using Wire = RemoteDebugger.NativeRpc;
 #endif
 

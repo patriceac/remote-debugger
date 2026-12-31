@@ -44,10 +44,14 @@ internal static class SignedOutDesktop
         if (!ProcessIdentity.ProcessIdToSessionId(owner.Id, out int ownerSession) ||
             !IsLogonUi(session, ownerSession, owner.MainModule?.FileName) || !Current()) return null;
         stage("layout");
+#if RD_NATIVE_DESKTOP
+        var (bounds, _, layout) = NativeCapture.DisplayAt(0);
+#else
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (screens.Length == 0) return null;
         var bounds = screens[0].Bounds;
         var layout = DesktopCapture.LayoutId();
+#endif
         bool SameWindow()
         {
             stage("desktop_check");

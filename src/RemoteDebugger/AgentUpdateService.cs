@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
+using BulkTransfer = RemoteDebugger.NativeTransfer;
 using Wire = RemoteDebugger.NativeRpc;
 #endif
 
@@ -217,7 +218,13 @@ public sealed class AgentUpdateService : IDisposable
             string transactionId = ValidateTransactionId(request.Args.Str("transactionId"));
             var transfer = await LoadTransferAsync(transactionId, ct);
             await using (var file = new FileStream(PartialPath(transactionId), FileMode.Open, FileAccess.ReadWrite,
-                FileShare.None, BulkTransfer.ChunkSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                FileShare.None,
+#if RD_NATIVE_DESKTOP
+                BulkTransfer.FileBufferSize,
+#else
+                BulkTransfer.ChunkSize,
+#endif
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 if (file.Length > transfer.Candidate.Size) throw new InvalidDataException("Update exceeds its declared size.");
                 file.Position = file.Length;

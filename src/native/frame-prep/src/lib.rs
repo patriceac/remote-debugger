@@ -66,6 +66,8 @@ mod maintenance_client;
 #[cfg(windows)]
 mod monitors;
 #[cfg(windows)]
+mod desktop_state;
+#[cfg(windows)]
 mod network;
 #[cfg(windows)]
 mod peer_discovery;
@@ -102,8 +104,6 @@ mod user_software;
 mod viewer;
 #[cfg(windows)]
 mod wgc;
-#[cfg(windows)]
-pub use gdi::rd_frame_gdi_copy;
 pub use region::rd_frame_jpeg_region;
 #[cfg(test)]
 mod tests;

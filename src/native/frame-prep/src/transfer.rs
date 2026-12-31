@@ -17,6 +17,41 @@ pub struct Cursor {
     total: i64,
 }
 
+/// # Safety
+/// Each non-null pointer borrows exactly 64 UTF-16 code units until return.
+/// The sender (-1) may restart a stale partial file. A receiver must reject
+/// any other nonzero offset before changing the partial file or its marker.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_transfer_resume(
+    requested: i64,
+    offered: i64,
+    size: i64,
+    previous: *const [u16; 64],
+    current: *const [u16; 64],
+) -> i64 {
+    let Some(hash) = (unsafe { current.as_ref() }) else {
+        return -1;
+    };
+    if !(0..=LIMIT).contains(&size)
+        || !hash
+            .iter()
+            .all(|&c| c <= 127 && (c as u8).is_ascii_hexdigit())
+    {
+        return -1;
+    }
+    let offset = if (0..=size).contains(&requested) && unsafe { previous.as_ref() } == Some(hash) {
+        requested
+    } else {
+        0
+    };
+    match offered {
+        -1 => offset,
+        0 => 0,
+        n if n == offset => n,
+        _ => -1,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn rd_transfer_start(cursor: &mut Cursor, offset: i64, total: i64) -> i32 {
     if !(0..=LIMIT).contains(&total) || !(0..=total).contains(&offset) {
@@ -137,6 +172,21 @@ pub unsafe extern "system" fn rd_transfer_close(buffer: *mut Buffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_can_only_resume_the_requested_matching_prefix() {
+        let hash = [u16::from(b'A'); 64];
+        let stale = [u16::from(b'B'); 64];
+        let resume = |requested, offered, previous: &[u16; 64]| unsafe {
+            rd_transfer_resume(requested, offered, 10, previous, &hash)
+        };
+        assert_eq!(resume(4, -1, &stale), 0);
+        assert_eq!(resume(4, 0, &stale), 0);
+        assert_eq!(resume(4, 4, &stale), -1);
+        assert_eq!(resume(4, 4, &hash), 4);
+        assert_eq!(resume(4, 5, &hash), -1);
+        assert_eq!(resume(11, -1, &hash), 0);
+    }
 
     #[test]
     fn resumed_offsets_are_cumulative_and_acknowledgements_are_ordered() {

@@ -32,6 +32,37 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().collect()
 }
 
+fn valid_name(name: &[u16]) -> bool {
+    String::from_utf16(name).is_ok_and(|s| rd_controller::valid_transfer_name(&s))
+}
+
+/// # Safety
+/// UTF-16 data is borrowed only for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_drop_name(data: *const u16, len: i32) -> i32 {
+    if data.is_null() || !(1..=259).contains(&len) {
+        return INVALID;
+    }
+    if valid_name(unsafe { std::slice::from_raw_parts(data, len as usize) }) {
+        0
+    } else {
+        INVALID
+    }
+}
+
+/// # Safety
+/// The caller lends one complete UTF-8 manifest for the synchronous check.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_drop_validate(data: *const u8, len: usize) -> i32 {
+    let Some(bytes) = (unsafe { crate::identity::bytes(data, len) }) else {
+        return INVALID;
+    };
+    match serde_json::from_slice::<Vec<serde_json::Value>>(bytes) {
+        Ok(items) if rd_controller::validate_transfer_entries(&items).is_ok() => 0,
+        _ => INVALID,
+    }
+}
+
 // The host pins a single path only for the synchronous call.
 unsafe fn path_arg(data: *const u16, len: i32) -> Result<OsString, i32> {
     if data.is_null() || !(1..=32767).contains(&len) {
@@ -96,14 +127,14 @@ impl Manifest {
             return Err(TOO_MANY);
         }
         let name = wide(relative.as_os_str());
-        if !(1..=259).contains(&name.len()) {
+        if !(1..=259).contains(&name.len()) || !valid_name(&name) {
             return Err(INVALID);
         }
         let info = fs::symlink_metadata(path).map_err(code)?;
         if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(REPARSE);
         }
-        // The visitor rejects invalid or duplicate relative names before descent.
+        // The visitor rejects duplicate relative names before descent.
         self.emit(path, &name, &info)?;
         self.remaining -= 1;
         if info.is_dir() {
@@ -240,7 +271,7 @@ pub unsafe extern "system" fn rd_drop_descriptor(
         return INVALID;
     }
     let name = unsafe { std::slice::from_raw_parts(name, len as usize) };
-    if name.contains(&0) {
+    if !valid_name(name) {
         return INVALID;
     }
     out.fill(0);

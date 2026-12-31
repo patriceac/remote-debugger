@@ -8,8 +8,12 @@ namespace RemoteDebugger;
 // surface owns focus, so it must explicitly opt in to keyboard selection.
 internal sealed class RemoteScreenView : PictureBox
 {
+#if RD_NATIVE_DESKTOP
+    private NativeViewer.MouseMove lastMove;
+#else
     private Point? lastMousePosition;
     private long lastMouseMove;
+#endif
     private readonly SharedCursor peerCursor = new();
     private DesktopGeometry? cursorGeometry;
 
@@ -28,11 +32,16 @@ internal sealed class RemoteScreenView : PictureBox
 
     internal static PointF? MapCursor(DesktopGeometry geometry, Size size, Point point)
     {
+#if RD_NATIVE_DESKTOP
+        return NativeViewer.Cursor(geometry.X, geometry.Y, geometry.Width, geometry.Height,
+            size.Width, size.Height, point.X, point.Y, out float x, out float y) == 1 ? new PointF(x, y) : null;
+#else
         if (geometry.Width <= 0 || geometry.Height <= 0 || size.Width <= 0 || size.Height <= 0 ||
             !new Rectangle(geometry.X, geometry.Y, geometry.Width, geometry.Height).Contains(point)) return null;
         float scale = Math.Min((float)size.Width / geometry.Width, (float)size.Height / geometry.Height);
         return new PointF((size.Width - geometry.Width * scale) / 2 + (point.X - geometry.X) * scale,
             (size.Height - geometry.Height * scale) / 2 + (point.Y - geometry.Y) * scale);
+#endif
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -53,6 +62,11 @@ internal sealed class RemoteScreenView : PictureBox
 
     protected override bool IsInputKey(Keys keyData) => true;
 
+#if RD_NATIVE_DESKTOP
+    internal void ResetMouseMove() => lastMove = default;
+    internal bool ShouldForwardMouseMove(Point position, long now) =>
+        NativeViewer.Move(ref lastMove, position.X, position.Y, now) == 1;
+#else
     internal void ResetMouseMove() => lastMousePosition = null;
 
     internal bool ShouldForwardMouseMove(Point position, long now)
@@ -63,6 +77,7 @@ internal sealed class RemoteScreenView : PictureBox
         lastMouseMove = now;
         return true;
     }
+#endif
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {

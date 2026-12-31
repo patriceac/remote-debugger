@@ -3,6 +3,9 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
+#if RD_NATIVE_DESKTOP
+using TransferTree = RemoteDebugger.NativeDrop;
+#endif
 
 namespace RemoteDebugger;
 

@@ -54,12 +54,14 @@ public static partial class Native
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AttachThreadInput(uint current, uint other, bool attach);
     [DllImport("user32.dll")] private static extern bool PeekMessage(IntPtr message, IntPtr window, uint min, uint max, uint remove);
+#if !RD_NATIVE_DESKTOP
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public UNION data; }
     [StructLayout(LayoutKind.Explicit)] private struct UNION { [FieldOffset(0)] public MOUSE mouse; [FieldOffset(0)] public KEY key; }
     [StructLayout(LayoutKind.Sequential)] private struct MOUSE { public int x, y; public uint data, flags, time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] private struct KEY { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
+#endif
     public static bool IsElevated() => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     private static IntPtr Focus(int pid)
     {
@@ -141,8 +143,8 @@ public static partial class Native
 
     internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
     private const string Blocked = "Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally.";
-    private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
 #if !RD_NATIVE_DESKTOP
+    private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
 #endif
     public static object Inspect(int pid)
@@ -163,7 +165,11 @@ public static partial class Native
     public static void TypeText(int pid, string text)
     {
         if (text.Length > 8192) throw new ArgumentException("Text exceeds 8192 characters."); Focus(pid);
+#if RD_NATIVE_DESKTOP
+        if (text.Length != 0) SendText(text);
+#else
         foreach (char c in text) Input(new INPUT { type = 1, data = new UNION { key = new KEY { scan = c, flags = 4 } } }, new INPUT { type = 1, data = new UNION { key = new KEY { scan = c, flags = 6 } } });
+#endif
     }
     private static void TypeTextIntoFocusedControl(string text)
     {
@@ -184,6 +190,12 @@ public static partial class Native
     }
     public static void Key(int pid, string chord)
     {
+#if RD_NATIVE_DESKTOP
+        if (InputApi.Chord(chord, chord.Length, 0) != 1)
+            throw new ArgumentException("Use a key or modifier chord such as CTRL+A, ENTER or F5.");
+        Focus(pid);
+        RequireSent(InputApi.Chord(chord, chord.Length, 1));
+#else
         var map = new Dictionary<string, ushort> { ["CTRL"] = 17, ["ALT"] = 18, ["SHIFT"] = 16, ["ENTER"] = 13, ["TAB"] = 9, ["ESCAPE"] = 27, ["BACKSPACE"] = 8, ["DELETE"] = 46, ["LEFT"] = 37, ["RIGHT"] = 39, ["UP"] = 38, ["DOWN"] = 40, ["SPACE"] = 32 };
         for (char c = 'A'; c <= 'Z'; c++) map[c.ToString()] = c;
         for (int i = 1; i <= 12; i++) map["F" + i] = (ushort)(111 + i);
@@ -191,12 +203,22 @@ public static partial class Native
         if (parts.Length is < 1 or > 4 || parts.Distinct().Count() != parts.Length || parts.Any(x => !map.ContainsKey(x)) || parts.SkipLast(1).Any(x => x is not ("CTRL" or "ALT" or "SHIFT")) || parts[^1] is "CTRL" or "ALT" or "SHIFT") throw new ArgumentException("Use a key or modifier chord such as CTRL+A, ENTER or F5.");
         Focus(pid); foreach (string p in parts) Input(new INPUT { type = 1, data = new UNION { key = new KEY { vk = map[p] } } });
         foreach (string p in parts.Reverse()) Input(new INPUT { type = 1, data = new UNION { key = new KEY { vk = map[p], flags = 2 } } });
+#endif
     }
     public static void Mouse(int pid, int x, int y)
     {
-        Focus(pid); var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
+        Focus(pid);
+#if RD_NATIVE_DESKTOP
+        var bounds = NativeCapture.DisplayAt(-1).Bounds;
+#else
+        var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
+#endif
         if (!bounds.Contains(x, y)) throw new ArgumentException("Mouse coordinates are outside the virtual screen.");
+#if RD_NATIVE_DESKTOP
+        SendPointer(new(x, y), "click", "left", 0, shared: false);
+#else
         SetCursorPos(x, y); Input(new INPUT { data = new UNION { mouse = new MOUSE { flags = 2 } } }, new INPUT { data = new UNION { mouse = new MOUSE { flags = 4 } } });
+#endif
     }
     private static readonly object InputLock = new();
 #if !RD_NATIVE_DESKTOP
@@ -204,7 +226,7 @@ public static partial class Native
     private static readonly HashSet<string> HeldButtons = new();
     private static bool HasHeldInput => HeldKeys.Count > 0 || HeldButtons.Count > 0;
 #else
-    private static bool HasHeldInput => held.Count != 0;
+    private static bool HasHeldInput => inputStarted && InputApi.Pending() != 0;
 #endif
     private static long lastInput = Environment.TickCount64;
     private static readonly System.Threading.Timer InputWatchdog = new(_ => CheckInputWatchdog(), null, 1000, 1000);
@@ -219,6 +241,18 @@ public static partial class Native
         lock (InputLock)
             if ((HasHeldInput || SharedMouse.Dragging) && Environment.TickCount64 - lastInput > 3000) ReleaseAllInput();
     }
+    private static void CheckPointer(JsonElement args, bool moving)
+    {
+#if RD_NATIVE_DESKTOP
+        var (id, inside) = NativeCapture.CheckPoint(moving ? args.Int("x") : 0, moving ? args.Int("y") : 0);
+#else
+        var id = DesktopCapture.LayoutId();
+        bool inside = !moving || System.Windows.Forms.Screen.AllScreens.Any(s => s.Bounds.Contains(args.Int("x"), args.Int("y")));
+#endif
+        if (args.Str("layoutId") != id) { ReleaseAllInput(); throw new InvalidOperationException("Display geometry changed. Refresh the screen before sending input."); }
+        if (moving && !inside) throw new ArgumentException("Pointer is outside all displays.");
+    }
+
     internal static object HandleSharedInput(JsonElement a)
     {
         if (SignedOutDesktop.NeedsDispatch) return SignedOutDesktop.Invoke(() => HandleSharedInput(a));
@@ -235,12 +269,9 @@ public static partial class Native
             lock (InputLock)
             {
                 DesktopCapture.RequireDesktop();
-                if (a.Str("layoutId") != DesktopCapture.LayoutId()) { ReleaseAllInput(); throw new InvalidOperationException("Display geometry changed. Refresh the screen before sending input."); }
-                if (kind is not ("pointer" or "pointerLeave"))
-                {
-                    if (!System.Windows.Forms.Screen.AllScreens.Any(s => s.Bounds.Contains(a.Int("x"), a.Int("y")))) throw new ArgumentException("Pointer is outside all displays.");
-                    lastInput = Environment.TickCount64;
-                }
+                bool moving = kind is not ("pointer" or "pointerLeave");
+                CheckPointer(a, moving);
+                if (moving) lastInput = Environment.TickCount64;
                 return SharedMouse.Apply(a);
             }
         }
@@ -309,15 +340,14 @@ public static partial class Native
             if (kind == "text") { TypeTextIntoFocusedControl(a.Str("text")); return; }
             if (kind is "move" or "down" or "up" or "wheel")
             {
-                if (a.Str("layoutId") != DesktopCapture.LayoutId()) { ReleaseAllInput(); throw new InvalidOperationException("Display geometry changed. Refresh the screen before sending input."); }
+                CheckPointer(a, true);
                 int x = a.Int("x"), y = a.Int("y");
-                if (!System.Windows.Forms.Screen.AllScreens.Any(s => s.Bounds.Contains(x, y))) throw new ArgumentException("Pointer is outside all displays.");
-                SetCursorPos(x, y);
-                if (kind == "move") return;
 #if RD_NATIVE_DESKTOP
                 SendPointer(new(x, y), kind, a.Str("button", "left"), kind == "wheel" ? a.Int("delta") : 0, shared: false);
                 return;
 #else
+                SetCursorPos(x, y);
+                if (kind == "move") return;
                 string button = a.Str("button", "left"); uint flags = (button, kind) switch { ("left", "down") => 2, ("left", "up") => 4, ("right", "down") => 8, ("right", "up") => 16, ("middle", "down") => 32, ("middle", "up") => 64, (_, "wheel") => 0x0800, _ => throw new ArgumentException("Invalid mouse button.") };
                 Input(new INPUT { data = new UNION { mouse = new MOUSE { flags = flags, data = kind == "wheel" ? unchecked((uint)Math.Clamp(a.Int("delta"), -1200, 1200)) : 0 } } });
                 if (kind == "down") HeldButtons.Add(button); if (kind == "up") HeldButtons.Remove(button); return;
@@ -341,9 +371,13 @@ public static partial class Native
         }
     }
     internal static void PressClockSpace() => PressSignInKey(32);
+#if RD_NATIVE_DESKTOP
+    private static void PressSignInKey(ushort key) => RequireSent(InputApi.Press(key));
+#else
     private static void PressSignInKey(ushort key) => Input(
         new INPUT { type = 1, data = new UNION { key = new KEY { vk = key } } },
         new INPUT { type = 1, data = new UNION { key = new KEY { vk = key, flags = 2 } } });
+#endif
     public static void ReleaseAllInput(bool requireSuccess = false)
     {
         if (SignedOutDesktop.NeedsDispatch)

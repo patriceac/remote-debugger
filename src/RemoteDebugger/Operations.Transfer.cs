@@ -4,6 +4,7 @@ using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
 using Wire = RemoteDebugger.NativeRpc;
+using BulkTransfer = RemoteDebugger.NativeTransfer;
 #endif
 
 namespace RemoteDebugger;
@@ -14,8 +15,7 @@ public sealed partial class Operations
     private const int TransferBufferSize = NativeTransfer.FileBufferSize;
     private static async Task<BinaryInfo> TransferInfoAsync(string path, CancellationToken ct)
     {
-        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, TransferBufferSize,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var file = NativeTransfer.OpenSource(path);
         return new BinaryInfo(path, file.Length, await NativeTransfer.HashAsync(file, ct), FileVersionInfo.GetVersionInfo(path).FileVersion);
     }
 #else
@@ -48,16 +48,15 @@ public sealed partial class Operations
                     ?? throw new InvalidDataException("Missing transfer metadata.");
                 await using (var file = new FileStream(partial, FileMode.Open, FileAccess.ReadWrite, FileShare.None, TransferBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
+#if RD_NATIVE_DESKTOP
+                    if (!NativeTransfer.ValidSize(upload.Size, file.Length)) throw new InvalidDataException("Invalid upload resume offset.");
+#endif
                     file.Position = file.Length;
                     initial = file.Length; watch.Restart();
                     Report(upload.Path, true, "transferring", file.Length, upload.Size);
                     await Wire.WriteAsync(channel, Reply.Success(request.Id, new { offset = file.Length, size = upload.Size }), ct);
                     void Received(long bytes) { Report(upload.Path, true, "transferring", bytes, upload.Size); activity(); }
-#if RD_NATIVE_DESKTOP
-                    await NativeTransfer.CopyAsync(channel, file, file.Length, upload.Size, false, Received, ct);
-#else
                     await BulkTransfer.ReceiveAsync(channel, file, file.Length, upload.Size, Received, ct);
-#endif
                 }
                 Report(upload.Path, true, "verifying", upload.Size, upload.Size);
                 var result = await ExecuteAsync("upload.commit", Json.Element(new { transfer = id }), ct);
@@ -73,21 +72,18 @@ public sealed partial class Operations
 #if RD_NATIVE_DESKTOP
                 if (!NativeTransfer.ValidSize(file.Length)) throw new ArgumentOutOfRangeException(nameof(file));
                 string hash = await NativeTransfer.HashAsync(file, ct);
+                long offset = NativeTransfer.DownloadOffset(request.Args.Long("offset"), null, file.Length, request.Args.Str("sha256"), hash);
 #else
                 string hash = Convert.ToHexString(await SHA256.HashDataAsync(file, ct));
-#endif
                 long offset = request.Args.Str("sha256") == hash ? request.Args.Long("offset") : 0;
                 if (offset < 0 || offset > file.Length) offset = 0;
+#endif
                 file.Position = offset;
                 initial = offset; watch.Restart();
                 Report(path, false, "transferring", offset, file.Length);
                 await Wire.WriteAsync(channel, Reply.Success(request.Id, new { offset, size = file.Length, sha256 = hash }), ct);
                 void Sent(long bytes) { Report(path, false, "transferring", bytes, file.Length); activity(); }
-#if RD_NATIVE_DESKTOP
-                await NativeTransfer.CopyAsync(file, channel, offset, file.Length, true, Sent, ct);
-#else
                 await BulkTransfer.SendAsync(file, channel, offset, file.Length, Sent, ct);
-#endif
                 Report(path, false, "complete", file.Length, file.Length);
                 await Wire.WriteAsync(channel, Reply.Success(request.Id, new { verified = true, sha256 = hash }), ct);
             }

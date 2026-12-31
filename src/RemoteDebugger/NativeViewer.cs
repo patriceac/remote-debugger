@@ -9,6 +9,13 @@ internal static class NativeViewer
     private delegate int Plan(int route, int flags, int fps, int monitor, int seconds, out Metadata result,
         [System.Runtime.InteropServices.Out] byte[] output);
     private delegate int Ack(int android, int route, byte kind);
+    internal delegate int Project(int left, int top, int width, int height, int viewWidth, int viewHeight,
+        int x, int y, out float screenX, out float screenY);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    internal struct MouseMove { private long time; private int x, y, valid; }
+    internal delegate int Forward(ref MouseMove state, int x, int y, long now);
+    internal static readonly Project Cursor = NativeFrames.Export<Project>("rd_viewer_cursor");
+    internal static readonly Forward Move = NativeFrames.Export<Forward>("rd_viewer_move");
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct Metadata { public int Seconds, Flags; }
     private static readonly Plan Negotiate = NativeFrames.Export<Plan>("rd_viewer_request");

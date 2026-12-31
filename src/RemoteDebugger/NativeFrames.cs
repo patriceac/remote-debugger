@@ -17,7 +17,7 @@ internal static class NativeFrames
 {
     private delegate int Rows(nint a, int pitchA, nint b, int pitchB, int width, int height);
     [UnmanagedFunctionPointer(CallingConvention.Winapi, SetLastError = true)]
-    private delegate int Gdi(nint dst, nint src, int x, int y, int width, int height);
+    private delegate int Gdi(nint dst, int x, int y, int width, int height);
     internal enum GpuOp { Acquire = 1, Map, Lock, Unlock, Unmap, Release }
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     internal delegate int GpuStep(GpuOp op, uint waitMs, out nint data, out int pitch);
@@ -29,19 +29,19 @@ internal static class NativeFrames
     internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Rows CopyRows = Export<Rows>("rd_frame_copy");
-    private static readonly Gdi CopyDc = Export<Gdi>("rd_frame_gdi_copy");
+    private static readonly Gdi CopyDc = Export<Gdi>("rd_capture_gdi");
     private static readonly Rows Scale = Export<Rows>("rd_frame_copy_half");
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
     private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");
     private static readonly Jpeg Encode = Export<Jpeg>("rd_frame_jpeg_encode");
     private static readonly Free FreeJpeg = Export<Free>("rd_frame_jpeg_free");
 
-    internal static void CopyGdi(Graphics destination, nint source, Rectangle bounds)
+    internal static void CopyGdi(Graphics destination, Rectangle bounds)
     {
         nint target = destination.GetHdc();
         try
         {
-            int result = CopyDc(target, source, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            int result = CopyDc(target, bounds.X, bounds.Y, bounds.Width, bounds.Height);
             if (result == 0) throw new System.ComponentModel.Win32Exception();
             if (result != 1) throw new InvalidDataException("Invalid GDI frame surface.");
         }
