@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,7 +11,6 @@ namespace RemoteDebugger;
 internal sealed record CatalogEntry(string Id, string Name, string Version, string Kind, string Source, string WingetId,
     string Publisher, string PublisherSha256, string Sha256, int Size, string Signature)
 {
-#if !RD_NATIVE_DESKTOP
     internal const int ChunkSize = 1024 * 1024;
     internal const int MaximumSize = 512 * ChunkSize;
     internal string Extension => Kind switch { "msi" => ".msi", "msix" => ".msix", _ => ".exe" };
@@ -49,12 +49,10 @@ internal sealed record CatalogEntry(string Id, string Name, string Version, stri
         entry.Verify(order);
         return entry;
     }
-#endif
 }
 
 internal sealed record WingetResult(string Name, string Id, string Version);
 
-#if !RD_NATIVE_DESKTOP
 internal sealed class CatalogCandidate(CatalogEntry entry, string file, DirectoryInfo? download = null) : IDisposable
 {
     internal CatalogEntry Entry => entry;

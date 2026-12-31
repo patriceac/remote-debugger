@@ -19,6 +19,7 @@ internal static class NativeFrames
     private delegate int Jpeg(nint src, int pitch, int width, int height, int alpha, int targetWidth, int targetHeight, int quality, out nint packet, out double jpegMs);
     private delegate void Free(nint packet, int length);
     private static readonly nint Module = SupportInstaller.UpdateGuard.LoadFramePrep();
+    internal static nint MaintenanceStep => NativeLibrary.GetExport(Module, "rd_maintenance_page_step");
     internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Rows CopyRows = Export<Rows>("rd_frame_copy");

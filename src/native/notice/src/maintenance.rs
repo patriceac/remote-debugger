@@ -1,5 +1,5 @@
-//! Presentation only. The signed modal owner retains the catalog, identity,
-//! job checks, prompts and handlers. The DLL only returns UI notifications.
+//! Native maintenance and Add Application pages. The signed caller owns the
+//! model and handles catalog checks, identity and job submission.
 mod application;
 mod modal;
 mod paint;
@@ -91,8 +91,8 @@ struct Display {
 }
 
 impl Display {
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        let view: Self = serde_json::from_slice(bytes).ok()?;
+    fn validated(self) -> Option<Self> {
+        let view = self;
         let ok = |s: &str| !s.contains('\0') && s.encode_utf16().count() < 32768;
         let valid = if let Some(add) = &view.add {
             view.options.is_empty() && add.valid(&view, ok)
@@ -814,61 +814,6 @@ unsafe extern "system" fn procedure(
 fn guard<T: Default>(f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_default()
 }
-unsafe fn read(bytes: *const u8, size: u32) -> Option<Rc<Display>> {
-    if bytes.is_null() || size == 0 || size as usize > MAX_SIZE {
-        return None;
-    }
-    // The pinned host owns this input array for the duration of this call.
-    Display::parse(unsafe { std::slice::from_raw_parts(bytes, size as usize) }).map(Rc::new)
-}
-
-/// Returns an opaque, UI-thread-local handle, or zero on failure.
-/// # Safety
-/// The caller supplies size valid bytes for the duration of this call.
-#[cfg(test)]
-pub unsafe extern "system" fn rd_maintenance_open(
-    host: HWND,
-    owner: HWND,
-    bytes: *const u8,
-    size: u32,
-) -> u64 {
-    guard(|| {
-        unsafe { read(bytes, size) }
-            .and_then(|d| Dialog::open(host, owner, d))
-            .unwrap_or_default()
-    })
-}
-/// # Safety
-/// The caller supplies size valid bytes for the duration of this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_maintenance_update(
-    token: u64,
-    bytes: *const u8,
-    size: u32,
-) -> u32 {
-    guard(|| {
-        let Some(view) = lookup(token) else { return 0 };
-        if !view.updating.get()
-            && unsafe { read(bytes, size) }.is_some_and(|d| view.present(d, false))
-        {
-            return 1;
-        }
-        view.event(FAILURE);
-        0
-    })
-}
-/// Low DWORD: 0 failed, 1 idle, 2 cancel, 3/4 tab, 5 selection, 6 primary,
-/// 7 find, 8 query changed, 9 back, 10 double click. For 5 and 10 only, the
-/// high DWORD contains the displayed zero-based index.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_maintenance_poll(token: u64) -> u64 {
-    guard(|| lookup(token).map_or(FAILURE, |view| view.poll()))
-}
-#[cfg(test)]
-pub extern "system" fn rd_maintenance_close(token: u64) -> u32 {
-    guard(|| remove(token) as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -879,8 +824,10 @@ mod tests {
             "Options":["Demo","Search…","Browse…"],"Selected":0,"Debugger":false,"Busy":false,"CanChoose":true,
             "CanSubmit":true,"Failed":false,"Done":false,"Dark":false,"HighContrast":false})
     }
-    fn parse(value: &serde_json::Value) -> Option<Display> {
-        Display::parse(&serde_json::to_vec(value).unwrap())
+    pub(super) fn parse(value: &serde_json::Value) -> Option<Display> {
+        serde_json::from_value::<Display>(value.clone())
+            .ok()?
+            .validated()
     }
     #[test]
     fn disabled_stale_and_invalid_choices_never_issue_primary() {
@@ -932,9 +879,7 @@ mod tests {
             };
             let owner = parent();
             let host = parent();
-            let bytes = serde_json::to_vec(&sample).unwrap();
-            let token = rd_maintenance_open(host, owner, bytes.as_ptr(), bytes.len() as u32);
-            assert_ne!(token, 0);
+            let token = Dialog::open(host, owner, Rc::new(parse(&sample).unwrap())).unwrap();
             let state = lookup(token).unwrap();
             let children = state.children.get();
             let root = state.surface.get();
@@ -951,8 +896,7 @@ mod tests {
                 SendMessageW(results, LB_GETITEMHEIGHT, 0, 0),
                 state.layout.get().row_height() as isize
             );
-            let mut query_buf = [0u16; 101];
-            assert_eq!(rd_maintenance_query(token, query_buf.as_mut_ptr(), 101), 0);
+            assert!(state.query_text().is_none());
             let d = state.current.borrow().clone();
             assert!(state.application_command(&d, QUERY, EN_CHANGE as usize));
             assert_eq!(state.pending.get(), CHANGED);
@@ -964,11 +908,7 @@ mod tests {
             sample["Add"]["Review"] = serde_json::json!({"Title":"Example","Labels":["Version","Publisher","Source","Installer"],
                 "Values":["1.0","Example","File","Example"],"Verified":"Signature","TitleTip":"Title","PublisherTip":"Company","SourceTip":"File"});
             sample["Add"]["Secondary"] = "Back".into();
-            let bytes = serde_json::to_vec(&sample).unwrap();
-            assert_eq!(
-                rd_maintenance_update(token, bytes.as_ptr(), bytes.len() as u32),
-                1
-            );
+            assert!(state.present(Rc::new(parse(&sample).unwrap()), false));
             let d = state.current.borrow().clone();
             assert_eq!(d.event(CLOSE, 0), Some(BACK));
             assert_eq!(d.event(SECOND, 0), None);
@@ -982,7 +922,7 @@ mod tests {
                 GetWindowLongW(children[VERIFIED], GWL_STYLE) as u32 & WS_VISIBLE,
                 WS_VISIBLE
             );
-            assert_eq!(rd_maintenance_close(token), 1);
+            assert!(remove(token));
             DestroyWindow(host);
             DestroyWindow(owner);
         }
@@ -1010,15 +950,13 @@ mod tests {
             let owner = parent();
             let host = parent();
             let mut payload = sample();
-            let bytes = serde_json::to_vec(&payload).unwrap();
-            let token = rd_maintenance_open(host, owner, bytes.as_ptr(), bytes.len() as u32);
-            assert_ne!(token, 0);
+            let token = Dialog::open(host, owner, Rc::new(parse(&payload).unwrap())).unwrap();
             let state = lookup(token).unwrap();
             let children = state.children.get();
             let root = state.surface.get();
             assert_eq!(IsWindowVisible(host), 0);
             assert_eq!(IsWindowVisible(root), 0);
-            assert_eq!(rd_maintenance_poll(token), FAILURE);
+            assert_eq!(state.poll(), FAILURE);
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             SendMessageW(root, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as isize);
@@ -1056,23 +994,19 @@ mod tests {
             assert_eq!(state.pending.get(), IDLE);
             state.event(6);
             payload["CanSubmit"] = false.into();
-            let disabled = serde_json::to_vec(&payload).unwrap();
-            assert_eq!(
-                rd_maintenance_update(token, disabled.as_ptr(), disabled.len() as u32),
-                1
-            );
+            assert!(state.present(Rc::new(parse(&payload).unwrap()), false));
             assert_eq!(state.pending.get(), IDLE);
             assert_eq!(IsWindowEnabled(children[PRIMARY]), 0);
             state.event(CANCEL);
             state.event(6);
             assert_eq!(state.pending.get(), CANCEL);
-            assert_eq!(rd_maintenance_update(token, null(), 0), 0);
+            state.event(FAILURE);
             assert_eq!(state.pending.get(), FAILURE);
             let tips = state.tips.get();
-            assert_eq!(rd_maintenance_close(token), 1);
+            assert!(remove(token));
             assert_eq!(IsWindow(tips), 0);
             assert_eq!(IsWindow(root), 0);
-            assert_eq!(rd_maintenance_close(token), 0);
+            assert!(!remove(token));
             DestroyWindow(host);
             DestroyWindow(owner);
         }

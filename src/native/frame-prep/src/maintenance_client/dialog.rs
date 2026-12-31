@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod picker;
 mod view;
 
 struct Choice {
@@ -121,21 +122,35 @@ fn load(client: &Controller, cancelled: &(dyn Fn() -> bool + Sync)) -> io::Resul
     })
 }
 
-struct Worker {
-    cancel: Arc<AtomicBool>,
-    task: thread::JoinHandle<io::Result<Update>>,
+// Dropping the owner cancels outstanding work. The detached worker keeps
+// its inputs alive until it has stopped using them.
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
-impl Drop for Page {
-    fn drop(&mut self) {
-        if let Some(worker) = &self.worker {
-            worker.cancel.store(true, Ordering::Release);
-        }
+struct Worker<T> {
+    _cancel: CancelOnDrop,
+    task: thread::JoinHandle<T>,
+}
+
+impl<T: Send + 'static> Worker<T> {
+    fn spawn(
+        work: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> T + Send + 'static,
+    ) -> io::Result<Self> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let task = thread::Builder::new().spawn(move || work(&|| flag.load(Ordering::Acquire)))?;
+        Ok(Self {
+            _cancel: CancelOnDrop(cancel),
+            task,
+        })
     }
 }
 
 enum Prompt {
-    Add,
     Remove(String),
     Rollback(Submission),
 }
@@ -153,7 +168,8 @@ struct Page {
     fingerprint: String,
     model: Model,
     prompt: Option<Prompt>,
-    worker: Option<Worker>,
+    worker: Option<Worker<io::Result<Update>>>,
+    picker: Option<picker::Picker>,
     due: Instant,
     output: Vec<u8>,
 }
@@ -171,6 +187,7 @@ impl Page {
                 },
                 prompt: None,
                 worker: None,
+                picker: None,
                 due: Instant::now(),
                 output: Vec::new(),
             },
@@ -184,16 +201,11 @@ impl Page {
         + 'static,
     ) -> io::Result<()> {
         let root = self.root.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let task = thread::Builder::new().spawn(move || {
-            let client = catalog::online(catalog::authorize(&root)?)?;
-            work(&client, &|| flag.load(Ordering::Acquire))
-        })?;
         // A mutation replaces any older status read. Its late reply is discarded.
-        if let Some(previous) = self.worker.replace(Worker { cancel, task }) {
-            previous.cancel.store(true, Ordering::Release);
-        }
+        self.worker = Some(Worker::spawn(move |cancel| {
+            let client = catalog::online(catalog::authorize(&root)?)?;
+            work(&client, cancel)
+        })?);
         Ok(())
     }
 
@@ -254,6 +266,22 @@ impl Page {
 
     fn step(&mut self, action: u64, input: &[u8]) -> io::Result<Option<Value>> {
         let invalid = io::ErrorKind::InvalidInput;
+        if let Some(picker) = &mut self.picker {
+            if action != 2 {
+                match picker.step(action, input, &self.model, &self.root)? {
+                    picker::Reply::Continue(reply) => return Ok(reply),
+                    picker::Reply::Added(entry) => {
+                        entry.verify_signed()?;
+                        let m = &mut self.model;
+                        m.packages.retain(|p| p.id != entry.id);
+                        m.selected = m.packages.len();
+                        m.packages.push((*entry).into());
+                    }
+                }
+            }
+            self.picker = None;
+            return Ok(Some(json!({"done":true})));
+        }
         if let Some(prompt) = self.prompt.take() {
             match (action, prompt) {
                 (8, _) => {} // declined or closed
@@ -265,14 +293,6 @@ impl Page {
                         Ok(Update::Removed(id))
                     })?;
                 }
-                (9, Prompt::Add) => {
-                    let entry: Entry = serde_json::from_slice(input)?;
-                    entry.verify_signed()?;
-                    let m = &mut self.model;
-                    m.packages.retain(|p| p.id != entry.id);
-                    m.selected = m.packages.len();
-                    m.packages.push(entry.into());
-                }
                 _ => return Err(invalid.into()),
             }
         } else if action == 1 {
@@ -282,7 +302,7 @@ impl Page {
         } else if !self.model.busy {
             let m = &mut self.model;
             match action {
-                0 => {} // initial paint before entering the modal loop
+                0 | 11 => {} // initial paint or return from Add Application
                 3 | 4 => m.debugger = action == 4,
                 6 => {
                     let order = m.submission().ok_or(invalid)?;
@@ -305,8 +325,10 @@ impl Page {
                     } else {
                         match index - m.packages.len().max(1) {
                             command @ (0 | 1) => {
-                                self.prompt = Some(Prompt::Add);
-                                return Ok(Some(json!({"browse":command == 1})));
+                                let picker = picker::Picker::new(command == 1);
+                                let child = picker.display(m);
+                                self.picker = Some(picker);
+                                return Ok(Some(json!({"child":child})));
                             }
                             2 => {
                                 let item = m
@@ -358,7 +380,7 @@ pub unsafe extern "system" fn rd_maintenance_page_step(
     len: usize,
     data: *mut *const u8,
 ) -> i32 {
-    if page.is_null() || data.is_null() || len > 8192 || (len != 0 && input.is_null()) {
+    if page.is_null() || data.is_null() || len > 4 * 32768 || (len != 0 && input.is_null()) {
         return -1;
     }
     let page = unsafe { &mut *page.cast::<Page>() };

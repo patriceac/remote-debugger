@@ -6,15 +6,16 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-// The parent modal thread lends its HWND to the existing confirmation and
-// Add Application dialogs. Rust owns the selection and pending operation.
-internal sealed class MaintenanceForm : NativeMaintenanceDialog
+// Both native modules are loaded through the installed desktop's update guard.
+internal sealed class MaintenanceForm : IDisposable
 {
     private delegate nint OpenPage(byte[] input, nuint length);
-    private delegate int Advance(SafeHandle page, ulong action, byte[] input, nuint length, out nint data);
+    private delegate int DarkMode();
+    private delegate uint RunModal(nint owner, SafeHandle page, nint step, DarkMode dark);
     private delegate void ClosePage(nint page);
     private static readonly OpenPage Open = NativeFrames.Export<OpenPage>("rd_maintenance_page_open");
-    private static readonly Advance Step = NativeFrames.Export<Advance>("rd_maintenance_page_step");
+    private static readonly RunModal Run = Marshal.GetDelegateForFunctionPointer<RunModal>(
+        NativeLibrary.GetExport(SupportInstaller.UpdateGuard.LoadNotice(), "rd_maintenance_run"));
     private static readonly ClosePage Release = NativeFrames.Export<ClosePage>("rd_maintenance_page_close");
 
     private sealed class Page : SafeHandle
@@ -29,51 +30,23 @@ internal sealed class MaintenanceForm : NativeMaintenanceDialog
     }
 
     private readonly Page page;
-    private readonly MaintenanceClient client;
+    private readonly nint owner;
 
-    internal MaintenanceForm(nint owner, string root, string computer, string fingerprint) : base(owner)
+    internal MaintenanceForm(nint owner, string root, string computer, string fingerprint)
     {
-        client = new(root);
+        this.owner = owner;
         int language = UiCulture.Resolve(UiCulture.ApplicationLanguage ?? CultureInfo.CurrentUICulture)
             .TwoLetterISOLanguageName switch { "fr" => 1, "es" => 2, _ => 0 };
         page = new(JsonSerializer.SerializeToUtf8Bytes(new { root = Path.GetFullPath(root), computer, fingerprint, language }));
-        PageEvent(0);
     }
 
-    protected override unsafe void PageEvent(ulong action)
+    private static int IsDark()
     {
-        byte[] input = [];
-        while (!IsDisposed)
-        {
-            int length = Step(page, action, input, (nuint)input.Length, out nint data);
-            if (length == 0) return;
-            if (length < 0 || data == 0) throw new InvalidDataException("Invalid maintenance action.");
-            var reply = JsonSerializer.Deserialize<JsonElement>(new ReadOnlySpan<byte>((void*)data, length));
-            GC.KeepAlive(page);
-            if (reply.TryGetProperty("confirm", out var message))
-                action = Confirm(message.GetString()!) ? 7UL : 8UL;
-            else if (reply.TryGetProperty("browse", out var browse))
-            {
-                using var dialog = new AddApplicationForm(Handle, client, browse.GetBoolean());
-                if (dialog.ShowModal() && dialog.Added is { } entry)
-                {
-                    action = 9;
-                    input = JsonSerializer.SerializeToUtf8Bytes(entry, Json.Options);
-                }
-                else action = 8;
-            }
-            else
-            {
-                SetDisplay(reply.GetProperty("view"));
-                return;
-            }
-        }
+        try { return AppTheme.Dark ? 1 : 0; }
+        catch { return 0; }
     }
 
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) page.Dispose();
-        base.Dispose(disposing);
-    }
+    internal void ShowModal() => Run(owner, page, NativeFrames.MaintenanceStep, IsDark);
+    public void Dispose() => page.Dispose();
 }
 #endif

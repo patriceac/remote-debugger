@@ -24,19 +24,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Search {
-        query: String,
-    },
-    Inspect {
-        file: String,
-    },
-    Download {
-        id: String,
-        version: String,
-    },
-    Add {
-        root: PathBuf,
-    },
     Command(Command),
     Jobs {
         root: PathBuf,
@@ -169,21 +156,19 @@ fn download(
     Ok((folder, expected))
 }
 
-// The desktop gets a read-only view of the metadata. Only this native review
-// can be submitted for signing, and its download stays pinned until release.
-struct Candidate {
-    file: PathBuf,
-    entry: Entry,
+pub(crate) fn search(query: &str, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<Value>> {
+    winget::search(query, cancelled)
+}
+
+// Keep a downloaded installer pinned throughout review and upload.
+pub(crate) struct Candidate {
+    pub(crate) file: PathBuf,
+    pub(crate) entry: Entry,
     _download: Option<Download>,
 }
 
 impl Candidate {
-    fn view(&self) -> io::Result<Value> {
-        let file = self.file.to_str().ok_or(io::ErrorKind::InvalidData)?;
-        Ok(json!({"entry":self.entry,"fileName":file}))
-    }
-
-    fn local(file: String) -> io::Result<Self> {
+    pub(crate) fn local(file: String) -> io::Result<Self> {
         if file.is_empty() || file.contains('\0') {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -196,7 +181,11 @@ impl Candidate {
         })
     }
 
-    fn winget(id: &str, version: &str, cancelled: &dyn Fn() -> bool) -> io::Result<Self> {
+    pub(crate) fn winget(
+        id: &str,
+        version: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Self> {
         let (folder, hash) = download(id, version, |args| winget::run(args, cancelled))?;
         let file = folder.installer()?;
         let entry = installer::candidate(&file, Some((id, version, &hash)))?;
@@ -217,9 +206,7 @@ impl Command {
                 catalog::online(profile)?.catalog_remove(&self.id, cancelled)?;
                 Ok(json!({"ok":true, "id":self.id}))
             }
-            "catalog-search" => {
-                Ok(json!({"ok":true,"results":winget::search(&self.query, cancelled)?}))
-            }
+            "catalog-search" => Ok(json!({"ok":true,"results":search(&self.query, cancelled)?})),
             "catalog-review" | "catalog-add" => {
                 let candidate = match (self.file.is_empty(), self.winget_id.is_empty()) {
                     (false, true) => Candidate::local(self.file)?,
@@ -247,63 +234,30 @@ impl Command {
     }
 }
 
-struct Reply {
-    data: Vec<u8>,
-    candidate: Option<Candidate>,
-}
-
-fn execute(
-    request: Request,
-    reviewed: Option<&Candidate>,
-    cancelled: &dyn Fn() -> bool,
-    progress: &dyn Fn(i32),
-) -> io::Result<Reply> {
+fn execute(request: Request, cancelled: &dyn Fn() -> bool) -> io::Result<Value> {
     if cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let mut candidate = None;
-    let value = match request {
-        Request::Search { query } => json!({"results": winget::search(&query, cancelled)?}),
-        Request::Inspect { file } => candidate.insert(Candidate::local(file)?).view()?,
-        Request::Download { id, version } => candidate
-            .insert(Candidate::winget(&id, &version, cancelled)?)
-            .view()?,
-        Request::Add { root } => {
-            let candidate = reviewed.ok_or(io::ErrorKind::InvalidInput)?;
-            let client = catalog::online(catalog::authorize(&root)?)?;
-            let entry = client.catalog_add(
-                &candidate.file,
-                candidate.entry.clone(),
-                cancelled,
-                progress,
-            )?;
-            json!({"entry":entry})
-        }
-        Request::Command(command) => json!({"result":command.run(cancelled)?}),
+    match request {
+        Request::Command(command) => command.run(cancelled),
         Request::Jobs { root, job } => {
             let client = catalog::online(catalog::authorize(&root)?)?;
-            json!({"result":job.run(&client, cancelled)?})
+            job.run(&client, cancelled)
         }
-    };
-    Ok(Reply {
-        data: serde_json::to_vec(&value)?,
-        candidate,
-    })
+    }
 }
 
 type Cancelled = extern "system" fn() -> i32;
 
 /// # Safety
-/// The host lends the UTF-8 request, callbacks and, for upload, a live review
-/// reply for this call. Data and size point to writable outputs.
+/// The host lends the UTF-8 request and cancellation callback for this call.
+/// Data and size point to writable outputs.
 /// The returned bytes remain valid until the host releases the reply once.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn rd_maintenance_request(
     input: *const u8,
     len: usize,
-    reviewed: *const c_void,
     cancelled: Option<Cancelled>,
-    progress: Option<extern "system" fn(i32)>,
     data: *mut *const u8,
     size: *mut i32,
 ) -> *mut c_void {
@@ -314,26 +268,18 @@ pub unsafe extern "system" fn rd_maintenance_request(
         return std::ptr::null_mut();
     };
     let bytes = unsafe { slice::from_raw_parts(input, len) };
-    let candidate = unsafe { reviewed.cast::<Reply>().as_ref() }.and_then(|r| r.candidate.as_ref());
     let reply = serde_json::from_slice(bytes)
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-        .and_then(|request| {
-            execute(request, candidate, &|| cancelled() != 0, &|p| {
-                if let Some(report) = progress {
-                    report(p)
-                }
-            })
+        .and_then(|request| execute(request, &|| cancelled() != 0))
+        .map(|result| json!({"result":result}))
+        .unwrap_or_else(|e| {
+            json!({"error": e.to_string(), "cancelled": e.kind() == io::ErrorKind::Interrupted})
         })
-        .unwrap_or_else(|e| Reply {
-            data:
-                json!({"error": e.to_string(), "cancelled": e.kind() == io::ErrorKind::Interrupted})
-                    .to_string()
-                    .into_bytes(),
-            candidate: None,
-        });
+        .to_string()
+        .into_bytes();
     unsafe {
-        *data = reply.data.as_ptr();
-        *size = reply.data.len() as i32;
+        *data = reply.as_ptr();
+        *size = reply.len() as i32;
     }
     Box::into_raw(Box::new(reply)).cast()
 }
@@ -343,7 +289,7 @@ pub unsafe extern "system" fn rd_maintenance_request(
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn rd_maintenance_release(reply: *mut c_void) {
     if !reply.is_null() {
-        drop(unsafe { Box::from_raw(reply.cast::<Reply>()) });
+        drop(unsafe { Box::from_raw(reply.cast::<Vec<u8>>()) });
     }
 }
 

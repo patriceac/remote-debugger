@@ -265,43 +265,26 @@ impl Dialog {
             })
         .then_some(hwnd)
     }
-}
-
-/// Return the length including the NUL, or zero. This export only reads the
-/// native bounded search edit on its owning UI thread.
-/// # Safety
-/// Caller provides a writable buffer for exactly 101 UTF-16 code units.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_maintenance_query(token: u64, out: *mut u16, size: u32) -> u32 {
-    guard(|| {
-        if out.is_null() || size as usize != MAX_QUERY + 1 {
-            return 0;
-        }
-        let Some(hwnd) = lookup(token).and_then(|s| s.query()) else {
-            return 0;
-        };
+    pub(super) fn query_text(&self) -> Option<String> {
+        let hwnd = self.query()?;
+        let mut out = [0u16; MAX_QUERY + 1];
         unsafe {
             let len = GetWindowTextLengthW(hwnd);
             if !(0..=MAX_QUERY as i32).contains(&len)
-                || GetWindowTextW(hwnd, out, size as i32) != len
+                || GetWindowTextW(hwnd, out.as_mut_ptr(), out.len() as i32) != len
             {
-                return 0;
+                return None;
             }
-            len as u32 + 1
+            String::from_utf16(&out[..len as usize]).ok()
         }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_maintenance_focus_query(token: u64) -> u32 {
-    guard(|| {
-        let Some(s) = lookup(token) else { return 0 };
-        let Some(h) = s.query() else { return 0 };
+    }
+    pub(super) fn focus_query(&self) {
         unsafe {
-            if GetActiveWindow() != s.host {
-                return 0;
+            if let Some(h) = self.query()
+                && GetActiveWindow() == self.host
+            {
+                SetFocus(h);
             }
-            SetFocus(h);
-            (GetFocus() == h) as u32
         }
-    })
+    }
 }

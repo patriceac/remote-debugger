@@ -28,7 +28,10 @@ fn maintenance_strings() {
         {
             let key = node.attribute("name").unwrap();
             if key.starts_with("Maint")
-                || matches!(key, "Action" | "Application" | "Close" | "Loading")
+                || matches!(
+                    key,
+                    "Action" | "Application" | "Cancel" | "Close" | "Loading"
+                )
             {
                 let value = node
                     .children()
