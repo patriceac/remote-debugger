@@ -109,7 +109,7 @@ impl Drop for Sharing {
 pub enum Reply {
     Ready(mpsc::SyncSender<String>),
     Change(String),
-    Stopped,
+    Stopped(Option<io::Error>),
 }
 impl App {
     fn share_allowed(&self) -> bool {
@@ -163,7 +163,9 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.sharing.stop = Some(cancel.clone());
         thread::spawn(move || {
-            if let Ok(clipboard) = session.clipboard(&cancel) {
+            let opened = session.clipboard(&cancel);
+            let mut failure = None;
+            if let Ok(clipboard) = opened {
                 let (send, recv) = mpsc::sync_channel::<String>(1);
                 let writer = clipboard.clone();
                 let child = cancel.clone();
@@ -173,9 +175,11 @@ impl App {
                         if child.load(Ordering::Acquire) {
                             break;
                         }
-                        if writer.write(&change, &child).is_err() {
-                            child.store(true, Ordering::Release);
-                            let _ = ui.send(Event::Clipboard(epoch, Reply::Stopped));
+                        if let Err(error) = writer.write(&change, &child) {
+                            if !child.swap(true, Ordering::AcqRel) {
+                                let _ =
+                                    ui.send(Event::Clipboard(epoch, Reply::Stopped(Some(error))));
+                            }
                             break;
                         }
                     }
@@ -193,14 +197,21 @@ impl App {
                                 }
                             }
                             Ok(None) => continue,
-                            Err(_) => break,
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
                         }
                     }
                 }
                 clipboard.close();
+            } else {
+                failure = opened.err();
             }
-            cancel.store(true, Ordering::Release);
-            let _ = tx.send(Event::Clipboard(epoch, Reply::Stopped));
+            // The first worker to stop owns the incident. Its partner only sees cancellation.
+            if !cancel.swap(true, Ordering::AcqRel) {
+                let _ = tx.send(Event::Clipboard(epoch, Reply::Stopped(failure)));
+            }
         });
     }
     pub fn clipboard_reply(&mut self, epoch: u64, reply: Reply) {
@@ -233,7 +244,10 @@ impl App {
                     self.sharing.seq = Some(unsafe { GetClipboardSequenceNumber() });
                 }
             }
-            Reply::Stopped => {
+            Reply::Stopped(failure) => {
+                if let Some(error) = failure {
+                    self.report_event("clipboard_interrupted", Some(&error));
+                }
                 self.pause_sharing();
                 self.sharing.retry = Some(Instant::now() + Duration::from_secs(2));
             }

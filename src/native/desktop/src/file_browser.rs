@@ -285,6 +285,7 @@ impl Edit {
 
 #[derive(Default)]
 struct Transfer {
+    journal_copy: bool,
     name: String,
     details: String,
     meter: Option<Tracker>,
@@ -1493,6 +1494,8 @@ impl App {
         f.loading = matches!(task, Task::List(_));
         if !f.loading {
             f.transfer = Transfer {
+                // The copy journal covers uploads and Explorer drags.
+                journal_copy: matches!(task, Task::Upload(..) | Task::Drop(_) | Task::Export(..)),
                 details: self.view.language.text("PreparingFileTransfer").to_owned(),
                 started: Some(Instant::now()),
                 ..Default::default()
@@ -1552,6 +1555,25 @@ impl App {
         let loading = f.loading;
         let dropped = !loading && f.drops.busy();
         let dismissed = matches!(reply.result, Ok(Reply::Dismissed));
+        if !loading
+            && f.transfer.journal_copy
+            && !f
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(AtomicOrder::Acquire))
+        {
+            match &reply.result {
+                Ok(Reply::DragEnd(skipped)) if !skipped.is_empty() => {
+                    self.report_event("file_copy_finished_with_skips", None);
+                }
+                Ok(Reply::DragEnd(_) | Reply::Verified(_)) => {
+                    self.report_event("file_copy_verified", None);
+                }
+                Err(error) => self.report_event("file_transfer_failed", Some(error)),
+                _ => {}
+            }
+        }
+        let f = &mut self.view.files;
         let refresh = match reply.result {
             Ok(Reply::DragReady(..)) => unreachable!(),
             Ok(Reply::DragEnd(skipped)) => {

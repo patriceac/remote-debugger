@@ -1,5 +1,5 @@
 //! Local diagnostics for the primary workspace that holds this profile's claim.
-use crate::{App, Page, devices::incidents, model::View};
+use crate::{App, devices::incidents, model::View};
 use rd_update_job::durable;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -12,39 +12,6 @@ pub(super) struct Run {
     last_sample: Option<OffsetDateTime>,
 }
 
-fn context(app: &App) -> Value {
-    let view = &app.view;
-    let status = &view.status;
-    let controller = status.connected || status.connecting;
-    let peer = app.active_peer.as_ref().filter(|_| controller);
-    let playback = app.playback.as_ref();
-    let transports = playback
-        .map(|p| p.session.transport_info())
-        .unwrap_or_default();
-    let frame = playback.and_then(|p| {
-        p.picture
-            .as_ref()
-            .filter(|f| p.last_drawn == Some((p.epoch, f.sequence)))
-    });
-    let enabled =
-        controller && view.viewer.prefs.control && !view.viewer.view_only && !app.view_only;
-    json!({
-        "machine":peer.map_or(view.machine.as_str(), |p| &p.host),
-        "role":if controller {"controller"} else {"agent"},
-        "version":incidents::APP_VERSION,"session":app.local.generation.to_string(),
-        "route":if controller {status.route.as_str()} else {""},
-        "connected":status.connected && !status.reconnecting,
-        "freshFrame":frame.is_some() && playback.is_some_and(|p| p.fresh()),
-        "inputEnabled":enabled,"inputSuspended":enabled && !view.viewer.input_allowed,
-        "focused":view.page == Page::Screen && app.input.focused,
-        "frameAgeMs":frame.map(|f| f.received.elapsed().as_millis()),
-        "screenRoute":transports.screen_route,
-        "screenTransport":transports.screen,"heartbeatTransport":transports.heartbeat,
-        "peerFingerprint":peer.map_or("", |p| p.fingerprint.as_str()),
-        "signingIn":frame.is_some_and(|f| f.signed_out)
-    })
-}
-
 // A stale marker is not a trusted event. Recover only the local identity,
 // numeric version/session and explicit plan flag, never arbitrary stored text.
 fn previous(path: &Path, machine: &str, now: OffsetDateTime) -> Option<(bool, Value)> {
@@ -52,7 +19,11 @@ fn previous(path: &Path, machine: &str, now: OffsetDateTime) -> Option<(bool, Va
     let at = OffsetDateTime::parse(marker["at"].as_str()?, &Rfc3339).ok()?;
     let c = &marker["context"];
     let version = c["version"].as_str()?;
-    let session = c["session"].as_str()?.parse::<i64>().ok()?;
+    // The old receiver wrote an empty session in a planned exit marker.
+    let session = c["session"].as_str()?;
+    if !session.is_empty() && session.parse::<i64>().is_err() {
+        return None;
+    }
     if !(Duration::ZERO..=Duration::days(30)).contains(&(now - at))
         || c["machine"] != machine
         || !matches!(c["role"].as_str()?, "agent" | "controller")
@@ -66,7 +37,7 @@ fn previous(path: &Path, machine: &str, now: OffsetDateTime) -> Option<(bool, Va
     Some((
         marker["planned"].as_bool()?,
         json!({"machine":machine,"role":c["role"],
-        "version":version,"session":session.to_string()}),
+        "version":version,"session":session}),
     ))
 }
 
@@ -82,7 +53,7 @@ impl Run {
         if self.started && !closing && (!active || !self.due(now)) {
             return;
         }
-        let context = context(app);
+        let context = incidents::context(app);
         self.record(&mut app.view, context, active, closing, now);
     }
 
@@ -111,7 +82,7 @@ impl Run {
                     } else {
                         "previous_process_ended_unexpectedly"
                     };
-                    log.observe(root, name, old, !planned, now);
+                    log.record(root, name, old, !planned, None, now);
                 }
                 if let Ok(at) = now.format(&Rfc3339)
                     && let Ok(bytes) =
@@ -121,10 +92,17 @@ impl Run {
                     self.marker = Some(bytes);
                 }
             }
-            log.observe(root, "application_started", context.clone(), false, now);
+            log.record(
+                root,
+                "application_started",
+                context.clone(),
+                false,
+                None,
+                now,
+            );
         }
         if closing {
-            log.observe(root, "application_closed", context, false, now);
+            log.record(root, "application_closed", context, false, None, now);
             if let Some(ours) = self.marker.take()
                 && let Ok(_held) = incidents::folder(root, false)
                 && durable::read(&path, ours.len()).is_ok_and(|bytes| bytes == ours)
@@ -133,7 +111,7 @@ impl Run {
             }
         } else if active {
             self.last_sample = Some(now);
-            log.observe(root, "support_state", context, false, now);
+            log.record(root, "support_state", context, false, None, now);
         }
     }
 }
@@ -151,6 +129,7 @@ fn primary_run_recovers_only_a_recent_local_marker_and_closes_cleanly() -> std::
     let context = json!({"machine":view.machine,"role":"agent","version":"0.12.7.0","session":"0"});
     let mut old = json!({"at":at.format(&Rfc3339).unwrap(),"planned":true,"context":context});
     old["context"]["route"] = "untrusted marker text".into();
+    old["context"]["session"] = "".into();
     durable::write(&path, &old)?;
     assert!(previous(&path, &view.machine, at + Duration::days(31)).is_none());
     let mut run = Run::default();

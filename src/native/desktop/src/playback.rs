@@ -222,6 +222,7 @@ pub struct Playback {
     continuity: Continuity,
     pub drawn: u64,
     pub last_drawn: Option<(u64, i64)>,
+    pub presented: Option<Instant>,
     pub last_seen: Option<Instant>,
     pub monitor: i32,
     pub economy: bool,
@@ -247,6 +248,7 @@ impl Playback {
             continuity: Continuity::default(),
             drawn: 0,
             last_drawn: None,
+            presented: None,
             last_seen: None,
             monitor: 0,
             economy: true,
@@ -260,6 +262,7 @@ impl Playback {
         self.preview = None;
         self.picture = None;
         self.last_drawn = None;
+        self.presented = None;
         self.cursor = Cursor::default();
         self.last_seen = None;
         self.meter.refreshed = None;
@@ -808,6 +811,7 @@ impl App {
             pic.input_target = None;
         }
         if changed || live != self.view.status.streaming {
+            let first_preview = p.preview.is_some() && !self.view.status.preview;
             self.view.status.streaming = live;
             self.view.status.preview = p.preview.is_some();
             self.view.status.route = p.session.route();
@@ -817,6 +821,9 @@ impl App {
                 self.view.status.subtitle.clear();
             }
             self.dirty = true;
+            if first_preview {
+                self.report_event("transition_video_started", None);
+            }
         }
     }
     pub fn unchanged_frame(&mut self, epoch: u64, notice: Confirmation) {
@@ -905,7 +912,10 @@ impl App {
             .err()
             .and_then(rd_controller::remote_error_code);
         let notice = match ended {
-            Some("device_shutting_down") => Some("ConnectionRemoteShuttingDown"),
+            Some("device_shutting_down") => {
+                self.report_event("device_shutting_down", None);
+                Some("ConnectionRemoteShuttingDown")
+            }
             Some("session_ended") => Some("ConnectionSessionEnded"),
             _ => None,
         };
@@ -993,13 +1003,22 @@ impl App {
         }
         // A Windows handoff preview fills the canvas but is never live.
         let Some(pic) = pic else { return };
+        let first_desktop = p.last_drawn.is_none()
+            && pic.generation > 0
+            && p.session
+                .latest_heartbeat()
+                .is_ok_and(|v| v["followDesktop"] == true);
         if p.last_drawn != Some((p.epoch, pic.sequence)) {
             p.last_drawn = Some((p.epoch, pic.sequence));
+            p.presented = Some(Instant::now());
             p.drawn += 1;
         }
         if p.fresh() && !self.view.status.reconnecting {
             self.view.chat.paint_marker(c, b);
             self.view.live_badge(c, b);
+        }
+        if first_desktop {
+            self.report_event("desktop_frame_presented", None);
         }
     }
 }

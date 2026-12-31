@@ -33,6 +33,7 @@ pub struct InputState {
     last_move: Option<(i32, i32, Instant)>,
     next_pointer: Option<Instant>,
     pending: bool,
+    confirmed_pointer: Option<i64>,
 }
 #[derive(Default)]
 struct LayoutText {
@@ -124,6 +125,7 @@ impl Drop for Queue {
 pub struct ResultEvent {
     epoch: u64,
     pointer: bool,
+    down: bool,
     result: io::Result<Option<CursorPosition>>,
 }
 pub(crate) fn map_pixel(
@@ -249,6 +251,7 @@ impl App {
         let id = self.input.id.wrapping_add(1);
         self.input = InputState {
             id,
+            confirmed_pointer: self.input.confirmed_pointer,
             ..Default::default()
         };
     }
@@ -344,6 +347,7 @@ impl App {
                         .send(Event::Input(ResultEvent {
                             epoch,
                             pointer: event == Input::Pointer,
+                            down: matches!(event, Input::Down { .. }),
                             result,
                         }))
                         .is_err()
@@ -426,6 +430,10 @@ impl App {
         }
         match reply.result {
             Ok(mut cursor) => {
+                if reply.down && self.input.confirmed_pointer != Some(self.local.generation) {
+                    self.input.confirmed_pointer = Some(self.local.generation);
+                    self.report_event("pointer_accepted", None);
+                }
                 if let Some(pos) = &mut cursor
                     && let Some(peer) = &self.active_peer
                     && let Some(name) = self.view.device_cursor_name(&peer.fingerprint)
@@ -439,7 +447,12 @@ impl App {
                 }
                 self.view.viewer.notice.clear();
             }
-            Err(_) => {
+            Err(error) => {
+                if reply.down && rd_controller::input_declined(&error) {
+                    self.report_event("pointer_declined", None);
+                } else if !reply.pointer {
+                    self.report_event("input_failed", Some(&error));
+                }
                 self.release_keys();
                 self.view.viewer.notice = self.view.text("RestoringControl").into();
             }

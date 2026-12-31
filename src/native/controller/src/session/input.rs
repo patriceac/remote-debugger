@@ -13,6 +13,32 @@ use uuid::Uuid;
 mod assisted;
 pub use assisted::AssistedAction;
 
+// Keep the public permission error unchanged. The local journal distinguishes
+// a negative acknowledgement from failures before an event reached the peer.
+#[derive(Debug)]
+struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&denied(), f)
+    }
+}
+impl std::error::Error for Declined {}
+
+pub fn input_declined(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<Declined>())
+}
+
+fn check_ack(result: &Value) -> io::Result<()> {
+    if result["applied"] == false {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, Declined));
+    }
+    if result["sent"] != true {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MouseButton {
     Left,
@@ -480,9 +506,7 @@ impl State {
             request.sign_in_desktop = target.view.sign_in;
             wire::send(&mut link.channel, &request).await?;
             let result = wire::reply(&mut link.channel, &request.id).await?;
-            if result["sent"] != true || result["applied"] == false {
-                return Err(denied());
-            }
+            check_ack(&result)?;
             last = result;
         }
         self.input_ready(target, desktop)?;
@@ -610,6 +634,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_negative_acknowledgement_is_recorded_as_declined() {
+        let error = check_ack(&json!({"sent":true,"applied":false})).unwrap_err();
+        assert!(input_declined(&error));
+        assert_eq!(error.kind(), denied().kind());
+        assert_eq!(error.to_string(), denied().to_string());
+        assert!(!input_declined(&check_ack(&json!({})).unwrap_err()));
+        assert!(check_ack(&json!({"sent":true})).is_ok());
+    }
+
     #[test]
     fn service_sign_in_is_limited_to_the_current_viewer_and_matching_desktop() {
         let binary = "A".repeat(64);

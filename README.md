@@ -14,7 +14,7 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 The Windows client builds from `src/native/windows-host`. Cargo links the application host, receiver and broker directly into `RemoteDebugger.exe`. The desktop, tray, standby service, updater and maintenance dialogs are also Rust. The package still uses the Windows APIs and pinned FFmpeg libraries. C# projects under `tests` are historical interoperability fixtures and never enter the client build.
 
-This private trial runs on PC-PATRICE. The receiver requires the approved Windows account to be signed in and unlocked. A local Windows prompt interrupts all channels. The same grant can reconnect for up to 90 seconds after a fresh session check, provided the same account has stayed unlocked. Locking the receiver or changing users ends the grant. Locking the controller clears the viewer until the ordinary desktop returns and the connection is rechecked.
+The Rust trial is a local build. Its receiver requires the approved Windows account to be signed in and unlocked. A local Windows prompt interrupts all channels. The same grant can reconnect for up to 90 seconds after a fresh session check, provided the same account has stayed unlocked. Locking the receiver or changing users ends the grant. Locking the controller clears the viewer until the ordinary desktop returns and the connection is rechecked.
 
 The trial supports live viewing, clipboard sharing, scoped files, diagnostics, read-only UI inspection and signed update checks. With an authorized saved connection, `cli call` uses the existing Windows request format.
 

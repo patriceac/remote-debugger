@@ -989,25 +989,16 @@ impl App {
         let Some(peer) = self.active_peer.as_ref() else {
             return;
         };
-        let failure = incidents::Failure {
-            name,
-            error,
-            machine: &peer.host,
-            peer: &peer.fingerprint,
-            session: self.local.generation,
-            route: &self.view.status.route,
-            connected: self.view.status.connected,
-            signing_in: self
-                .playback
-                .as_ref()
-                .and_then(|p| p.picture.as_ref())
-                .is_some_and(|p| p.signed_out),
-        };
+        let context = incidents::context(self);
         let d = &mut self.view.devices;
-        let Some(record) =
-            d.incidents
-                .record(&self.view.root, failure, time::OffsetDateTime::now_utc())
-        else {
+        let Some(record) = d.incidents.record(
+            &self.view.root,
+            name,
+            context,
+            true,
+            Some(error),
+            time::OffsetDateTime::now_utc(),
+        ) else {
             return;
         };
         if peer.fingerprint == d.fingerprint {

@@ -23,40 +23,58 @@ const MAX_GROUPS: usize = 32;
 // MainForm used the four-part assembly version. Agent tool reports used three.
 pub(crate) const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");
 
-pub(super) struct Failure<'a> {
-    pub name: &'static str,
-    pub error: &'a io::Error,
-    pub machine: &'a str,
-    pub peer: &'a str,
-    pub session: i64,
-    pub route: &'a str,
-    pub signing_in: bool,
-    pub connected: bool,
+pub(crate) fn context(app: &crate::App) -> Value {
+    let view = &app.view;
+    let status = &view.status;
+    let peer = app.active_peer.as_ref();
+    let controller = status.connected || status.connecting || peer.is_some();
+    let playback = app.playback.as_ref();
+    let transports = playback
+        .map(|p| p.session.transport_info())
+        .unwrap_or_default();
+    let frame = playback.and_then(|p| {
+        p.picture
+            .as_ref()
+            .filter(|f| p.last_drawn == Some((p.epoch, f.sequence)))
+    });
+    let enabled =
+        controller && view.viewer.prefs.control && !view.viewer.view_only && !app.view_only;
+    json!({
+        "machine":peer.map_or(view.machine.as_str(), |p| &p.host),
+        "role":if controller {"controller"} else {"agent"},
+        "version":APP_VERSION,"session":app.local.generation.to_string(),
+        "route":if controller {status.route.as_str()} else {""},
+        "connected":status.connected && !status.reconnecting,
+        "freshFrame":frame.is_some() && playback.is_some_and(|p| p.fresh()),
+        "inputEnabled":enabled,"inputSuspended":enabled && !view.viewer.input_allowed,
+        "focused":view.page == crate::Page::Screen && app.input.focused,
+        "frameAgeMs":playback.and_then(|p| p.presented).map(|at| at.elapsed().as_secs_f64()*1000.0),
+        "screenRoute":transports.screen_route,
+        "screenTransport":transports.screen,"heartbeatTransport":transports.heartbeat,
+        "peerFingerprint":peer.map_or("", |p| p.fingerprint.as_str()),
+        "signingIn":frame.is_some_and(|f| f.signed_out)
+    })
 }
 
-impl Failure<'_> {
-    fn event(&self) -> Option<Value> {
-        if self.error.kind() == io::ErrorKind::Interrupted
-            || !matches!(
-                self.name,
-                "synchronization_failed"
-                    | "stream_failed"
-                    | "stream_interrupted"
-                    | "connection_lost"
-                    | "route_failed"
-            )
+impl crate::App {
+    pub(crate) fn report_event(&mut self, name: &'static str, error: Option<&io::Error>) {
+        if self.isolated
+            || self.closing
+            || self.view.status.ending
+            || error.and_then(rd_controller::remote_error_code) == Some("cancelled_or_timeout")
+            || self.installed_busy && matches!(name, "clipboard_interrupted" | "input_failed")
         {
-            return None;
+            return;
         }
-        let code = rd_controller::remote_error_code(self.error).or(match self.error.kind() {
-            io::ErrorKind::TimedOut => Some("timeout"),
-            io::ErrorKind::PermissionDenied => Some("access_denied"),
-            _ => None,
-        });
-        Some(json!({"name":self.name,"errorCode":code,"context":{
-            "machine":self.machine,"role":"controller","version":APP_VERSION,
-            "peerFingerprint":self.peer,"session":self.session.to_string(),"route":self.route,
-            "connected":self.connected,"signingIn":self.signing_in}}))
+        let context = context(self);
+        self.view.devices.incidents.record(
+            &self.view.root,
+            name,
+            context,
+            error.is_some(),
+            error,
+            OffsetDateTime::now_utc(),
+        );
     }
 }
 
@@ -112,30 +130,31 @@ impl AgentReports {
 }
 
 impl Log {
-    #[cfg(feature = "native-host")]
-    pub(crate) fn observe(
+    pub(crate) fn record(
         &mut self,
         root: &Path,
         name: &'static str,
         context: Value,
         incident: bool,
-        now: OffsetDateTime,
-    ) {
-        self.save(
-            root,
-            json!({"name":name,"context":context,"errorCode":null}),
-            incident,
-            now,
-        );
-    }
-
-    pub(super) fn record(
-        &mut self,
-        root: &Path,
-        failure: Failure<'_>,
+        error: Option<&io::Error>,
         now: OffsetDateTime,
     ) -> Option<Value> {
-        self.save(root, failure.event()?, true, now)
+        if error.is_some_and(|e| e.kind() == io::ErrorKind::Interrupted) {
+            return None;
+        }
+        let code = error.and_then(|e| {
+            rd_controller::remote_error_code(e).or(match e.kind() {
+                io::ErrorKind::TimedOut => Some("timeout"),
+                io::ErrorKind::PermissionDenied => Some("access_denied"),
+                _ => None,
+            })
+        });
+        self.save(
+            root,
+            json!({"name":name,"context":context,"errorCode":code}),
+            incident,
+            now,
+        )
     }
 
     fn save(
@@ -342,23 +361,16 @@ mod tests {
         let mut log = Log::default();
         let at = OffsetDateTime::now_utc().replace_time(time::Time::MIDNIGHT) + Duration::hours(1);
         let error = io::Error::other("private clipboard or password");
-        let mut record = |seconds, peer, route| {
-            log.record(
-                &root,
-                Failure {
-                    name: "route_failed",
-                    error: &error,
-                    machine: "fixture",
-                    peer,
-                    session: 1,
-                    route,
-                    connected: true,
-                    signing_in: false,
-                },
-                at + Duration::seconds(seconds),
+        let mut record =
+            |seconds, peer, route| {
+                log.record(
+                &root, "route_failed",
+                json!({"machine":"fixture","role":"controller","version":APP_VERSION,"session":"1",
+                    "peerFingerprint":peer,"route":route,"connected":true,"signingIn":false}),
+                true, Some(&error), at + Duration::seconds(seconds),
             )
             .unwrap()
-        };
+            };
         let first = record(0, "one", "Direct LAN");
         let again = record(10, "one", "Direct LAN");
         assert_eq!(again["id"], first["id"]);

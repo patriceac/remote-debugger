@@ -38,7 +38,9 @@ pub use session::files::{
     TransferProgress, VerifiedTransfer, bulk as file_transfer, path_check as file_path_check,
     transfer_descriptor, valid_transfer_name, validate_entries as validate_transfer_entries,
 };
-pub use session::input::{AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction};
+pub use session::input::{
+    AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction, input_declined,
+};
 pub use session::power::{PowerOperation, PowerOutcome, PowerStage};
 pub use session::{Session, ToolAvailability, TransportInfo};
 use std::{collections::HashMap, io, path::Path, sync::Arc};

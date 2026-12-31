@@ -97,6 +97,12 @@ impl App {
         if self.playback.is_none() || self.closing || self.view.status.ending {
             return;
         }
+        match &result {
+            Ok(PowerOutcome::Ready) => self.report_event("restart_desktop_ready", None),
+            Ok(PowerOutcome::ShutdownAccepted) => self.report_event("shutdown_accepted", None),
+            Err(error) => self.report_event("power_operation_failed", Some(error)),
+            _ => {}
+        }
         match result {
             Ok(
                 PowerOutcome::ShutdownAccepted
