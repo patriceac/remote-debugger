@@ -225,6 +225,14 @@ struct Link {
     label: String,
 }
 
+/// Local correlation IDs for support reports. Neither identifier is a grant.
+#[derive(Clone, Default)]
+pub struct TransportInfo {
+    pub screen_route: String,
+    pub screen: String,
+    pub heartbeat: String,
+}
+
 pub(super) struct State {
     pub route: Route,
     contact_start: String,
@@ -233,6 +241,7 @@ pub(super) struct State {
     pub desktop: watch::Sender<Desktop>,
     viewer: input::Viewer,
     pub label: RwLock<String>,
+    pub transports: RwLock<TransportInfo>,
     pub poll: Notify,
     recovered: broadcast::Sender<Desktop>,
     reconnecting: AtomicBool,
@@ -440,6 +449,7 @@ impl Controller {
             desktop: watch::channel(initial).0,
             viewer: input::Viewer::default(),
             label: RwLock::new(label.into()),
+            transports: RwLock::default(),
             poll: Notify::new(),
             recovered: broadcast::channel(1).0,
             reconnecting: AtomicBool::new(false),
@@ -659,6 +669,9 @@ impl State {
             )?;
             self.check()?;
             if data["persistent"] == true && self.deadline.is_none() {
+                if open && let Ok(mut info) = self.transports.write() {
+                    info.heartbeat = uuid::Uuid::new_v4().simple().to_string();
+                }
                 link.tls = Some(client);
             }
             {
@@ -890,6 +903,24 @@ impl Session {
             .read()
             .map(|s| s.clone())
             .unwrap_or_default()
+    }
+
+    pub fn transport_info(&self) -> TransportInfo {
+        let state = self.state();
+        let mut info = state
+            .transports
+            .read()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        // A sample must never wait for the in-flight heartbeat's network I/O.
+        if state
+            .heartbeat
+            .try_lock()
+            .is_ok_and(|link| link.tls.is_none())
+        {
+            info.heartbeat.clear();
+        }
+        info
     }
 
     pub fn heartbeat(&self) -> io::Result<Value> {

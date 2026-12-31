@@ -5,6 +5,7 @@ use rd_local_api::Claim;
 use serde_json::Value;
 use std::{io, path::Path, time::Instant};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+mod run;
 
 pub struct Primary<'a> {
     pub root: &'a Path,
@@ -127,12 +128,16 @@ pub fn run_primary(
     if let Some(message) = warning {
         app.view.status.message = message.into();
     }
-    window::run(app, |app| {
-        let changed = std::mem::take(&mut app.local.support_changed);
-        match tick(changed) {
-            Ok(update) => app.host_status(&update, warning),
-            Err(error) => app.host_status(&Value::Null, Some(&error.to_string())),
+    let mut run = run::Run::default();
+    window::run(app, |app, closing| {
+        if !closing {
+            let changed = std::mem::take(&mut app.local.support_changed);
+            match tick(changed) {
+                Ok(update) => app.host_status(&update, warning),
+                Err(error) => app.host_status(&Value::Null, Some(&error.to_string())),
+            }
         }
+        run.observe(app, closing);
     })
 }
 

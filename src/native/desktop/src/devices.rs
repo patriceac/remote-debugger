@@ -1,6 +1,6 @@
 //! Device-specific controls for the existing Take control page. Settings
 //! use the selected fingerprint, never the displayed name or a row index.
-mod incidents;
+pub(crate) mod incidents;
 use crate::{
     App, Event, clipboard,
     draw::*,
@@ -246,7 +246,7 @@ pub struct Devices {
     settings: DeviceOptions,
     suggested_mac: String,
     errors: Vec<Value>,
-    incidents: incidents::Log,
+    pub(crate) incidents: incidents::Log,
     wake_error: Option<&'static str>,
 }
 

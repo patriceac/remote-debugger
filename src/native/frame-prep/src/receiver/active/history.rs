@@ -21,10 +21,17 @@ fn operation(request: &Value) -> Option<&str> {
     let op = request["operation"].as_str()?;
     match classify(op) {
         Handler::Heartbeat | Handler::Input | Handler::Clipboard => None,
+        // Retain these original audit rows even when the operation is no
+        // longer offered by this receiver.
         Handler::Unsupported
             if !matches!(
                 op,
                 "command"
+                    | "wake"
+                    | "ui.click"
+                    | "ui.text"
+                    | "ui.key"
+                    | "ui.mouse"
                     | "debug.attach"
                     | "debug.dump"
                     | "start"
@@ -94,6 +101,12 @@ fn metadata(
     let op = operation(request)?;
     let status = reply.unwrap_or(request);
     let ok = status["ok"].as_bool()?;
+    // Both transfer protocols publish the same upload.commit evidence.
+    let op = if ok && op == "file.upload" {
+        "upload.commit"
+    } else {
+        op
+    };
     let code = status["error"].as_str();
     let error = if ok {
         None
@@ -207,44 +220,67 @@ fn append(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn record(
-    root: &Path,
-    request: &Value,
-    start: OffsetDateTime,
-    reply: &Value,
-) -> io::Result<()> {
-    let now = OffsetDateTime::now_utc();
-    let start = start.format(&Rfc3339).map_err(io::Error::other)?;
-    let end = now.format(&Rfc3339).map_err(io::Error::other)?;
-    let Some(row) = metadata(
-        request,
-        Some(&start),
-        &end,
-        Some(reply),
-        Some(env!("CARGO_PKG_VERSION")),
-    ) else {
-        return Ok(());
-    };
-    let mut line = serde_json::to_vec(&row)?;
-    line.push(b'\n');
-    let mut last = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    let path = root.join("history.jsonl");
-    let previous = durable::suffix(&path, ".previous");
-    if last
-        .as_ref()
-        .is_none_or(|(home, date)| home != root || *date != now.date())
-    {
-        prune(&path, now)?;
-        prune(&previous, now)?;
-        *last = Some((root.to_owned(), now.date()));
+#[derive(Default)]
+pub(super) struct History {
+    reports: rd_desktop::AgentReports,
+}
+
+impl History {
+    pub(super) fn record(
+        &self,
+        root: &Path,
+        request: &Value,
+        start: OffsetDateTime,
+        reply: &Value,
+    ) -> io::Result<()> {
+        let now = OffsetDateTime::now_utc();
+        let start = start.format(&Rfc3339).map_err(io::Error::other)?;
+        let end = now.format(&Rfc3339).map_err(io::Error::other)?;
+        let Some(row) = metadata(
+            request,
+            Some(&start),
+            &end,
+            Some(reply),
+            Some(env!("CARGO_PKG_VERSION")),
+        ) else {
+            return Ok(());
+        };
+        // The original agent issued incidents for tool results. Session
+        // bookkeeping and streaming interruptions have separate diagnostics.
+        if let Some(op) = row["operation"].as_str()
+            && (matches!(
+                classify(op),
+                Handler::Status
+                    | Handler::Diagnostics
+                    | Handler::Monitors
+                    | Handler::Screenshot
+                    | Handler::Files
+            ) || matches!(op, "maintenance.verifyRD" | "maintenance.repairRD"))
+            && !matches!(op, "file.upload" | "file.download")
+        {
+            self.reports.record(root, op, row["error"].as_str(), now);
+        }
+        let mut line = serde_json::to_vec(&row)?;
+        line.push(b'\n');
+        let mut last = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+        let path = root.join("history.jsonl");
+        let previous = durable::suffix(&path, ".previous");
+        if last
+            .as_ref()
+            .is_none_or(|(home, date)| home != root || *date != now.date())
+        {
+            prune(&path, now)?;
+            prune(&previous, now)?;
+            *last = Some((root.to_owned(), now.date()));
+        }
+        let mut file = append(&path)?;
+        if file.metadata()?.len() > (LIMIT - line.len()) as u64 {
+            drop(file);
+            durable::replace(&path, &previous)?;
+            file = append(&path)?;
+        }
+        file.write_all(&line)
     }
-    let mut file = append(&path)?;
-    if file.metadata()?.len() > (LIMIT - line.len()) as u64 {
-        drop(file);
-        durable::replace(&path, &previous)?;
-        file = append(&path)?;
-    }
-    file.write_all(&line)
 }
 
 pub(super) fn read(root: &Path, current: &dyn Fn() -> bool) -> io::Result<Value> {
@@ -279,6 +315,7 @@ mod tests {
     fn binary_evidence_survives_retention_without_the_original_path() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let path = home.path().join("history.jsonl");
+        let history = History::default();
         let now = OffsetDateTime::now_utc();
         let hash = "A".repeat(64);
         let info =
@@ -288,21 +325,22 @@ mod tests {
         old["versionEvidence"]["path"] = json!(r"C:\private\viewer.exe");
         std::fs::write(&path, old.to_string())?;
         let binary = json!({"path":r"C:\private\viewer.exe","size":20,"sha256":hash,"fileVersion":"1.0 beta"});
-        record(
+        history.record(
             home.path(),
             &json!({"operation":"process.info"}),
             now,
             &json!({"ok":true,"data":{"binary":binary,"pid":14}}),
         )?;
-        record(
+        history.record(
             home.path(),
-            &json!({"operation":"upload.commit"}),
+            &json!({"operation":"file.upload"}),
             now,
             &json!({"ok":true,"data":binary}),
         )?;
         let rows = read(home.path(), &|| true)?;
         assert_eq!(rows[0]["versionEvidence"], info);
         assert_eq!(rows[1]["versionEvidence"], info);
+        assert_eq!(rows[2]["operation"], "upload.commit");
         assert_eq!(rows[2]["versionEvidence"]["pid"], 0);
         assert_eq!(rows[2]["versionEvidence"]["file"], "viewer.exe");
         assert!(!std::fs::read_to_string(path)?.contains("private"));
@@ -315,6 +353,7 @@ mod tests {
     fn history_only_keeps_bounded_public_metadata() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let root = home.path();
+        let history = History::default();
         let path = root.join("history.jsonl");
         let now = OffsetDateTime::now_utc();
         let end = now.format(&Rfc3339).unwrap();
@@ -330,7 +369,7 @@ mod tests {
         let stale = json!({"operation":"network","end":old,"ok":true});
         std::fs::write(&path, format!("{data}\ninvalid\n{stale}\n"))?;
         let request = json!({"id":"private","operation":"windows","args":{"path":"private"}});
-        record(root, &request, now, &json!({"ok":false,"error":"private"}))?;
+        history.record(root, &request, now, &json!({"ok":false,"error":"private"}))?;
         for op in [
             "power.private",
             "private",
@@ -339,7 +378,7 @@ mod tests {
             "clipboard.read",
             "session.heartbeat",
         ] {
-            record(root, &json!({"operation":op}), now, &json!({"ok":true}))?;
+            history.record(root, &json!({"operation":op}), now, &json!({"ok":true}))?;
         }
         let rows = read(root, &|| true)?;
         assert_eq!(rows.as_array().unwrap().len(), 200);
@@ -349,6 +388,30 @@ mod tests {
         let file = std::fs::read_to_string(path)?;
         assert!(!file.contains("private") && !file.contains("network"));
         assert!(read(root, &|| false).is_err());
+        history.record(
+            root,
+            &request,
+            now,
+            &json!({"ok":false,"error":"cancelled_or_timeout"}),
+        )?;
+        drop(history);
+        let reports = |args: Value| {
+            rd_desktop_cli::connected(
+                &json!({"id":rd_desktop_cli::request_id()?,"operation":"reports","args":args}),
+                root,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let summary = reports(json!({}))?;
+        assert_eq!(summary["ok"], true, "{}", summary["error"]);
+        let rows = summary["data"]["reports"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let detail = reports(json!({"reportId":rows[0]["id"]}))?;
+        let report = &detail["data"]["reports"][0];
+        assert_eq!(report["failure"]["context"]["role"], "agent");
+        assert_eq!(report["failure"]["errorCode"], "operation_failed");
+        assert!(!report.to_string().contains("private"));
         Ok(())
     }
     #[test]

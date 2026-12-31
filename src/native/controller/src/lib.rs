@@ -40,7 +40,7 @@ pub use session::files::{
 };
 pub use session::input::{AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction};
 pub use session::power::{PowerOperation, PowerOutcome, PowerStage};
-pub use session::{Session, ToolAvailability};
+pub use session::{Session, ToolAvailability, TransportInfo};
 use std::{collections::HashMap, io, path::Path, sync::Arc};
 pub use stream::{Frame, Geometry, StreamOptions, WindowsProgress, recoverable_stream_error};
 use tokio::runtime::{Builder, Runtime};

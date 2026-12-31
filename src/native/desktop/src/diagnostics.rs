@@ -2384,14 +2384,18 @@ mod tests {
     }
 
     #[test]
-    fn disabled_file_and_maintenance_operations_are_skipped_in_both_directions() {
+    fn status_remains_readable_when_files_and_verification_are_disabled() {
         let available = rd_controller::ToolAvailability::from_heartbeat(&serde_json::json!({
             "filesAvailable":false, "maintenanceAvailable":false
         }));
         let mut editor = Diagnostic::default();
         editor.choose(7);
         editor.choice_key(VK_DOWN, false, available);
+        assert_eq!(OPERATIONS[editor.operation], "maintenance.status");
+        editor.choice_key(VK_DOWN, false, available);
         assert_eq!(OPERATIONS[editor.operation], "history");
+        editor.choice_key(VK_UP, false, available);
+        assert_eq!(OPERATIONS[editor.operation], "maintenance.status");
         editor.choice_key(VK_UP, false, available);
         assert_eq!(OPERATIONS[editor.operation], "windows");
     }

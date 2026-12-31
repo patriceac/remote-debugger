@@ -1,6 +1,8 @@
-//! Payload-free incident history for one controller window. Only fixed failure
-//! names and protocol error codes are stored. No exception messages or arguments.
-use super::{SelectionWriter, VERSION};
+//! Local diagnostics for a single controller or receiver. No command arguments,
+//! passwords, clipboard content or screen data enter the event stream.
+mod writer;
+#[cfg(feature = "native-host")]
+use super::VERSION;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -11,13 +13,15 @@ use std::{
         io::AsRawHandle,
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 use time::{Date, Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use windows_sys::Win32::Storage::FileSystem::*;
 
 const RETENTION: Duration = Duration::days(30);
 const MAX_GROUPS: usize = 32;
+// MainForm used the four-part assembly version. Agent tool reports used three.
+pub(crate) const APP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ".0");
 
 pub(super) struct Failure<'a> {
     pub name: &'static str,
@@ -31,7 +35,7 @@ pub(super) struct Failure<'a> {
 }
 
 impl Failure<'_> {
-    fn event(&self, at: &str) -> Option<Value> {
+    fn event(&self) -> Option<Value> {
         if self.error.kind() == io::ErrorKind::Interrupted
             || !matches!(
                 self.name,
@@ -49,8 +53,8 @@ impl Failure<'_> {
             io::ErrorKind::PermissionDenied => Some("access_denied"),
             _ => None,
         });
-        Some(json!({"at":at,"name":self.name,"errorCode":code,"context":{
-            "machine":self.machine,"role":"controller","version":VERSION,
+        Some(json!({"name":self.name,"errorCode":code,"context":{
+            "machine":self.machine,"role":"controller","version":APP_VERSION,
             "peerFingerprint":self.peer,"session":self.session.to_string(),"route":self.route,
             "connected":self.connected,"signingIn":self.signing_in}}))
     }
@@ -71,27 +75,105 @@ struct Group {
     report: Value,
 }
 #[derive(Default)]
-pub(super) struct Log {
+pub(crate) struct Log {
     recent: VecDeque<(OffsetDateTime, Value)>,
     groups: VecDeque<Group>,
-    pending: Arc<Mutex<VecDeque<(PathBuf, Value)>>>,
-    writer: SelectionWriter,
+    writer: Option<writer::Writer>,
 }
+impl Drop for Log {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            writer.finish();
+        }
+    }
+}
+
+#[cfg(feature = "native-host")]
+#[derive(Default)]
+pub struct AgentReports(Mutex<Log>);
+
+#[cfg(feature = "native-host")]
+impl AgentReports {
+    /// The receiver supplies only its validated audit operation and error code.
+    pub fn record(&self, root: &Path, operation: &str, error: Option<&str>, now: OffsetDateTime) {
+        let Ok(machine) = rd_local_api::machine_name() else {
+            return;
+        };
+        let Ok(mut log) = self.0.lock() else { return };
+        let event = json!({"name":operation,"errorCode":error,
+            "context":{"machine":machine,"role":"agent","version":VERSION}});
+        log.save(
+            root,
+            event,
+            error.is_some_and(|code| code != "cancelled_or_timeout"),
+            now,
+        );
+    }
+}
+
 impl Log {
-    pub fn record(
+    #[cfg(feature = "native-host")]
+    pub(crate) fn observe(
+        &mut self,
+        root: &Path,
+        name: &'static str,
+        context: Value,
+        incident: bool,
+        now: OffsetDateTime,
+    ) {
+        self.save(
+            root,
+            json!({"name":name,"context":context,"errorCode":null}),
+            incident,
+            now,
+        );
+    }
+
+    pub(super) fn record(
         &mut self,
         root: &Path,
         failure: Failure<'_>,
         now: OffsetDateTime,
     ) -> Option<Value> {
-        let at = now.format(&Rfc3339).ok()?;
-        let event = failure.event(&at)?;
+        self.save(root, failure.event()?, true, now)
+    }
+
+    fn save(
+        &mut self,
+        root: &Path,
+        mut event: Value,
+        incident: bool,
+        now: OffsetDateTime,
+    ) -> Option<Value> {
+        let at = now
+            .replace_nanosecond(now.nanosecond() / 100 * 100)
+            .ok()?
+            .format(&Rfc3339)
+            .ok()?
+            .replace('Z', "+00:00");
+        event["at"] = at.into();
         self.recent
             .retain(|(when, _)| *when <= now && now - *when <= Duration::minutes(1));
         self.recent.push_back((now, event.clone()));
         if self.recent.len() > 256 {
             self.recent.pop_front();
         }
+        let report = if incident {
+            self.group(&event, now)
+        } else {
+            None
+        };
+        if self.writer.is_none() {
+            self.writer = writer::Writer::start(root).ok();
+        }
+        if let Some(writer) = &self.writer {
+            writer.push(root, now, event, report.clone());
+        }
+        report.map(|(_, value)| value)
+    }
+
+    fn group(&mut self, event: &Value, now: OffsetDateTime) -> Option<(String, Value)> {
+        let at = &event["at"];
         self.groups.retain(|g| {
             g.first > (now - RETENTION).date()
                 && g.last <= now
@@ -100,7 +182,7 @@ impl Log {
         let group = if let Some(i) = self
             .groups
             .iter()
-            .position(|g| same(&g.report["failure"], &event))
+            .position(|g| same(&g.report["failure"], event))
         {
             let mut item = self.groups.remove(i)?;
             item.last = now;
@@ -135,42 +217,11 @@ impl Log {
         if self.groups.len() > MAX_GROUPS {
             self.groups.pop_front();
         }
-        let path = root.join("support-reports").join(name);
-        let pending = self.pending.clone();
-        if let Ok(mut queue) = pending.lock() {
-            queue.retain(|(old, _)| old != &path);
-            if queue.len() == MAX_GROUPS {
-                queue.pop_front();
-            }
-            queue.push_back((path, report.clone()));
-        }
-        // Serialize replacements off the UI thread. A retry can only replace
-        // the queued snapshot for its own incident, never an unrelated one.
-        let root = root.to_path_buf();
-        let _ = self.writer.queue(move || {
-            let Ok(mut queue) = pending.lock() else {
-                return;
-            };
-            let jobs = std::mem::take(&mut *queue);
-            drop(queue);
-            let Ok(_held) = folder(&root, true) else {
-                return;
-            };
-            let _ = prune(&root, now);
-            for (file, value) in jobs {
-                if let Ok(bytes) = serde_json::to_vec(&value)
-                    && bytes.len() <= 8 * 1024 * 1024
-                    && rd_update_job::durable::safe(&file).is_ok()
-                {
-                    let _ = crate::preferences::write_file(file, &bytes);
-                }
-            }
-        });
-        Some(report)
+        Some((name, report))
     }
 }
 
-fn folder(root: &Path, create: bool) -> io::Result<[File; 2]> {
+pub(crate) fn folder(root: &Path, create: bool) -> io::Result<[File; 2]> {
     fn pin(path: &Path) -> io::Result<File> {
         let handle = File::options()
             .access_mode(FILE_READ_ATTRIBUTES)
@@ -223,7 +274,7 @@ fn owned(name: &str) -> Option<Date> {
     .ok()
 }
 
-fn remove_expired(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_expired(path: &Path) -> io::Result<()> {
     let file = File::options()
         .access_mode(FILE_READ_ATTRIBUTES | DELETE)
         .share_mode(0)
@@ -325,7 +376,14 @@ mod tests {
         let rows = fs::read_dir(&directory)?
             .map(|e| fs::read_to_string(e?.path()))
             .collect::<io::Result<Vec<_>>>()?;
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
+        let events = rows.iter().find(|r| r.ends_with('\n')).unwrap();
+        assert_eq!(events.lines().count(), 5);
+        assert!(
+            events
+                .lines()
+                .all(|line| serde_json::from_str::<Value>(line).unwrap()["name"] == "route_failed")
+        );
         assert!(rows.iter().all(|row| !row.contains("private clipboard")));
         assert!(rows.iter().any(|row| row.contains("\"occurrences\":2")));
         let keep = directory.join("20010230-incident-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json");

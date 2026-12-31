@@ -13,6 +13,8 @@ mod client;
 mod clipboard;
 mod connection;
 mod devices;
+#[cfg(feature = "native-host")]
+pub use devices::incidents::AgentReports;
 mod diagnostics;
 pub mod dialog;
 pub mod draw;
@@ -763,7 +765,7 @@ fn show_workspace(mut app: App, controller_only: bool, silent: bool) -> io::Resu
         if !controller_only {
             app.restore_support();
         }
-        window::run(app, |_| {})?;
+        window::run(app, |_, _| {})?;
     }
     Ok(())
 }

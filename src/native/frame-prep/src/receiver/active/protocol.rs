@@ -387,7 +387,7 @@ impl Live {
                     let response = reply(id, json!({"ended":true,"lockRequested":false}));
                     let sent = timeout(Duration::from_secs(2), wire::send(stream, &response)).await;
                     let _ = self.end(started);
-                    let _ = history::record(&self.root, &request, start, &response);
+                    let _ = self.history.record(&self.root, &request, start, &response);
                     return limited(sent);
                 }
                 Handler::Refresh => {
@@ -446,7 +446,7 @@ impl Live {
                             .await
                     }
                     .await;
-                    let _ = history::record(
+                    let _ = self.history.record(
                         &self.root,
                         &request,
                         start,
@@ -530,8 +530,12 @@ impl Live {
                     if let Ok(binding) = self.clipboard(started) {
                         binding.pause();
                     }
-                    let _ =
-                        history::record(&self.root, &request, start, &json!({"ok":result.is_ok()}));
+                    let _ = self.history.record(
+                        &self.root,
+                        &request,
+                        start,
+                        &json!({"ok":result.is_ok()}),
+                    );
                     return result;
                 }
                 _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
@@ -588,7 +592,7 @@ impl Live {
                     "The user operation could not be completed.",
                 ),
             };
-            let _ = history::record(&self.root, &request, start, &response);
+            let _ = self.history.record(&self.root, &request, start, &response);
             limited(timeout(Duration::from_secs(10), wire::send(stream, &response)).await)?;
             if bound.is_none() || !success && bound != Some(Handler::Input) {
                 return Ok(());

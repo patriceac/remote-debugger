@@ -674,6 +674,10 @@ async fn run(
             options,
             interactive,
         )?;
+        if let Ok(mut info) = state.transports.write() {
+            label.clone_into(&mut info.screen_route);
+            info.screen.clone_from(&transport_id);
+        }
         receive(video.notice("stream_started", true))?;
         loop {
             let packet = if let Some(last) = video.sample.as_mut() {

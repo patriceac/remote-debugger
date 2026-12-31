@@ -85,7 +85,7 @@ impl Live {
         let response = match outcome {
             Ok(data) => {
                 let response = reply(id, data);
-                let _ = history::record(&self.root, request, start, &response);
+                let _ = self.history.record(&self.root, request, start, &response);
                 response
             }
             Err(_) => failed(

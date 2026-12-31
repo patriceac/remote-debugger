@@ -38,7 +38,7 @@ pub fn titlebar(hwnd: HWND, dark: bool) {
         );
     }
 }
-pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> {
+pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App, bool)) -> io::Result<()> {
     let _accessibility = crate::accessibility::start();
     let _drawing =
         Drawing::start().ok_or_else(|| io::Error::other("Could not start Windows drawing"))?;
@@ -121,7 +121,7 @@ pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> 
                             if let Some(app) = slot.borrow_mut().as_mut()
                                 && !app.closing
                             {
-                                host_tick(app);
+                                host_tick(app, false);
                             }
                         });
                         next_host = Instant::now() + Duration::from_millis(500);
@@ -148,7 +148,7 @@ pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> 
                                     return false;
                                 };
                                 if Instant::now() >= next_host && !app.closing {
-                                    host_tick(app);
+                                    host_tick(app, false);
                                     next_host = Instant::now() + Duration::from_millis(500);
                                 }
                                 !app.closing && app.playback.is_some() && !app.view.status.ending
@@ -174,6 +174,9 @@ pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> 
             }
         };
         if let Some(mut app) = STATE.with(|slot| slot.borrow_mut().take()) {
+            if result.is_ok() {
+                host_tick(&mut app, true);
+            }
             app.tray_update(false);
         }
         if IsWindow(hwnd) != 0 {
