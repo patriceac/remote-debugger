@@ -19,12 +19,12 @@ use windows_service::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SERVICE_DOES_NOT_EXIST,
-        HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, ERROR_INVALID_PARAMETER, ERROR_SERVICE_DOES_NOT_EXIST, HWND, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     },
+    Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     Security::TOKEN_QUERY,
     System::{
-        Diagnostics::ToolHelp::*,
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
         Registry::*,
         RemoteDesktop::*,
@@ -234,13 +234,20 @@ fn desktop_process(
     if exited(&process, 0)? || !image(&process, expected)? {
         return Ok(false);
     }
+    // Recheck the session while holding the image handle in case the PID was reused.
+    let mut other = 0;
+    unsafe {
+        checked(ProcessIdToSessionId(id, &mut other))?;
+    }
+    if !interactive_session(other) {
+        return Ok(false);
+    }
     if stop {
         if original {
-            let (mut current, mut other) = (0, 0);
+            let mut current = 0;
             let mut raw = null_mut();
             unsafe {
                 checked(ProcessIdToSessionId(std::process::id(), &mut current))?;
-                checked(ProcessIdToSessionId(id, &mut other))?;
                 if current != other {
                     return Ok(false);
                 }
@@ -301,41 +308,53 @@ pub fn close_tray(paths: &Paths) -> io::Result<()> {
     .map(drop)
 }
 
+fn interactive_session(session: u32) -> bool {
+    !matches!(session, 0 | WTS_CURRENT_SESSION)
+}
+
 fn product_process(paths: &Paths, expected: &Path, stop: bool, original: bool) -> io::Result<bool> {
-    let name = expected.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = wide(expected.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    // The legacy service has a session-zero worker named RemoteDebugger.exe.
+    // Only the service manager should stop it. Get session IDs before opening
+    // process handles, since even querying that worker can return access denied.
+    let mut entries = null_mut();
+    let mut count = 0;
+    let ids: Vec<_> = unsafe {
+        checked(WTSEnumerateProcessesW(
+            WTS_CURRENT_SERVER_HANDLE,
+            0,
+            1,
+            &mut entries,
+            &mut count,
+        ))?;
+        require(!entries.is_null())?;
+        let ids = std::slice::from_raw_parts(entries, count as usize)
+            .iter()
+            .filter(|entry| {
+                interactive_session(entry.SessionId)
+                    && entry.ProcessId != std::process::id()
+                    && !entry.pProcessName.is_null()
+                    && CompareStringOrdinal(entry.pProcessName, -1, name.as_ptr(), -1, 1)
+                        == CSTR_EQUAL
+            })
+            .map(|entry| entry.ProcessId)
+            .collect();
+        WTSFreeMemory(entries.cast());
+        ids
+    };
     let mut running = false;
-    unsafe {
-        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = OwnedHandle::from_raw_handle(raw);
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        checked(Process32FirstW(snapshot.as_raw_handle(), &mut entry))?;
-        loop {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|v| *v == 0)
-                .unwrap_or(entry.szExeFile.len());
-            if entry.th32ProcessID != std::process::id()
-                && OsString::from_wide(&entry.szExeFile[..end]).eq_ignore_ascii_case(name)
-            {
-                running |= desktop_process(paths, expected, entry.th32ProcessID, stop, original)?;
-            }
-            if Process32NextW(snapshot.as_raw_handle(), &mut entry) == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-                    return Err(error);
-                }
-                break;
-            }
-        }
+    for id in ids {
+        running |= desktop_process(paths, expected, id, stop, original)?;
     }
     Ok(running)
+}
+
+#[test]
+fn desktop_scan_excludes_service_and_unspecified_sessions() {
+    assert!(!interactive_session(0));
+    assert!(!interactive_session(WTS_CURRENT_SESSION));
+    assert!(interactive_session(1));
+    assert!(interactive_session(12));
 }
 
 pub fn starts_at_sign_in(user: &security::Registration) -> bool {

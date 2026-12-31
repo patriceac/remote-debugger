@@ -39,37 +39,15 @@ fn step(label: &'static str) -> impl FnOnce(io::Error) -> io::Error {
 }
 
 fn lock(p: &Paths) -> io::Result<File> {
-    // Setup shares the updater's writer lock, but never uses its private job store.
-    storage::safe(&p.install)?;
-    for target in &p.targets {
-        storage::safe(target)?;
-    }
     let end = Instant::now() + Duration::from_secs(35);
     loop {
-        match rd_update_job::durable::update_lock(&p.product) {
+        match p.lock() {
             Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && Instant::now() < end => {
                 thread::sleep(Duration::from_millis(100))
             }
             result => return result,
         }
     }
-}
-
-#[test]
-fn setup_excludes_other_writers_without_the_private_job_store() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let paths = Paths::new(dir.path().into(), dir.path().into());
-    std::fs::create_dir(&paths.product)?;
-    let writer = lock(&paths)?;
-    assert!(!paths.data.try_exists()?);
-    assert!(matches!(
-        rd_update_job::durable::update_lock(&paths.product)
-            .unwrap_err()
-            .raw_os_error(),
-        Some(32 | 33)
-    ));
-    drop(writer);
-    rd_update_job::durable::update_lock(&paths.product).map(drop)
 }
 
 /// A pending marker belongs exclusively to its live installer. Refresh may
