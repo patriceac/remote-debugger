@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Drawing.Drawing2D;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
@@ -228,3 +229,4 @@ internal sealed partial class PowerProgressForm
             (TextAlign == ContentAlignment.MiddleRight ? Forms.TextFormatFlags.Right : Forms.TextFormatFlags.Left));
     }
 }
+#endif

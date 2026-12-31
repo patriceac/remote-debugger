@@ -121,7 +121,15 @@ pub const RIGHT: u32 = DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 pub const CENTER: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
 pub const WRAP: u32 = DT_LEFT | DT_WORDBREAK;
 impl Canvas {
-    pub fn new(dc: HDC, dpi: u32, colors: Palette) -> Self {
+    /// # Safety
+    /// The caller must keep the display or memory DC valid on this thread
+    /// for the lifetime of the canvas and any shapes drawn through it.
+    #[cfg(feature = "embedded")]
+    pub unsafe fn from_hdc(dc: HDC, dpi: u32, colors: Palette) -> Self {
+        Self::new(dc, dpi, colors)
+    }
+
+    pub(crate) fn new(dc: HDC, dpi: u32, colors: Palette) -> Self {
         unsafe {
             SetBkMode(dc, TRANSPARENT as i32);
         }

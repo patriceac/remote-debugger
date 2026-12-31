@@ -21,6 +21,7 @@ internal sealed partial class LabForm
         if (scope == "fullscreen-tray") WindowPlacementStore.Save(root, new(30, 30, 1060, 720), true);
         using var form = new MainForm(startAgent: false, dataRoot: root, loopbackOnly: true, languageOverride: "en", startInTray: scope == "fullscreen-tray");
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var supportSession = typeof(MainForm).GetProperty("supportSession", flags)!;
         FieldInfo Field(string name) => typeof(MainForm).GetField(name, flags)!;
         T Get<T>(string name) => (T)Field(name).GetValue(form)!;
         void Set(string name, object value) => Field(name).SetValue(form, value);
@@ -115,7 +116,7 @@ internal sealed partial class LabForm
         {
             if (scope == "restart-sign-in")
             {
-                Set("supportSession", true);
+                supportSession.SetValue(form, true);
                 Call("SelectControllerPage", 1);
                 var instruction = Get<Forms.Label>("footerLeft");
                 var route = Get<Forms.Label>("streamStatus");
@@ -123,7 +124,6 @@ internal sealed partial class LabForm
                 string message = UiText.WindowsNeedsSignInOrUnlock;
                 route.Text = "Direct LAN · H.264";
                 Set("selectingSignInField", true);
-                Set("restartSignInInstruction", (Func<string>)(() => message));
                 Call("UpdatePrivateAgentState");
                 Call("RefreshFooter");
                 Require(instruction.Visible && instruction.Text == message && route.Visible && route.Text.StartsWith("Direct LAN", StringComparison.Ordinal),
@@ -208,7 +208,7 @@ internal sealed partial class LabForm
                 reopened.Close();
                 form.Activate();
                 // End a simulated session with the keyboard on a different row.
-                typeof(MainForm).GetProperty("supportSession", flags)!.SetValue(form, true);
+                supportSession.SetValue(form, true);
                 Set("client", new RemoteClient(new Connection(moved.Host, moved.Port, moved.Fingerprint, "fixture"),
                     (_, _) => throw new IOException("No network in the keyboard fixture.")));
                 devices[moved.Fingerprint] = new(moved, Online: true);
@@ -253,7 +253,7 @@ internal sealed partial class LabForm
                 peers.DrawToBitmap(row, peers.ClientRectangle);
                 Require(row.GetPixel(peers.Columns[0].Width - 5, peers.Items[0].Bounds.Top + 8).ToArgb() == Color.FromArgb(227, 246, 248).ToArgb(), "ui.teal_selection_" + width);
             }
-            Set("supportSession", true); Set("heartbeatHealthy", true); Set("liveFrameFresh", true);
+            supportSession.SetValue(form, true); Set("heartbeatHealthy", true); Set("liveFrameFresh", true);
             Call("SelectControllerPage", 1);
             var charts = Get<ResourceMiniCharts>("headerCharts");
             var frameSize = scope == "fullscreen-autohide" ? Forms.Screen.FromControl(form).Bounds.Size : new Size(900, 700);
@@ -357,7 +357,7 @@ internal sealed partial class LabForm
                     Capture("fullscreen-end-support"); endSupport.PerformClick();
                     var ending = Stopwatch.StartNew();
                     while (Get<bool>("terminating") && ending.ElapsedMilliseconds < 5000) await Task.Delay(50, stop.Token);
-                    Require(!Get<bool>("supportSession") && !Get<bool>("terminating") && Field("client").GetValue(form) == null &&
+                    Require(supportSession.GetValue(form) is false && !Get<bool>("terminating") && Field("client").GetValue(form) == null &&
                         Field("fullScreenHost").GetValue(form) == null && Get<Forms.Control>("shell").Visible &&
                         form.Bounds == originalBounds,
                         "ui.fullscreen_end_support_ends_session", new { form.Bounds, form.WindowState });

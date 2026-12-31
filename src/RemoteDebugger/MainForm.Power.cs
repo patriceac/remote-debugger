@@ -1,6 +1,11 @@
 using System.Text.Json;
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
+#if RD_NATIVE_DESKTOP
+using PowerConfirmationForm = RemoteDebugger.NativePowerPrompt;
+using PowerProgressForm = RemoteDebugger.NativePowerProgress;
+using RestartSignInForm = RemoteDebugger.NativePowerPrompt;
+#endif
 
 namespace RemoteDebugger;
 
@@ -221,7 +226,6 @@ public sealed partial class MainForm
         try
         {
             selectingSignInField = true;
-            restartSignInInstruction = () => UiText.WindowsNeedsSignInOrUnlock;
             heartbeatHealthy = true;
             restartRemote.Text = UiText.Cancel;
             progress.SetStage(3, UiText.WindowsNeedsSignInOrUnlock);
@@ -272,7 +276,6 @@ public sealed partial class MainForm
         {
             restartDesktopFrame = null;
             selectingSignInField = false;
-            restartSignInInstruction = null;
             target.SignInDesktopInput = false;
             restartRemote.Text = UiText.Get("RestartPcAction");
         }
@@ -314,6 +317,7 @@ public sealed partial class MainForm
     }
 }
 
+#if !RD_NATIVE_DESKTOP
 internal sealed class PowerConfirmationForm : Forms.Form
 {
     private readonly Forms.CheckBox once = new SignInCheckBox { Name = "oneTimeLogin", TabIndex = 0 };
@@ -538,3 +542,4 @@ internal sealed partial class PowerProgressForm : Forms.Form
     internal void CloseAfterOperation() { closingAllowed = true; Close(); }
     protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }
 }
+#endif

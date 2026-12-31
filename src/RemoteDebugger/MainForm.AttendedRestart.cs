@@ -10,7 +10,6 @@ public sealed partial class MainForm
     internal enum RestartSignInCheck { Waiting = 0, ManualSignIn = 1, Ready = 2 }
 
     internal string? AttendedRestartTarget { get; init; }
-    private Func<string>? restartSignInInstruction;
 
     private async Task OpenAttendedRestartAsync(string machine)
     {

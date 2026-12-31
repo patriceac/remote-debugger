@@ -38,6 +38,8 @@ mod private_access;
 #[cfg(windows)]
 mod protected_setup;
 #[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
 mod admin_setup;
 #[cfg(windows)]
 mod sharing;

@@ -355,19 +355,10 @@ pub unsafe extern "system" fn rd_admin_setup(input: *const u8, len: usize, publi
     else {
         return 0;
     };
-    // Empty dialog template. All translated controls are sized after the DPI is known.
-    #[repr(C, align(4))]
-    struct Template {
-        header: DLGTEMPLATE,
-        menu_class_title: [u16; 3],
-    }
-    let template = Template {
-        header: DLGTEMPLATE {
-            style: WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER as u32,
-            ..Default::default()
-        },
-        menu_class_title: [0; 3],
-    };
+    let template = crate::dialog::Template::new(
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER as u32,
+        0,
+    );
     let dialog = Dialog {
         prompt: Arc::new(prompt),
         publish,

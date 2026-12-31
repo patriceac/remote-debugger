@@ -8,7 +8,7 @@ mod clipboard;
 mod connection;
 mod devices;
 mod diagnostics;
-mod draw;
+pub mod draw;
 mod file_browser;
 mod give;
 mod icons;
