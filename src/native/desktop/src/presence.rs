@@ -4,11 +4,7 @@ pub use rd_local_api::trial::{active_user, ready_for_trial, setup_pending};
 use rd_local_api::trial::{console, standby_pid};
 use std::ptr::null_mut;
 use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Security::*,
-        System::{Registry::*, Threading::*},
-    },
+    Win32::{Foundation::ERROR_SUCCESS, System::Registry::*},
     core::w,
 };
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -17,53 +13,13 @@ pub struct Presence {
     pub pairing_code: Option<String>,
     pub warning: Option<String>,
     pub relay: bool,
-    pub sharing: bool,
-    pub scope: Option<String>,
     pub support_enabled: bool,
     pub busy: bool,
     pub receiving: bool,
     pub incoming: Option<rd_local_api::incoming::Share>,
     pub receiving_minutes: Option<u64>,
 }
-pub fn is_admin_user() -> bool {
-    unsafe {
-        let mut token = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
-        }
-        let mut size = 0;
-        let mut elevation = 0i32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevationType,
-            (&raw mut elevation).cast(),
-            4,
-            &mut size,
-        );
-        CloseHandle(token);
-        if ok == 0 {
-            return false;
-        }
-        if elevation == TokenElevationTypeLimited || elevation == TokenElevationTypeFull {
-            return true;
-        }
-        let mut sid = [0u32; 20];
-        let mut len = size_of_val(&sid) as u32;
-        let mut yes = 0;
-        CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
-            null_mut(),
-            sid.as_mut_ptr().cast(),
-            &mut len,
-        ) != 0
-            && CheckTokenMembership(null_mut(), sid.as_ptr() as _, &mut yes) != 0
-            && yes != 0
-    }
-}
 impl Presence {
-    pub fn read() -> Self {
-        Self::verified().unwrap_or_default()
-    }
     pub fn for_user(root: &std::path::Path) -> Self {
         let receiving = crate::tray::incoming_share();
         let notice = receiving
@@ -75,7 +31,7 @@ impl Presence {
             receiving,
             incoming: notice.map(|(share, _)| share),
             receiving_minutes: notice.and_then(|(_, minutes)| minutes),
-            ..Self::read()
+            ..Self::verified().unwrap_or_default()
         }
     }
     fn verified() -> Option<Self> {
@@ -96,39 +52,17 @@ impl Presence {
         if ok != ERROR_SUCCESS {
             return None;
         }
-        let info: serde_json::Value = serde_json::from_slice(data.get(..len as usize)?).ok()?;
-        let scope = info["scope"].as_str()?;
-        if info["sessionId"] != id
-            || info["ready"] != true
-            || info["pid"] != standby_pid()?
-            || scope.len() != 64
-            || !scope
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'A'..=b'F'))
-        {
+        Self::from_hint(data.get(..len as usize)?, id, standby_pid()?)
+    }
+
+    fn from_hint(data: &[u8], session: u32, pid: u32) -> Option<Self> {
+        let info: serde_json::Value = serde_json::from_slice(data).ok()?;
+        if info["sessionId"] != session || info["pid"] != pid || info["ready"] != true {
             return None;
         }
-        let mut value = [0u16; 66];
-        let mut bytes = size_of_val(&value) as u32;
-        let result = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                w!("SOFTWARE\\RemoteDebugger"),
-                w!("AllWindowsUsers"),
-                RRF_RT_REG_SZ,
-                null_mut(),
-                value.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        let sharing = result == ERROR_SUCCESS
-            && bytes == 130
-            && value[..64].iter().copied().eq(scope.encode_utf16());
         Some(Self {
             ready: true,
-            relay: info["relayConnected"] == true,
-            sharing,
-            scope: Some(scope.into()),
+            relay: info["relayConnected"].as_bool()?,
             ..Self::default()
         })
     }
@@ -166,6 +100,17 @@ pub fn receiver_enabled(root: &std::path::Path, controller: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standby_readiness_is_bound_to_the_service_and_this_login() {
+        let hint = br#"{"pid":13,"sessionId":4,"ready":true,"relayConnected":true}"#;
+        let presence = Presence::from_hint(hint, 4, 13).unwrap();
+        assert!(presence.ready && presence.relay && !presence.support_enabled);
+        assert!(Presence::from_hint(hint, 5, 13).is_none());
+        assert!(Presence::from_hint(hint, 4, 14).is_none());
+        let stopped = br#"{"pid":13,"sessionId":4,"ready":false,"relayConnected":false}"#;
+        assert!(Presence::from_hint(stopped, 4, 13).is_none());
+    }
+
     #[test]
     fn support_opt_in_belongs_to_the_login_and_never_comes_from_readiness() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

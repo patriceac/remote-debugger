@@ -5,7 +5,7 @@ use windows_sys::{
     core::w,
 };
 
-const TEXT: [[&str; 9]; 3] = include!(concat!(env!("OUT_DIR"), "/strings.rs"));
+const TEXT: [[&str; 5]; 3] = include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 const ACCENT: u32 = 0x087f83;
 pub const CLOSE: usize = 4;
 pub const VIEW: usize = 5;
@@ -55,8 +55,6 @@ pub fn name(index: usize, style: Style) -> &'static str {
     match index {
         0 => "RD",
         1 => "REMOTE DEBUGGER",
-        2 | 3 if style.mode == Mode::Invitation => strings[index + 3],
-        VIEW | END if style.mode == Mode::Invitation => strings[index + 2],
         _ => strings[index - 2],
     }
 }

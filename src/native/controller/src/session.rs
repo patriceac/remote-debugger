@@ -40,6 +40,9 @@ pub struct ToolAvailability {
     pub power: bool,
     pub automatic_wan: bool,
     user_commands: bool,
+    applications: bool,
+    scripted_input: bool,
+    lock_screen: bool,
     maintenance_commands: bool,
     debug: bool,
 }
@@ -53,6 +56,9 @@ impl ToolAvailability {
             power: enabled("powerAvailable"),
             automatic_wan: enabled("automaticWanAvailable"),
             user_commands: enabled("userCommands"),
+            applications: enabled("applicationControlAvailable"),
+            scripted_input: enabled("scriptedInputAvailable"),
+            lock_screen: enabled("canLockScreen"),
             maintenance_commands: enabled("maintenanceCommandsAvailable"),
             debug: enabled("debugAvailable"),
         }
@@ -70,6 +76,13 @@ impl ToolAvailability {
     /// A missing flag on older releases never substitutes for authorization.
     pub fn require(self, operation: &str) -> io::Result<()> {
         let message = match operation {
+            "start" | "stop" | "restart" if !self.applications => {
+                "This receiver does not offer application control."
+            }
+            "ui.click" | "ui.text" | "ui.key" | "ui.mouse" if !self.scripted_input => {
+                "This receiver supports live viewer input only."
+            }
+            "screen.lock" if !self.lock_screen => "Remote screen locking is unavailable.",
             "command" if !self.user_commands => "This receiver does not accept user commands.",
             "maintenance.session" | "maintenance.elevated" if !self.maintenance_commands => {
                 "This receiver does not accept maintenance commands."
@@ -1029,7 +1042,8 @@ mod tests {
         assert!(!limited.diagnostic("maintenance.status") && !limited.power);
         let current = ToolAvailability::from_heartbeat(&json!({
             "userCommands":false, "maintenanceCommandsAvailable":false, "debugAvailable":false,
-            "automaticWanAvailable":false, "filesAvailable":null, "powerAvailable":false
+            "automaticWanAvailable":false, "filesAvailable":null, "powerAvailable":false,
+            "applicationControlAvailable":false, "scriptedInputAvailable":false, "canLockScreen":false
         }));
         assert!(!current.automatic_wan);
         for op in [
@@ -1038,6 +1052,14 @@ mod tests {
             "maintenance.elevated",
             "debug.dump",
             "power.issue",
+            "start",
+            "stop",
+            "restart",
+            "ui.key",
+            "ui.text",
+            "ui.click",
+            "ui.mouse",
+            "screen.lock",
             "upload",
             "file.info",
         ] {
@@ -1050,6 +1072,8 @@ mod tests {
             "maintenance.status",
             "maintenance.verifyRD",
             "system",
+            "ui.inspect",
+            "ui.input",
             "session.end",
             "power.cancelWait",
         ] {

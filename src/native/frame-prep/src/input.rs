@@ -330,7 +330,7 @@ pub(crate) fn pending() -> i32 {
 }
 
 pub(crate) fn release_user() -> bool {
-    let active = rd_local_api::trial::active_user() && crate::sharing::local();
+    let active = rd_local_api::trial::active_user();
     let keys = if active {
         release() == 1
     } else {

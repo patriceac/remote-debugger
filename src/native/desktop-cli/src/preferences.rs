@@ -1,5 +1,5 @@
-//! AutomaticWan uses an empty per-user marker. This command never starts a
-//! listener, changes a grant or writes a profile supplied on the command line.
+//! The automatic WAN preference uses an empty marker in the selected profile.
+//! This command never starts a listener or changes a grant.
 use std::{
     fs::{self, File},
     io,

@@ -25,7 +25,6 @@ fn operation(request: &Value) -> Option<&str> {
             if !matches!(
                 op,
                 "command"
-                    | "cancel"
                     | "debug.attach"
                     | "debug.dump"
                     | "start"

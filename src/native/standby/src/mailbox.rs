@@ -30,7 +30,7 @@ fn account_id(target: &str, sid: &str) -> String {
     )
 }
 
-fn console(target: &str, include_name: bool) -> io::Result<Option<(u32, String, String)>> {
+fn console(include_name: bool) -> io::Result<Option<(u32, String, String)>> {
     #[repr(C)]
     struct User {
         token: TOKEN_USER,
@@ -95,7 +95,7 @@ fn console(target: &str, include_name: bool) -> io::Result<Option<(u32, String, 
         if WTSGetActiveConsoleSessionId() != session {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        Ok(Some((session, account_id(target, &sid), display)))
+        Ok(Some((session, sid, display)))
     }
 }
 
@@ -125,6 +125,11 @@ fn unlocked(session: u32) -> bool {
         WTSFreeMemory(ptr.cast());
         valid && WTSGetActiveConsoleSessionId() == session
     }
+}
+
+pub(super) fn registered_session(registered_sid: &str) -> Option<u32> {
+    let (session, sid, _) = console(false).ok()??;
+    (sid == registered_sid && unlocked(session)).then_some(session)
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -189,7 +194,9 @@ fn mailbox(paths: &Install, require_request: bool) -> io::Result<(PathBuf, Strin
 
 pub fn refresh(paths: &Install) -> io::Result<()> {
     let (private, target) = mailbox(paths, false)?;
-    let (_, account, name) = console(&target, true)?.unwrap_or_default();
+    let (account, name) = console(true)?
+        .map(|(_, sid, name)| (account_id(&target, &sid), name))
+        .unwrap_or_default();
     let now = OffsetDateTime::now_utc();
     let seen = now.format(&Rfc3339).map_err(io::Error::other)?;
     let data = json!({"account": account, "accountName": name, "seen": seen});
@@ -199,7 +206,7 @@ pub fn refresh(paths: &Install) -> io::Result<()> {
     {
         return Err(e);
     }
-    // Never open or truncate the managed broker's temporary file.
+    // Never open or truncate the broker's temporary file.
     let tmp = private.join(format!("console.{}.new", now.unix_timestamp_nanos()));
     let mut file = File::options()
         .write(true)
@@ -295,11 +302,9 @@ fn check(paths: &Install) -> io::Result<bool> {
     if !pending(&request, &response, &target, OffsetDateTime::now_utc()) {
         return Ok(false);
     }
-    Ok(
-        console(&target, false)?.is_some_and(|(session, account, _)| {
-            request["order"]["account"] == account && unlocked(session)
-        }),
-    )
+    Ok(console(false)?.is_some_and(|(session, sid, _)| {
+        request["order"]["account"] == account_id(&target, &sid) && unlocked(session)
+    }))
 }
 
 pub fn needs_broker(paths: &Install) -> bool {

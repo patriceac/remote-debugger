@@ -14,8 +14,7 @@ const SLOTS: usize = 12;
 const WAIT: Duration = Duration::from_secs(3);
 
 // Only a TLS ClientHello can wake the full receiver. Keep every byte on the
-// socket for Schannel, which performs the actual handshake and authentication.
-// PhoneWan reverse tickets belong to the controller, never machine presence.
+// socket for the receiver, which performs the handshake and authentication.
 fn client_hello(socket: &TcpStream) -> io::Result<bool> {
     let mut prefix = [0; 6];
     match socket.peek(&mut prefix) {

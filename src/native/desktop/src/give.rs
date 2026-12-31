@@ -34,15 +34,6 @@ impl View {
         };
         Some(self.text("ConnectedDuration").replace("{0}", &duration))
     }
-    pub fn maintenance_status(&self) -> &'static str {
-        if !self.user_admin {
-            "WindowsMaintenanceHelp"
-        } else if self.can_control {
-            "WindowsMaintenanceAdministrator"
-        } else {
-            "WindowsMaintenanceShared"
-        }
-    }
     pub fn give(&mut self, c: &Canvas, w: i32, h: i32) {
         let p = c.colors;
         let width = (w - 218 - 86).max(300);
@@ -313,42 +304,6 @@ impl View {
             }
             yy += 20;
         }
-        let mut sharing = None;
-        if self.presence.scope.is_some() {
-            rule_at(yy);
-            c.glyph(Rect(rx + 8, yy + 23, 38, 38), "Shield", p.text);
-            yy = label(
-                lx,
-                yy + 30,
-                rw - 77,
-                "WindowsMaintenance",
-                18,
-                false,
-                p.text,
-            );
-            yy = label(
-                lx,
-                yy + 6,
-                (rw - 77).min(390),
-                self.maintenance_status(),
-                16,
-                false,
-                p.muted,
-            ) + 22;
-            rule_at(yy);
-            c.glyph(Rect(rx + 8, yy + 20, 38, 38), "Users", p.text);
-            let bottom = label(lx, yy + 30, span, "WindowsSharing", 18, false, p.text);
-            sharing = Some(Rect(vx, yy + 23, rx + rw - vx, 36));
-            yy = label(
-                lx,
-                (yy + 70).max(bottom + 14),
-                (rw - 77).min(360),
-                "WindowsSharingHelp",
-                16,
-                false,
-                p.muted,
-            );
-        }
         let bottom = left_bottom.max(yy + 24).max(y + 520);
         if !stacked {
             c.fill(Rect(x + lw + 34, y, 1, bottom - y), p.border);
@@ -360,15 +315,6 @@ impl View {
                 toggle,
                 self.presence.support_enabled,
                 Action::Support,
-                !self.presence.busy,
-            );
-        }
-        if let Some(b) = sharing {
-            self.toggle(
-                c,
-                b,
-                self.presence.sharing,
-                Action::Sharing,
                 !self.presence.busy,
             );
         }

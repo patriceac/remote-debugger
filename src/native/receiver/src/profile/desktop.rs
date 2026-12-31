@@ -73,7 +73,6 @@ impl Enrollment {
         let (session, key) = invitation_parts(&unprotect(&saved)?)?;
         Self {
             name: computer_name()?,
-            sharing_scope: config.sharing_scope(identity.fingerprint()),
             identity,
             session,
             key,

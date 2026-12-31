@@ -6,10 +6,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     net::TcpStream,
-    os::windows::{
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, AsRawSocket},
-    },
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     ptr::null_mut,
     thread,
     time::{Duration, Instant},
@@ -19,7 +16,6 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 use windows_sys::Win32::{
-    Networking::WinSock::{WSADuplicateSocketW, WSAGetLastError, WSAPROTOCOL_INFOW},
     Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT},
     System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe},
 };
@@ -95,7 +91,9 @@ impl Broker {
         });
         match pending {
             Some(Pending::Tcp(socket)) => {
-                packet["socket"] = STANDARD.encode(duplicate(socket, worker)?).into()
+                packet["socket"] = STANDARD
+                    .encode(rd_receiver::handoff::duplicate(socket, worker)?)
+                    .into()
             }
             Some(Pending::Relay {
                 channel,
@@ -144,72 +142,5 @@ fn read_small<const N: usize>(pipe: &mut File) -> io::Result<[u8; N]> {
             return Err(io::ErrorKind::TimedOut.into());
         }
         thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn duplicate(socket: &TcpStream, worker: u32) -> io::Result<[u8; size_of::<WSAPROTOCOL_INFOW>()]> {
-    // Use a byte buffer with the exact native alignment and initialized padding.
-    let mut info = WSAPROTOCOL_INFOW::default();
-    if unsafe { WSADuplicateSocketW(socket.as_raw_socket() as usize, worker, &mut info) } != 0 {
-        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
-    }
-    Ok(unsafe {
-        std::mem::transmute::<WSAPROTOCOL_INFOW, [u8; size_of::<WSAPROTOCOL_INFOW>()]>(info)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        net::TcpListener,
-        process::{Command, Stdio},
-    };
-
-    #[test]
-    fn dotnet_can_use_a_duplicated_socket_after_the_native_owner_closes() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let (original, _) = listener.accept().unwrap();
-        original.set_nonblocking(true).unwrap();
-        original.set_nonblocking(false).unwrap();
-        let mut worker = Command::new("pwsh")
-            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
-                using namespace System.Net.Sockets
-                $ErrorActionPreference = 'Stop'
-                $info = [SocketInformation]::new()
-                $info.Options = [SocketInformationOptions]::Connected
-                $info.ProtocolInformation = [Convert]::FromBase64String([Console]::ReadLine())
-                $socket = [Socket]::new($info)
-                try {
-                    $buffer = [ArraySegment[byte]]::new([byte[]]@(1))
-                    $limit = [TimeSpan]::FromSeconds(5)
-                    $read = $socket.ReceiveAsync($buffer, [SocketFlags]::None)
-                    $ready = [ArraySegment[byte]]::new([byte[]]@(42))
-                    if ($socket.SendAsync($ready, [SocketFlags]::None).WaitAsync($limit).Result -ne 1) { throw 'ready' }
-                    if ($read.WaitAsync($limit).Result -ne 1) { throw 'read' }
-                    if ($socket.SendAsync($buffer, [SocketFlags]::None).WaitAsync($limit).Result -ne 1) { throw 'reply' }
-                } finally { $socket.Dispose() }
-            "#])
-            .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let info = duplicate(&original, worker.id()).unwrap();
-        drop(original);
-        writeln!(worker.stdin.take().unwrap(), "{}", STANDARD.encode(info)).unwrap();
-        let mut byte = [0];
-        let result = peer.read_exact(&mut byte).and_then(|_| {
-            assert_eq!(byte, [42]);
-            peer.write_all(&[73])?;
-            peer.read_exact(&mut byte)
-        });
-        let output = worker.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        result.unwrap();
-        assert_eq!(byte, [73]);
     }
 }

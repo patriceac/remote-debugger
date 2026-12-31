@@ -75,7 +75,6 @@ impl App {
         let s = &self.view.status;
         let busy = s.connecting || s.connected || s.ending;
         if self.isolated
-            || self.local.presence_only
             || self.closing
             || (self.controller.is_none() && (busy || self.local.discovering))
             || !self

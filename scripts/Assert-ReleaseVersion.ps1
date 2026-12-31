@@ -8,16 +8,15 @@ if (!$Android) {
     $desktop = Get-Item -LiteralPath "$root/artifacts/release/RemoteDebugger.exe"
     Assert-WindowsNativeImage $desktop.FullName
     $build = Get-Content -Raw -LiteralPath "$root/artifacts/release/build-info.json" | ConvertFrom-Json
-    $commit = & git -C $root rev-parse HEAD
-    if ($LASTEXITCODE -or $commit -cnotmatch '^[0-9a-f]{40}$' -or
-        ($build.PSObject.Properties['localTrial'] -and $build.localTrial -ne $false) -or
+    $commit = Get-WindowsPackageRevision
+    if (($build.PSObject.Properties['localTrial'] -and $build.localTrial -ne $false) -or
         $desktop.VersionInfo.Comments -eq 'RemoteDebugger.Windows.standby-v1' -or
         $build.sourceDirty -isnot [bool] -or $build.sourceDirty -or $build.sourceCommit -cne $commit -or
         $build.version -cne $version -or $build.executableSha256 -cne (Get-FileHash -LiteralPath $desktop.FullName).Hash) {
         throw 'Packaging requires a clean signed public Windows release from this revision.'
     }
     $signature = Get-AuthenticodeSignature -LiteralPath $desktop.FullName
-    if ($desktop.VersionInfo.ProductVersion.Split('+')[0] -cne $version -or
+    if ($desktop.VersionInfo.ProductVersion -cne "$version+$commit" -or
         $desktop.VersionInfo.FileVersionRaw -ne [version]"$version.0" -or
         !$signature.SignerCertificate -or $signature.Status -eq 'HashMismatch') {
         throw "Build and sign the Windows client at $version before packaging a release."

@@ -61,13 +61,6 @@ pub fn paint(c: &Canvas, b: Rect, key: &str, color: Color) {
                 g.disc([x, 10., 4., 4.], color);
             }
         }
-        "Users" => {
-            g.ellipse(4., 3., 9., 9.);
-            g.arc([1., 12., 15., 15.], 180., 180.);
-            g.line(1., 19.5, 16., 19.5);
-            g.arc([12., 3., 9., 9.], 245., 205.);
-            g.arc([10., 12., 13., 13.], 270., 90.);
-        }
         "Globe" => {
             g.ellipse(2., 2., 20., 20.);
             g.ellipse(7., 2., 10., 20.);

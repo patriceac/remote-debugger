@@ -4,8 +4,6 @@ use hyper::Uri;
 use rd_device_proof::Identity;
 use serde::Deserialize;
 mod desktop;
-#[path = "sharing.rs"]
-mod sharing;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
@@ -80,15 +78,6 @@ struct Internet {
 }
 
 impl Internet {
-    fn sharing_scope(&self, fingerprint: &str) -> String {
-        sharing::scope(
-            &self.relay_url,
-            &self.security_id,
-            &self.group_id,
-            fingerprint,
-        )
-    }
-
     fn needs_migration(&self) -> bool {
         self.access_key.is_some() || self.pairing_key.is_some()
     }
@@ -121,7 +110,6 @@ struct Invitation {
 pub(super) struct Enrollment {
     pub name: String,
     pub identity: Arc<Identity>,
-    pub sharing_scope: String,
     pub session: String,
     pub key: Zeroizing<String>,
     pub group_id: String,
@@ -195,7 +183,6 @@ impl Enrollment {
         let (session, key) = invitation_parts(&invitation)?;
         Self {
             name: computer_name()?,
-            sharing_scope: config.sharing_scope(identity.fingerprint()),
             identity,
             session,
             key,
@@ -504,18 +491,6 @@ fn computer_name() -> io::Result<String> {
         return Err(io::Error::last_os_error());
     }
     String::from_utf16(&name[..len as usize]).map_err(io::Error::other)
-}
-
-#[test]
-fn sharing_scope_matches_windows_sharing() {
-    let profile: Internet = serde_json::from_value(serde_json::json!({
-        "relayUrl":"https://example.test", "securityId":"A".repeat(32), "groupId":"B".repeat(64)
-    }))
-    .unwrap();
-    assert_eq!(
-        profile.sharing_scope(&"F".repeat(64)),
-        "E5864929C7FDBDDDF33316CC62F337912D6B00A253AE7050AE0C805ED49BF8E4"
-    );
 }
 
 #[test]

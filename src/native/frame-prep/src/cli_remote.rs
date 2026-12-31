@@ -61,8 +61,7 @@ fn call(
     cancelled: &dyn Fn() -> bool,
 ) -> Output {
     let op = match &request["operation"] {
-        Value::Null => "",
-        Value::String(value) => value.as_str(),
+        Value::String(value) if !value.trim().is_empty() => value.as_str(),
         _ => return Err(invalid("Expected an operation name.")),
     };
     if matches!(op, "pair" | "screen.stream") {
@@ -293,10 +292,6 @@ fn unscoped(job: &Value) -> bool {
     job["root"].is_null() && job["connection"].is_null() && job["loopback"] != true
 }
 
-fn native_owner(job: &Value) -> bool {
-    unscoped(job) && !rd_local_api::installed_panel_running(env!("CARGO_PKG_VERSION"))
-}
-
 pub(super) fn run(
     job: &Value,
     cancelled: &dyn Fn() -> bool,
@@ -327,7 +322,7 @@ pub(super) fn run(
                 .map(rd_desktop_cli::parse_worker_line)
                 .transpose()
         };
-        let status = if native_owner(job) && rd_controller::Controller::native_grant(root)? {
+        let status = if unscoped(job) && rd_controller::Controller::native_grant(root)? {
             rd_desktop_cli::run_worker_with(root, next)
         } else {
             rd_desktop_cli::run_worker_dispatch(next, |request, cancel| {
@@ -375,7 +370,7 @@ pub(super) fn run(
             request["timeoutSeconds"] = 60.into();
         }
         let operation = request["operation"].as_str().unwrap_or_default();
-        let viewer = native_owner(job)
+        let viewer = unscoped(job)
             && !operation.starts_with("local.")
             && operation != "reports"
             && rd_controller::Controller::native_grant(root)?;
@@ -641,7 +636,7 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(actions.take(), ["status", "cancel"]);
-        for op in ["pair", "screen.stream"] {
+        for op in ["pair", "screen.stream", "", "  "] {
             assert!(
                 call(
                     &json!({"operation":op}),

@@ -56,8 +56,8 @@ def check(proc, log):
     tools = rpc("tools/list", {})["tools"]
     assert len(tools) == len(cases) and {t["name"] for t in tools} == cases.keys()
     digest = hashlib.sha256(json.dumps(sorted(tools, key=lambda t: t["name"]), sort_keys=True).encode()).hexdigest()
-    # Canonical tools/list from the prior MCP SDK, including schemas, descriptions and annotations.
-    assert digest == "ce317d1632dde972745d5e317a0821d6d161e58c435464ce85b6fc906f9ff1a9", digest
+    # Canonical schemas, descriptions and annotations with the Windows PID limit from 9923e5d.
+    assert digest == "f96d6597354812e48649c5ef318e80aefac7209df2828cdf8534d1805cd63fbe", digest
     assert not log.exists()
     for name, args in cases.items():
         target = {} if name in ("local_status", "remote_status", "remote_reports") else {
@@ -123,9 +123,18 @@ def check(proc, log):
 with tempfile.TemporaryDirectory(dir=root / "artifacts") as tmp:
     fixture = Path(tmp) / "offline cli.exe"
     log = Path(tmp) / "calls.txt"
-    csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    subprocess.run([csc, "/nologo", "/r:System.Web.Extensions.dll", f"/out:{fixture}",
-                    Path(__file__).with_name("native-cli.cs")], check=True)
+    rust = root / "artifacts/rust"
+    cargo = rust / "cargo/bin/cargo.exe"
+    build_env = os.environ.copy()
+    if cargo.is_file():
+        build_env.update(CARGO_HOME=str(rust / "cargo"), RUSTUP_HOME=str(rust / "rustup"),
+                         PATH=str(cargo.parent) + os.pathsep + os.environ["PATH"])
+    else:
+        cargo = "cargo.exe"
+    subprocess.run([cargo, "build", "--release", "--locked", "--offline",
+                    "--manifest-path", root / "src/native/mcp/Cargo.toml",
+                    "--example", "native-cli", "--target-dir", tmp], env=build_env, check=True)
+    (Path(tmp) / "release/examples/native-cli.exe").rename(fixture)
     env = dict(os.environ, REMOTE_DEBUGGER_EXE=str(fixture), MCP_TEST_LOG=str(log),
                REMOTE_DEBUGGER_CONNECTION=str(Path(tmp) / "unused connection"))
     command = sys.argv[1:] or [root / "artifacts/mcp/RemoteDebugger.Mcp.exe"]

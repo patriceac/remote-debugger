@@ -287,7 +287,7 @@ impl Platform {
         if !state.owns_worker(caller) {
             return Err(DENIED.into());
         }
-        if let Some(ms @ (25 | 150 | 1000)) = args["watchMs"].as_u64()
+        if let Some(ms @ (150 | 1000)) = args["watchMs"].as_u64()
             && broker::pending_deliveries() <= 0
         {
             state = self

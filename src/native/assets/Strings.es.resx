@@ -591,12 +591,6 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Asistencia activa</value>
   </data>
-  <data name="ConsoleShareTitle" xml:space="preserve"><value>Solicitud de acceso remoto</value></data>
-  <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>¿Permitir que este controlador vea y controle tu pantalla durante esta sesión de Windows?</value>
-  </data>
-  <data name="ConsoleShareAllow" xml:space="preserve"><value>Permitir</value></data>
-  <data name="ConsoleShareDecline" xml:space="preserve"><value>Rechazar</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>Un controlador autorizado puede ver y controlar este dispositivo.</value>
   </data>
@@ -1108,15 +1102,6 @@ Deje el campo vacío para la selección automática de ruta. Puerto predetermina
   <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Has cerrado sesión en este equipo. OpenAI no pudo confirmarlo. Desconecta Remote Debugger en los ajustes de ChatGPT.</value></data>
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>No se pudo guardar el modo de control.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Cerrar y borrar el chat (Esc)</value></data>
-  <data name="WindowsSharing" xml:space="preserve"><value>Todos los usuarios de Windows</value></data>
-  <data name="WindowsSharingHelp" xml:space="preserve"><value>Los equipos Windows autorizados pueden controlar la pantalla, acceder a archivos y ejecutar diagnósticos y comandos con la cuenta activa.</value></data>
-  <data name="WindowsSharingConfirm" xml:space="preserve"><value>¿Permitir que los equipos Windows autorizados presten asistencia a todos los usuarios de este equipo sin pedir permiso cada vez? Podrán controlar la pantalla, acceder a archivos y ejecutar diagnósticos y comandos con la cuenta activa. Remote Debugger no concede permisos adicionales. Cada usuario recibirá un aviso y podrá elegir «Finalizar asistencia». Puedes desactivar esta opción en «Ceder el control».</value></data>
-  <data name="WindowsSharingDisable" xml:space="preserve"><value>¿Volver a pedir permiso a los demás usuarios de Windows antes de compartir su pantalla?</value></data>
-  <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows no pudo guardar este permiso. Inténtalo de nuevo con una cuenta de administrador local.</value></data>
-  <data name="WindowsMaintenance" xml:space="preserve"><value>Mantenimiento admin.</value></data>
-  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Se ha iniciado sesión con una cuenta estándar de Windows. Las tareas de administrador no están disponibles.</value></data>
-  <data name="WindowsMaintenanceAdministrator" xml:space="preserve"><value>Un administrador ha iniciado sesión. Las acciones de asistencia se ejecutan con su cuenta. Remote Debugger no eleva sus privilegios.</value></data>
-  <data name="WindowsMaintenanceShared" xml:space="preserve"><value>Hay un administrador conectado. Los controladores autorizados pueden comprobar o reparar Remote Debugger durante la asistencia.</value></data>
   <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows muestra la pantalla de inicio de sesión. Conéctate para continuar.</value></data>
   <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Ir al inicio de sesión</value></data>
   <data name="MaintTitle" xml:space="preserve"><value>Mantenimiento</value></data>

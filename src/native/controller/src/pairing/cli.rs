@@ -279,6 +279,7 @@ impl Controller {
                     platform: if android { "android" } else { "" },
                     wan_endpoint: wan,
                     native_lease: "",
+                    native_owner: "",
                 };
                 let bytes = Zeroizing::new(serde_json::to_vec(&saved)?);
                 if check() {

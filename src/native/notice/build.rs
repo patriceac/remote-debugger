@@ -28,10 +28,6 @@ fn main() {
             "CloseNotice",
             "ViewSession",
             "EndSupport",
-            "ConsoleShareTitle",
-            "ConsoleShareApproval",
-            "ConsoleShareAllow",
-            "ConsoleShareDecline",
         ]
         .map(|key| {
             doc.root_element()

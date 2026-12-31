@@ -211,13 +211,14 @@ pub(super) fn run(
             json!({"ok":true,"device":device})
         }
         "AdminImport" => {
-            if !rd_controller::is_admin(root) {
+            let active = rd_controller::is_admin(root);
+            if !active {
                 let bytes = setup(job)?;
                 crate::protected_setup::validated_profile(&bytes)
                     .ok_or(io::ErrorKind::InvalidData)?;
                 stage(root, "admin.pending.rdadmin", &bytes, &check)?;
             }
-            json!({"ok":true,"staged":true})
+            json!({"ok":true,"staged":!active,"isAdmin":active})
         }
         "AdminDisable" => {
             let mut changed = false;
@@ -239,19 +240,22 @@ pub(super) fn run(
         "InternetImport" => {
             let bytes = setup(job)?;
             let profile: Value = serde_json::from_slice(&bytes)?;
-            if profile["format"] == "RemoteDebugger.Network.v1" {
+            let configured = if profile["format"] == "RemoteDebugger.Network.v1" {
                 // Installer enrollment verifies the authority, checks any existing
                 // profile, and ensures the Windows certificate exists as one operation.
                 check()?;
                 import_network(root, &profile)?;
+                true
             } else {
                 let id = crate::protected_setup::validated_profile(&bytes)
                     .ok_or_else(|| io::Error::other("Use an encrypted private setup file."))?;
-                if !Controller::matches_active_profile(root, &id)? {
+                let active = Controller::matches_active_profile(root, &id)?;
+                if !active {
                     stage(root, "internet.pending.rdrelay", &bytes, &check)?;
                 }
-            }
-            json!({"ok":true,"configured":true})
+                active
+            };
+            json!({"ok":true,"configured":configured,"staged":!configured})
         }
         "PlatformStatus" | "Provision" => {
             let provision = operation == "Provision";
@@ -333,6 +337,32 @@ mod tests {
             assert!(run(&job, &|| false, dir.path()).is_err());
         }
         assert!(!root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_setup_is_not_reported_as_active() -> io::Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("setup");
+        let bytes = serde_json::to_vec(&json!({
+            "format":"RemoteDebugger.ProtectedSetup.v1","profileId":"01".repeat(16),
+            "salt":STANDARD.encode([0;16]),"nonce":STANDARD.encode([0;12]),
+            "ciphertext":STANDARD.encode([0]),"tag":STANDARD.encode([0;16])
+        }))?;
+        fs::write(&file, &bytes)?;
+        for (operation, active, pending) in [
+            ("AdminImport", "isAdmin", "admin.pending.rdadmin"),
+            ("InternetImport", "configured", "internet.pending.rdrelay"),
+        ] {
+            let root = dir.path().join(operation);
+            let job = json!({"operation":operation,"root":root,"file":file});
+            let (code, response) = run(&job, &|| false, dir.path())?;
+            let result: Value = serde_json::from_str(&response)?;
+            assert_eq!(code, 0);
+            assert!(result["staged"] == true && result[active] == false);
+            assert_eq!(fs::read(root.join(pending))?, bytes);
+        }
         Ok(())
     }
 

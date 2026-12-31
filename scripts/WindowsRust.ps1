@@ -27,6 +27,15 @@ function Get-WindowsClientVersion {
     $match.Groups[1].Value
 }
 
+function Get-WindowsPackageRevision {
+    $root = Split-Path $PSScriptRoot
+    $revision = & git -C $root rev-parse HEAD
+    if ($LASTEXITCODE -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot determine the Windows package revision.' }
+    $changed = & git -C $root status --porcelain -- src/native scripts installer
+    if ($LASTEXITCODE -or $changed) { throw 'Commit the Windows, installer and build script changes before packaging.' }
+    $revision
+}
+
 function Assert-WindowsNativeImage([string]$Path) {
     $stream=[IO.File]::OpenRead($Path)
     try {

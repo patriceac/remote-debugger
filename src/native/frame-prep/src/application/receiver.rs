@@ -7,7 +7,6 @@ use crate::{
     receiver::{
         active::{Agent, Desktop, Forwarder},
         attended,
-        host::rd_handoff_plan,
         private::Profile,
     },
     service_control,
@@ -16,7 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_controller::{Controller, read_protected};
 use rd_update_job::service;
 use serde_json::{Value, json};
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
 const DENIED: io::ErrorKind = io::ErrorKind::PermissionDenied;
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
@@ -101,7 +101,6 @@ pub(super) struct Receiver {
     agent: Option<Agent>,
     desktop: Option<Desktop>,
     notice: attended::SessionNotice,
-    worker: Option<Forwarder>,
     started: bool,
 }
 
@@ -111,6 +110,31 @@ fn allowed(root: &Path) -> bool {
 
 fn broker(op: &str, args: Value) -> io::Result<Value> {
     broker_call(op, args, 6, &|| false)
+}
+
+// Only the signed standby worker started by the broker runs in session zero.
+// Keep the worker local so it cannot outlive this call or join a user workspace.
+pub(super) fn network_worker(app: &Application<'_>) -> io::Result<i32> {
+    let mut session = 0;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0
+        || session != 0
+        || interactive()
+        || !host_launch::application_path(&app.paths.product)
+        || !service::standby(&app.paths)?
+    {
+        return Ok(3);
+    }
+    let registration = Registration::at(&app.paths, PUBLISHER, app.paths.config())?;
+    if registration.sid == SYSTEM {
+        return Ok(3);
+    }
+    let initial = broker("unattended.attach", json!({}))?;
+    if initial["active"] != true || initial["shuttingDown"] == true {
+        return Ok(0);
+    }
+    let profile = Profile::machine(&app.paths.state.join("Unattended"), &registration.sid)?;
+    Forwarder::run(profile, initial)?;
+    Ok(0)
 }
 
 impl Receiver {
@@ -239,50 +263,10 @@ impl Receiver {
         Ok(status)
     }
 
-    fn worker(&mut self, app: &Application<'_>, request: &Value) -> io::Result<Value> {
-        if request["session"] != 0
-            || request["desktop"] != false
-            || interactive()
-            || self.worker.is_some()
-            || !host_launch::application_path(&app.paths.product)
-            || !service::standby(&app.paths)?
-        {
-            return Ok(3.into());
-        }
-        let registration = Registration::at(&app.paths, PUBLISHER, app.paths.config())?;
-        if registration.sid == SYSTEM {
-            return Ok(3.into());
-        }
-        // Both the broker and Profile::machine require the real service token.
-        let initial = broker("unattended.attach", json!({}))?;
-        if initial["active"] != true || initial["shuttingDown"] == true {
-            return Ok(0.into());
-        }
-        let profile = Profile::machine(&app.paths.state.join("Unattended"), &registration.sid)?;
-        self.worker = Some(Forwarder::start(profile, initial)?);
-        Ok(1.into())
-    }
-
-    fn publish(&mut self, watch: bool) -> io::Result<Value> {
-        let worker = self.worker.as_mut().ok_or(DENIED)?;
-        let status = worker.status();
-        let flags = 1
-            | 64
-            | if status["listening"] == true { 6 } else { 0 }
-            | if status["paired"] == true { 8 } else { 0 }
-            | if watch { 16 } else { 0 };
-        let plan = rd_handoff_plan(flags);
-        let args = json!({"handoff":null,"relayConnected":status["relay"]==true,
-            "ready":plan&1!=0,"watchVideo":plan&2!=0,"watchMs":plan>>2});
-        worker.apply(broker("unattended.attach", args)?)?;
-        Ok(worker.status())
-    }
-
     fn release(&mut self) {
         self.agent.take();
         self.desktop.take();
         self.notice = attended::SessionNotice::default();
-        self.worker.take();
         if self.claim.take().is_some() {
             let _ = broker("unattended.releaseDesktop", json!({"end":false}));
         }
@@ -327,13 +311,6 @@ impl Receiver {
                 )
                 .map(Into::into)
             }
-            "WorkerAttach" => self.worker(app, request),
-            "WorkerStart" => Ok(self.worker.as_ref().ok_or(DENIED)?.status()),
-            "WorkerWait" => {
-                std::thread::sleep(Duration::from_secs(1));
-                Ok(self.worker.as_ref().ok_or(DENIED)?.status())
-            }
-            "WorkerPublish" => self.publish(request["watch"] == true),
             "WindowStart" | "WindowTick" => {
                 let result = if action == "WindowStart" {
                     self.start(app)

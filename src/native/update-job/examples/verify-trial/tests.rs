@@ -86,7 +86,9 @@ fn rejects_unsigned_or_escaping_input() {
 #[test]
 #[ignore = "requires existing signed offline staged files, never reads the installation"]
 fn signed_release_and_payload_files() -> io::Result<()> {
-    let root = stage();
+    let root = PathBuf::from(
+        env::var_os("RD_TEST_TRIAL_STAGE").expect("Set RD_TEST_TRIAL_STAGE to the signed stage"),
+    );
     let build: Build = manifest::read(&root.join(r"guarded\release\build-info.json"))?;
     verify_files(&root, &build, false)?;
     let scheduler = root.join(r"guarded\payload\RemoteDebugger.Updater.exe");

@@ -7,6 +7,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ([Environment]::MachineName -cne 'PC-PATRICE'){throw 'Only PC-PATRICE can package this trial.'}
 $root=Split-Path $PSScriptRoot
+. "$PSScriptRoot\WindowsRust.ps1"
 $trial=Join-Path $root 'artifacts\dogfood\0127'
 if ($StageName) { $trial=Join-Path $trial $StageName }
 $guarded=Join-Path $trial 'guarded'
@@ -34,6 +35,14 @@ try {
     if ($LASTEXITCODE -or !$result) {throw 'Guarded image and manifest verification failed.'}
     $info=$result | ConvertFrom-Json
     $pin=$info.publisher
+    $build=Get-Content -LiteralPath "$guarded\release\build-info.json" -Raw | ConvertFrom-Json
+    $app="$guarded\release\RemoteDebugger.exe"
+    Assert-WindowsNativeImage $app
+    if ($build.sourceDirty -isnot [bool] -or $build.sourceDirty -or
+        $build.sourceCommit -cne (Get-WindowsPackageRevision) -or
+        (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -cne "$($info.version)+$($build.sourceCommit)") {
+        throw 'Only the current clean Rust release can be packaged. Build a fresh stage with Build.ps1 -Sign.'
+    }
     foreach ($item in @(@("$stage\RemoteDebugger.Desktop.exe",'cli verify-native-trial'),@("$guarded\release\RemoteDebugger.exe",'--check-standby'))){
         $check=Start-Process -FilePath $item[0] -ArgumentList $item[1] -PassThru -WindowStyle Hidden -Wait
         if ($check.ExitCode -eq 9 -and $item[1] -eq '--check-standby'){throw 'Close Remote Debugger on PC-PATRICE before refreshing or restoring the trial.'}
@@ -42,9 +51,13 @@ try {
     . "$PSScriptRoot\ControllerCredential.ps1"
     $credential=Get-ControllerCredentialArgument
     $version=$info.version
-    $setup="$guarded\installer\RemoteDebugger-$version-Local-Trial-Setup.exe"
-    & $CompilerPath /Qp "/DAppVersion=$version" /DNativeStandby=1 "/DNativeDesktopDir=$stage" $credential "/DReleaseDir=$guarded\release" "$root\installer\RemoteDebugger.iss"
-    if ($LASTEXITCODE){throw 'Inno Setup compilation failed.'}
+    $output=[IO.Directory]::CreateDirectory("$guarded\installer")
+    $setup=Join-Path $output.FullName "RemoteDebugger-$version-Local-Trial-Setup.exe"
+    if (($output.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (Test-Path -LiteralPath $setup)) {
+        throw 'Choose a fresh installer stage. Existing builds are never reused for signing.'
+    }
+    & $CompilerPath /Qp "/O$($output.FullName)" "/DAppVersion=$version" /DNativeStandby=1 "/DNativeDesktopDir=$stage" $credential "/DReleaseDir=$guarded\release" "$root\installer\RemoteDebugger.iss"
+    if ($LASTEXITCODE -or !(Test-Path -LiteralPath $setup -PathType Leaf)){throw 'Inno Setup did not produce the staged installer.'}
 } finally {
     foreach ($file in $locks) { $file.Dispose() }
 }

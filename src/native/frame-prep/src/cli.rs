@@ -137,16 +137,25 @@ fn dispatch(
         },
         None => root.clone(),
     };
-    // LAN-only discovery uses the Rust LAN probe. Never fall back
-    // to it when the private profile exists but cannot be opened.
-    let lan =
-        verb == "discover" && matches!(profile.join("internet.dpapi").try_exists(), Ok(false));
+    if matches!(
+        verb,
+        "platform-status" | "platform-provision" | "maintenance-check-local"
+    ) && !tail.is_empty()
+    {
+        return invalid("This command does not accept additional arguments.");
+    }
+    if scoped
+        && verb != "auto-wan"
+        && tail.len()
+            != 2 * usize::from(scope.is_some()) + usize::from(verb == "device-id" && has("--new"))
+    {
+        return invalid("Unexpected local profile argument.");
+    }
     let native = match verb {
-        "help" | "check-video" | "admin-status" | "updater-status" => {
+        "admin-status" | "updater-status" | "discover" => {
             vec!["cli".into(), verb.into()]
         }
         "device-id" if !has("--new") => vec!["cli".into(), verb.into()],
-        "discover" if !lan => vec!["cli".into(), verb.into()],
         "auto-wan" => {
             if !matches!(tail, [_] | [_, _, _]) || tail.len() == 3 && tail[1] != "--data-root" {
                 return invalid("Use auto-wan on, off or status on the receiving PC.");
@@ -156,8 +165,7 @@ fn dispatch(
         _ => args.clone(),
     };
     // Diagnostic calls use the host cancellation token.
-    if !lan
-        && verb != "call"
+    if verb != "call"
         && let Some(result) = rd_desktop_cli::execute(&native, &profile)
     {
         return result;
@@ -174,7 +182,7 @@ fn dispatch(
         "internet-import" => "InternetImport",
         "platform-status" => "PlatformStatus",
         "platform-provision" => "Provision",
-        "discover" if lan => "LanDiscovery",
+        "discover" => "LanDiscovery",
         "pair" => "Pair",
         "connected" if has("--worker") => "Worker",
         "connected" => "Connected",
@@ -283,11 +291,21 @@ mod tests {
         assert_eq!(stream["monitor"], -1);
         assert_eq!(run("cli stream --fps oops").0, 2);
         assert_eq!(run("cli help").0, 0);
+        assert_eq!(run("cli").1, run("cli help").1);
+        let (_, lan) = run("cli discover");
+        assert_eq!(
+            serde_json::from_str::<Value>(&lan).unwrap()["operation"],
+            "LanDiscovery"
+        );
         assert_eq!(run("cli invalid").0, 2);
         for line in [
             "cli auto-wan off --data-root",
             "cli auto-wan off --worker",
             "cli auto-wan on --connection other",
+            "cli help --unattended-agent",
+            "cli updater-status --check",
+            "cli admin-status --worker",
+            "cli platform-provision --status",
             "cli admin-disable --data-root --file",
             "cli admin-disable --data-root one --data-root two",
             "cli discover --loopback-only --data-root isolated",

@@ -130,7 +130,7 @@ fn hidden(peer: &Peer) -> bool {
         && digest_id(&peer.sha256)
 }
 
-/// C# checks the updater only when the local account cannot inspect the service
+/// Query the updater only when the local account cannot inspect the service
 /// image. A failed query is inconclusive and must not remove peers from the list.
 /// Run on the discovery worker. No I/O for a roster with no obscured services.
 pub fn confirm_hidden_services(controller: &Controller, peers: &mut [Peer]) -> io::Result<()> {

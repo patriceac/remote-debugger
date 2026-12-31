@@ -37,7 +37,6 @@ pub struct Local {
     pub receiver: bool,
     #[cfg(feature = "native-host")]
     pub support_changed: bool,
-    pub presence_only: bool,
     pub instance: Option<Instance>,
     pub viewer_frame: Option<crate::viewer_commands::Observation>,
     pub viewer_busy: bool,
@@ -385,7 +384,6 @@ impl App {
                 // Never fall through to the outgoing controller command.
                 let accepted = !self.isolated
                     && !self.local.separate
-                    && !self.local.presence_only
                     && !self.view_only
                     && crate::tray::incoming_share()
                     && Share::current().is_some_and(|share| {

@@ -1,6 +1,7 @@
 //! Same-user desktop activation and bounded MCP command transport. The GUI
 //! thread owns the workspace mutex. Named-pipe I/O runs on a separate thread.
 mod cli;
+pub mod desktop_state;
 mod identity;
 pub mod incoming;
 mod protocol;

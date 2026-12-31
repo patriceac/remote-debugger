@@ -2,14 +2,11 @@
 //! network worker may hand off an established TLS channel. Requests are
 //! interpreted by the user process after a second, independent access check.
 use super::*;
-use crate::{
-    cli_platform::{broker_call, protected_server},
-    receiver::host,
-    transport::standby_socket,
-};
+use crate::cli_platform::{broker_call, protected_server};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::elliptic_curve::subtle::ConstantTimeEq;
 use rd_controller::wire;
+use rd_receiver::handoff::standby_socket;
 use rd_update_job::{digest_id, legacy::process_start, security::current_user};
 use std::os::windows::io::AsRawHandle;
 use tokio::{
@@ -36,7 +33,6 @@ struct Target {
     session: u32,
     ticks: i64,
     sid: String,
-    registered: bool,
 }
 
 fn pid(item: &Value) -> io::Result<u32> {
@@ -71,11 +67,11 @@ impl Target {
             .as_i64()
             .filter(|n| *n > 0)
             .ok_or(DENIED)?;
-        let registered = value["serviceOwned"] == true;
         if desktop == worker
             || !value["pendingRestartBinding"].is_null()
             || !value["bootId"].is_null()
-            || registered && value["userTools"] != false
+            || value["serviceOwned"] != true
+            || value["userTools"] != false
             || !process["executablePath"].as_str().is_some_and(|s| {
                 std::env::current_exe()
                     .is_ok_and(|p| p.as_os_str().eq_ignore_ascii_case(std::ffi::OsStr::new(s)))
@@ -92,7 +88,6 @@ impl Target {
             session,
             ticks,
             sid: sid.into(),
-            registered,
         })
     }
 
@@ -102,19 +97,14 @@ impl Target {
             && process_start(target.desktop)? == Some(target.ticks)
             && crate::wts::rd_console_active() == target.session
             && current_user()? == target.sid;
-        let facts = u32::from(target.registered) | (u32::from(process) << 1) | 4;
-        if !process
-            || target.registered
-                && host::rd_registered_transport(target.session as i32, target.worker as i32, facts)
-                    != 1
-        {
+        if !process {
             return Err(DENIED.into());
         }
         Ok(target)
     }
 
     async fn connect(&self) -> io::Result<NamedPipeClient> {
-        if self.worker != std::process::id() || !self.registered {
+        if self.worker != std::process::id() {
             return Err(DENIED.into());
         }
         loop {
@@ -147,21 +137,19 @@ impl Target {
 
     async fn monitor(self: Arc<Self>, live: Arc<Live>) {
         while live.running() {
-            if self.registered {
-                let name = self.name.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    broker_call("unattended.desktopStatus", json!({"pipe":name}), 3, &|| {
-                        false
-                    })
+            let name = self.name.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                broker_call("unattended.desktopStatus", json!({"pipe":name}), 3, &|| {
+                    false
                 })
-                .await;
-                let Ok(Ok(reply)) = result else { break };
-                if reply["current"] != true {
-                    break;
-                }
-                live.relay
-                    .store(reply["relayConnected"] == true, Ordering::Release);
+            })
+            .await;
+            let Ok(Ok(reply)) = result else { break };
+            if reply["current"] != true {
+                break;
             }
+            live.relay
+                .store(reply["relayConnected"] == true, Ordering::Release);
             sleep(Duration::from_secs(3)).await;
         }
         live.stop()
@@ -195,7 +183,7 @@ impl Target {
                     let proof = header["proof"].as_str().ok_or(DENIED)?;
                     if !bool::from(target.proof.as_bytes().ct_eq(proof.as_bytes()))
                         || !live.permitted()
-                        || !sharing::local()
+                        || !active_user()
                     {
                         return Err(io::Error::from(DENIED));
                     }
@@ -220,19 +208,19 @@ pub(crate) struct Desktop(Agent);
 
 impl Desktop {
     pub(crate) fn bound(transport: &Value) -> bool {
-        Target::local(transport).is_ok_and(|t| t.registered)
+        Target::local(transport).is_ok()
     }
 
     pub(crate) fn start(root: &Path, transport: &Value) -> io::Result<Self> {
         let target = Arc::new(Target::local(transport)?);
-        if !sharing::local() {
+        if !active_user() {
             return Err(DENIED.into());
         }
         let profile = Profile::load(root)?;
-        if target.registered && profile.is_none() {
+        if profile.is_none() {
             return Err(DENIED.into());
         }
-        let live = Live::open(root, profile, true, !target.registered, target.registered)?;
+        let live = Live::open(root, profile, true, true)?;
         if !live.permitted() {
             return Err(DENIED.into());
         }
@@ -249,22 +237,16 @@ impl Desktop {
         });
         Ok(Self(agent))
     }
-    pub(crate) fn current(&self) -> bool {
-        self.0.live.running()
-    }
     pub(crate) fn status(&self) -> Value {
         self.0.status()
     }
     pub(crate) fn end_if(&self, started: i64) -> io::Result<()> {
         self.0.live.end(started)?;
-        self.end();
-        Ok(())
-    }
-    pub(crate) fn end(&self) {
         self.0.live.stop();
         let _ = broker_call("unattended.releaseDesktop", json!({"end":true}), 3, &|| {
             false
         });
+        Ok(())
     }
 }
 
@@ -292,10 +274,7 @@ impl Console {
             None
         } else {
             let target = Target::parse(&value["transport"])?;
-            if !target.registered
-                || target.session != session
-                || target.worker != std::process::id()
-            {
+            if target.session != session || target.worker != std::process::id() {
                 return Err(DENIED.into());
             }
             Some(Arc::new(target))
@@ -395,7 +374,7 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-    pub(crate) fn start(profile: Profile, initial: Value) -> io::Result<Self> {
+    pub(crate) fn run(profile: Profile, initial: Value) -> io::Result<()> {
         let accept = tls::receiver(profile.identity(), Some(profile.group().to_owned()))?;
         let network = Arc::new(Network {
             profile,
@@ -411,14 +390,17 @@ impl Forwarder {
             relay: false,
         };
         host.apply(initial)?;
-        Ok(host)
+        while !host.stopped && host.network.profile.current() {
+            // The broker waits on its delivery queue. A live stream needs
+            // faster console checks and must never suppress new deliveries.
+            let idle = host.network.slots.available_permits() == 32;
+            let poll = json!({"relayConnected":host.relay, "ready":idle,
+                "watchMs":if idle { 1000 } else { 150 }});
+            host.apply(broker_call("unattended.attach", poll, 6, &|| false)?)?;
+        }
+        Ok(())
     }
-    pub(crate) fn status(&self) -> Value {
-        let live = !self.stopped && self.network.profile.current();
-        let busy = self.network.slots.available_permits() != 32;
-        json!({"stopped":!live,"listening":live,"paired":busy,"connected":busy,"relay":self.relay})
-    }
-    pub(crate) fn apply(&mut self, mut state: Value) -> io::Result<()> {
+    fn apply(&mut self, mut state: Value) -> io::Result<()> {
         if state["active"] != true
             || state["shuttingDown"] == true
             || !self.network.profile.current()

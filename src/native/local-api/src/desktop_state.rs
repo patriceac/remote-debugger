@@ -49,7 +49,7 @@ pub(crate) fn default_desktop() -> bool {
 }
 
 /// UOI_IO avoids acquiring another desktop during a Windows transition.
-pub(crate) fn bound_to_default() -> bool {
+pub fn bound_to_default() -> bool {
     let handle = thread_desktop();
     let Some(actual) = name(handle) else {
         return false;

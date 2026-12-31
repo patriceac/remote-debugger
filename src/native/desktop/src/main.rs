@@ -39,7 +39,7 @@ pub use presence::{receiver_enabled, support_preference};
 mod primary;
 mod role;
 #[cfg(feature = "native-host")]
-pub use primary::{Primary, run_presence, run_primary};
+pub use primary::{Primary, run_primary};
 mod scroller;
 mod settings;
 #[cfg(feature = "native-host")]
@@ -128,16 +128,10 @@ struct App {
 }
 impl App {
     fn new(root: PathBuf, args: &[String]) -> Self {
-        Self::with_profile(root, args, false, false, false)
+        Self::with_profile(root, args, false, false)
     }
 
-    fn with_profile(
-        root: PathBuf,
-        args: &[String],
-        separate: bool,
-        loopback: bool,
-        presence: bool,
-    ) -> Self {
+    fn with_profile(root: PathBuf, args: &[String], separate: bool, loopback: bool) -> Self {
         let view_only = args.iter().any(|a| a == "--view-only");
         let isolated = cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview");
         let (tx, rx) = mpsc::channel();
@@ -154,11 +148,10 @@ impl App {
             placement
         };
         let mut view = View::new(root, separate);
-        let controller = (!presence)
-            .then(|| Controller::open_desktop(&view.root).ok())
-            .flatten()
+        let controller = Controller::open_desktop(&view.root)
+            .ok()
             .filter(|client| !loopback || client.lan_only());
-        view.allow_power = !presence && !separate && !loopback && !view_only && !isolated;
+        view.allow_power = !separate && !loopback && !view_only && !isolated;
         view.can_control = controller.is_some();
         view.lan_only = controller.as_ref().is_some_and(Controller::lan_only);
         let mut peers = vec![];
@@ -592,7 +585,6 @@ impl App {
             && matches!(
                 action,
                 Action::Support
-                    | Action::Sharing
                     | Action::Wake
                     | Action::WakeSettings
                     | Action::AddPhone
@@ -632,7 +624,7 @@ impl App {
             Action::ChatPanel(a) => self.chat_action(a),
             Action::Diagnostic(a) => self.tool_action(a),
             Action::File(a) => self.file_action(a),
-            Action::Support | Action::Sharing => self.permissions(action),
+            Action::Support => self.toggle_support(),
             Action::AddPhone | Action::Phone(_) => self.phone_action(action),
             Action::Connect => {
                 if self.device_before_connect() {
@@ -803,6 +795,20 @@ pub fn run_standalone() {
     }
     if args.first().is_some_and(|s| s == "cli") {
         rd_desktop_cli::console::attach();
+        if let Some(code) = rd_desktop_cli::viewer::route(
+            &args,
+            &root,
+            installed::check_workspace,
+            |host, owner| {
+                let image = rd_update_job::pin_file(&host.path)?;
+                if rd_update_job::digest(&image)? != owner {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok((host.path.clone(), image))
+            },
+        ) {
+            std::process::exit(code);
+        }
         if args.len() == 2
             && matches!(
                 args[1].as_str(),

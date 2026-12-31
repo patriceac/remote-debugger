@@ -458,7 +458,7 @@ impl State {
     }
 
     fn end(&mut self) -> Result<(), i32> {
-        if !rd_local_api::trial::active_user() || !crate::sharing::local() {
+        if !rd_local_api::trial::active_user() {
             update(|m| m.remote = 0);
             self.stop();
             return Ok(());

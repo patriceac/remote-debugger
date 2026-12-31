@@ -73,6 +73,17 @@ fn plan(args: &[&str]) -> Value {
         {
             "Reject"
         }
+        ["--unattended-agent", "--console-presence"] => "NetworkWorker",
+        _ if args.first() != Some(&"cli")
+            && (prefixed("--unattended-agent")
+                || prefixed("--console-presence")
+                || prefixed("--service-desktop")
+                || prefixed("--presence-tray")
+                || prefixed("--share-desktop")
+                || prefixed("--windows-sharing")) =>
+        {
+            "Reject"
+        }
         ["--platform-service"] => "Service",
         ["--sync-support-preference"] => "SyncPreference",
         _ if prefixed("--sync-support-preference") => "Reject",
@@ -99,10 +110,6 @@ fn plan(args: &[&str]) -> Value {
         }
         ["--startup"] => return client("Startup", args),
         ["--user-software", _] => "UserSoftware",
-        ["--windows-sharing", _, _, _] => "WindowsSharing",
-        ["--presence-tray", _] => "PresenceTray",
-        ["--share-desktop", _] => "ShareDesktop",
-        _ if args.contains(&"--unattended-agent") => "UnattendedAgent",
         ["--support-provision", _] => "Provision",
         ["--installer-provision-request", _] => "ProvisionRequest",
         ["--installer-ensure-support", _] => "EnsureSupport",
@@ -247,11 +254,13 @@ pub(super) fn run(
         "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
         "UiJob" => return crate::ui_job::execute(args[1]),
         "UserSoftware" => return Ok(crate::user_software::execute(args[1])),
-        "UnattendedAgent" => {
-            return crate::receiver::host::unattended(&args, request.installed, invoke);
-        }
         "Cli" => {
-            let interactive = invoke(&json!({"action":"Cli"}))? == true;
+            let mode = invoke(&json!({"action":"Cli"}))?;
+            if mode.is_number() {
+                // The verified viewer image consumed the CLI request and owns its output.
+                return exit(mode);
+            }
+            let interactive = mode.as_bool().ok_or(io::ErrorKind::InvalidData)?;
             let (code, text) = cli::run(request, cancel, interactive);
             return Ok(if text.is_empty() || emit(&text) {
                 code
@@ -365,6 +374,24 @@ mod tests {
         );
         assert_eq!(code.unwrap(), 2);
         assert_eq!(invocations.get(), 1);
+        let delegated = cli::Request {
+            args: vec!["cli".into(), "connected".into(), "--worker".into()],
+            root: scratch.path().to_owned(),
+            installed: true,
+        };
+        assert_eq!(
+            run(
+                delegated,
+                &|request| {
+                    assert_eq!(request["action"], "Cli");
+                    Ok(1.into())
+                },
+                &|| panic!("the owner already consumed the input"),
+                &|_| panic!("the owner already wrote the reply"),
+            )
+            .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -413,7 +440,7 @@ mod tests {
         assert_eq!(plan(&["--recover-update"])["route"], "Recover");
         assert_eq!(
             plan(&["--support-provision", "--unattended-agent"])["route"],
-            "UnattendedAgent"
+            "Reject"
         );
         assert_eq!(
             plan(&["--support-refresh-worker", "pipe", "update"])["route"],
@@ -448,13 +475,25 @@ mod tests {
         );
         assert_eq!(
             plan(&["--share-desktop", "--unattended-agent"])["route"],
-            "ShareDesktop"
+            "Reject"
         );
-        assert_eq!(
-            plan(&["--ui-job", "--unattended-agent"])["route"],
-            "UnattendedAgent"
-        );
+        assert_eq!(plan(&["--ui-job", "--unattended-agent"])["route"], "Reject");
         assert_eq!(plan(&["cli", "connected", "--worker"])["route"], "Cli");
+        assert_eq!(
+            plan(&["--unattended-agent", "--console-presence"])["route"],
+            "NetworkWorker"
+        );
+        for args in [
+            &["--unattended-agent"][..],
+            &["--service-desktop", "--unattended-agent"],
+            &["--unattended-agent", "--console-presence", "--startup"],
+            &["--console-presence"],
+            &["--windows-sharing", "scope", "on", "en"],
+            &["--presence-tray", "pipe"],
+            &["--share-desktop", "pipe"],
+        ] {
+            assert_eq!(plan(args)["route"], "Reject");
+        }
     }
 
     #[test]

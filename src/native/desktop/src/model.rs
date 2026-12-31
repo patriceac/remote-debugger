@@ -44,7 +44,6 @@ pub enum Action {
     Chat,
     Attention,
     Support,
-    Sharing,
     CloseSettings,
     Theme,
     Language,
@@ -203,7 +202,6 @@ pub struct View {
     pub prefs: Preferences,
     pub language: Language,
     pub machine: String,
-    pub user_admin: bool,
     pub updates: crate::update_display::Updates,
     pub devices: crate::devices::Devices,
     pub phone: crate::phone::Phone,
@@ -273,7 +271,6 @@ impl View {
             can_control: false,
             allow_power: false,
             lan_only: false,
-            user_admin: crate::presence::is_admin_user(),
             presence,
             roster: Roster::default(),
             status: Status::default(),
@@ -522,7 +519,10 @@ mod tests {
         v.areas = vec![
             (Rect(4, 92, 120, 42), page),
             (Rect(360, 60, 120, 40), Action::Support),
-            (Rect(360, 300, 120, 40), Action::Sharing),
+            (
+                Rect(360, 300, 120, 40),
+                Action::EndReceiving(Default::default()),
+            ),
         ];
         v.give_scroll = 40;
         v.body_height = 160;
@@ -531,7 +531,10 @@ mod tests {
         v.focus_step(false);
         assert_eq!((v.focus, v.give_scroll), (Some(Action::Support), 0));
         v.focus_step(false);
-        assert_eq!((v.focus, v.give_scroll), (Some(Action::Sharing), 140));
+        assert_eq!(
+            (v.focus, v.give_scroll),
+            (Some(Action::EndReceiving(Default::default())), 140)
+        );
         v.modal = true;
         v.areas = vec![(Rect(0, 0, 100, 30), Action::CloseSettings)];
         v.focus = Some(Action::CloseSettings);
@@ -579,12 +582,12 @@ mod tests {
             |v| {
                 v.body_height = 0;
                 v.areas
-                    .push((Rect(360, 170 - v.give_scroll, 120, 40), Action::Sharing));
+                    .push((Rect(360, 170 - v.give_scroll, 120, 40), Action::Support));
             },
         );
         assert_eq!(v.give_scroll, 0);
         assert_eq!(v.hit(380, 115), None);
-        assert_eq!(v.hit(380, 175), Some(Action::Sharing));
+        assert_eq!(v.hit(380, 175), Some(Action::Support));
     }
 
     #[test]

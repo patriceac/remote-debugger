@@ -96,12 +96,12 @@ fn installation_status(admin: bool, available: bool, provisioned: bool) -> Value
     let message = if !admin {
         REQUIRED
     } else if available {
-        "RD verification is available. Commands run as the signed-in user."
+        "Remote Debugger verification is available. Remote commands are disabled."
     } else {
         "The installed support service is unavailable."
     };
     json!({"active":false,"brokerAvailable":available,"requiresProvisioning":admin && !provisioned,
-        "message":message,"leaseId":null,"inputReady":admin})
+        "message":message,"leaseId":null,"inputReady":false})
 }
 
 fn verified_status(paths: &Paths, sid: &str, current: &dyn Fn() -> bool) -> io::Result<Value> {
@@ -320,6 +320,7 @@ mod tests {
         );
         let current = installation_status(true, true, true);
         assert!(current["active"] == false && current["brokerAvailable"] == true);
+        assert_eq!(current["inputReady"], false);
         assert!(snapshot(Path::new("."), || false).is_err());
         assert!(broker_query("maintenance.repairRD", &|| false).is_err());
     }

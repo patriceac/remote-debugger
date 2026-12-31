@@ -14,7 +14,7 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 The Windows client builds from `src/native/windows-host`. Cargo links the application host, receiver and broker directly into `RemoteDebugger.exe`. The desktop, tray, standby service, updater and maintenance dialogs are also Rust. The package still uses the Windows APIs and pinned FFmpeg libraries. C# projects under `tests` are historical interoperability fixtures and never enter the client build.
 
-This branch stages a private PC-PATRICE trial. An authenticated receiver needs an unlocked, approved Windows desktop. It supports the viewer, clipboard, scoped files, diagnostics and signed update checks. The trial does not offer remote Windows sign-in, a restart with automatic return, elevated or arbitrary command execution, debugger jobs, automatic router mappings or remote replacement of the client. Keep an existing release installed where those features are needed. Older authenticated peers can still advertise their own capabilities.
+This branch stages a private PC-PATRICE trial. The receiver needs the approved Windows account signed in and unlocked. It supports the live viewer, clipboard, scoped files, diagnostics, UI inspection and signed update checks. It does not offer pre-login or other-account access, remote lock or power actions, commands, application launch and control, scripted UI input, debugger jobs, automatic router mappings or remote replacement of the client. Keep an existing release installed where those features are needed. Older authenticated peers can still advertise their own capabilities.
 
 ## Using released clients through Windows 0.12.6
 
@@ -77,10 +77,11 @@ Use PowerShell 7, Rust for x64 Windows MSVC and the Windows SDK. The offline bui
 The unsigned release goes to `artifacts/rust/release/RemoteDebugger.exe`. The signed trial requires the enrolled test PC, its signing identity and the pinned codecs. For a fresh stage, run the following command and use the returned executable and revision to verify the candidate.
 
 ```powershell
-./scripts/Build.ps1 -Sign
+$candidate = ./scripts/Build.ps1 -Sign
+$candidate
 ```
 
-Signing stages the candidate under `artifacts/dogfood/0127` without changing the installed client or publishing to the feed. Public packaging and publication reject trial builds and stale outputs.
+Signing stages the candidate under `artifacts/dogfood/0127` without changing the installed client or publishing to the feed. To package that exact clean revision, run `./scripts/Build-GuardedNativeInstaller.ps1 -StageName $candidate.StageName`. Public packaging and publication reject trial builds and stale outputs.
 
 For the optional compatibility lab, run `./scripts/Build-CompatibilityLab.ps1 -PreviousClient <archived-0.12.6-assemblies> -Application <guest-executable>`. Import signed historical update cases with `./scripts/Build-UpdateFixtures.ps1 -Archive <fixture-directory>`. Only these separate QA projects need the .NET SDK.
 

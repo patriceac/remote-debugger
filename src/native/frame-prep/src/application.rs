@@ -136,6 +136,7 @@ impl Application<'_> {
         match action {
             "Setup" => self.setup(&request["plan"]).map(Into::into),
             "Service" => service::run().map(Into::into),
+            "NetworkWorker" => receiver::network_worker(self).map(Into::into),
             "DesktopBinding" | "TrayBinding" | "TrialReady" | "Recovery" => {
                 deployment::binding(action, self.assets)
             }
@@ -145,6 +146,14 @@ impl Application<'_> {
                     return Err(io::Error::last_os_error());
                 }
                 self.console.set(true);
+                if let Some(code) = rd_desktop_cli::viewer::route(
+                    self.args,
+                    &self.root,
+                    rd_desktop::check_workspace,
+                    |_, owner| self.pinned_desktop(Some(owner)),
+                ) {
+                    return Ok(code.into());
+                }
                 Ok(interactive().into())
             }
             "Initialize" => {
@@ -181,25 +190,11 @@ impl Application<'_> {
                 rd_desktop::restart_connected(&root, target).map(Into::into)
             }
             "SyncPreference" => self.sync_preference().map(Into::into),
-            "PresenceTray" | "ShareDesktop" => {
-                let [_, name] = self.args else {
-                    return Ok(2.into());
-                };
-                crate::receiver::attended::run(&self.root, name, action == "PresenceTray")
-                    .map(Into::into)
-            }
             "Claim" | "WindowStart" | "WindowTick" | "WindowStop" | "ReceiverParent"
-            | "ReceiverAccess" | "ReceiverClaim" | "ReceiverNotice" | "WorkerAttach"
-            | "WorkerStart" | "WorkerWait" | "WorkerPublish" => {
+            | "ReceiverAccess" | "ReceiverClaim" | "ReceiverNotice" => {
                 self.receiver.borrow_mut().operation(self, action, request)
             }
             "ReplacementPending" => crate::cli_platform::replacement_pending().map(Into::into),
-            "WindowsSharing" => {
-                let [_, scope, choice, language] = self.args else {
-                    return Ok(3.into());
-                };
-                Ok(crate::sharing::confirm(scope, choice, language).into())
-            }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Unknown Windows operation.",
@@ -221,6 +216,22 @@ impl Application<'_> {
             .unwrap_or_else(|| self.root.clone()))
     }
 
+    fn pinned_desktop(&self, owner: Option<&str>) -> io::Result<(PathBuf, std::fs::File)> {
+        let image = self.paths.product.join("RemoteDebugger.Desktop.exe");
+        durable::safe(&image)?;
+        let held = pin_file(&image)?;
+        let binding = deployment::binding("DesktopBinding", self.assets)?;
+        let hash = rd_update_job::digest(&held)?;
+        if binding["image"] != hash
+            || binding["publisher"] != PUBLISHER
+            || owner.is_some_and(|owner| owner != hash)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        rd_update_job::verify_pinned(&image, PUBLISHER)?;
+        Ok((image, held))
+    }
+
     fn sync_preference(&self) -> io::Result<i32> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
@@ -237,14 +248,7 @@ impl Application<'_> {
         // the broker has acknowledged the calling user's saved choice.
         let _metadata = pin_file(&self.paths.product.join("build-info.json"))?;
         let _host = rd_desktop::check_workspace(&self.root)?;
-        let image = self.paths.product.join("RemoteDebugger.Desktop.exe");
-        durable::safe(&image)?;
-        let held = pin_file(&image)?;
-        let binding = deployment::binding("DesktopBinding", self.assets)?;
-        if binding["image"] != rd_update_job::digest(&held)? || binding["publisher"] != PUBLISHER {
-            return Ok(3);
-        }
-        rd_update_job::verify_pinned(&image, PUBLISHER)?;
+        let _desktop = self.pinned_desktop(None)?;
         if rd_desktop::support_active()
             || deployment::binding("TrialReady", self.assets)? != true
             || !rd_local_api::trial::active_user()

@@ -2,6 +2,7 @@
 
 mod direct;
 mod discovery;
+pub mod handoff;
 mod private;
 mod profile;
 mod relay;
@@ -63,7 +64,6 @@ pub enum Event {
 pub struct Presence {
     fingerprint: String,
     support_id: String,
-    sharing_scope: String,
     shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<()>>,
     running: Arc<AtomicBool>,
@@ -80,7 +80,6 @@ impl Presence {
         let enrollment = Enrollment::load(root, registered_sid)?;
         let fingerprint = enrollment.identity.fingerprint().to_owned();
         let support_id = enrollment.support_id();
-        let sharing_scope = enrollment.sharing_scope.clone();
         let network = relay::Network::new()?;
         let runtime = Builder::new_current_thread()
             .enable_io()
@@ -134,7 +133,6 @@ impl Presence {
         Ok(Self {
             fingerprint,
             support_id,
-            sharing_scope,
             shutdown: Some(shutdown),
             worker: Some(worker),
             running,
@@ -146,9 +144,6 @@ impl Presence {
     }
     pub fn support_id(&self) -> &str {
         &self.support_id
-    }
-    pub fn sharing_scope(&self) -> &str {
-        &self.sharing_scope
     }
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)

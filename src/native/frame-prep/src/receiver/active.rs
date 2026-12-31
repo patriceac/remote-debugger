@@ -9,12 +9,14 @@ mod files;
 mod history;
 mod maintenance;
 mod protocol;
+mod running;
 mod screen;
 use super::{Phase, Session, access::AccessLease, private::Profile};
-use crate::{sharing, tls};
+use crate::tls;
 pub(crate) use bridge::{Desktop, Forwarder};
 use rd_controller::{Controller, pairing::Gate};
 use rd_device_proof::Identity;
+use rd_local_api::trial::active_user;
 use serde_json::{Value, json};
 use std::{
     io,
@@ -61,6 +63,7 @@ struct Grant {
     controller: Option<String>,
     peer: tls::Controller,
     lease: AccessLease,
+    running: Arc<running::Running>,
     synchronized: bool,
     clipboard: clipboard::Clipboard,
     files: Arc<std::sync::OnceLock<files::Files>>,
@@ -121,7 +124,6 @@ impl Live {
         root: &Path,
         private: Option<Profile>,
         registered: bool,
-        screen_only: bool,
         network: bool,
     ) -> io::Result<Arc<Self>> {
         let identity = match &private {
@@ -153,7 +155,9 @@ impl Live {
             epoch: watch::channel(0).0,
             network,
             registered,
-            screen_only,
+            // A process without a verified standard user token can never
+            // inherit file, clipboard, diagnostics or update permissions.
+            screen_only: crate::user_context::standard_sid().is_none(),
             admin: rd_controller::is_admin(root),
         }))
     }
@@ -259,7 +263,7 @@ impl Live {
         let mut last = Instant::now();
         while self.running() {
             sleep(Duration::from_millis(500)).await;
-            let unlocked = sharing::local();
+            let unlocked = active_user();
             if !self.permitted() || self.registered && !unlocked {
                 self.stop();
                 break;
@@ -427,7 +431,7 @@ impl Agent {
                     && s["available"] == true
                     && s["firewallReady"] == true
             });
-        let live = Live::open(root, profile, false, false, network)?;
+        let live = Live::open(root, profile, false, network)?;
         if !live.permitted() {
             return Err(DENIED.into());
         }

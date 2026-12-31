@@ -591,12 +591,6 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Assistance active</value>
   </data>
-  <data name="ConsoleShareTitle" xml:space="preserve"><value>Demande d’accès à distance</value></data>
-  <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>Autoriser ce contrôleur à voir et piloter votre écran pendant cette session Windows ?</value>
-  </data>
-  <data name="ConsoleShareAllow" xml:space="preserve"><value>Autoriser</value></data>
-  <data name="ConsoleShareDecline" xml:space="preserve"><value>Refuser</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>Un contrôleur autorisé peut voir et piloter cet appareil.</value>
   </data>
@@ -1108,15 +1102,6 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Déconnexion effectuée sur ce PC. OpenAI n’a pas confirmé la déconnexion. Déconnectez Remote Debugger dans les paramètres de ChatGPT.</value></data>
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>Impossible d’enregistrer le mode de contrôle.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Fermer et effacer la conversation (Échap)</value></data>
-  <data name="WindowsSharing" xml:space="preserve"><value>Tous les utilisateurs Windows</value></data>
-  <data name="WindowsSharingHelp" xml:space="preserve"><value>Les PC Windows autorisés peuvent contrôler l’écran, accéder aux fichiers et lancer des diagnostics et des commandes sous le compte connecté.</value></data>
-  <data name="WindowsSharingConfirm" xml:space="preserve"><value>Autoriser les PC Windows approuvés à assister tous les utilisateurs de ce PC sans demander leur accord à chaque fois ? Ils pourront contrôler l’écran, accéder aux fichiers et lancer des diagnostics et des commandes sous le compte connecté. Remote Debugger n’accorde aucun droit supplémentaire. Chacun recevra une notification et pourra choisir « Terminer l’assistance ». Vous pouvez désactiver cette option dans « Donner le contrôle ».</value></data>
-  <data name="WindowsSharingDisable" xml:space="preserve"><value>Demander de nouveau l’accord des autres utilisateurs Windows avant de partager leur écran ?</value></data>
-  <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows n’a pas pu enregistrer cette autorisation. Réessayez avec un compte administrateur local.</value></data>
-  <data name="WindowsMaintenance" xml:space="preserve"><value>Maintenance admin</value></data>
-  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>Un compte Windows standard est connecté. Les tâches d’administration sont indisponibles.</value></data>
-  <data name="WindowsMaintenanceAdministrator" xml:space="preserve"><value>Un administrateur est connecté. Les actions d’assistance utilisent son compte. Remote Debugger n’élève pas ses privilèges.</value></data>
-  <data name="WindowsMaintenanceShared" xml:space="preserve"><value>Un administrateur est connecté. Les contrôleurs approuvés peuvent vérifier ou réparer Remote Debugger pendant l’assistance.</value></data>
   <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows affiche l’écran de connexion. Connectez-vous pour continuer.</value></data>
   <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Accéder à l’écran de connexion</value></data>
   <data name="MaintTitle" xml:space="preserve"><value>Maintenance</value></data>

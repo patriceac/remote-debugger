@@ -1,14 +1,12 @@
-//! Visible support notices and the separate local invitation. The signed UI host is solely
-//! responsible for the session, the tray affordance and the action handlers.
+//! Visible support notices. The signed UI host is responsible for the session,
+//! the tray affordance and the action handlers.
 //! Nothing in this library can start, approve, control or end a session.
-mod invitation;
 mod maintenance;
 mod paint;
 mod window;
 
-pub use invitation::{invite, pump, sharing_question};
 use std::time::Duration;
-pub use window::Notice;
+pub use window::{Notice, pump};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -24,8 +22,6 @@ pub enum Mode {
     Connected,
     /// Persistent details opened by the host, with End support and Dismiss.
     Details,
-    /// A ten-second request for the local person's explicit decision.
-    Invitation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,8 +40,6 @@ pub enum Status {
     Expired = 3,
     EndSupport = 4,
     ViewSession = 5,
-    AllowClicked = 6,
-    DeclineClicked = 7,
 }
 
 const LIFETIME: Duration = Duration::from_secs(10);
@@ -63,7 +57,6 @@ impl Pending {
         }
     }
     fn expired(&self, mode: Mode, elapsed: Duration) -> bool {
-        elapsed >= LIFETIME
-            && (mode == Mode::Invitation || mode == Mode::Connected && self.action.is_none())
+        elapsed >= LIFETIME && mode == Mode::Connected && self.action.is_none()
     }
 }

@@ -267,11 +267,11 @@ mod tests {
     #[test]
     #[ignore = "requires a signed local artifact, never reads the installation"]
     fn signed_stage_size_needs_the_exact_host_bytes_and_publisher() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .unwrap()
-            .join(r"artifacts\dogfood\0127\guarded\release");
+        let root = std::path::PathBuf::from(
+            std::env::var_os("RD_TEST_TRIAL_STAGE")
+                .expect("Set RD_TEST_TRIAL_STAGE to the signed stage"),
+        )
+        .join(r"guarded\release");
         let host = root.join("RemoteDebugger.exe");
         let hash = rd_update_job::digest(pin_file(&host).unwrap()).unwrap();
         let publisher =

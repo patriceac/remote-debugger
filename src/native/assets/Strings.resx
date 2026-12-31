@@ -591,12 +591,6 @@
   <data name="SupportActive" xml:space="preserve">
     <value>Support active</value>
   </data>
-  <data name="ConsoleShareTitle" xml:space="preserve"><value>Remote access request</value></data>
-  <data name="ConsoleShareApproval" xml:space="preserve">
-    <value>Allow this controller to view and control your screen until you sign out of Windows?</value>
-  </data>
-  <data name="ConsoleShareAllow" xml:space="preserve"><value>Allow</value></data>
-  <data name="ConsoleShareDecline" xml:space="preserve"><value>Decline</value></data>
   <data name="SupportConnectedNoticeBody" xml:space="preserve">
     <value>An authorized controller can view and control this device.</value>
   </data>
@@ -1108,15 +1102,6 @@ Leave blank for automatic routing. Default port 45832.</value></data>
   <data name="ChatAccountRevokeFailed" xml:space="preserve"><value>Signed out on this PC. OpenAI couldn’t confirm sign-out. Disconnect Remote Debugger in ChatGPT settings.</value></data>
   <data name="ChatModeSaveFailed" xml:space="preserve"><value>Couldn’t save your control preference.</value></data>
   <data name="ChatCloseHint" xml:space="preserve"><value>Close and clear chat (Esc)</value></data>
-  <data name="WindowsSharing" xml:space="preserve"><value>All Windows users</value></data>
-  <data name="WindowsSharingHelp" xml:space="preserve"><value>Approved Windows PCs can control the screen, access files and run diagnostics and commands as the signed-in user.</value></data>
-  <data name="WindowsSharingConfirm" xml:space="preserve"><value>Allow approved Windows PCs to support all users on this PC without asking each time? They can control the screen, access files and run diagnostics and commands as the signed-in user. Remote Debugger never grants extra privileges. Each user gets a notification and can select End support. You can turn this off in Give control.</value></data>
-  <data name="WindowsSharingDisable" xml:space="preserve"><value>Ask other Windows users for approval before sharing their desktop again?</value></data>
-  <data name="WindowsSharingFailed" xml:space="preserve"><value>Windows couldn’t save this permission. Try again with a local administrator account.</value></data>
-  <data name="WindowsMaintenance" xml:space="preserve"><value>Admin maintenance</value></data>
-  <data name="WindowsMaintenanceHelp" xml:space="preserve"><value>A standard Windows user is signed in. Administrator tasks are unavailable.</value></data>
-  <data name="WindowsMaintenanceAdministrator" xml:space="preserve"><value>An administrator is signed in. Support actions run as that user. Remote Debugger does not elevate them.</value></data>
-  <data name="WindowsMaintenanceShared" xml:space="preserve"><value>An administrator is signed in. Approved controllers can verify or repair Remote Debugger during support.</value></data>
   <data name="ConnectionSignInReady" xml:space="preserve"><value>Windows is at the sign-in screen. Connect to continue.</value></data>
   <data name="ConnectionConnectSignIn" xml:space="preserve"><value>Connect to sign-in screen</value></data>
   <data name="MaintTitle" xml:space="preserve"><value>Maintenance</value></data>

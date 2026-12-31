@@ -2,14 +2,9 @@
 mod host_image;
 pub use host_image::Installed;
 pub use rd_local_api::{product, user_root};
-use std::{io, os::windows::ffi::OsStrExt};
-use windows_sys::Win32::UI::Shell::*;
+use std::io;
 
-use crate::{
-    App, Event,
-    draw::wide,
-    model::{Action, Page},
-};
+use crate::{App, Event, draw::wide, model::Page};
 use std::process::Command;
 use windows_sys::{
     Win32::{Foundation::*, System::Threading::*},
@@ -39,7 +34,6 @@ pub enum Transition {
     Maintenance(io::Result<Maintenance>),
     Support(io::Result<bool>),
     Restored(io::Result<()>),
-    Sharing(io::Result<()>),
 }
 
 fn checked_install(root: &std::path::Path) -> io::Result<Installed> {
@@ -203,7 +197,6 @@ impl App {
             Transition::Support(Err(_)) | Transition::Restored(Err(_)) => {
                 Some("AdminMaintenanceChangeFailedPrefix")
             }
-            Transition::Sharing(Err(_)) => Some("WindowsSharingFailed"),
             Transition::Support(Ok(enabled)) => {
                 #[cfg(feature = "native-host")]
                 {
@@ -218,7 +211,7 @@ impl App {
                 }
                 None
             }
-            Transition::Sharing(Ok(())) | Transition::Restored(Ok(())) => None,
+            Transition::Restored(Ok(())) => None,
         };
         self.finish_panel(error);
     }
@@ -237,111 +230,26 @@ impl App {
         }
     }
 
-    pub fn permissions(&mut self, a: Action) {
-        if self.installed_busy
-            || self.view.page != Page::Give
-            || self.closing
-            || self.isolated
-            || self.local.separate
-            || self.view_only
-            || self.view.status.connecting
-            || self.playback.is_some()
-            || busy()
-        {
+    pub fn toggle_support(&mut self) {
+        if self.installed_busy || !self.panel_allowed(Page::Give) {
             return;
         }
-        let tx = self.tx.clone();
-        match a {
-            Action::Support if self.panel_allowed(Page::Give) => {
-                let Some(client) = self.controller.clone() else {
-                    return;
-                };
-                let root = self.view.root.clone();
-                let previous = self.view.presence.support_enabled;
-                self.view.status.preference_notice = None;
-                self.installed_busy = true;
-                self.view.presence.busy = true;
-                std::thread::spawn(move || {
-                    let result = checked_install(&root)
-                        .and_then(|image| crate::support::change(&root, previous, &image, &client))
-                        .map(|()| !previous);
-                    let _ = tx.send(Event::Installed(Transition::Support(result)));
-                });
-            }
-            Action::Sharing => {
-                let Some(scope) = self.view.presence.scope.clone() else {
-                    return;
-                };
-                let old = self.view.presence.sharing;
-                let language = self.view.language.resolved().code().unwrap_or("en");
-                let hwnd = self.hwnd as usize;
-                self.installed_busy = true;
-                self.view.presence.busy = true;
-                std::thread::spawn(move || {
-                    let result = confirm_sharing(hwnd as _, &scope, old, language);
-                    let _ = tx.send(Event::Installed(Transition::Sharing(result)));
-                });
-            }
-            _ => {}
-        }
-    }
-}
-fn confirm_sharing(hwnd: HWND, scope: &str, old: bool, language: &str) -> io::Result<()> {
-    use crate::{draw::wide, presence::Presence};
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let image = Installed::open()?;
-    let status = Presence::read();
-    if busy()
-        || status.scope.as_deref() != Some(scope)
-        || status.sharing != old
-        || !rd_update_job::digest_id(scope)
-        || !matches!(language, "en" | "es" | "fr")
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let file: Vec<_> = image.path.as_os_str().encode_wide().chain([0]).collect();
-    let dir: Vec<_> = image
-        .path
-        .parent()
-        .unwrap()
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let args = wide(&format!(
-        "--windows-sharing {scope} {} {language}",
-        if old { "off" } else { "on" }
-    ));
-    unsafe {
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as _,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            hwnd,
-            lpVerb: w!("runas"),
-            lpFile: file.as_ptr(),
-            lpParameters: args.as_ptr(),
-            lpDirectory: dir.as_ptr(),
-            nShow: SW_SHOWNORMAL,
-            ..Default::default()
+        let Some(client) = self.controller.clone() else {
+            return;
         };
-        if ShellExecuteExW(&mut info) == 0 {
-            if GetLastError() == ERROR_CANCELLED {
-                return Ok(());
-            }
-            return Err(io::Error::last_os_error());
-        }
-        if info.hProcess.is_null() {
-            return Err(io::ErrorKind::Other.into());
-        }
-        let mut code = 0;
-        let ok = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0
-            && GetExitCodeProcess(info.hProcess, &mut code) != 0;
-        CloseHandle(info.hProcess);
-        if !ok || code > 1 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let tx = self.tx.clone();
+        let root = self.view.root.clone();
+        let previous = self.view.presence.support_enabled;
+        self.view.status.preference_notice = None;
+        self.installed_busy = true;
+        self.view.presence.busy = true;
+        std::thread::spawn(move || {
+            let result = checked_install(&root)
+                .and_then(|image| crate::support::change(&root, previous, &image, &client))
+                .map(|()| !previous);
+            let _ = tx.send(Event::Installed(Transition::Support(result)));
+        });
     }
-    Ok(())
 }
 
 fn verify_desktop() -> io::Result<()> {

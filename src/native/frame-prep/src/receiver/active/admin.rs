@@ -37,7 +37,7 @@ impl Live {
     ) -> io::Result<()> {
         let start = time::OffsetDateTime::now_utc();
         let outcome=limited(timeout(Duration::from_secs(30),async{
-            let current=||self.permitted() && !self.screen_only && sharing::local();
+            let current=||self.permitted() && !self.screen_only && active_user();
             if !permitted(op,request,peer.mobile().is_none()) || !current(){return Err(DENIED.into())}
             let binary=hash(&request["binarySha256"])?;
             let mut random=[0u8;32];
@@ -56,7 +56,7 @@ impl Live {
                 let live=self.clone();
                 let version_only=request["args"]["versionOnly"]==true;
                 let snapshot=tokio::task::spawn_blocking(move||{
-                    let active=||live.permitted() && sharing::local();
+                    let active=||live.permitted() && active_user();
                     if version_only {maintenance::snapshot(&live.root,active)}
                     else {maintenance::read(&live.root,"update.snapshot",&json!({}),active)}
                 }).await.map_err(io::Error::other)??;
@@ -65,7 +65,7 @@ impl Live {
                 return Ok(json!({"canCheckNow":snapshot["independentUpdater"]==true && self.private.is_some(),
                     "snapshot":snapshot,"busy":busy,"serviceOwned":self.registered,"desktopAttached":true,
                     "desktopReady":true,"receiverMode":"desktop","updating":false,"reclaimable":false,
-                    "allWindowsUsers":self.private.as_ref().is_some_and(|p|sharing::scope_enabled(p.sharing_scope())),
+                    "allWindowsUsers":false,
                     "fingerprint":self.fingerprint,"computer":rd_local_api::machine_name()?}))
             }
             let _slot=self.pairing.try_acquire().map_err(|_|DENIED)?;
@@ -75,7 +75,7 @@ impl Live {
             let data=if Paths::system()?.config().try_exists()? {
                 let live=self.clone();
                 tokio::task::spawn_blocking(move||cli_platform::broker_call("updater.checkNow",json!({}),10,
-                    &||!live.permitted() || !sharing::local())).await.map_err(io::Error::other)??
+                    &||!live.permitted() || !active_user())).await.map_err(io::Error::other)??
             } else if request["args"]["checkProof"]==true {
                 limited(timeout(Duration::from_secs(10),update_client::check(stream,id,binary,current)).await)?
             } else {return Err(DENIED.into())};

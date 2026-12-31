@@ -39,6 +39,8 @@ pub(crate) struct Saved<'a> {
     pub platform: &'a str,
     #[serde(default, skip_serializing_if = "str::is_empty")]
     pub native_lease: &'a str,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    pub native_owner: &'a str,
 }
 
 fn lease_path(root: &Path, lease: &str) -> io::Result<PathBuf> {
@@ -101,10 +103,27 @@ impl<'a> Saved<'a> {
             || !is_hex(grant.token, 64)
             || !matches!(grant.platform, "" | "windows" | "android")
             || !(grant.native_lease.is_empty() || is_hex(grant.native_lease, 32))
+            || !grant.native_owner.is_empty()
+                && (grant.native_lease.is_empty() || !is_hex(grant.native_owner, 64))
         {
             return Err(denied());
         }
         Ok(grant)
+    }
+
+    fn live_viewer(&self, root: &Path) -> io::Result<()> {
+        if self.native_owner.is_empty() || !lease_path(root, self.native_lease)?.try_exists()? {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    fn require_image(&self, root: &Path) -> io::Result<()> {
+        self.live_viewer(root)?;
+        if self.native_owner != enrollment::binary()? {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     pub(crate) fn peer(&self, origin: &hyper::Uri) -> io::Result<Peer> {
@@ -274,12 +293,10 @@ impl Session {
         let root = &state.route.network.profile.root;
         let bytes = enrollment::read(&root.join(CONNECTION)).map_err(|_| changed())?;
         let saved = Saved::parse(&bytes)?;
-        if !saved.matches(&self.connection_id())
-            || saved.native_lease.is_empty()
-            || !lease_path(root, saved.native_lease)?.try_exists()?
-        {
+        if !saved.matches(&self.connection_id()) {
             return Err(changed());
         }
+        saved.require_image(root)?;
         state.check()
     }
 
@@ -294,10 +311,11 @@ impl Session {
         let profile = &state.route.network.profile;
         let peer = &state.route.peer;
         let id = self.connection_id();
-        if slot.is_some() {
+        if let Some(active) = slot.as_ref() {
             let data = enrollment::read(&profile.root.join(CONNECTION))?;
-            return if Saved::parse(&data)?.matches(&id) {
-                Ok(())
+            let saved = Saved::parse(&data)?;
+            return if saved.matches(&id) && saved.native_lease == active.lease {
+                saved.require_image(&profile.root)
             } else {
                 Err(changed())
             };
@@ -326,6 +344,7 @@ impl Session {
             direct_port: if relay { port } else { 0 },
             wan_endpoint: None,
             native_lease: &lease,
+            native_owner: enrollment::binary()?,
         };
         saved.peer(&profile.origin)?;
         let mut contents = Zeroizing::new(serde_json::to_vec(&saved)?);
@@ -369,11 +388,27 @@ impl Controller {
     /// Snapshot the viewer identity before a potentially blocking request
     /// read. Attachment still validates the live lease and target separately.
     pub fn native_connection_id(root: &Path) -> io::Result<Option<String>> {
+        match Self::native_viewer(root)? {
+            Some((image, id)) if image == enrollment::binary()? => Ok(Some(id)),
+            Some(_) => Err(denied()),
+            None => Ok(None),
+        }
+    }
+
+    /// Only the two public identifiers are used to route a CLI request.
+    /// Never substitute the owner's hash for the current executable's hash.
+    pub fn native_viewer(root: &Path) -> io::Result<Option<(String, String)>> {
         match enrollment::read(&root.join(CONNECTION)) {
             Ok(raw) => {
                 let saved = Saved::parse(&raw)?;
-                Ok((!saved.native_lease.is_empty())
-                    .then(|| identifier(saved.fingerprint, saved.token)))
+                if saved.native_lease.is_empty() {
+                    return Ok(None);
+                }
+                saved.live_viewer(root)?;
+                Ok(Some((
+                    saved.native_owner.to_owned(),
+                    identifier(saved.fingerprint, saved.token),
+                )))
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -423,9 +458,10 @@ impl Controller {
         {
             return Err(changed());
         }
-        if saved.native_lease.is_empty() || !lease_path(root, saved.native_lease)?.try_exists()? {
+        if saved.native_lease.is_empty() {
             return Err(super::active_session());
         }
+        saved.require_image(root)?;
         let route = Route::new(self.network.clone(), peer);
         let session = self.activate(
             route,
@@ -439,9 +475,11 @@ impl Controller {
             return Err(changed());
         }
         let current = enrollment::read(&root.join(CONNECTION))?;
-        if !Saved::parse(&current)?.matches(&id) {
+        let current = Saved::parse(&current)?;
+        if !current.matches(&id) || current.native_lease != saved.native_lease {
             return Err(changed());
         }
+        current.require_image(root)?;
         Ok(session)
     }
 }
@@ -481,7 +519,21 @@ mod tests {
             .open(&marker_path)
             .unwrap();
         assert!(marker_path.try_exists().unwrap());
-        let mut data=serde_json::to_vec(&json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease})).unwrap();
+        let mut record =
+            json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token,"nativeLease":lease});
+        let unknown = serde_json::to_vec(&record).unwrap();
+        assert!(Saved::parse(&unknown).unwrap().live_viewer(&root).is_err());
+        record["nativeOwner"] = json!("01".repeat(32));
+        let mut other = serde_json::to_vec(&record).unwrap();
+        enrollment::save_grant(&root, &mut other).unwrap();
+        assert_eq!(
+            Controller::native_viewer(&root).unwrap().unwrap().0,
+            "01".repeat(32)
+        );
+        assert!(Controller::native_connection_id(&root).is_err());
+        forget_matching(&root, &lease, &identifier(&fp, &token)).unwrap();
+        record["nativeOwner"] = enrollment::binary().unwrap().into();
+        let mut data = serde_json::to_vec(&record).unwrap();
         enrollment::save_grant(&root, &mut data).unwrap();
         assert!(Controller::native_grant(&root).unwrap());
         let failure = crate::SavedClient::load(&root.join(CONNECTION), None)
@@ -504,6 +556,7 @@ mod tests {
         forget_matching(&root, &lease, &identifier(&fp, &token)).unwrap();
         drop(marker);
         assert!(!marker_path.try_exists().unwrap());
+        assert!(Saved::parse(&data).unwrap().live_viewer(&root).is_err());
         assert!(!Controller::native_grant(&root).unwrap());
         let mut managed = serde_json::to_vec(
             &json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token}),

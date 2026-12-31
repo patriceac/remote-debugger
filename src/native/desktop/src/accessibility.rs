@@ -444,11 +444,6 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             node.description = view.text("GiveMaintenanceHelp").into();
             "AdminMaintenance"
         }
-        Action::Sharing => {
-            node.checked(view.presence.sharing);
-            node.description = view.text("WindowsSharingHelp").into();
-            "WindowsSharing"
-        }
         Action::CloseSettings => {
             node.shortcut = "Esc";
             "Close"
@@ -804,13 +799,6 @@ impl Tree {
                 view.text("Sleep"),
                 view.text(view.sleep_status())
             );
-            if view.presence.scope.is_some() {
-                root.value.push_str(&format!(
-                    " {}. {}",
-                    view.text("WindowsMaintenance"),
-                    view.text(view.maintenance_status())
-                ));
-            }
         }
         if !overlay && let Some(key) = view.status.preference_notice {
             root.description.push(' ');
@@ -887,7 +875,6 @@ impl Tree {
             let clip = if matches!(
                 a,
                 Action::Support
-                    | Action::Sharing
                     | Action::Errors
                     | Action::Routing
                     | Action::Wake
@@ -1347,7 +1334,6 @@ pub(super) mod tests {
             lan_only: false,
             root: Default::default(),
             prefs: Default::default(),
-            user_admin: false,
             presence: Default::default(),
             updates: Default::default(),
             devices: Default::default(),

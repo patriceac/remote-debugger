@@ -583,7 +583,10 @@ mod tests {
                     "-NoProfile",
                     "-NonInteractive",
                     "-File",
-                    "tests/tls-peer.ps1",
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../../tests/interop/tls-peer.ps1"
+                    ),
                     "-Expected",
                     &expected,
                 ])

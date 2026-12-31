@@ -97,10 +97,6 @@ impl Profile {
         self.enrollment.support_id()
     }
 
-    pub fn sharing_scope(&self) -> &str {
-        &self.enrollment.sharing_scope
-    }
-
     pub fn current(&self) -> bool {
         self.enrollment.changed().is_none()
     }

@@ -13,16 +13,22 @@ impl From<&Peer> for Device {
         } else {
             &p.name
         };
+        let state = rd_update_ui::list_key(p, false);
         Self {
             name: name.to_string(),
             reported_name: p.name.clone(),
-            fleet_state: rd_update_ui::state_key(&p.state),
+            // The desktop and receiver can ship different images in one release.
+            fleet_state: if p.state == "conflict" && state == "ConnectionOnline" {
+                state
+            } else {
+                rd_update_ui::state_key(&p.state)
+            },
             fingerprint: p.fingerprint.clone(),
             android,
             version: p.version.clone(),
             online: p.online,
             sign_in_ready: p.sign_in_ready,
-            state: rd_update_ui::list_key(p, false),
+            state,
             route: p.route.clone(),
             last_seen: p.last_seen_utc.clone(),
             last_connection: p.last_connection_utc.clone(),
@@ -568,6 +574,22 @@ fn wrap_caption(mut name: &str, width: i32, measure: impl Fn(&str) -> i32) -> St
     }
     out
 }
+#[test]
+fn split_image_tooltip_agrees_with_the_online_row() {
+    let mut peer = Peer {
+        platform: "windows".into(),
+        online: true,
+        state: "conflict".into(),
+        version: format!("{}.0", env!("CARGO_PKG_VERSION")),
+        ..Peer::default()
+    };
+    let device = Device::from(&peer);
+    assert_eq!(device.state, "ConnectionOnline");
+    assert_eq!(device.fleet_state, device.state);
+    peer.version = "99.0.0.0".into();
+    assert_eq!(Device::from(&peer).fleet_state, "UpdateControllerFirst");
+}
+
 #[test]
 fn narrow_device_names_preserve_unique_suffixes() {
     assert_eq!(

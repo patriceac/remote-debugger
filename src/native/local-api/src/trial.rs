@@ -73,7 +73,6 @@ pub fn setup_pending(root: &std::path::Path, product: &std::path::Path) -> bool 
 }
 
 pub fn active_user() -> bool {
-    use windows_sys::Win32::System::StationsAndDesktops::*;
     if console().is_none() {
         return false;
     }
@@ -92,36 +91,7 @@ pub fn active_user() -> bool {
             &mut size,
         );
         CloseHandle(token);
-        if ok == 0 || elevation.TokenIsElevated != 0 {
-            return false;
-        }
-        // Read a desktop name only. The thread must already belong to the
-        // normal unlocked console desktop with the same input desktop.
-        let input = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
-        if input.is_null() {
-            return false;
-        }
-        let default = [input, GetThreadDesktop(GetCurrentThreadId())]
-            .into_iter()
-            .all(|desktop| {
-                let mut name = [0u16; 64];
-                let mut used = 0;
-                !desktop.is_null()
-                    && GetUserObjectInformationW(
-                        desktop,
-                        UOI_NAME,
-                        name.as_mut_ptr().cast(),
-                        size_of_val(&name) as u32,
-                        &mut used,
-                    ) != 0
-                    && name
-                        .iter()
-                        .copied()
-                        .take_while(|c| *c != 0)
-                        .eq("Default".encode_utf16())
-            });
-        CloseDesktop(input);
-        default
+        ok != 0 && elevation.TokenIsElevated == 0 && crate::desktop_state::default_desktop()
     }
 }
 pub fn ready_for_trial() -> bool {

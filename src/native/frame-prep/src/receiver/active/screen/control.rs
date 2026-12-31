@@ -27,7 +27,7 @@ pub(in crate::receiver::active) fn input_scope() -> io::Result<InputScope> {
             let Ok(contact) = CONTACT.lock() else { break };
             let Some(last) = *contact else { break };
             if (dispatch::pending() != 0 || shared::dragging())
-                && (last.elapsed() >= Duration::from_secs(3) || !crate::sharing::local())
+                && (last.elapsed() >= Duration::from_secs(3) || !rd_local_api::trial::active_user())
             {
                 dispatch::release_user();
             }

@@ -65,13 +65,7 @@ pub fn run_primary(
     start: impl FnOnce() -> io::Result<Value>,
     tick: impl Fn(bool) -> io::Result<Value>,
 ) -> io::Result<()> {
-    let mut app = App::with_profile(
-        launch.root.into(),
-        &[],
-        launch.separate,
-        launch.loopback,
-        false,
-    );
+    let mut app = App::with_profile(launch.root.into(), &[], launch.separate, launch.loopback);
     if let Some(language) = launch.language {
         // A launch override must not rewrite this profile's saved preference.
         app.view.language = match Language::from_code(language) {
@@ -113,54 +107,6 @@ pub fn run_primary(
             Err(error) => app.host_status(&Value::Null, Some(&error.to_string())),
         }
     })
-}
-
-/// The service lends only a display scope and an open lifetime pipe. This
-/// workspace never loads a controller grant or accepts local API commands.
-pub fn run_presence(
-    root: &Path,
-    scope: &str,
-    mut current: impl FnMut() -> Option<bool>,
-) -> io::Result<i32> {
-    let mut claim = Claim::open(None)?;
-    if !claim.acquire()? {
-        return Ok(3);
-    }
-    let mut app = App::with_profile(root.into(), &[], false, false, true);
-    app.local.presence_only = true;
-    app.local.receiver = true;
-    app.local.hidden_since = Some(Instant::now());
-    let tx = app.tx.clone();
-    app.local.instance = Some(claim.listen(None, move |event| match event {
-        rd_local_api::Event::Activate => tx.send(crate::Event::Local(event)).is_ok(),
-        rd_local_api::Event::Request(request) => {
-            request.fail(
-                "access_denied",
-                "This window only displays support availability.",
-            );
-            true
-        }
-    })?);
-    let update = |app: &mut App, enabled| {
-        let mut presence = Presence::for_user(root);
-        presence.ready = true;
-        presence.scope = (!scope.is_empty()).then(|| scope.to_owned());
-        presence.sharing = enabled;
-        presence.busy |= app.installed_busy;
-        if app.view.presence != presence {
-            app.view.presence = presence;
-            app.dirty = true;
-        }
-    };
-    let Some(enabled) = current() else {
-        return Ok(3);
-    };
-    update(&mut app, enabled);
-    window::run(app, |app| match current() {
-        Some(enabled) => update(app, enabled),
-        None => app.request_exit(),
-    })?;
-    Ok(0)
 }
 
 #[cfg(test)]

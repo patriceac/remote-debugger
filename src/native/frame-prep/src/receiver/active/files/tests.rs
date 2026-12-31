@@ -16,6 +16,7 @@ fn files(root: &Path) -> Files {
             folders: vec![desktop],
         },
         uploads: Default::default(),
+        receipts: Default::default(),
     }
 }
 
@@ -24,22 +25,27 @@ fn request(op: &str, args: Value) -> Value {
 }
 
 async fn call(files: &Files, op: &str, args: Value) -> Value {
+    let id = rd_desktop_cli::request_id().unwrap();
+    let result = call_id(files, &id, op, args).await;
+    if result["ok"] != true {
+        assert_eq!(result["error"], "operation_failed")
+    }
+    result
+}
+
+async fn call_id(files: &Files, id: &str, op: &str, args: Value) -> Value {
     let (mut client, mut server) = duplex(8192);
     let response = async {
-        let sent = files
-            .handle(&mut server, &request(op, args), || true)
-            .await
-            .unwrap();
+        let mut message = request(op, args);
+        message["id"] = json!(id);
+        let sent = files.handle(&mut server, &message, || true).await.unwrap();
         drop(server);
         sent
     };
     let (ok, received) = tokio::join!(response, wire::read(&mut client));
     let reply = received.unwrap();
-    assert_eq!(reply["id"], "test");
+    assert_eq!(reply["id"], id);
     assert_eq!(reply["ok"], ok);
-    if !ok {
-        assert_eq!(reply["error"], "operation_failed")
-    }
     reply
 }
 
@@ -145,9 +151,16 @@ async fn reservations_are_grant_local_and_commit_rechecks_bytes_and_overwrite() 
     for (data, expected) in [(wrong, false), (chunk, true)] {
         assert_eq!(call(&live, "upload.begin", begin.clone()).await["ok"], true);
         assert_eq!(call(&live, "upload.chunk", data).await["ok"], true);
+        let id = rd_desktop_cli::request_id().unwrap();
+        let result = call_id(&live, &id, "upload.commit", token.clone()).await;
+        assert_eq!(result["ok"], expected);
         assert_eq!(
-            call(&live, "upload.commit", token.clone()).await["ok"],
-            expected
+            call_id(&live, &id, "upload.commit", token.clone()).await,
+            result
+        );
+        assert_eq!(
+            call_id(&live, &id, "upload.abort", token.clone()).await["error"],
+            "id_conflict"
         );
         assert_eq!(
             fs::read(&target).unwrap(),

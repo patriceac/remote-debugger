@@ -50,13 +50,17 @@ pub fn parse_worker_line(line: &str) -> io::Result<Value> {
 }
 
 fn dispatch(root: &Path, request: &Value, cancel: Cancel) -> Value {
+    dispatch_for(root, request, cancel, None)
+}
+
+fn dispatch_for(root: &Path, request: &Value, cancel: Cancel, viewer: Option<&str>) -> Value {
     // Always check the operation before loading a saved grant. Never forward a
     // worker line to a different process or retain an attachment across lines.
     let result = match request["operation"].as_str() {
         Some("local.status" | "local.devices") => {
             rd_local_api::worker_local_read(request, cancel.clone())
         }
-        _ => attached::connected(request, root, &cancel).unwrap_or_else(|| {
+        _ => attached::connected_for(request, root, &cancel, viewer).unwrap_or_else(|| {
             Err(invalid(
                 "This operation is not exposed by the connected-session interface.",
             ))
@@ -130,6 +134,14 @@ fn serve(
 pub fn run_worker(root: &Path) -> i32 {
     let mut input = io::stdin().lock();
     run_worker_with(root, || read(&mut input))
+}
+
+pub(super) fn bound(root: &Path, id: &str) -> i32 {
+    let mut input = io::stdin().lock();
+    run_worker_dispatch(
+        || read(&mut input),
+        |request, cancel| dispatch_for(root, request, cancel, Some(id)),
+    )
 }
 
 pub fn run_worker_with(root: &Path, next: impl FnMut() -> io::Result<Option<Value>>) -> i32 {

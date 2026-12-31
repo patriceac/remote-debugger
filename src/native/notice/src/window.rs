@@ -21,10 +21,7 @@ use windows_sys::{
         UI::{
             Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, WM_MOUSELEAVE},
             HiDpi::GetDpiForWindow,
-            Input::{
-                GetCurrentInputMessageSource, IMDT_KEYBOARD, IMDT_MOUSE, IMDT_PEN, IMDT_TOUCH,
-                IMDT_TOUCHPAD, IMO_HARDWARE, INPUT_MESSAGE_SOURCE, KeyboardAndMouse::*,
-            },
+            Input::KeyboardAndMouse::*,
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
@@ -37,8 +34,31 @@ const TIMER: usize = 1;
 const SS_OWNERDRAW: u32 = 0x0d;
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// This object and its message loop belong to one UI thread. The signed
-/// host must preserve its own fallback and retain the DLL until close.
+/// Dispatch a bounded batch of messages on the notice owner's UI thread.
+pub fn pump(wait_ms: u32) -> bool {
+    unsafe {
+        if MsgWaitForMultipleObjectsEx(0, null(), wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            == WAIT_FAILED
+        {
+            return false;
+        }
+        let mut msg = MSG::default();
+        for _ in 0..32 {
+            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                break;
+            }
+            if msg.message == WM_QUIT {
+                PostQuitMessage(msg.wParam as i32);
+                return false;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    true
+}
+
+/// The notice and its message loop belong to the same UI thread.
 pub struct Notice {
     state: Rc<State>,
     class: Vec<u16>,
@@ -74,8 +94,6 @@ struct State {
     terminal: Cell<Option<Status>>,
     painted: Cell<u32>,
     hot: Cell<Option<usize>>,
-    observed: Cell<bool>,
-    pressed: Cell<Option<(usize, u32)>>,
 }
 impl State {
     fn wanted(&self, index: usize) -> bool {
@@ -85,12 +103,9 @@ impl State {
         self.terminal.set(Some(Status::Failed));
     }
     fn finish(&self, reason: Status) {
-        if self.terminal.get().is_some()
-            || self.style.mode != Mode::Invitation && self.pending.get().action.is_some()
-        {
+        if self.terminal.get().is_some() || self.pending.get().action.is_some() {
             return;
         }
-        self.pending.take();
         self.terminal.set(Some(reason));
         if !self.destroy() {
             self.fail();
@@ -108,10 +123,7 @@ impl State {
         }
     }
     fn click(&self, index: usize) {
-        if self.style.mode == Mode::Invitation
-            || self.terminal.get().is_some()
-            || self.started.get().is_none()
-        {
+        if self.terminal.get().is_some() || self.started.get().is_none() {
             return;
         }
         let mut pending = self.pending.get();
@@ -123,126 +135,6 @@ impl State {
         }
         self.pending.set(pending);
     }
-    fn invitation_status(&self) -> Status {
-        if let Some(reason) = self.terminal.get() {
-            return reason;
-        }
-        if !self.visible() || self.started.get().is_none() {
-            self.fail();
-            return Status::Failed;
-        }
-        if self
-            .started
-            .get()
-            .is_some_and(|start| start.elapsed() >= crate::LIFETIME)
-        {
-            self.finish(Status::Expired);
-            return Status::Expired;
-        }
-        Status::Visible
-    }
-
-    fn poll_invitation(&self) -> Status {
-        let status = self.invitation_status();
-        if status != Status::Visible {
-            return status;
-        }
-        if !self.observed.replace(true) {
-            return Status::Visible;
-        }
-        match self.pending.take().action {
-            Some(action @ (Status::AllowClicked | Status::DeclineClicked)) => {
-                self.terminal.set(Some(Status::Dismissed));
-                action
-            }
-            None => Status::Visible,
-            _ => Status::Failed,
-        }
-    }
-
-    // An ordinary BN_CLICKED notification, BM_CLICK or synthetic key is
-    // insufficient. Require matching local press and release on a visible
-    // button. The caller still owns the desktop/session authorization checks.
-    fn invitation_input(&self, index: usize, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
-        let (trigger, down) = match msg {
-            WM_CANCELMODE | WM_CAPTURECHANGED | WM_KILLFOCUS => {
-                if self
-                    .pressed
-                    .get()
-                    .is_some_and(|(button, _)| button == index)
-                {
-                    self.pressed.set(None);
-                }
-                return;
-            }
-            WM_LBUTTONDOWN | WM_LBUTTONUP => (WM_LBUTTONDOWN, msg == WM_LBUTTONDOWN),
-            WM_KEYDOWN | WM_KEYUP if matches!(wp as u16, VK_SPACE | VK_RETURN) => {
-                if msg == WM_KEYDOWN && lp & (1 << 30) != 0 {
-                    return;
-                }
-                (wp as u32, msg == WM_KEYDOWN)
-            }
-            _ => return,
-        };
-        let gesture = (index, trigger);
-        let previous = self.pressed.take();
-        if !self.observed.get() || !down && previous != Some(gesture) {
-            return;
-        }
-        // SAFETY: this is the current child message on the owning UI thread.
-        unsafe {
-            let mut source = INPUT_MESSAGE_SOURCE::default();
-            if GetCurrentInputMessageSource(&mut source) == 0 || source.originId != IMO_HARDWARE {
-                return;
-            }
-            if trigger == WM_LBUTTONDOWN {
-                let mut point = POINT {
-                    x: lp as i16 as i32,
-                    y: (lp >> 16) as i16 as i32,
-                };
-                if !matches!(
-                    source.deviceType,
-                    IMDT_MOUSE | IMDT_PEN | IMDT_TOUCH | IMDT_TOUCHPAD
-                ) || ClientToScreen(hwnd, &mut point) == 0
-                    || WindowFromPoint(point) != hwnd
-                    || !down && GetCapture() != hwnd
-                {
-                    return;
-                }
-            } else if source.deviceType != IMDT_KEYBOARD || GetFocus() != hwnd {
-                return;
-            }
-            if GetForegroundWindow() != self.hwnd.get() {
-                return;
-            }
-        }
-        if !self.visible()
-            || self
-                .started
-                .get()
-                .is_none_or(|t| t.elapsed() >= crate::LIFETIME)
-        {
-            self.fail();
-            return;
-        }
-        if down {
-            self.pressed.set(Some(gesture));
-            return;
-        }
-        let mut pending = self.pending.get();
-        match index {
-            VIEW if pending.action.is_none() => pending.request(Status::AllowClicked),
-            END => pending.request(Status::DeclineClicked),
-            CLOSE => {
-                self.pending.take();
-                self.terminal.set(Some(Status::Dismissed));
-                return;
-            }
-            _ => return,
-        }
-        self.pending.set(pending);
-    }
-
     fn tick(&self) {
         let Some(start) = self.started.get() else {
             return;
@@ -391,16 +283,6 @@ impl State {
                 {
                     return false;
                 }
-                if self.style.mode == Mode::Invitation {
-                    // A topmost window can still be covered or moved offscreen.
-                    let center = POINT {
-                        x: origin.x + w / 2,
-                        y: origin.y + h / 2,
-                    };
-                    if GetAncestor(WindowFromPoint(center), GA_ROOT) != hwnd {
-                        return false;
-                    }
-                }
             }
             true
         }
@@ -419,8 +301,6 @@ impl Notice {
             terminal: Cell::default(),
             painted: Cell::new(0),
             hot: Cell::default(),
-            observed: Cell::new(false),
-            pressed: Cell::default(),
         });
         let class = paint::wide(&format!(
             "RemoteDebugger.Notice.{}",
@@ -534,9 +414,6 @@ impl Notice {
     /// process the request for this exact notice and dispose of the handle.
     pub fn poll(&self) -> Status {
         let state = &self.state;
-        if self.invitation() {
-            return state.poll_invitation();
-        }
         if let Some(action) = state.pending.take().action {
             return action;
         }
@@ -548,9 +425,6 @@ impl Notice {
             return Status::Failed;
         }
         Status::Visible
-    }
-    pub(crate) fn invitation(&self) -> bool {
-        self.state.style.mode == Mode::Invitation
     }
     pub fn close(&self) -> bool {
         self.state.destroy()
@@ -645,17 +519,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 state.finish(Status::Dismissed);
                 0
             }
-            WM_SHOWWINDOW
-                if wp == 0
-                    && state.style.mode == Mode::Invitation
-                    && state.observed.get()
-                    && state.terminal.get().is_none() =>
-            {
-                state.fail();
-                DefWindowProcW(hwnd, msg, wp, lp)
-            }
             WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-                state.pressed.set(None);
                 if !state.place(IsWindowVisible(hwnd) != 0 && state.started.get().is_some()) {
                     state.fail();
                 }
@@ -686,15 +550,6 @@ unsafe extern "system" fn button(
     // with the standard BUTTON control. Route Tab only within this notice.
     unsafe {
         let parent = GetParent(hwnd);
-        if let Some(state) = lookup(parent)
-            && state.style.mode == Mode::Invitation
-        {
-            if msg == WM_KEYDOWN && wp == VK_ESCAPE as usize {
-                state.finish(Status::Dismissed);
-                return 0;
-            }
-            state.invitation_input(index, hwnd, msg, wp, lp);
-        }
         match msg {
             WM_SETCURSOR => {
                 SetCursor(LoadCursorW(null_mut(), IDC_HAND));
@@ -755,32 +610,6 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn invitation_never_reuses_notice_actions_or_extends_its_deadline() {
-        for action in [
-            None,
-            Some(Status::AllowClicked),
-            Some(Status::DeclineClicked),
-        ] {
-            let pending = Pending { action };
-            assert!(!pending.expired(Mode::Invitation, LIFETIME - Duration::from_millis(1)));
-            assert!(pending.expired(Mode::Invitation, LIFETIME));
-        }
-        for (language, allow, decline) in [
-            (Language::English, "Allow", "Decline"),
-            (Language::French, "Autoriser", "Refuser"),
-            (Language::Spanish, "Permitir", "Rechazar"),
-        ] {
-            let style = Style {
-                language,
-                dark: false,
-                mode: Mode::Invitation,
-            };
-            assert_eq!(paint::name(VIEW, style), allow);
-            assert_eq!(paint::name(END, style), decline);
-        }
-    }
-
-    #[test]
     fn countdown_waits_for_pending_end_and_details_stay_open() {
         let mut pending = Pending::default();
         assert_eq!(paint::progress(96, Duration::ZERO), Bounds(4, 218, 436, 4));
@@ -803,7 +632,7 @@ mod tests {
     fn invisible_fixture_has_real_localized_buttons_but_never_reports_visible() {
         // No ShowWindow, SWP_SHOWWINDOW, timer, foreground focus or live host.
         // WM_PRINTCLIENT only renders the isolated control to a memory DC.
-        for mode in [Mode::Connected, Mode::Details, Mode::Invitation] {
+        for mode in [Mode::Connected, Mode::Details] {
             let style = Style {
                 mode,
                 language: Language::French,

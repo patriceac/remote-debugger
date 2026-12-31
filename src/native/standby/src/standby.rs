@@ -36,9 +36,18 @@ impl Queue {
     }
 }
 
-// A presentation hint only. The broker derives its own scope from protected
-// enrollment. The volatile subkey inherits the machine key's read-only user ACL.
-fn show_presence(scope: Option<&str>, relay_connected: bool) {
+fn presence_data(session: u32, relay_connected: bool) -> String {
+    serde_json::json!({"pid":std::process::id(), "sessionId":session,
+        "ready":true, "relayConnected":relay_connected})
+    .to_string()
+}
+
+// Presentation only. The broker independently checks the registered user.
+// The volatile subkey inherits the machine key's read-only user ACL.
+fn show_presence(paths: &Install, live: Option<&Presence>, relay_connected: bool) {
+    let session = live
+        .filter(|p| p.is_running())
+        .and_then(|_| mailbox::registered_session(&paths.sid));
     unsafe {
         let mut key = null_mut();
         if RegCreateKeyExW(
@@ -55,13 +64,10 @@ fn show_presence(scope: Option<&str>, relay_connected: bool) {
         {
             return;
         }
-        let session = WTSGetActiveConsoleSessionId();
-        let written = scope
-            .filter(|_| !matches!(session, 0 | u32::MAX))
-            .is_some_and(|scope| {
-                let data = serde_json::json!({"pid": std::process::id(), "sessionId":session,
-                "ready":true, "scope":scope, "relayConnected":relay_connected})
-                .to_string();
+        let written = session
+            .filter(|id| *id == WTSGetActiveConsoleSessionId())
+            .is_some_and(|id| {
+                let data = presence_data(id, relay_connected);
                 RegSetValueExW(
                     key,
                     w!("Presence"),
@@ -100,7 +106,7 @@ fn report(paths: &Install, state: &str, connected: bool) -> io::Result<()> {
 }
 
 pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
-    show_presence(None, false);
+    show_presence(paths, None, false);
     let broker = Broker::open().map_err(io::Error::other)?;
     let root = paths.state.join("Unattended");
     let mut live: Option<Presence> = None;
@@ -117,7 +123,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
         while let Ok(change) = changes.try_recv() {
             match change {
                 Change::Stop => {
-                    show_presence(None, false);
+                    show_presence(paths, None, false);
                     drop(live);
                     let _ = report(paths, "stopped", false);
                     return Ok(());
@@ -127,9 +133,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
         }
         let now = Instant::now();
         if now >= refresh {
-            if let Some(presence) = live.as_ref().filter(|p| p.is_running()) {
-                show_presence(Some(presence.sharing_scope()), connection.connected);
-            }
+            show_presence(paths, live.as_ref(), connection.connected);
             let _ = mailbox::refresh(paths);
             refresh = now + Duration::from_secs(105);
         }
@@ -173,7 +177,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             }
         }
         if live.as_ref().is_some_and(|p| !p.is_running()) {
-            show_presence(None, false);
+            show_presence(paths, None, false);
             live = None;
             events = mpsc::sync_channel(LIMIT).1;
             queue.0.clear();
@@ -196,7 +200,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             contact = now + Duration::from_secs(1);
         }
         // A stopped or changed enrollment invalidates the whole generation,
-        // including connections that are waiting on a cold managed process.
+        // including connections still waiting for the network worker.
         if live.is_none() {
             std::thread::sleep(Duration::from_millis(250));
             continue;
@@ -208,12 +212,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
         };
         match events.recv_timeout(timeout) {
             Ok(Event::Ready) => {
-                show_presence(
-                    live.as_ref()
-                        .filter(|p| p.is_running())
-                        .map(Presence::sharing_scope),
-                    connection.connected,
-                );
+                show_presence(paths, live.as_ref(), connection.connected);
                 let _ = report(paths, "ready", connection.connected);
             }
             Ok(Event::RelayConnected {
@@ -222,9 +221,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             }) => {
                 connection.connected = connected;
                 connection.public_ip = public_ip;
-                if let Some(presence) = live.as_ref().filter(|p| p.is_running()) {
-                    show_presence(Some(presence.sharing_scope()), connected);
-                }
+                show_presence(paths, live.as_ref(), connected);
                 let _ = report(paths, "ready", connected);
                 contact = Instant::now();
             }
@@ -242,7 +239,7 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout)
                 if live.as_ref().is_some_and(Presence::is_running) => {}
             _ => {
-                show_presence(None, false);
+                show_presence(paths, None, false);
                 live = None;
                 events = mpsc::sync_channel(LIMIT).1;
                 queue.0.clear();
@@ -256,6 +253,17 @@ pub fn serve(paths: &Install, changes: Receiver<Change>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_contains_only_session_and_readiness() {
+        let value: serde_json::Value = serde_json::from_str(&presence_data(17, false)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"pid":std::process::id(), "sessionId":17,
+            "ready":true, "relayConnected":false})
+        );
+    }
+
     #[test]
     fn cold_start_queue_has_a_hard_limit_and_a_deadline() {
         let mut q = Queue::default();

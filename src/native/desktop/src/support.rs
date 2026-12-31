@@ -48,7 +48,6 @@ impl App {
     pub(super) fn restore_support(&mut self) {
         if self.isolated
             || self.local.separate
-            || self.local.presence_only
             || self.view_only
             || self.installed_busy
             || !self.view.root.join("internet.dpapi").is_file()

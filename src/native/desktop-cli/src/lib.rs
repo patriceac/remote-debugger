@@ -11,6 +11,7 @@ mod platform;
 mod preferences;
 mod reports;
 mod user_context;
+pub mod viewer;
 mod wake;
 mod worker;
 pub use attached::{SavedScope, save_screenshot};
@@ -153,6 +154,13 @@ pub fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     }
     let option = args.get(2).map(String::as_str);
     if let Some(profile) = read_profile(verb, args.get(2..).unwrap_or_default(), root) {
+        // Only the signed application host owns the LAN discovery callback.
+        // An unreadable or malformed private profile must never fall back to LAN.
+        if verb == "discover"
+            && matches!(std::fs::symlink_metadata(profile.join("internet.dpapi")), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
+        }
         return Some(output(query(verb, profile, option)));
     }
     if verb == "screenshot" {
@@ -374,6 +382,7 @@ mod tests {
             assert_eq!(read_profile(verb, &scoped, default), Some(root.as_path()));
         }
         std::fs::create_dir(&root)?;
+        assert!(execute(&["cli".into(), "discover".into()], &root).is_none());
         let marker = root.join("automatic-wan.disabled");
         std::fs::write(&marker, b"preserve")?;
         let args = [

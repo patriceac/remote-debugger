@@ -10,7 +10,8 @@ use super::protocol::{failed, reply};
 use paths::Locations;
 use rd_controller::wire;
 use serde_json::Value;
-use std::{io, path::Path, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, io, path::Path, sync::Mutex, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 type Current<'a> = &'a (dyn Fn() -> bool + Send + Sync);
@@ -30,6 +31,12 @@ fn text<'a>(args: &'a Value, name: &str) -> io::Result<&'a str> {
 pub(super) struct Files {
     locations: Locations,
     uploads: transfer::Uploads,
+    receipts: Mutex<HashMap<String, Receipt>>,
+}
+
+struct Receipt {
+    signature: [u8; 32],
+    reply: Option<Value>,
 }
 
 impl Files {
@@ -38,7 +45,41 @@ impl Files {
         Ok(Self {
             locations: Locations::new(root)?,
             uploads: Default::default(),
+            receipts: Default::default(),
         })
+    }
+
+    // The last acknowledgement can disappear after a successful rename.
+    // A retry gets the original outcome and cannot consume a new reservation.
+    fn reserve_reply(&self, id: &str, op: &str, args: &Value) -> io::Result<Option<Value>> {
+        let signature = Sha256::digest(serde_json::to_vec(&(op, args))?).into();
+        let mut receipts = self.receipts.lock().map_err(|_| DENIED)?;
+        if let Some(saved) = receipts.get(id) {
+            return Ok(Some(
+                if saved.signature == signature
+                    && let Some(reply) = &saved.reply
+                {
+                    reply.clone()
+                } else {
+                    failed(id, "id_conflict", "The request id is already in use.")
+                },
+            ));
+        }
+        if receipts.len() >= 2048 {
+            return Ok(Some(failed(
+                id,
+                "session_limit",
+                "The upload receipt limit was reached.",
+            )));
+        }
+        receipts.insert(
+            id.into(),
+            Receipt {
+                signature,
+                reply: None,
+            },
+        );
+        Ok(None)
     }
 
     pub(super) async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(
@@ -67,28 +108,41 @@ impl Files {
         };
         let run = async {
             let mut raw = false;
-            let result = if op.starts_with("files") || op.starts_with("shell.") {
-                self.locations.tree(op, args, &current).await
+            let remember = matches!(op, "upload.commit" | "upload.abort");
+            let response = if remember && let Some(previous) = self.reserve_reply(id, op, args)? {
+                previous
             } else {
-                let mut stream = transfer::Stream {
-                    socket,
-                    id,
-                    raw: &mut raw,
-                    current: &current,
+                let result = if op.starts_with("files") || op.starts_with("shell.") {
+                    self.locations.tree(op, args, &current).await
+                } else {
+                    let mut stream = transfer::Stream {
+                        socket,
+                        id,
+                        raw: &mut raw,
+                        current: &current,
+                    };
+                    self.transfer(op, args, &mut stream).await
                 };
-                self.transfer(op, args, &mut stream).await
+                let response = match result {
+                    Ok(data) => reply(id, data),
+                    Err(e) if raw => return Err(e),
+                    Err(_) => failed(
+                        id,
+                        "operation_failed",
+                        "The requested file operation failed.",
+                    ),
+                };
+                if remember {
+                    self.receipts
+                        .lock()
+                        .map_err(|_| DENIED)?
+                        .get_mut(id)
+                        .ok_or(INVALID)?
+                        .reply = Some(response.clone());
+                }
+                response
             };
             check(&current)?;
-            let success = result.is_ok();
-            let response = match result {
-                Ok(data) => reply(id, data),
-                Err(e) if raw => return Err(e),
-                Err(_) => failed(
-                    id,
-                    "operation_failed",
-                    "The requested file operation failed.",
-                ),
-            };
             let mut stream = transfer::Stream {
                 socket,
                 id,
@@ -98,7 +152,7 @@ impl Files {
             tokio::time::timeout(Duration::from_secs(10), wire::send(&mut stream, &response))
                 .await
                 .map_err(|_| io::ErrorKind::TimedOut)??;
-            Ok(success)
+            Ok(response["ok"] == true)
         };
         tokio::select! {biased; r=revoked=>r,r=run=>r}
     }

@@ -208,6 +208,7 @@ impl Reply<'_> {
         root: &Path,
         seconds: u64,
         cancel: &AtomicBool,
+        viewer: Option<&str>,
     ) -> io::Result<Value> {
         active(cancel)?;
         if let Query::Reports(filter) = query {
@@ -228,7 +229,11 @@ impl Reply<'_> {
         // The budget covers attachment and the single diagnostic call together.
         let owner = Controller::open(root)?;
         active(cancel)?;
-        let session = owner.attach_saved_for_timeout(expected, Duration::from_secs(seconds))?;
+        let budget = Duration::from_secs(seconds);
+        let session = match viewer {
+            Some(id) => owner.attach_native_diagnostic(id, expected, budget)?,
+            None => owner.attach_saved_for_timeout(expected, budget)?,
+        };
         active(cancel)?;
         let target = session.target_id()?;
         if !expected.is_empty() && expected != target {
@@ -349,6 +354,15 @@ pub(super) fn failure(request: &Value, error: io::Error, cancel: &AtomicBool) ->
 }
 
 pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io::Result<Value>> {
+    connected_for(request, root, cancel, None)
+}
+
+pub(super) fn connected_for(
+    request: &Value,
+    root: &Path,
+    cancel: &AtomicBool,
+    viewer: Option<&str>,
+) -> Option<io::Result<Value>> {
     let operation = request["operation"].as_str()?;
     if !matches!(
         operation,
@@ -358,7 +372,7 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
     }
     let mut reply = Reply::for_request(request);
     let result = timeout(request)
-        .and_then(|seconds| reply.query(parse(operation, request)?, root, seconds, cancel));
+        .and_then(|seconds| reply.query(parse(operation, request)?, root, seconds, cancel, viewer));
     Some(Ok(reply.finish(result, cancel)))
 }
 

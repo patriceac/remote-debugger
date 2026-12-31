@@ -44,7 +44,6 @@ if ([string]::IsNullOrWhiteSpace($CompilerPath) -or !(Test-Path -LiteralPath $Co
 
 . "$PSScriptRoot\WindowsRust.ps1"
 $version = Get-WindowsClientVersion
-Assert-WindowsNativeImage $releaseExecutable
 & "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 
 $compilerArguments = @('/DAppVersion=' + $version)

@@ -73,7 +73,7 @@ impl Live {
             || request["token"] != ""
             || !peer.allows("pair.v2")
             || !self.permitted()
-            || !sharing::local()
+            || !active_user()
             || args.get("consoleChangeId").is_some_and(|s| s != "")
         {
             return Err(DENIED.into());
@@ -107,7 +107,7 @@ impl Live {
         };
         let participant = Exchange::new(true, secret, &self.fingerprint, binary)?;
         let participant = exchange(stream, id, participant, args["round"].clone()).await?;
-        if !sharing::local() || !self.permitted() || !peer.allows("pair.v2") {
+        if !active_user() || !self.permitted() || !peer.allows("pair.v2") {
             return Err(DENIED.into());
         }
         let mut bytes = Zeroizing::new([0u8; 32]);
@@ -130,6 +130,7 @@ impl Live {
                 peer,
                 controller,
                 lease,
+                running: Arc::default(),
                 synchronized: false,
                 clipboard: clipboard::Clipboard::default(),
                 files: Arc::default(),
@@ -152,7 +153,7 @@ impl Live {
         let binary = hash(&request["binarySha256"])?;
         if !self.permitted()
             || !peer.allows(op)
-            || !sharing::local()
+            || !active_user()
             || request.get("signInDesktop").is_some_and(|s| s != false)
         {
             return Err(DENIED.into());
@@ -183,7 +184,7 @@ impl Live {
     }
 
     fn authorized(&self, started: i64, peer: &tls::Controller, op: &str) -> bool {
-        if !self.permitted() || !sharing::local() || !peer.allows(op) {
+        if !self.permitted() || !active_user() || !peer.allows(op) {
             return false;
         }
         let mut state = self.state();
@@ -227,6 +228,7 @@ impl Live {
             "inputAllowed":true,"userCommands":false,"clipboardAvailable":visible && grant.peer.allows("clipboard.begin"),
             "powerAvailable":false,"maintenanceAvailable":maintenance && grant.peer.allows("maintenance.verifyRD"),
             "maintenanceCommandsAvailable":false,"debugAvailable":false,"automaticWanAvailable":false,
+            "applicationControlAvailable":false,"scriptedInputAvailable":false,
             "filesAvailable":standard && grant.peer.allows("files"),
             "canLockScreen":false,"agentBinarySha256":rd_controller::executable_hash()?,
             "controllerBinarySha256":grant.binary,"binaryMatched":matched,"maintenance":{"active":false}});
@@ -278,9 +280,50 @@ impl Live {
                 )
                 .await;
             };
-            let current = || self.authorized(started, &peer, op);
+            let job = if matches!(
+                handler,
+                Handler::Diagnostics
+                    | Handler::Candidates
+                    | Handler::Files
+                    | Handler::Stream
+                    | Handler::Maintenance
+                    | Handler::Confirm
+            ) {
+                if !rd_local_api::uuid(id) {
+                    return wire::send(
+                        stream,
+                        &failed(id, "invalid_id", "Request id must be a UUID."),
+                    )
+                    .await;
+                }
+                let seconds = request["timeoutSeconds"].as_i64().unwrap_or(300);
+                let limit = match op {
+                    "screen.stream" => seconds,
+                    // Bulk transfers have their own progress and idle deadlines.
+                    "file.upload" | "file.download" => 43_200,
+                    _ => seconds.min(300),
+                };
+                let Some(job) = self.running_jobs(started)?.begin(id, limit) else {
+                    return wire::send(
+                        stream,
+                        &failed(id, "id_conflict", "Request already running."),
+                    )
+                    .await;
+                };
+                Some(job)
+            } else {
+                None
+            };
+            let pending = job.as_ref().map(running::Job::permit);
+            let allowed = move || pending.as_ref().is_none_or(|f| f());
+            let current = || allowed() && self.authorized(started, &peer, op);
             let start = time::OffsetDateTime::now_utc();
             let result = match handler {
+                Handler::Cancel => {
+                    let target = text(args, "id", 128)?;
+                    self.running_jobs(started)?.cancel(target);
+                    Ok(json!({"cancellationRequested":true}))
+                }
                 Handler::Heartbeat => {
                     let persistent = bound == Some(Handler::Heartbeat) || args["keepAlive"] == true;
                     if persistent {
@@ -379,7 +422,7 @@ impl Live {
                     return result.map(drop);
                 }
                 Handler::Confirm if !self.screen_only && peer.mobile().is_none() => {
-                    self.confirm(started, &peer, op, args).await
+                    self.confirm(started, &peer, op, args, allowed).await
                 }
                 Handler::Maintenance
                     if !self.screen_only
@@ -393,7 +436,7 @@ impl Live {
                     let args = args.clone();
                     let mut data = tokio::task::spawn_blocking(move || {
                         maintenance::read(&live.root, &operation, &args, || {
-                            live.authorized(started, &peer, &operation)
+                            allowed() && live.authorized(started, &peer, &operation)
                         })
                     })
                     .await
@@ -418,7 +461,7 @@ impl Live {
                     let args = args.clone();
                     tokio::task::spawn_blocking(move || {
                         diagnostics::read(&live.root, &operation, &args, || {
-                            live.authorized(started, &peer, &operation)
+                            allowed() && live.authorized(started, &peer, &operation)
                         })
                     })
                     .await
@@ -434,7 +477,7 @@ impl Live {
                         timeout(
                             Duration::from_secs(seconds as u64),
                             screen::stream(stream, &request, move || {
-                                live.authorized(started, &peer, "screen.stream")
+                                allowed() && live.authorized(started, &peer, "screen.stream")
                             }),
                         )
                         .await,
@@ -450,6 +493,18 @@ impl Live {
             let success = result.is_ok();
             let response = match result {
                 Ok(data) => reply(id, data),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    failed(
+                        id,
+                        "cancelled_or_timeout",
+                        "Operation cancelled or its deadline expired.",
+                    )
+                }
                 Err(e)
                     if matches!(op, "update.confirm" | "platform.ensureCurrent")
                         && e.kind() == io::ErrorKind::InvalidData =>
@@ -495,12 +550,21 @@ impl Live {
         }
     }
 
+    fn running_jobs(&self, started: i64) -> io::Result<Arc<running::Running>> {
+        let state = self.state();
+        if state.session.started != started {
+            return Err(DENIED.into());
+        }
+        Ok(state.grant.as_ref().ok_or(DENIED)?.running.clone())
+    }
+
     async fn confirm(
         self: &Arc<Self>,
         started: i64,
         peer: &tls::Controller,
         op: &str,
         args: &Value,
+        allowed: impl Fn() -> bool + Clone + Send + 'static,
     ) -> io::Result<Value> {
         let binary = {
             let mut state = self.state();
@@ -518,14 +582,15 @@ impl Live {
         let requester = peer.clone();
         let operation = op.to_owned();
         let args = args.clone();
+        let active = allowed.clone();
         let result = tokio::task::spawn_blocking(move || {
             maintenance::confirm(&live.root, &operation, &args, &binary, || {
-                live.authorized(started, &requester, &operation)
+                active() && live.authorized(started, &requester, &operation)
             })
         })
         .await
         .map_err(io::Error::other)??;
-        if !self.authorized(started, peer, op) {
+        if !allowed() || !self.authorized(started, peer, op) {
             return Err(DENIED.into());
         }
         let mut state = self.state();
@@ -554,7 +619,7 @@ mod tests {
         // Exercise the post-TLS protocol on an in-memory stream. No listener,
         // enrolled account, service, screen or input device participates.
         let directory = tempfile::tempdir()?;
-        let live = Live::open(directory.path(), None, false, false, false)?;
+        let live = Live::open(directory.path(), None, false, false)?;
         let binary = rd_controller::executable_hash()?;
         let status = live.status();
         let code = status["pairingCode"].as_str().ok_or(INVALID)?;
@@ -585,11 +650,21 @@ mod tests {
         let (token, ()) =
             tokio::try_join!(pair, live.requests(&mut receiver, tls::Controller::Windows))?;
         assert!(live.status()["pairingCode"].is_null());
+        let started = live.state().session.started;
+        let work = rd_desktop_cli::request_id()?;
+        let job = live.running_jobs(started)?.begin(&work, 30).unwrap();
+        let active = job.permit();
+        assert!(live.running_jobs(started - 1).is_err());
         let request = |op: &'static str, supplied: String| {
             let live = live.clone();
+            let args = if op == "cancel" {
+                json!({"id":work})
+            } else {
+                json!({})
+            };
             async move {
                 let (mut client, mut server) = tokio::io::duplex(8192);
-                let call = wire::Request::new(op, &supplied, binary, json!({}), 5);
+                let call = wire::Request::new(op, &supplied, binary, args, 5);
                 let run = async {
                     wire::send(&mut client, &call).await?;
                     wire::raw_reply(&mut client, &call.id).await
@@ -600,6 +675,14 @@ mod tests {
             }
         };
         assert_eq!(request("status", "0".repeat(64)).await?["ok"], false);
+        assert_eq!(request("cancel", "0".repeat(64)).await?["ok"], false);
+        assert!(active());
+        assert_eq!(
+            request("cancel", token.to_string()).await?["data"]["cancellationRequested"],
+            true
+        );
+        assert!(!active());
+        drop(job);
         assert_eq!(
             request("session.disconnect", token.to_string()).await?["ok"],
             true
@@ -613,6 +696,9 @@ mod tests {
             "maintenanceCommandsAvailable",
             "debugAvailable",
             "automaticWanAvailable",
+            "applicationControlAvailable",
+            "scriptedInputAvailable",
+            "canLockScreen",
         ] {
             assert_eq!(heartbeat["data"][field], false);
         }
