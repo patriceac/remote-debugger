@@ -8,7 +8,13 @@ namespace RemoteDebugger;
 internal static class SecurityModule
 {
     [System.Runtime.CompilerServices.ModuleInitializer]
-    internal static void Register() => Core.NativeSecurity.Register(() => NativeFrames.Module);
+    internal static void Register()
+    {
+        Core.NativeSecurity.Register(() => NativeFrames.Module);
+        Core.NativePreferences.Bootstrap = (input, length, emit) =>
+            SupportInstaller.UpdateGuard.WithInstallModule<Core.NativePreferences.Query, int>(
+                Core.NativePreferences.Export, read => read(input, length, emit));
+    }
 }
 
 // Rust owns the GPU session. The host lends the locked destination bitmap.

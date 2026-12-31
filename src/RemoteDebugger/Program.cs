@@ -8,8 +8,7 @@ public static class Program
 {
 #if RD_NATIVE_DESKTOP
     [STAThread]
-    public static int Main(string[] args) =>
-        args is ["--platform-service"] ? SupportService.Run() : NativeApplication.Run(args);
+    public static int Main(string[] args) => NativeApplication.Run(args);
 #else
     // Unknown switches otherwise fall through to a normal workspace launch.
     internal static bool RetiredPanelRequest(string[] args) => args.Any(a =>

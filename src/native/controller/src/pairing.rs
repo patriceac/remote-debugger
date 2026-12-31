@@ -272,17 +272,32 @@ impl Exchange {
     }
 }
 
+pub(super) enum Credential<'a> {
+    Ticket(&'a str),
+    Code(&'a str),
+}
+
+impl<'a> Credential<'a> {
+    fn parts(self) -> io::Result<(&'a str, Option<&'a str>)> {
+        match self {
+            Self::Ticket(ticket) if is_hex(ticket, 64) => Ok((ticket, Some(ticket))),
+            Self::Code(code) if code.len() == 6 && code.bytes().all(|d| d.is_ascii_digit()) => {
+                Ok((code, None))
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+
 pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
-    ticket: &str,
+    credential: Credential<'_>,
     fingerprint: &str,
     binary: &str,
     machine: &str,
 ) -> io::Result<Zeroizing<String>> {
-    if !is_hex(ticket, 64) {
-        return Err(denied());
-    }
-    let mut exchange = Exchange::new(false, ticket, fingerprint, binary)?;
+    let (secret, ticket) = credential.parts()?;
+    let mut exchange = Exchange::new(false, secret, fingerprint, binary)?;
     let round = exchange.round(1)?;
     let request = wire::Request::new(
         "pair.v2",
@@ -315,6 +330,16 @@ pub(super) async fn pair<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lan_code_never_becomes_a_private_ticket() {
+        assert_eq!(
+            Credential::Code("012345").parts().unwrap(),
+            ("012345", None)
+        );
+        assert!(Credential::Code("12345A").parts().is_err());
+        assert!(Credential::Code(&"A".repeat(64)).parts().is_err());
+        assert!(Credential::Ticket("012345").parts().is_err());
+    }
     #[tokio::test]
     #[ignore = "requires the original Windows Core release build as a reference"]
     async fn pair_with_managed_receiver() {
@@ -346,7 +371,7 @@ mod tests {
         let check = async {
             let result = pair(
                 &mut client,
-                &"B".repeat(64),
+                Credential::Ticket(&"B".repeat(64)),
                 &"C".repeat(64),
                 &"D".repeat(64),
                 "TEST",

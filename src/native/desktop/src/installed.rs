@@ -1,51 +1,9 @@
-//! The installed support broker has a paired signed image. Only that exact,
-//! pinned product build may handle provisioning or platform-specific commands.
-//! Never resolve it from PATH, the working directory, or a request parameter.
-use std::{
-    fs::File,
-    io,
-    os::windows::ffi::OsStrExt,
-    path::PathBuf,
-};
+#[path = "host_image.rs"]
+mod host_image;
+pub use host_image::Installed;
 pub use rd_local_api::{product, user_root};
+use std::{io, os::windows::ffi::OsStrExt};
 use windows_sys::Win32::UI::Shell::*;
-pub struct Installed {
-    pub path: PathBuf,
-    _image: File,
-}
-impl Installed {
-    pub fn open() -> io::Result<Self> {
-        let directory = product()?;
-        let path = directory.join("RemoteDebugger.exe");
-        let publisher = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
-        let manifest = rd_update_job::pin_file(&directory.join("build-info.json"))?;
-        if manifest.metadata()?.len() > 65536 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let meta: serde_json::Value = serde_json::from_reader(manifest)?;
-        let pin = meta["executableSha256"]
-            .as_str()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        // The signed broker embeds the pinned tray, which pins this desktop.
-        // Derive the paired image value from the admin-only installation, then
-        // authenticate its product, role and publisher independently.
-        let image = rd_update_job::pin_file(&path)?;
-        if meta["localTrial"] != true
-            || meta["version"] != crate::model::VERSION
-            || !rd_update_job::Product::verify(&path, crate::model::VERSION, pin, publisher)?
-                .standby
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "The installed support build changed.",
-            ));
-        }
-        Ok(Self {
-            path,
-            _image: image,
-        })
-    }
-}
 
 use crate::{
     App, Event,
@@ -84,16 +42,45 @@ pub enum Transition {
 }
 
 fn checked_install(root: &std::path::Path) -> io::Result<Installed> {
-    let image = Installed::open()?;
-    verify_desktop()?;
-    if user_root()? != root
-        || !crate::presence::ready_for_trial()
-        || crate::presence::setup_pending(root, &product()?)
-        || busy()
-    {
+    let image = check_workspace(root)?;
+    if busy() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(image)
+}
+
+pub(super) fn check_workspace(root: &std::path::Path) -> io::Result<Installed> {
+    if user_root()? != root {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let image = Installed::open()?;
+    #[cfg(not(feature = "embedded"))]
+    verify_desktop()?;
+    #[cfg(feature = "embedded")]
+    verify_host(&image)?;
+    if !crate::presence::ready_for_trial() || crate::presence::setup_pending(root, &product()?) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(image)
+}
+
+#[test]
+fn recovery_never_accepts_a_caller_selected_profile() {
+    assert!(matches!(
+        check_workspace(std::path::Path::new("other-profile")),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied
+    ));
+}
+
+#[cfg(feature = "embedded")]
+fn verify_host(image: &Installed) -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    if cfg!(feature = "lab") || !exe.as_os_str().eq_ignore_ascii_case(image.path.as_os_str()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // The host already authenticated the exact embedded DLL before entry.
+    // A module extracted to a staging directory must never open a workspace.
+    crate::maintenance::verify_host_module(&image.path)
 }
 
 fn warning(owner: usize, message: &str) {

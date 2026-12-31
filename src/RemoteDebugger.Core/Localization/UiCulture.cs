@@ -9,12 +9,16 @@ public static class UiCulture
     // lookups use this shared choice so their later results follow live changes.
     public static CultureInfo? ApplicationLanguage { get; set; }
     public static CultureInfo Resolve(CultureInfo? systemLanguage) =>
+#if RD_NATIVE_DESKTOP
+        CultureInfo.GetCultureInfo(NativePreferences.Read(new { op = "culture", value = systemLanguage?.Name ?? "" }));
+#else
         CultureInfo.GetCultureInfo(systemLanguage?.TwoLetterISOLanguageName switch
         {
             "fr" => "fr",
             "es" => "es",
             _ => "en"
         });
+#endif
 
     public static CultureInfo Select(CultureInfo systemLanguage, string? languageOverride = null)
     {

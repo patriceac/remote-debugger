@@ -299,6 +299,7 @@
   <data name="InvalidJsonArguments" xml:space="preserve">
     <value>Arguments JSON invalides · corrigez les paramètres.</value>
   </data>
+  <data name="LanIpv4Address" xml:space="preserve"><value>Adresse IPv4</value></data>
   <data name="IpOrManual" xml:space="preserve">
     <value>Adresse IP ou identifiant d'assistance Internet</value>
   </data>

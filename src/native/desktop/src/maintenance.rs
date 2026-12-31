@@ -48,6 +48,36 @@ impl Drop for Module {
 }
 
 impl Module {
+    #[cfg(feature = "embedded")]
+    fn host_module(dir: &Path) -> io::Result<Self> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
+        };
+        let path = dir.join("RemoteDebugger.FramePrep.dll");
+        let _held = rd_update_job::pin_file(&path)?;
+        let publisher = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
+        rd_update_job::verify_pinned(&path, publisher)?;
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Acquire a reference to the actual DLL containing this code. Never
+        // resolve an arbitrary DLL by basename or load a second host image.
+        unsafe {
+            let mut module = null_mut();
+            if GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                Self::host_module as *const () as *const u16,
+                &mut module,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let image = Self(module);
+            if image.0 != GetModuleHandleW(wide.as_ptr()) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(image)
+        }
+    }
+
     fn load(dir: &Path, name: &str, hash: Option<&str>) -> io::Result<Self> {
         let publisher = option_env!("RD_PUBLISHER_PIN").ok_or(io::ErrorKind::Unsupported)?;
         let hash = hash.ok_or(io::ErrorKind::Unsupported)?;
@@ -103,11 +133,14 @@ impl Api {
             "RemoteDebugger.Notice.dll",
             option_env!("RD_NOTICE_SHA256"),
         )?;
+        #[cfg(not(feature = "embedded"))]
         let frame = Module::load(
             dir,
             "RemoteDebugger.FramePrep.dll",
             option_env!("RD_FRAME_PREP_SHA256"),
         )?;
+        #[cfg(feature = "embedded")]
+        let frame = Module::host_module(dir)?;
         // SAFETY: the desktop embeds both signed file hashes and binds only the
         // matching maintenance exports from these exact modules.
         unsafe {
@@ -121,6 +154,11 @@ impl Api {
             })
         }
     }
+}
+
+#[cfg(feature = "embedded")]
+pub(super) fn verify_host_module(host: &Path) -> io::Result<()> {
+    Module::host_module(host.parent().ok_or(io::ErrorKind::InvalidInput)?).map(drop)
 }
 
 // Staging preflight resolves every symbol but never opens a page or starts a worker.

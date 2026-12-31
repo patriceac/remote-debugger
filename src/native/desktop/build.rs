@@ -6,14 +6,17 @@ fn main() {
     for file in [icon, manifest] {
         println!("cargo:rerun-if-changed={file}");
     }
-    winresource::WindowsResource::new()
-        .set_icon(icon)
-        .set_manifest_file(manifest)
-        .set("ProductName", "RemoteDebugger")
-        .set("FileDescription", "Remote Debugger")
-        .set("OriginalFilename", "RemoteDebugger.Desktop.exe")
-        .compile()
-        .expect("compile desktop resources");
+    // The host DLL supplies its own version resources.
+    if env::var_os("CARGO_FEATURE_EMBEDDED").is_none() {
+        winresource::WindowsResource::new()
+            .set_icon(icon)
+            .set_manifest_file(manifest)
+            .set("ProductName", "RemoteDebugger")
+            .set("FileDescription", "Remote Debugger")
+            .set("OriginalFilename", "RemoteDebugger.Desktop.exe")
+            .compile()
+            .expect("compile desktop resources");
+    }
 
     // Consume the same translations as the packaged Windows product. RESX is
     // parsed at build time only. The output is a static sorted table.

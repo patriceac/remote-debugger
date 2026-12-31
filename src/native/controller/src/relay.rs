@@ -139,6 +139,8 @@ impl Network {
         let mut result = self
             .profile
             .identity
+            .as_ref()
+            .ok_or_else(denied)?
             .headers(method, path, body, None)?
             .to_vec();
         if controller {
@@ -279,7 +281,7 @@ impl Network {
     }
 
     pub async fn exchange_roster(&self, remove: Option<&str>) -> io::Result<Value> {
-        let body = roster_body(self.profile.identity.fingerprint(), remove)?;
+        let body = roster_body(self.profile.fingerprint(), remove)?;
         let path = format!("/v1/roster?sha256={}", digest(&body));
         self.json(&path, Some(body), 128 * 1024).await
     }
@@ -358,7 +360,7 @@ impl Network {
 
     pub async fn access(&self, fingerprint: &str) -> io::Result<()> {
         if !is_hex(fingerprint, 64)
-            || fingerprint.eq_ignore_ascii_case(self.profile.identity.fingerprint())
+            || fingerprint.eq_ignore_ascii_case(self.profile.fingerprint())
         {
             return Err(denied());
         }
@@ -373,7 +375,7 @@ impl Network {
             StatusCode::NO_CONTENT => Ok(()),
             StatusCode::GONE => {
                 if matches!(
-                    call(self.profile.identity.fingerprint(), false).await,
+                    call(self.profile.fingerprint(), false).await,
                     Ok(StatusCode::GONE)
                 ) {
                     self.revoked.store(true, Ordering::Release);

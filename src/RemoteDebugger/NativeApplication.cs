@@ -13,55 +13,32 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     private delegate int Reply(nint slot, byte[] bytes, nuint length);
     private delegate int Invoke(nint text, nuint length, nint slot, Reply reply);
     private delegate int Cancelled();
-    private delegate int Entry(byte[] input, nuint length, Invoke invoke, Cancelled cancelled);
+    private delegate int Entry(byte[] input, nuint length, int setupOnly, Invoke invoke, Cancelled cancelled);
 
     private readonly CancellationTokenSource ct = new();
     private readonly NativeCliRemote remote = new();
     private NativeStartup.Job? job;
     private NativeStartup plan = null!;
     private bool console;
-    private delegate int Accept(nint text, nuint length);
-    private delegate int Bootstrap(byte[] input, nuint length, Accept accept);
+    private JsonElement? setup;
     private string Root => plan.DataRoot ?? Vault.DefaultRoot;
 
     internal static int Run(string[] args)
     {
         try
         {
-            // Select the source of the signed image only. Rust validates the
-            // complete argument list and selects the operation in both cases.
-            if (args is [var first, ..] && (first.StartsWith("--installer-", StringComparison.Ordinal) ||
-                first.StartsWith("--support-", StringComparison.Ordinal) ||
-                first is "--restore-standby" or "--check-standby" or "--recover-update"))
-            {
-                var input = JsonSerializer.SerializeToUtf8Bytes(args);
-                JsonElement action = default;
-                int AcceptPlan(nint text, nuint length)
-                {
-                    try
-                    {
-                        action = JsonSerializer.Deserialize<JsonElement>(Marshal.PtrToStringUTF8(text, checked((int)length)));
-                        return 0;
-                    }
-                    catch { return 2; }
-                }
-                int status = SupportInstaller.UpdateGuard.WithInstallModule<Bootstrap, int>(
-                    "rd_application_bootstrap", read => read(input, (nuint)input.Length, AcceptPlan));
-                // The verified bootstrap image must be unloaded before setup can replace it.
-                return status == 0 ? RunInstaller(args, action) : 2;
-            }
-            using var staged = SupportInstaller.UpdateGuard.StageApplication();
             using var host = new NativeApplication(args);
-            return host.Enter();
+            int status = SupportInstaller.UpdateGuard.WithEntry<Entry>(host.Enter);
+            // Setup may replace the very module which selected this transaction.
+            return status == 0 && host.setup is { } action ? RunInstaller(args, action) : status;
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 2; }
     }
 
-    private int Enter()
+    private int Enter(Entry entry, bool setupOnly)
     {
-        var entry = NativeFrames.Export<Entry>("rd_application_run_v2");
         var input = JsonSerializer.SerializeToUtf8Bytes(new { args, root = Vault.DefaultRoot, installed = NativeStandby.Installed });
-        return entry(input, (nuint)input.Length, Call, () => ct.IsCancellationRequested ? 1 : 0);
+        return entry(input, (nuint)input.Length, setupOnly ? 1 : 0, Call, () => ct.IsCancellationRequested ? 1 : 0);
     }
 
     private static int RunInstaller(string[] args, JsonElement action) => action.Str("route") switch
@@ -113,6 +90,10 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     {
         switch (request.Str("action"))
         {
+            case "Setup":
+                setup = request.GetProperty("plan");
+                return 0;
+            case "Service": return SupportService.Run();
             case "Cli":
                 console = true;
                 Console.CancelKeyPress += Cancel;
@@ -150,6 +131,10 @@ internal sealed class NativeApplication(string[] args) : IDisposable
             case "DesktopBinding": return SupportInstaller.UpdateGuard.LaunchBinding(false);
             case "TrayBinding": return SupportInstaller.UpdateGuard.LaunchBinding(true);
             case "TrialReady": return SupportInstaller.UpdateGuard.CanOpenTrial();
+            case "Recovery":
+                // Native UI workers can finish after the message loop closes.
+                // Keep a second verified module reference until process exit.
+                return NativeFrames.Module != 0 && SupportInstaller.UpdateGuard.CanOpenTrial();
             case "UserSoftware": return (int)UserSoftware.RunAsync(args[1]).GetAwaiter().GetResult();
             case "WindowsSharing": return WindowsSharing.Confirm(args[1], args[2], args[3]);
             case "PresenceTray": return ConsoleShare.Run(args[1], presenceTray: true);

@@ -29,15 +29,21 @@ internal static class AppTheme
         RefreshSystem();
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool SystemDark()
     {
         try { return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is int value && value == 0; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
 
+#endif
     internal static void RefreshSystem()
     {
+#if RD_NATIVE_DESKTOP
+        bool dark = ThemePreference.IsDark(Preference);
+#else
         bool dark = !Forms.SystemInformation.HighContrast && ThemePreference.IsDark(Preference, SystemDark());
+#endif
         if (dark == Dark) return;
         Dark = dark;
         foreach (Forms.Form form in Forms.Application.OpenForms) Apply(form);

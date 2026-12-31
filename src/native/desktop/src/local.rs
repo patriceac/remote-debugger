@@ -50,7 +50,11 @@ impl App {
             return Ok(true);
         }
         let tx = self.tx.clone();
-        let Some(instance) = Instance::claim(silent || self.view_only, move |event| {
+        #[cfg(feature = "embedded")]
+        let claim = Instance::claim_panel;
+        #[cfg(not(feature = "embedded"))]
+        let claim = Instance::claim;
+        let Some(instance) = claim(silent || self.view_only, move |event| {
             tx.send(Event::Local(event)).is_ok()
         })?
         else {
@@ -304,6 +308,15 @@ impl App {
                     );
                     return;
                 };
+                // A code entered in the visible LAN form belongs to that
+                // selection. Reject automation before discovery changes it.
+                if op == "local.connect" && client.lan_only() {
+                    request.fail(
+                        "access_denied",
+                        "Pair from the visible desktop with a six-digit code.",
+                    );
+                    return;
+                }
                 if (op == "local.connect"
                     && (s.connected
                         || self

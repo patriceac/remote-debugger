@@ -80,7 +80,7 @@ impl Controller {
     /// fleet list intentionally excludes the controller's own identity.
     pub fn local_update_target(&self, updater: &str) -> io::Result<String> {
         self.check_role()?;
-        let fingerprint = self.network.profile.identity.fingerprint();
+        let fingerprint = self.network.profile.fingerprint();
         if !is_hex(updater, 64) {
             return Err(invalid("Invalid local updater."));
         }

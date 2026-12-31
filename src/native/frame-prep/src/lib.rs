@@ -18,9 +18,9 @@ mod cli_remote;
 #[cfg(windows)]
 mod cli_stream;
 #[cfg(windows)]
-mod host_console;
-#[cfg(windows)]
 mod host_launch;
+#[cfg(windows)]
+mod host_preferences;
 #[cfg(windows)]
 mod ui_job;
 #[cfg(windows)]

@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
 };
 
-pub(super) fn attach() {
+pub fn attach() {
     unsafe {
         let output = GetStdHandle(STD_OUTPUT_HANDLE);
         if output.is_null() || output == INVALID_HANDLE_VALUE {
@@ -15,7 +15,7 @@ pub(super) fn attach() {
     }
 }
 
-pub(super) fn write(text: &str) -> bool {
+pub fn write(text: &str) -> bool {
     let mut output = io::stdout().lock();
     output
         .write_all(text.as_bytes())

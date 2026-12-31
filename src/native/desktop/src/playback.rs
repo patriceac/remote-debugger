@@ -386,11 +386,41 @@ impl App {
             }
             return;
         }
-        let (Some(client), Some(peer)) = (
-            self.controller.clone(),
-            self.peers.get(self.view.roster.selected).cloned(),
-        ) else {
+        let Some(client) = self.controller.clone() else {
             return;
+        };
+        let current = self.peers.get(self.view.roster.selected);
+        let peer = match current {
+            Some(p) if !client.lan_only() || p.host == self.view.devices.lan_address() => p.clone(),
+            _ if client.lan_only() => {
+                let host = self.view.devices.lan_address().to_owned();
+                rd_controller::Peer {
+                    name: host.clone(),
+                    host,
+                    online: true,
+                    ..Default::default()
+                }
+            }
+            _ => return,
+        };
+        let code = if client.lan_only() {
+            if self.local.connect.is_some()
+                || self.minimized
+                || self.local.hidden_since.is_some()
+                || self.view.page != Page::Connection
+                || unsafe { GetForegroundWindow() } != self.hwnd
+            {
+                if let Some(request) = self.local.connect.take() {
+                    request.fail(
+                        "access_denied",
+                        "Enter the pairing code in the visible desktop.",
+                    );
+                }
+                return;
+            }
+            Some(self.view.devices.take_lan_code())
+        } else {
+            None
         };
         let retry = !peer.online && self.local.connect.is_none();
         if retry
@@ -410,7 +440,9 @@ impl App {
         let cancel = self.cancel_connect.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let result = if retry {
+            let result = if let Some(code) = code {
+                client.connect_lan(&peer, &code, &cancel)
+            } else if retry {
                 client.connect_selected(&peer, &cancel)
             } else {
                 client.connect_cancelable(&peer, &cancel)
@@ -438,6 +470,10 @@ impl App {
                 }
             }
             Ok(session) => {
+                if self.view.lan_only {
+                    self.view.status.remote = Device::from(session.peer()).name;
+                    self.active_peer = Some(session.peer().clone());
+                }
                 self.view.status.connected = true;
                 self.view.status.remote_id = self
                     .active_peer

@@ -213,7 +213,7 @@ impl Internet {
 
 pub(super) struct Enrollment {
     pub root: PathBuf,
-    pub identity: Identity,
+    pub identity: Option<Identity>,
     pub origin: Uri,
     pub relay_url: String,
     pub group_id: String,
@@ -273,6 +273,40 @@ pub fn admin_message(nonce: &str, target: &str, operation: &str, hash: &str) -> 
 }
 
 impl Enrollment {
+    // Only the interactive desktop can opt into code-based LAN pairing.
+    // A bad private profile, a dangling link or a revocation marker is never
+    // a reason to reinterpret a private controller as a LAN controller.
+    pub fn desktop(root: &Path) -> io::Result<Self> {
+        if !root.is_absolute() {
+            return Err(denied());
+        }
+        match fs::symlink_metadata(root.join("internet.dpapi")) {
+            Ok(_) => return Self::open(root),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let this = Self {
+            root: root.into(),
+            identity: None,
+            origin: Uri::default(),
+            relay_url: String::new(),
+            group_id: String::new(),
+            marker: root.join("internet.dpapi"),
+            settings_hash: String::new(),
+            identity_hash: String::new(),
+        };
+        this.key()?;
+        Ok(this)
+    }
+
+    pub fn lan_only(&self) -> bool {
+        self.identity.is_none()
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        self.identity.as_ref().map_or("", Identity::fingerprint)
+    }
+
     pub fn open(root: &Path) -> io::Result<Self> {
         if !root.is_absolute() {
             return Err(invalid("An absolute RD profile path is required."));
@@ -288,7 +322,7 @@ impl Enrollment {
         let pfx = read(&root.join("identity.pfx.dpapi"))?;
         let this = Self {
             root: root.into(),
-            identity: Identity::from_pfx(&pfx)?,
+            identity: Some(Identity::from_pfx(&pfx)?),
             origin,
             relay_url: config.relay_url,
             group_id: config.group_id.to_ascii_uppercase(),
@@ -302,6 +336,19 @@ impl Enrollment {
 
     /// Check the current key each time, including on established streams.
     pub fn key(&self) -> io::Result<SecretKey> {
+        if self.lan_only() {
+            if !matches!(fs::symlink_metadata(&self.marker), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                return Err(denied());
+            }
+            for entry in fs::read_dir(&self.root)? {
+                let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("removed-") && name.ends_with(".dpapi") {
+                    return Err(denied());
+                }
+            }
+            return controller_key(&self.root);
+        }
         if self.marker.try_exists()?
             || digest(read(&self.root.join("internet.dpapi"))?) != self.settings_hash
             || digest(read(&self.root.join("identity.pfx.dpapi"))?) != self.identity_hash
@@ -318,6 +365,9 @@ impl Enrollment {
         operation: &str,
         hash: &str,
     ) -> io::Result<String> {
+        if self.lan_only() && operation != "support.discover" {
+            return Err(denied());
+        }
         if !matches!(
             operation,
             "support.discover" | "support.relay" | "admin.inspect"

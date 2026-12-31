@@ -1,4 +1,3 @@
-#![windows_subsystem = "windows"]
 mod accessibility;
 mod activity;
 mod charts;
@@ -20,7 +19,7 @@ mod maintenance;
 mod model;
 mod phone;
 mod playback;
-mod preferences;
+pub mod preferences;
 mod presence;
 mod role;
 mod scroller;
@@ -122,8 +121,9 @@ impl App {
             placement
         };
         let mut view = View::new(root);
-        let controller = Controller::open(&view.root).ok();
+        let controller = Controller::open_desktop(&view.root).ok();
         view.can_control = controller.is_some();
+        view.lan_only = controller.as_ref().is_some_and(Controller::lan_only);
         let mut peers = vec![];
         if let Some(client) = &controller {
             peers = client.cached().unwrap_or_default();
@@ -581,7 +581,9 @@ impl App {
             Action::AddPhone | Action::Phone(_) => self.phone_action(action),
             Action::Connect => {
                 if self.device_before_connect() {
-                    self.remember();
+                    if !self.view.lan_only {
+                        self.remember();
+                    }
                     self.connect_selected()
                 }
             }
@@ -673,7 +675,37 @@ impl App {
     }
 }
 
-fn main() {
+/// Run the same workspace on the signed host's entry STA. No command-line
+/// switches or alternate profile paths are accepted during recovery.
+#[cfg(feature = "embedded")]
+pub fn run_recovery(root: &std::path::Path, controller_only: bool, silent: bool) -> io::Result<()> {
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    };
+    installed::check_workspace(root)?;
+    // The host may not have initialized WinForms. Keep DPI awareness scoped
+    // to the entry STA and restore its previous context on every exit.
+    let previous =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    if previous.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let result = show_workspace(App::new(root.to_owned(), &[]), controller_only, silent);
+    unsafe { SetThreadDpiAwarenessContext(previous) };
+    result
+}
+
+fn show_workspace(mut app: App, controller_only: bool, silent: bool) -> io::Result<()> {
+    if controller_only && !app.view.can_control {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if app.claim(silent)? {
+        window::run(app)?;
+    }
+    Ok(())
+}
+
+pub fn run_standalone() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| {
         let arg = arg.to_ascii_lowercase();
@@ -692,12 +724,7 @@ fn main() {
         std::process::exit(2)
     }
     if args.first().is_some_and(|s| s == "cli") {
-        use windows_sys::Win32::System::Console::*;
-        unsafe {
-            if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
-                AttachConsole(ATTACH_PARENT_PROCESS);
-            }
-        }
+        rd_desktop_cli::console::attach();
         if args.len() == 2
             && matches!(
                 args[1].as_str(),
@@ -790,11 +817,7 @@ fn main() {
         }
         return;
     }
-    let mut app = App::new(root, &args);
-    let result = app
-        .claim(silent)
-        .and_then(|owner| if owner { window::run(app) } else { Ok(()) });
-    if let Err(e) = result {
+    if let Err(e) = show_workspace(App::new(root, &args), false, silent) {
         eprintln!("{e}");
         std::process::exit(1);
     }

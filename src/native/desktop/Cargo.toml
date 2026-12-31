@@ -3,9 +3,18 @@ name = "rd-desktop"
 version = "0.12.7"
 edition = "2024"
 publish = false
+autobins = false
+
+[lib]
+path = "src/main.rs"
+
+[[bin]]
+name = "rd-desktop"
+path = "src/entry.rs"
 
 [features]
 lab = []
+embedded = []
 
 [dependencies]
 rd-chat-provider = { path = "../chat-provider" }

@@ -70,6 +70,7 @@ fn plan(args: &[&str]) -> Value {
         {
             "Reject"
         }
+        ["--platform-service"] => "Service",
         ["--sync-support-preference"] => "SyncPreference",
         _ if prefixed("--sync-support-preference") => "Reject",
         ["--restore-standby"] => "Restore",
@@ -90,6 +91,9 @@ fn plan(args: &[&str]) -> Value {
         ["--support-refresh-launch", _, _] => "RefreshLaunch",
         ["--support-refresh-worker", _, _] => "RefreshWorker",
         [] | ["--controller"] => return client("Workspace", args),
+        ["--local-request"] | ["--machine-startup", "--local-request"] => {
+            return client("LocalWorkspace", args);
+        }
         ["--startup"] => return client("Startup", args),
         ["--user-software", _] => "UserSoftware",
         ["--windows-sharing", _, _, _] => "WindowsSharing",
@@ -113,35 +117,6 @@ fn plan(args: &[&str]) -> Value {
         _ => return client("RunClient", args),
     };
     json!({"route":route})
-}
-
-/// # Safety
-/// The caller lends a JSON argument array. Copy the selected plan inside
-/// the callback so the installer can unload this image before replacing it.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_application_bootstrap(
-    input: *const u8,
-    len: usize,
-    accept: Option<extern "system" fn(*const u8, usize) -> i32>,
-) -> i32 {
-    let Some(accept) = accept else { return 2 };
-    if input.is_null() || !(1..=512 * 1024).contains(&len) {
-        return 2;
-    }
-    let Ok(args) =
-        serde_json::from_slice::<Vec<String>>(unsafe { std::slice::from_raw_parts(input, len) })
-    else {
-        return 2;
-    };
-    if !args.first().is_some_and(|first| setup_command(first)) {
-        return 2;
-    }
-    let action = plan(&args.iter().map(String::as_str).collect::<Vec<_>>());
-    if action["route"] == "Reject" {
-        return 2;
-    }
-    let json = action.to_string();
-    accept(json.as_ptr(), json.len())
 }
 
 type Invoke = extern "system" fn(*const u8, usize, *mut c_void, Reply) -> i32;
@@ -304,6 +279,12 @@ fn run(
     let Some(route) = p["route"].as_str() else {
         return Ok(2);
     };
+    if args.first().is_some_and(|first| setup_command(first)) {
+        return match route {
+            "Reject" => Ok(2),
+            _ => exit(invoke(&json!({"action":"Setup","plan":p}))?),
+        };
+    }
     match route {
         "Reject" => return Ok(2),
         "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
@@ -317,13 +298,12 @@ fn run(
                 2
             });
         }
-        "Workspace" | "Startup" => {
-            let action = if route == "Workspace" {
-                "Workspace"
-            } else {
-                "Tray"
-            };
-            if invoke(&json!({"action":action,"controllerOnly":p["controllerOnly"]}))? == true {
+        "Workspace" | "LocalWorkspace" | "Startup" => {
+            let action = if route == "Startup" { "Tray" } else { route };
+            if invoke(
+                &json!({"action":action,"controllerOnly":p["controllerOnly"],"silent":p["silent"]}),
+            )? == true
+            {
                 return Ok(0);
             }
         }
@@ -338,9 +318,10 @@ fn run(
 /// return. Each invoke must call its reply exactly once with the supplied slot
 /// and may retain neither of them. All UI actions run on the calling STA.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_application_run_v2(
+pub unsafe extern "system" fn rd_application_entry(
     input: *const u8,
     len: usize,
+    setup_only: i32,
     invoke: Option<Invoke>,
     cancel: Option<Cancel>,
 ) -> i32 {
@@ -355,12 +336,20 @@ pub unsafe extern "system" fn rd_application_run_v2(
     else {
         return 2;
     };
+    if setup_only != 0
+        && !request
+            .args
+            .first()
+            .is_some_and(|first| setup_command(first))
+    {
+        return 2;
+    }
     let host = crate::host_launch::Host::new(&request);
     run(
         request,
         &|value| host.operation(value, &|binding| call(invoke, binding)),
         &|| cancel() != 0,
-        &crate::host_console::write,
+        &rd_desktop_cli::console::write,
     )
     .unwrap_or(2)
 }
@@ -461,23 +450,36 @@ mod tests {
 
     #[test]
     fn setup_routes_are_exact_and_never_open_a_workspace() {
-        extern "system" fn accept(data: *const u8, len: usize) -> i32 {
+        extern "system" fn accept(
+            data: *const u8,
+            len: usize,
+            slot: *mut c_void,
+            reply: Reply,
+        ) -> i32 {
             let bytes = unsafe { std::slice::from_raw_parts(data, len) };
             if serde_json::from_slice::<Value>(bytes).ok()
-                == Some(json!({"route":"Upgrade","pid":42}))
+                == Some(json!({"action":"Setup","plan":{"route":"Upgrade","pid":42}}))
             {
-                0
-            } else {
-                1
+                return 1 - reply(slot, b"0".as_ptr(), 1);
             }
+            -1
         }
-        let bootstrap = |args: &[u8]| unsafe {
-            rd_application_bootstrap(args.as_ptr(), args.len(), Some(accept))
+        extern "system" fn cancel() -> i32 {
+            0
+        }
+        let bootstrap = |args: &[&str]| {
+            let input =
+                json!({"args":args,"root":std::env::temp_dir(),"installed":false}).to_string();
+            unsafe {
+                rd_application_entry(input.as_ptr(), input.len(), 1, Some(accept), Some(cancel))
+            }
         };
-        assert_eq!(bootstrap(br#"["--installer-begin-upgrade","42"]"#), 0);
-        assert_eq!(bootstrap(br#"["--installer-begin-upgrade","bad"]"#), 2);
-        assert_eq!(bootstrap(br#"["cli","help"]"#), 2);
-        assert_eq!(bootstrap(br#"[]"#), 2);
+        assert_eq!(bootstrap(&["--installer-begin-upgrade", "42"]), 0);
+        assert_eq!(bootstrap(&["--installer-begin-upgrade", "bad"]), 2);
+        assert_eq!(bootstrap(&["cli", "help"]), 2);
+        assert_eq!(bootstrap(&["--platform-service"]), 2);
+        assert_eq!(bootstrap(&[]), 2);
+        assert_eq!(plan(&["--platform-service"])["route"], "Service");
         let retired = cli::Request {
             args: vec!["--elevated-job".into(), "ignored".into()],
             root: std::env::temp_dir(),
@@ -511,6 +513,14 @@ mod tests {
     fn narrow_workspace_and_worker_routes_keep_their_precedence() {
         assert_eq!(plan(&[])["route"], "Workspace");
         assert_eq!(plan(&["--controller"])["route"], "Workspace");
+        assert_eq!(plan(&["--local-request"])["route"], "LocalWorkspace");
+        let cold = plan(&["--machine-startup", "--local-request"]);
+        assert_eq!(cold["route"], "LocalWorkspace");
+        assert_eq!(cold["silent"], true);
+        assert_eq!(
+            plan(&["--startup", "--data-root", "private", "--local-request"])["route"],
+            "RunClient"
+        );
         assert_eq!(
             plan(&["--controller", "--data-root", "other"])["route"],
             "RunClient"

@@ -264,7 +264,7 @@ fn finish(invoke: &Invoke<'_>, cancel: bool) -> io::Result<Value> {
 fn flush(invoke: &Invoke<'_>, active: &mut Option<String>, cancel: bool) -> io::Result<()> {
     if active.take().is_some() {
         let reply = finish(invoke, cancel)?;
-        if !crate::host_console::write(&format!("{reply}\r\n")) {
+        if !rd_desktop_cli::console::write(&format!("{reply}\r\n")) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
     }

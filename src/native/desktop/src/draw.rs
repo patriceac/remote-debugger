@@ -104,6 +104,7 @@ pub struct Canvas {
     pub dc: HDC,
     pub dpi: u32,
     pub colors: Palette,
+    monospace: bool,
     fonts: RefCell<HashMap<(i32, bool), HFONT>>,
 }
 impl Drop for Canvas {
@@ -128,11 +129,17 @@ impl Canvas {
             dc,
             dpi,
             colors,
+            monospace: false,
             fonts: RefCell::new(HashMap::new()),
         }
     }
     pub fn scale(&self, v: i32) -> i32 {
         (v as f64 * self.dpi as f64 / 96.).round_ties_even() as i32
+    }
+    pub fn monospace(&self) -> Self {
+        let mut canvas = Self::new(self.dc, self.dpi, self.colors);
+        canvas.monospace = true;
+        canvas
     }
     pub fn fill(&self, b: Rect, color: Color) {
         if b.2 <= 0 || b.3 <= 0 {
@@ -177,7 +184,11 @@ impl Canvas {
                     0,
                     DEFAULT_QUALITY as u32,
                     0,
-                    w!("Segoe UI"),
+                    if self.monospace {
+                        w!("Consolas")
+                    } else {
+                        w!("Segoe UI")
+                    },
                 )
             })
     }

@@ -90,7 +90,7 @@ impl Controller {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let order = request.into_order(self.network.profile.identity.fingerprint())?;
+        let order = request.into_order(self.network.profile.fingerprint())?;
         let signed = order.sign(&SigningKey::from(self.network.checked_key()?))?;
         self.maintenance_request("", Some(serde_json::to_vec(&signed)?), cancelled)?;
         Ok(signed.id)

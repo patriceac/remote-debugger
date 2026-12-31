@@ -227,9 +227,31 @@ impl Controller {
     /// cached rows. Only the identity is a selection. The address, invitation
     /// and approval all have to come from the new discovery below.
     pub fn connect_selected(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
+        self.connect_with(peer, None, cancel)
+    }
+
+    /// Only the visible LAN controller supplies a code. Never use a private
+    /// grant for a LAN-only profile or copy the code into a ticket or file.
+    pub fn connect_lan(&self, peer: &Peer, code: &str, cancel: &AtomicBool) -> io::Result<Session> {
+        self.connect_with(peer, Some(code), cancel)
+    }
+
+    fn connect_with(
+        &self,
+        peer: &Peer,
+        code: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> io::Result<Session> {
+        if self.lan_only() != code.is_some()
+            || code.is_some_and(|s| s.len() != 6 || !s.bytes().all(|d| d.is_ascii_digit()))
+        {
+            return Err(denied());
+        }
         self.network.check()?;
-        if !is_hex(&peer.fingerprint, 64)
-            || !matches!(peer.platform.as_str(), "android" | "windows")
+        let manual = self.lan_only() && peer.fingerprint.is_empty();
+        if !manual
+            && (!is_hex(&peer.fingerprint, 64)
+                || !matches!(peer.platform.as_str(), "android" | "windows"))
         {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -243,14 +265,25 @@ impl Controller {
             tokio::select! {
                 biased;
                 _=cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
-                reply=super::discovery::presence(&self.network) =>
-                    super::discovery::rebind(peer,reply?.0),
+                reply=async {
+                    if self.lan_only() {
+                        super::discovery::lan_target(&self.network, peer).await
+                    } else {
+                        let rows = super::discovery::presence(&self.network).await?.0;
+                        super::discovery::rebind(peer, rows)
+                    }
+                } => reply,
             }
         })?;
-        if !self.may_manage(&fresh) {
-            return Err(denied());
-        }
-        let route = Route::new(self.network.clone(), fresh);
+        let route = if self.lan_only() {
+            Route::from_lan_selection(self.network.clone(), fresh)?
+        } else {
+            if !self.may_manage(&fresh) {
+                return Err(denied());
+            }
+            Route::new(self.network.clone(), fresh)
+        };
+        let peer = &route.peer;
         let android = peer.platform == "android";
         let machine =
             std::env::var("COMPUTERNAME").map_err(|_| invalid("Missing Windows computer name."))?;
@@ -258,9 +291,15 @@ impl Controller {
         let (token, label) = self.runtime.block_on(async {
             let begin = async {
                 let (mut client, label) = route.open(false).await?;
-                let ticket = self.network.ticket(Some(&peer.fingerprint)).await?;
+                let ticket;
+                let credential = if let Some(code) = code {
+                    pairing::Credential::Code(code)
+                } else {
+                    ticket = self.network.ticket(Some(&peer.fingerprint)).await?;
+                    pairing::Credential::Ticket(&ticket)
+                };
                 let token =
-                    pairing::pair(&mut client, &ticket, &peer.fingerprint, binary, &machine)
+                    pairing::pair(&mut client, credential, &peer.fingerprint, binary, &machine)
                         .await?;
                 Ok((token, label))
             };
@@ -272,7 +311,9 @@ impl Controller {
             }
         })?;
         let session = self.activate(route, token, label, None, cancel)?;
-        session.state().record_contact(true);
+        if !self.lan_only() {
+            session.state().record_contact(true);
+        }
         Ok(session)
     }
 
@@ -718,6 +759,10 @@ impl State {
 }
 
 impl Session {
+    pub fn peer(&self) -> &Peer {
+        &self.state().route.peer
+    }
+
     pub(super) fn state(&self) -> &State {
         &self.lease.state
     }

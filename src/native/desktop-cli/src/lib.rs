@@ -2,15 +2,12 @@
 //! existing signed client before reading input or contacting a device.
 use rd_controller::{Controller, Peer};
 use serde_json::{Value, json};
-use std::{
-    io::{self, Write},
-    path::Path,
-    sync::atomic::AtomicBool,
-};
+use std::{io, path::Path, sync::atomic::AtomicBool};
 
 mod attached;
 mod call;
 mod catalog;
+pub mod console;
 mod platform;
 mod preferences;
 mod reports;
@@ -91,9 +88,7 @@ fn query(verb: &str, root: &Path, option: Option<&str>) -> io::Result<(Value, i3
 /// falls through to another implementation, including on transport failure.
 pub fn run(args: &[String], root: &Path) -> Option<i32> {
     let (exit, text) = execute(args, root)?;
-    let mut out = io::stdout().lock();
-    let written = out.write_all(text.as_bytes()).and_then(|_| out.flush());
-    Some(written.map_or(2, |()| exit))
+    Some(if console::write(&text) { exit } else { 2 })
 }
 
 // Only these queries can select another profile. Match every argument before

@@ -1,16 +1,16 @@
 #![windows_subsystem = "windows"]
 
-use sha2::{Digest, Sha256};
+#[path = "../../desktop/src/host_image.rs"]
+mod host_image;
+use rd_local_api::trial;
 use std::io::{self, Read};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::*,
     Globalization::GetUserDefaultUILanguage,
-    Security::{Authorization::ConvertSidToStringSidW, *},
-    System::{LibraryLoader::GetModuleHandleW, RemoteDesktop::ProcessIdToSessionId, Threading::*},
+    System::{LibraryLoader::GetModuleHandleW, Threading::*},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 use windows_sys::core::w;
@@ -45,66 +45,6 @@ fn labels(saved: &[u8], system: u16) -> [&'static str; 3] {
     }]
 }
 
-// Match SingleInstance.IdentityFor without taking ownership of the UI mutex.
-fn desktop_mutex(sid: &str, session: u32) -> String {
-    let hash = Sha256::digest(format!("{sid}\n{session}\ndesktop"));
-    format!("Local\\RemoteDebugger.Gui.{hash:X}")
-}
-
-fn current_desktop() -> io::Result<Vec<u16>> {
-    #[repr(C)]
-    struct User {
-        user: TOKEN_USER,
-        _sid: [u8; SECURITY_MAX_SID_SIZE as usize],
-    }
-    unsafe {
-        let mut token = null_mut();
-        let mut session = 0;
-        if ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0
-            || OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let token = OwnedHandle::from_raw_handle(token);
-        let mut elevation = TOKEN_ELEVATION::default();
-        let mut size = 0;
-        if GetTokenInformation(
-            token.as_raw_handle(),
-            TokenElevation,
-            (&raw mut elevation).cast(),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut size,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        // The tray must only launch the interactive, unelevated desktop application.
-        if session == 0 || elevation.TokenIsElevated != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let mut user: User = std::mem::zeroed();
-        let mut sid = null_mut();
-        if GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            (&raw mut user).cast(),
-            size_of::<User>() as u32,
-            &mut size,
-        ) == 0
-            || ConvertSidToStringSidW(user.user.User.Sid, &mut sid) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let mut len = 0;
-        while *sid.add(len) != 0 {
-            len += 1;
-        }
-        let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
-        LocalFree(sid.cast());
-        Ok(wide(&desktop_mutex(&text, session)))
-    }
-}
-
 fn managed_tray_present(desktop: &[u16], active_share: &[u16]) -> bool {
     // Alternate-login sharing uses a separate notice without a workspace mutex.
     [desktop, active_share].into_iter().any(|mutex| unsafe {
@@ -117,68 +57,35 @@ fn managed_tray_present(desktop: &[u16], active_share: &[u16]) -> bool {
     })
 }
 
-// A failed or stopped standby belongs to the installer's repair-capable host.
-// Check only on an explicit Open, never from the idle message pump.
-fn standby_running() -> bool {
-    use windows_sys::Win32::System::Services::*;
-    unsafe {
-        let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
-        if manager.is_null() {
-            return false;
+fn launch() -> io::Result<Child> {
+    let exe = std::env::current_exe()?.with_file_name("RemoteDebugger.exe");
+    let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+    let Some(pin) = option_env!("RD_DESKTOP_SHA256") else {
+        return Command::new(&exe).current_dir(dir).spawn();
+    };
+    if dir != rd_local_api::product()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // A successful spawn owns the request. Only a failure before process
+    // creation can use the embedded workspace in the signed product host.
+    let desktop = || -> io::Result<Child> {
+        if !trial::ready_for_trial() || trial::setup_pending(&rd_local_api::user_root()?, dir) {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
-        let service = OpenServiceW(manager, w!("RemoteDebuggerStandby"), SERVICE_QUERY_STATUS);
-        CloseServiceHandle(manager);
-        if service.is_null() {
-            return false;
+        let path = dir.join("RemoteDebugger.Desktop.exe");
+        let file = rd_update_job::pin_file(&path)?;
+        if rd_update_job::digest(&file)? != pin {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut status = SERVICE_STATUS::default();
-        let queried = QueryServiceStatus(service, &mut status);
-        CloseServiceHandle(service);
-        queried != 0 && status.dwCurrentState == SERVICE_RUNNING
-    }
-}
-
-// Only the dogfood tray is built with a signed desktop digest. If the
-// protected pair has changed or the trial was removed, use the standard app.
-fn native_image(directory: &std::path::Path) -> Option<(PathBuf, std::fs::File)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let pin = option_env!("RD_DESKTOP_SHA256")?;
-    if pin.len() != 64 || !standby_running() {
-        return None;
-    }
-    // Pending setup must stay with the signed installer-aware host. The
-    // desktop independently checks its session, role and pending state.
-    let profile = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("RemoteDebugger");
-    if [
-        profile.join("admin.pending.rdadmin"),
-        profile.join("internet.pending.rdrelay"),
-        directory.join(r"Support\pending-update.json"),
-        directory.join(r"Updater\applying.json"),
-    ]
-    .iter()
-    .any(|path| path.try_exists().unwrap_or(true))
-    {
-        return None;
-    }
-    let path = directory.join("RemoteDebugger.Desktop.exe");
-    let file = std::fs::File::options()
-        .read(true)
-        .share_mode(1)
-        .open(&path)
-        .ok()?;
-    let mut sha = Sha256::new();
-    io::copy(&mut &file, &mut sha).ok()?;
-    (format!("{:X}", sha.finalize()) == pin).then_some((path, file))
+        Command::new(&path).current_dir(dir).spawn()
+    };
+    desktop().or_else(|_| {
+        let host = host_image::Installed::open()?;
+        Command::new(&host.path).current_dir(dir).spawn()
+    })
 }
 
 fn open_ui() -> Option<Child> {
-    let launch = || {
-        let exe = std::env::current_exe()?.with_file_name("RemoteDebugger.exe");
-        let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
-        let trial = native_image(dir);
-        let target = trial.as_ref().map(|(p, _)| p).unwrap_or(&exe);
-        Command::new(target).current_dir(dir).spawn()
-    };
     match launch() {
         Ok(child) => Some(child),
         Err(e) => {
@@ -197,9 +104,8 @@ fn open_ui() -> Option<Child> {
 
 fn menu(hwnd: HWND, coords: WPARAM) -> i32 {
     let mut language = Vec::new();
-    if let Some(root) = std::env::var_os("LOCALAPPDATA")
-        && let Ok(file) =
-            std::fs::File::open(PathBuf::from(root).join("RemoteDebugger/language.json"))
+    if let Ok(root) = rd_local_api::user_root()
+        && let Ok(file) = std::fs::File::open(root.join("language.json"))
     {
         let _ = file.take(1024).read_to_end(&mut language);
     }
@@ -418,7 +324,7 @@ fn main() -> io::Result<()> {
         },
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
-    let mutex = current_desktop()?;
+    let mutex = wide(&rd_local_api::desktop_mutex()?);
     let (quit, existing) = unsafe {
         let event = CreateEventW(null(), 0, 0, QUIT);
         if event.is_null() {
@@ -442,10 +348,6 @@ mod tests {
 
     #[test]
     fn matches_managed_single_instance_scope() {
-        assert_eq!(
-            desktop_mutex("S-1-5-21-555", 42),
-            r"Local\RemoteDebugger.Gui.3DC70C1D964CF2D58603B812CBE2459B295DE72B58FF12AB59DBCF02DF6FADB2"
-        );
         // The visibility probe must not pin the managed mutex across UI exit.
         let name = wide(&format!(
             r"Local\RemoteDebugger.TrayTest.{}",

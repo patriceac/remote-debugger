@@ -141,7 +141,7 @@ impl View {
             };
             c.text(
                 Rect(282, h - 47, left_width, 48),
-                self.text(notice.unwrap_or("ConnectionPrivateNetwork")),
+                self.text(notice.unwrap_or(if self.lan_only { "ConnectionDirectLan" } else { "ConnectionPrivateNetwork" })),
                 16,
                 false,
                 p.muted,

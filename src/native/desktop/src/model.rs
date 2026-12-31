@@ -212,6 +212,7 @@ pub struct View {
     pub chat: crate::chat::Chat,
     pub page: Page,
     pub can_control: bool,
+    pub lan_only: bool,
     pub presence: Presence,
     pub roster: Roster,
     pub status: Status,
@@ -264,6 +265,7 @@ impl View {
             chat: Default::default(),
             page: Page::Give,
             can_control: false,
+            lan_only: false,
             user_admin: crate::presence::is_admin_user(),
             presence,
             roster: Roster::default(),
@@ -386,6 +388,9 @@ impl View {
         }
         if page != Page::Give {
             self.status.last_take = Some(page);
+        }
+        if self.lan_only && page != Page::Connection {
+            self.devices.take_lan_code();
         }
         self.dropdown = None;
         self.status.preference_notice = None;

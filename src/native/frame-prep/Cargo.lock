@@ -719,6 +719,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "oid-registry"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -950,6 +959,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "rd-chat-provider"
+version = "0.12.7"
+dependencies = [
+ "base64",
+ "bytes",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "native-tls",
+ "rd-video",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-native-tls",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "rd-controller"
 version = "0.12.7"
 dependencies = [
@@ -985,6 +1018,31 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "rd-desktop"
+version = "0.12.7"
+dependencies = [
+ "base64",
+ "getrandom 0.3.4",
+ "rd-chat-provider",
+ "rd-controller",
+ "rd-desktop-cli",
+ "rd-local-api",
+ "rd-update-job",
+ "rd-update-ui",
+ "rd-video",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "uuid",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winresource",
 ]
 
 [[package]]
@@ -1029,6 +1087,7 @@ dependencies = [
  "p256",
  "rand_core 0.6.4",
  "rd-controller",
+ "rd-desktop",
  "rd-desktop-cli",
  "rd-device-proof",
  "rd-local-api",
@@ -1554,7 +1613,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",

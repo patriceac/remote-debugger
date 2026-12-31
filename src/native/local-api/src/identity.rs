@@ -25,7 +25,10 @@ use windows_sys::{
             Com::CoTaskMemFree, Pipes::*, RemoteDesktop::ProcessIdToSessionId, Threading::*,
             WindowsProgramming::GetComputerNameW,
         },
-        UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+        UI::Shell::{
+            FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+            SHGetKnownFolderPath,
+        },
     },
     core::w,
 };
@@ -176,6 +179,18 @@ impl Identity {
         hello: Option<u32>,
     ) -> io::Result<OwnedHandle> {
         self.verify_peer(pipe, hello, None)
+    }
+
+    // The standalone and in-process workspaces use the same Rust window
+    // class. Avoid opening the standalone listener on every CLI invocation.
+    pub(super) fn host_window(pid: u32) -> io::Result<bool> {
+        let process = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+        let owner = Self::capture(process.as_raw_handle(), pid)?;
+        let path = product()?.join("RemoteDebugger.exe");
+        Ok(same_path(
+            &owner.image,
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+        ))
     }
 
     /// Probe only. Commands always go through verify() with the requesting
@@ -375,6 +390,15 @@ fn installed_desktop() -> io::Result<PathBuf> {
     Err(io::ErrorKind::PermissionDenied.into())
 }
 
+/// The tray observes the existing UI mutex without opening or owning it.
+pub fn desktop_mutex() -> io::Result<String> {
+    let identity = Identity::current()?;
+    if identity.elevated {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(format!("Local\\{}", identity.name(None)?))
+}
+
 pub fn tray_event() -> io::Result<OwnedHandle> {
     owned(unsafe {
         OpenEventW(
@@ -402,4 +426,22 @@ pub fn wake_self() -> bool {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tray_and_windows_workspace_agree_on_the_user_and_session() {
+        let identity = Identity {
+            sid: "S-1-5-21-555".into(),
+            session: 42,
+            elevated: false,
+            image: vec![],
+        };
+        assert_eq!(
+            identity.name(None).unwrap(),
+            "RemoteDebugger.Gui.3DC70C1D964CF2D58603B812CBE2459B295DE72B58FF12AB59DBCF02DF6FADB2"
+        );
+    }
 }

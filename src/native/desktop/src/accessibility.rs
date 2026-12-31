@@ -278,6 +278,8 @@ fn field_name(field: crate::devices::Field) -> &'static str {
         Mac => "WakeMac",
         Destination => "WakeDestination",
         Port => "WakePort",
+        Address => "LanIpv4Address",
+        PairCode => "SixDigitCode",
     }
 }
 
@@ -475,6 +477,9 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
         Action::Device(d) => match d {
             D::Edit(field) => {
                 node.role = ROLE_SYSTEM_TEXT;
+                if field == crate::devices::Field::PairCode {
+                    node.state |= STATE_SYSTEM_PROTECTED;
+                }
                 field_name(field)
             }
             D::Save(field) => {
@@ -1178,6 +1183,7 @@ pub(super) mod tests {
             language: Language::French,
             page: Page::Connection,
             can_control: true,
+            lan_only: false,
             root: Default::default(),
             prefs: Default::default(),
             user_admin: false,

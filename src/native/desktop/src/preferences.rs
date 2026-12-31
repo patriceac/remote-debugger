@@ -54,17 +54,22 @@ impl Language {
             _ => Self::English,
         }
     }
-    pub fn text(self, key: &'static str) -> &'static str {
+    pub fn lookup(self, key: &str) -> Option<&'static str> {
         let i = match self.resolved() {
             Self::French => 1,
             Self::Spanish => 2,
             _ => 0,
         };
-        match STRINGS.binary_search_by_key(&key, |x| x.0) {
-            Ok(j) if !STRINGS[j].1[i].is_empty() => STRINGS[j].1[i],
-            Ok(j) => STRINGS[j].1[0],
-            Err(_) => key,
-        }
+        let j = STRINGS.binary_search_by_key(&key, |x| x.0).ok()?;
+        let labels = &STRINGS[j].1;
+        Some(if labels[i].is_empty() {
+            labels[0]
+        } else {
+            labels[i]
+        })
+    }
+    pub fn text(self, key: &'static str) -> &'static str {
+        self.lookup(key).unwrap_or(key)
     }
 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -75,6 +80,20 @@ pub enum Theme {
     Dark,
 }
 impl Theme {
+    pub fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
     pub fn dark(self) -> bool {
         unsafe {
             let mut contrast = HIGHCONTRASTW {
@@ -116,16 +135,8 @@ pub struct Preferences {
 }
 impl Preferences {
     pub fn load(root: &Path) -> Self {
-        let theme = match fs::read_to_string(root.join("theme.txt"))
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "light" => Theme::Light,
-            "dark" => Theme::Dark,
-            _ => Theme::System,
-        };
+        let theme =
+            Theme::from_code(&fs::read_to_string(root.join("theme.txt")).unwrap_or_default());
         let saved = read_json::<serde_json::Value>(root.join("language.json")).unwrap_or_default();
         let language = Language::from_code(saved["Language"].as_str().unwrap_or(""));
         Self { theme, language }
@@ -139,14 +150,7 @@ impl Preferences {
         )
     }
     pub fn save_theme(self, root: &Path) -> io::Result<()> {
-        write_file(
-            root.join("theme.txt"),
-            match self.theme {
-                Theme::Light => b"light",
-                Theme::Dark => b"dark",
-                Theme::System => b"system",
-            },
-        )
+        write_file(root.join("theme.txt"), self.theme.code().as_bytes())
     }
 }
 pub fn read_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {

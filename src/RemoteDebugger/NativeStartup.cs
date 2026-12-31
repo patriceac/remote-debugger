@@ -2,16 +2,21 @@ namespace RemoteDebugger;
 
 // The installed host keeps the verified DLL and Windows-only service handles.
 // Rust selects the operation and parses the arguments before any input is read.
+#if RD_NATIVE_DESKTOP
+internal sealed record NativeStartup(
+    string? DataRoot, string? Language, string? RestartTarget, string? Transaction, string? Ticket,
+    bool StartInTray, bool LoopbackOnly, bool ControllerOnly, bool EnableSupport, bool Security)
+{
+    internal sealed record Job(
+        string? Root, string? Connection, bool Loopback, string File, string Path,
+        int Monitor, int Seconds, int Fps);
+}
+#else
 internal sealed record NativeStartup(
     string Route, string? DataRoot, string? Language, string? RestartTarget, int? WaitPid, long? WaitTicks,
     string? Transaction, string? Ticket, bool HasTransaction, bool ResumeUpdate, bool StartInTray,
     bool Silent, bool AdminSetup, bool LoopbackOnly, bool Startup, bool ControllerOnly, bool EnableSupport, bool Security)
 {
-#if RD_NATIVE_DESKTOP
-    internal sealed record Job(
-        string? Root, string? Connection, bool Loopback, string File, string Path,
-        int Monitor, int Seconds, int Fps);
-#else
     // The standard Windows build ships without the Rust desktop payload.
     internal static NativeStartup Parse(string[] args)
     {
@@ -42,5 +47,5 @@ internal sealed record NativeStartup(
             args.Contains("--startup"), args.Contains("--controller"),
             args.Contains("--enable-support") || args.Contains("--resume-update") || args.Contains("--resume-restart"), args.Contains("--security"));
     }
-#endif
 }
+#endif

@@ -112,15 +112,17 @@ impl View {
             p.muted,
             LEFT,
         );
-        self.button(
-            c,
-            Rect(add_x, y, add_width, 42),
-            Action::AddPhone,
-            "PhoneAdd",
-            "AddPhone",
-            false,
-            !self.status.connecting && !self.status.connected,
-        );
+        if !self.lan_only {
+            self.button(
+                c,
+                Rect(add_x, y, add_width, 42),
+                Action::AddPhone,
+                "PhoneAdd",
+                "AddPhone",
+                false,
+                !self.status.connecting && !self.status.connected,
+            );
+        }
         let refresh_at = if narrow { x } else { refresh_x };
         self.button(
             c,
@@ -359,19 +361,23 @@ impl View {
                 p.muted,
                 LEFT,
             );
-            self.button(
-                c,
-                Rect(x + width - 46, title_top + 11, 46, 36),
-                Action::DeviceMenu,
-                "",
-                "More",
-                false,
-                !self.status.connecting,
-            );
+            if !self.lan_only {
+                self.button(
+                    c,
+                    Rect(x + width - 46, title_top + 11, 46, 36),
+                    Action::DeviceMenu,
+                    "",
+                    "More",
+                    false,
+                    !self.status.connecting,
+                );
+            }
         }
         c.fill(Rect(x, top + 105, width, 1), p.border);
         let heading = self.text(if self.status.connecting {
             "ConnectionOpensWhenReady"
+        } else if self.lan_only {
+            "ChoosePcAndCode"
         } else if selected && !d.online {
             if d.android {
                 "ConnectionSharePhone"
@@ -396,16 +402,52 @@ impl View {
         y += height + 15;
         let caption = self.connect_caption();
         let retry = caption == "ConnectionRetry";
-        let button_width =
+        let mut button_width =
             206.max(c.measure(self.text(caption), 16, false, 0).0 + if retry { 62 } else { 30 });
+        let mut left = x;
+        if self.lan_only {
+            use crate::devices::Field;
+            let enabled = self.status.can_choose_device();
+            c.text(
+                Rect(x, y, width, 22),
+                self.text("LanIpv4Address"),
+                16,
+                false,
+                p.text,
+                LEFT,
+            );
+            self.device_field(c, Rect(x, y + 27, width, 34), Field::Address, enabled);
+            y += 73;
+            c.text(
+                Rect(x, y, width, 22),
+                self.text("SixDigitCode"),
+                16,
+                false,
+                p.text,
+                LEFT,
+            );
+            y += 27;
+            self.device_field(
+                &c.monospace(),
+                Rect(x, y, 150.min(width), 41),
+                Field::PairCode,
+                enabled,
+            );
+            button_width = c.measure(self.text(caption), 16, false, 0).0 + 34;
+            if width >= 162 + button_width {
+                left += 162;
+            } else {
+                y += 48;
+            }
+        }
         self.button(
             c,
-            Rect(x, y, button_width.min(width), 41),
+            Rect(left, y, button_width.min(width), 41),
             Action::Connect,
             caption,
             if retry { "Refresh" } else { "" },
             true,
-            selected && !self.status.connecting && !self.status.connected,
+            (selected || self.lan_only) && !self.status.connecting && !self.status.connected,
         );
         y += 69;
         c.fill(Rect(x, y, width, 1), p.border);
@@ -453,6 +495,10 @@ impl View {
             }
         }
         y += 6;
+        if self.lan_only {
+            self.body_height = (y + self.right_scroll + 68 - h).max(0);
+            return;
+        }
         for (a, key, open) in [
             (Action::Errors, "ConnectionRecentErrors", self.errors),
             (Action::Routing, "ConnectionSettings", self.routing),

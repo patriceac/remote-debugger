@@ -3,11 +3,13 @@
 mod cli;
 mod identity;
 pub mod incoming;
-pub mod trial;
 mod protocol;
+pub mod trial;
 
 pub use cli::{run_connected, run_connected_with_fallback, worker_local_read};
-pub use identity::{machine_name, product, support_paths, tray_event, user_root, wake_self};
+pub use identity::{
+    desktop_mutex, machine_name, product, support_paths, tray_event, user_root, wake_self,
+};
 pub use protocol::{Command, controller_id, device_id, identifier, remote_id, uuid};
 
 use identity::{Identity, Workspace};
@@ -91,7 +93,9 @@ fn pipe_path(name: &str) -> String {
 /// activation are sent to the probe. Never call this to replay a request.
 pub fn installed_panel_running(version: &str) -> bool {
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetClassNameW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetClassNameW, GetWindowThreadProcessId,
+    };
     // Do not touch the live controller's pipe on each native CLI request.
     // The title and class are only a cheap hint. Identity comes from the OS.
     let title: Vec<u16> = format!("Remote Debugger {version}\0")
@@ -105,11 +109,18 @@ pub fn installed_panel_running(version: &str) -> bool {
             return false;
         }
         let size = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-        if size > 0
-            && String::from_utf16_lossy(&class[..size as usize])
-                .starts_with("WindowsForms10.Window.")
-        {
+        let name = String::from_utf16_lossy(&class[..size.max(0) as usize]);
+        if name.starts_with("WindowsForms10.Window.") {
             break;
+        }
+        if name == "RemoteDebugger.Native.Workspace" {
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
+            if pid != 0 && Identity::host_window(pid).unwrap_or(false) {
+                break;
+            }
         }
     }
     let Ok(identity) = Identity::current() else {
@@ -136,7 +147,16 @@ impl Instance {
         silent: bool,
         post: impl Fn(Event) -> bool + Send + 'static,
     ) -> io::Result<Option<Self>> {
-        Self::start(silent, None, post)
+        Self::start(silent, None, false, post)
+    }
+
+    /// The installed host also serves the native recovery workspace. Allow
+    /// activation across the two images, never cross-image commands.
+    pub fn claim_panel(
+        silent: bool,
+        post: impl Fn(Event) -> bool + Send + 'static,
+    ) -> io::Result<Option<Self>> {
+        Self::start(silent, None, true, post)
     }
 
     /// Match the isolated loopback lab's separate, explicit --data-root.
@@ -145,17 +165,18 @@ impl Instance {
         silent: bool,
         post: impl Fn(Event) -> bool + Send + 'static,
     ) -> io::Result<Option<Self>> {
-        Self::start(silent, Some(root), post)
+        Self::start(silent, Some(root), false, post)
     }
 
     fn start(
         silent: bool,
         scope: Option<&Path>,
+        panel: bool,
         post: impl Fn(Event) -> bool + Send + 'static,
     ) -> io::Result<Option<Self>> {
         let mut claim = Claim::open(scope)?;
         if !claim.acquire()? {
-            if silent || claim.activate(false).is_ok() {
+            if silent || claim.activate(panel).is_ok() {
                 return Ok(None);
             }
             if !claim.acquire()? {
@@ -165,7 +186,12 @@ impl Instance {
                 ));
             }
         }
-        claim.listen(None, post).map(Some)
+        let target = if panel {
+            Some(format!("local-{}", identifier()?))
+        } else {
+            None
+        };
+        claim.listen(target, post).map(Some)
     }
 
     pub fn target_id(&self) -> &str {

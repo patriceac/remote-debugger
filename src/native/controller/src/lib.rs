@@ -49,15 +49,26 @@ pub struct Controller {
 }
 
 impl Controller {
-    /// The installed Take Control shortcut requires the enrolled Windows
-    /// profile. LAN-only controllers still use the signed fallback workspace.
+    /// The installed Take Control shortcut uses this same role check as the GUI.
     pub fn trial_profile(root: &Path) -> bool {
-        enrollment::Enrollment::open(root)
-            .is_ok_and(|p| p.relay_url.trim_end_matches('/') == relay::WINDOWS_ORIGIN)
+        enrollment::Enrollment::desktop(root)
+            .is_ok_and(|p| p.lan_only() || p.relay_url.trim_end_matches('/') == relay::WINDOWS_ORIGIN)
+    }
+
+    pub fn open_desktop(root: &Path) -> io::Result<Self> {
+        Self::new(enrollment::Enrollment::desktop(root)?)
+    }
+
+    pub fn lan_only(&self) -> bool {
+        self.network.profile.lan_only()
     }
 
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
-        let network = Network::new(enrollment::Enrollment::open(root.as_ref())?)?;
+        Self::new(enrollment::Enrollment::open(root.as_ref())?)
+    }
+
+    fn new(profile: enrollment::Enrollment) -> io::Result<Self> {
+        let network = Network::new(profile)?;
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
             .enable_io()

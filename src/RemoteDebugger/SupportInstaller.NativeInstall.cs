@@ -10,10 +10,37 @@ internal static partial class SupportInstaller
 {
     internal static partial class UpdateGuard
     {
-        // A staged user launch must retain the verified embedded image until
-        // the UI, worker and workspace listener have all been disposed.
-        internal static IDisposable? StageApplication() =>
-            NativeStandby.Installed ? null : new NativeInstall(preflight: true, application: true);
+        // Select a verified image, without interpreting a command. An installed
+        // image that cannot be authenticated permits only embedded setup and
+        // recovery. Never retry a callback that has already started.
+        internal static int WithEntry<T>(Func<T, bool, int> run) where T : Delegate
+        {
+            const string entry = "rd_application_entry";
+            bool installed = NativeStandby.Installed;
+            if (installed)
+            {
+                nint module;
+                try { module = LoadInstalledModule(FrameName); }
+                catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); module = 0; }
+                if (module != 0)
+                {
+                    try
+                    {
+                        var read = Marshal.GetDelegateForFunctionPointer<Core.NativePreferences.Query>(
+                            NativeLibrary.GetExport(module, Core.NativePreferences.Export));
+                        return Core.NativePreferences.WithImage(read,
+                            () => run(Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(module, entry)), false));
+                    }
+                    finally { NativeLibrary.Free(module); }
+                }
+            }
+            bool elevated = Native.IsElevated();
+            bool setupOnly = installed || elevated;
+            using var image = new NativeInstall(preflight: !elevated, application: !setupOnly, bootstrap: true);
+            return Core.NativePreferences.WithImage(
+                NativeInstall.Export<Core.NativePreferences.Query>(Core.NativePreferences.Export),
+                () => run(NativeInstall.Export<T>(entry), setupOnly));
+        }
 
         // The installer can run before the first desktop slot exists. Keep the
         // verified image alive only for the duration of a synchronous call.

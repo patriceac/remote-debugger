@@ -55,6 +55,7 @@ impl Observer {
 impl View {
     fn leave_controller(&mut self) {
         self.can_control = false;
+        self.lan_only = false;
         self.set_page(Page::Give);
         self.controller_finished();
         self.roster = Default::default();
@@ -110,17 +111,18 @@ impl App {
                     .role
                     .retired
                     .as_ref()
-                    .is_some_and(|c| c.check_role().is_err())
+                    .is_some_and(|c| !c.lan_only() && c.check_role().is_err())
             {
                 return;
             }
-            let Ok(client) = Controller::open(&self.view.root) else {
+            let Ok(client) = Controller::open_desktop(&self.view.root) else {
                 return;
             };
             self.role.retired = None;
             self.view
                 .roster
                 .replace(Vec::new(), client.selected().as_deref());
+            self.view.lan_only = client.lan_only();
             self.controller = Some(client);
             self.view.can_control = true;
             // Stay on Give control. Discovery waits for explicit navigation.

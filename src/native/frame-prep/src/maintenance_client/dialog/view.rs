@@ -3,18 +3,16 @@ use rd_update_job::digest_id;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-const STRINGS: &[(&str, [&str; 3])] = include!(concat!(env!("OUT_DIR"), "/maintenance_strings.rs"));
+use rd_desktop::preferences::Language;
 
 impl Model {
     pub(super) fn text(&self, key: &str) -> &'static str {
-        let Ok(i) = STRINGS.binary_search_by(|(name, _)| name.cmp(&key)) else {
-            return "";
+        let language = match self.language {
+            1 => Language::French,
+            2 => Language::Spanish,
+            _ => Language::English,
         };
-        let translations = &STRINGS[i].1;
-        translations
-            .get(self.language)
-            .copied()
-            .unwrap_or(translations[0])
+        language.lookup(key).unwrap_or_default()
     }
 
     fn selection(&self) -> Option<(&str, &str, &str)> {

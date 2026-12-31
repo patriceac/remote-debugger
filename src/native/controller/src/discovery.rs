@@ -175,9 +175,12 @@ fn from_cache(data: &[Value], local: &str) -> Vec<Peer> {
 pub(super) fn cached(network: &Network) -> io::Result<Vec<Peer>> {
     network.check()?;
     let profile = &network.profile;
+    if profile.lan_only() {
+        return Ok(Vec::new());
+    }
     Ok(from_cache(
         &cache_data(&profile.root)?,
-        profile.identity.fingerprint(),
+        profile.fingerprint(),
     ))
 }
 
@@ -436,11 +439,7 @@ impl super::Controller {
                 .map_err(super::relay::expired)?
         })?;
         network.check()?;
-        maintenance_name(
-            &reply,
-            network.profile.identity.fingerprint(),
-            &peer.fingerprint,
-        )
+        maintenance_name(&reply, network.profile.fingerprint(), &peer.fingerprint)
     }
 
     /// Managed profiles only. Called exclusively after the local desktop's
@@ -467,7 +466,7 @@ impl super::Controller {
                 .await
                 .map_err(super::relay::expired)?
         })?;
-        let members = confirmed_removal(&reply, network.profile.identity.fingerprint(), id)?;
+        let members = confirmed_removal(&reply, network.profile.fingerprint(), id)?;
         network.check()?;
         accept_members(
             network,
@@ -485,7 +484,7 @@ impl super::Controller {
 pub(super) async fn reports(network: &Network) -> io::Result<Value> {
     network.check()?;
     let (members, mut reports) = tokio::try_join!(network.roster(), network.update_reports())?;
-    let allowed: HashSet<_> = roster(&members, network.profile.identity.fingerprint())?
+    let allowed: HashSet<_> = roster(&members, network.profile.fingerprint())?
         .into_iter()
         .filter(|p| p.platform == "windows")
         .map(|p| p.fingerprint)
@@ -529,13 +528,19 @@ async fn local(
     window: Duration,
     peers: &mut Vec<Peer>,
     permitted: impl Fn() -> bool,
+    destination: Option<Ipv4Addr>,
 ) -> io::Result<()> {
     if !permitted() {
         return Ok(());
     }
-    let ticket = network.ticket(None).await?;
+    let ticket = if network.profile.lan_only() {
+        None
+    } else {
+        Some(network.ticket(None).await?)
+    };
     probe(
         window,
+        destination,
         permitted,
         |nonce| {
             let hash = binary()?;
@@ -543,7 +548,7 @@ async fn local(
                 .profile
                 .sign(nonce, &digest(QUERY), "support.discover", hash)?;
             Ok(serde_json::to_vec(
-                &json!({"nonce":nonce,"binary":hash,"proof":proof,"mobile":null,"discovery":&*ticket}),
+                &json!({"nonce":nonce,"binary":hash,"proof":proof,"mobile":null,"discovery":ticket.as_deref()}),
             )?)
         },
         |row, address| {
@@ -569,7 +574,7 @@ pub fn probe_lan(
         .build()?;
     runtime.block_on(async {
         tokio::select! {
-            result = probe(window, || !cancelled(), authorize, accept) => result,
+            result = probe(window, None, || !cancelled(), authorize, accept) => result,
             _ = async { while !cancelled() { tokio::time::sleep(Duration::from_millis(40)).await; } } => Ok(())
         }
     })
@@ -577,6 +582,7 @@ pub fn probe_lan(
 
 async fn probe(
     window: Duration,
+    destination: Option<Ipv4Addr>,
     permitted: impl Fn() -> bool,
     authorize: impl Fn(&str) -> io::Result<Vec<u8>>,
     mut accept: impl FnMut(&Value, Ipv4Addr),
@@ -587,10 +593,18 @@ async fn probe(
     let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     udp.set_broadcast(true)?;
     let addresses = interfaces()?;
-    let mut targets = HashSet::from([Ipv4Addr::BROADCAST]);
-    for a in &addresses {
-        if !a.ip.is_loopback() && a.prefixlen > 0 && a.prefixlen < 31 {
-            targets.insert(a.ip | !a.netmask);
+    let mut targets = HashSet::new();
+    if let Some(ip) = destination {
+        if !lan_address(ip, &addresses) || addresses.iter().any(|a| a.broadcast == Some(ip)) {
+            return Err(denied());
+        }
+        targets.insert(ip);
+    } else {
+        targets.insert(Ipv4Addr::BROADCAST);
+        for a in &addresses {
+            if !a.ip.is_loopback() && a.prefixlen > 0 && a.prefixlen < 31 {
+                targets.insert(a.ip | !a.netmask);
+            }
         }
     }
     for endpoint in targets {
@@ -622,7 +636,10 @@ async fn probe(
             Ok(Err(e)) => return Err(e),
         };
         let SocketAddr::V4(addr) = from else { continue };
-        if addr.port() != DISCOVERY_PORT || !lan_address(*addr.ip(), &addresses) {
+        if addr.port() != DISCOVERY_PORT
+            || !lan_address(*addr.ip(), &addresses)
+            || destination.is_some_and(|ip| ip != *addr.ip())
+        {
             continue;
         }
         let Ok(payload) = serde_json::from_slice::<Value>(&buffer[..size]) else {
@@ -675,7 +692,13 @@ pub(super) async fn active_lan(
     let mut replies = Vec::new();
     let _ = timeout(
         DEADLINE,
-        local(network, Duration::from_secs(1), &mut replies, &permitted),
+        local(
+            network,
+            Duration::from_secs(1),
+            &mut replies,
+            &permitted,
+            None,
+        ),
     )
     .await;
     if !permitted() {
@@ -707,7 +730,7 @@ async fn remote(network: &Network) -> io::Result<Vec<Peer>> {
         entries.len(),
         rows.len(),
         rows.iter()
-            .filter(|p| p.fingerprint == network.profile.identity.fingerprint())
+            .filter(|p| p.fingerprint == network.profile.fingerprint())
             .count()
     );
     Ok(rows)
@@ -778,8 +801,16 @@ async fn presence_for(
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
     let profile = &network.profile;
+    if profile.lan_only() {
+        // A live UDP response is only a candidate, never a private roster entry.
+        // TLS pins the advertised certificate and pairing still requires a code.
+        let mut nearby = Vec::new();
+        local(network, window, &mut nearby, || true, None).await?;
+        network.check()?;
+        return Ok((lan_candidates(nearby), false, revision));
+    }
     let old = cache_data(&profile.root)?;
-    let mut known = from_cache(&old, profile.identity.fingerprint());
+    let mut known = from_cache(&old, profile.fingerprint());
     for peer in &mut known {
         peer.support_id.clear();
     }
@@ -788,13 +819,13 @@ async fn presence_for(
     let mut nearby = Vec::new();
     let (roster_reply, lan, relay) = tokio::join!(
         timeout(DEADLINE, network.roster()),
-        timeout(DEADLINE, local(network, window, &mut nearby, || true)),
+        timeout(DEADLINE, local(network, window, &mut nearby, || true, None)),
         timeout(DEADLINE, remote(network))
     );
     match roster_reply
         .map_err(super::relay::expired)
         .and_then(|r| r)
-        .and_then(|value| roster(&value, profile.identity.fingerprint()))
+        .and_then(|value| roster(&value, profile.fingerprint()))
     {
         Ok(members) => {
             discovery_log!("roster={}", members.len());
@@ -850,6 +881,9 @@ pub(super) async fn discover(
     let started = Instant::now();
     let (known, mut used_lan_fallback, revision) =
         presence_for(network, Duration::from_millis(2500)).await?;
+    if network.profile.lan_only() {
+        return Ok((known, false));
+    }
     let mut peers = stream::iter(known.into_iter().enumerate())
         .map(|(i, mut p)| async move {
             discovery_log!(
@@ -936,6 +970,48 @@ fn merge_missing(rows: &mut [Peer], mut live: Vec<Peer>) {
             .any(|p| (!p.online || p.support_id.is_empty()) && p.fingerprint == route.fingerprint)
     });
     route_merge(rows, live);
+}
+
+pub(super) async fn lan_target(network: &Network, selected: &Peer) -> io::Result<Peer> {
+    let ip = selected.host.parse::<Ipv4Addr>().map_err(|_| denied())?;
+    let mut rows = Vec::new();
+    local(
+        network,
+        Duration::from_millis(1500),
+        &mut rows,
+        || true,
+        Some(ip),
+    )
+    .await?;
+    network.check()?;
+    selected_lan_peer(selected, rows)
+}
+
+fn selected_lan_peer(selected: &Peer, rows: Vec<Peer>) -> io::Result<Peer> {
+    let mut matches = lan_candidates(rows).into_iter().filter(|p| {
+        p.host == selected.host
+            && (selected.fingerprint.is_empty()
+                || (p.fingerprint == selected.fingerprint
+                    && p.port == selected.port
+                    && p.platform == selected.platform))
+    });
+    let peer = matches.next().ok_or_else(denied)?;
+    if matches.next().is_some() {
+        return Err(denied());
+    }
+    Ok(peer)
+}
+
+fn lan_candidates(mut rows: Vec<Peer>) -> Vec<Peer> {
+    let mut seen = HashSet::new();
+    rows.retain(|p| p.support_id.is_empty() && seen.insert(p.fingerprint.clone()));
+    for row in &mut rows {
+        row.online = true;
+        row.state = "unknown".into();
+        row.route = "lan".into();
+        row.last_seen_utc = now();
+    }
+    rows
 }
 
 pub(super) fn rebind(peer: &Peer, fresh: Vec<Peer>) -> io::Result<Peer> {
@@ -1059,6 +1135,40 @@ fn saved_wan(data: &[u8], id: &str) -> Option<Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lan_candidates_do_not_import_private_invitations_or_duplicate_devices() {
+        let peer = Peer {
+            fingerprint: "F".repeat(64),
+            host: "192.168.10.11".into(),
+            port: 45832,
+            platform: "windows".into(),
+            ..Peer::default()
+        };
+        let changed = Peer {
+            fingerprint: "A".repeat(64),
+            ..peer.clone()
+        };
+        let manual = Peer {
+            host: peer.host.clone(),
+            ..Default::default()
+        };
+        assert!(selected_lan_peer(&peer, vec![changed.clone()]).is_err());
+        assert!(selected_lan_peer(&manual, vec![peer.clone(), changed]).is_err());
+        assert_eq!(
+            selected_lan_peer(&manual, vec![peer.clone()])
+                .unwrap()
+                .fingerprint,
+            peer.fingerprint
+        );
+        let private = Peer {
+            support_id: "RD-1111-2222-3333-4444".into(),
+            ..peer.clone()
+        };
+        let rows = lan_candidates(vec![private, peer.clone(), peer]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].online && rows[0].support_id.is_empty());
+    }
+
     #[test]
     fn active_lan_requires_the_approved_windows_id_and_invitation() {
         let current = Peer {

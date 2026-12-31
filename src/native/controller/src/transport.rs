@@ -139,6 +139,7 @@ pub fn controller_certificate(
 }
 
 pub(super) struct Route {
+    code_pairing: bool,
     pub network: Arc<Network>,
     pub peer: Peer,
     pub row: Option<usize>,
@@ -218,6 +219,7 @@ impl Route {
 
     pub fn new(network: Arc<Network>, peer: Peer) -> Self {
         Self {
+            code_pairing: false,
             network,
             peer,
             row: None,
@@ -226,8 +228,25 @@ impl Route {
             cooldown: Default::default(),
         }
     }
+    pub fn from_lan_selection(network: Arc<Network>, peer: Peer) -> io::Result<Self> {
+        if !network.profile.lan_only()
+            || !peer.support_id.is_empty()
+            || peer.port == 0
+            || !is_hex(&peer.fingerprint, 64)
+            || !peer.online
+        {
+            return Err(denied());
+        }
+        let mut route = Self::new(network, peer);
+        route.code_pairing = true;
+        Ok(route)
+    }
+
     pub async fn require(&self) -> io::Result<()> {
         self.network.check()?;
+        if self.code_pairing {
+            return Ok(());
+        }
         let mut verified = self.verified.lock().await;
         if self.revoked.load(Ordering::Acquire) {
             return Err(denied());
@@ -286,6 +305,12 @@ impl Route {
             host.parse::<Ipv4Addr>()
                 .is_ok_and(|ip| lan_address(ip, &adapters))
         };
+        if self.code_pairing {
+            if !near(&peer.host) {
+                return Err(denied());
+            }
+            return Ok((self.tcp(&peer.host, peer.port).await?, "Direct LAN"));
+        }
         let mut candidates = Vec::new();
         for (host, port) in [
             (&peer.host, peer.port),

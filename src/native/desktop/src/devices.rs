@@ -31,6 +31,8 @@ pub enum Field {
     Mac,
     Destination,
     Port,
+    Address,
+    PairCode,
 }
 impl Field {
     fn limit(self) -> usize {
@@ -40,6 +42,8 @@ impl Field {
             Self::Mac => 17,
             Self::Destination => 253,
             Self::Port => 5,
+            Self::Address => 15,
+            Self::PairCode => 6,
         }
     }
     fn placeholder(self) -> &'static str {
@@ -110,7 +114,9 @@ impl Edit {
         let mut left = field.limit().saturating_sub(used);
         let mut part = String::new();
         for ch in text.chars() {
-            if ch.is_control() || (field == Field::Port && !ch.is_ascii_digit()) {
+            if ch.is_control()
+                || (matches!(field, Field::Port | Field::PairCode) && !ch.is_ascii_digit())
+            {
                 continue;
             }
             if left < ch.len_utf16() {
@@ -235,7 +241,7 @@ pub struct Devices {
     reload_at: Option<Instant>,
     wake_busy: bool,
     overlay: Overlay,
-    fields: [Edit; 5],
+    fields: [Edit; 7],
     settings: DeviceOptions,
     suggested_mac: String,
     errors: Vec<Value>,
@@ -268,6 +274,14 @@ impl App {
 }
 
 impl Devices {
+    pub(super) fn take_lan_code(&mut self) -> String {
+        std::mem::take(&mut self.fields[Field::PairCode as usize]).value
+    }
+
+    pub(super) fn lan_address(&self) -> &str {
+        self.fields[Field::Address as usize].value.trim()
+    }
+
     fn set_tips(&mut self, owner: HWND, dpi: u32) {
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::UI::{Controls::*, WindowsAndMessaging::*};
@@ -475,6 +489,31 @@ impl App {
         {
             return false;
         }
+        if self.view.lan_only {
+            let address = self.view.devices.lan_address();
+            if address.parse::<std::net::Ipv4Addr>().is_err() {
+                self.view.status.message = self.view.text("ChoosePcPeriod").to_owned();
+                self.device_focus(edit(Field::Address));
+                return false;
+            }
+            if self.view.devices.fields[Field::PairCode as usize]
+                .value
+                .len()
+                != 6
+            {
+                self.view.status.message = self.view.text("CodeMustBeSixDigits").to_owned();
+                self.device_focus(edit(Field::PairCode));
+                return false;
+            }
+            if let Some(index) = self
+                .peers
+                .iter()
+                .position(|p| p.online && p.host == address)
+            {
+                self.view.roster.select(index);
+            }
+            return true;
+        }
         let Some(peer) = self.current_device() else {
             return false;
         };
@@ -526,6 +565,17 @@ impl App {
         }
         let current = self.current_device();
         let id = current.map(|p| p.fingerprint.clone()).unwrap_or_default();
+        if self.view.lan_only {
+            if id != self.view.devices.fingerprint {
+                let host = current.map(|p| p.host.clone()).unwrap_or_default();
+                let d = &mut self.view.devices;
+                d.fingerprint = id;
+                d.fields[Field::Address as usize].set(&host);
+                d.fields[Field::PairCode as usize].set("");
+                self.dirty = true;
+            }
+            return;
+        }
         let approved = !self.isolated
             && current.is_some_and(|p| self.controller.as_ref().is_some_and(|c| c.may_manage(p)));
         let suggested = current
@@ -766,6 +816,14 @@ impl App {
             return;
         }
         if self.view.page != Page::Connection || self.view.modal {
+            return;
+        }
+        if self.view.lan_only {
+            if let Action::Device(Edit(k @ (Field::Address | Field::PairCode))) = a
+                && self.view.status.can_choose_device()
+            {
+                self.device_focus(edit(k));
+            }
             return;
         }
         if a == Action::Errors {
@@ -1029,7 +1087,9 @@ impl App {
                 self.close_device_dialog();
             } else if let Some(field) = active {
                 let d = &mut self.view.devices;
-                d.fields[field as usize].set(if field == Field::Nickname {
+                d.fields[field as usize].set(if self.view.lan_only {
+                    ""
+                } else if field == Field::Nickname {
                     &d.settings.nickname
                 } else {
                     &d.settings.direct
@@ -1084,6 +1144,8 @@ impl App {
                 } else {
                     SaveWake
                 }));
+            } else if self.view.lan_only && active.is_some() {
+                self.action(Action::Connect);
             } else if let Some(field) = active {
                 self.device_action(action(Save(field)));
             }
@@ -1268,14 +1330,20 @@ impl View {
         y + 16
     }
 
-    fn device_field(&mut self, c: &Canvas, b: Rect, k: Field, enabled: bool) {
+    pub(super) fn device_field(&mut self, c: &Canvas, b: Rect, k: Field, enabled: bool) {
         let p = c.colors;
         let active = enabled && self.focus == Some(edit(k));
         if enabled {
             self.areas.push((b, edit(k)));
         }
         let item = &self.devices.fields[k as usize];
-        let px = if b.3 >= 50 { 17 } else { 15 };
+        let px = if k == Field::PairCode {
+            27
+        } else if b.3 >= 50 {
+            17
+        } else {
+            15
+        };
         c.round(
             b,
             6.,
@@ -1295,7 +1363,11 @@ impl View {
         } else {
             0
         };
-        let start = body.0 - offset;
+        let start = if k == Field::PairCode {
+            body.0 + (body.2 - c.measure(&item.value, px, false, 0).0) / 2
+        } else {
+            body.0 - offset
+        };
         if item.value.is_empty() && !active {
             let placeholder = if k == Field::Nickname {
                 self.text("CursorNicknameDefault")
@@ -1847,6 +1919,15 @@ mod tests {
         ] {
             assert!(!same_selection(&selected, Some(&changed)));
         }
+    }
+
+    #[test]
+    fn lan_code_accepts_six_digits_once_and_clears_the_editor() {
+        let mut fields = Devices::default();
+        let editor = &mut fields.fields[Field::PairCode as usize];
+        editor.insert(Field::PairCode, "01a2 3456");
+        assert_eq!(fields.take_lan_code(), "012345");
+        assert!(fields.take_lan_code().is_empty());
     }
 
     #[test]
