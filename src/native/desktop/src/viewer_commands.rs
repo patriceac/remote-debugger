@@ -101,6 +101,7 @@ impl App {
             || self.minimized
             || v.page != Page::Screen
             || !v.status.connected
+            || v.status.reconnecting
             || !v.status.streaming
             || v.status.ending
             || v.modal
@@ -109,6 +110,7 @@ impl App {
             || !v.can_control
             || self.local.hidden_since.is_some()
             || self.session_id().as_deref() != Some(session)
+            || !crate::presence::active_user()
             || unsafe { GetForegroundWindow() } != self.hwnd
         {
             return None;
@@ -132,12 +134,6 @@ impl App {
             && hb["screenShareOnly"] != true
             && hb["binaryMatched"] == true)
             .then_some((p, pic))
-    }
-    fn bridge_input_enabled(&self, pic: &Picture) -> bool {
-        !self.view_only
-            && self.view.viewer.input_allowed
-            && self.view.viewer.prefs.control
-            && pic.input_target.is_some()
     }
     pub fn viewer_request(&mut self, request: Request) {
         if self.local.viewer_busy {
@@ -188,7 +184,8 @@ impl App {
             });
             return;
         }
-        if !self.bridge_input_enabled(pic) {
+        // Use the same painted-frame, focus and live target checks as the viewer.
+        if self.active_picture().is_none() {
             request.fail("input_disabled", "The viewer is in view-only mode.");
             return;
         }
@@ -233,7 +230,7 @@ impl App {
         if request.cancelled() {
             return;
         }
-        let Some((_, pic)) = self.visible_viewer(&item.session).filter(|(p, f)| {
+        if !self.visible_viewer(&item.session).is_some_and(|(p, f)| {
             item.valid(
                 &request.command.session_id,
                 p.epoch,
@@ -241,16 +238,16 @@ impl App {
                 &f.geometry,
                 Instant::now(),
             )
-        }) else {
+        }) {
             request.fail(
                 "session_changed",
                 "Check the active Windows viewer and session.",
             );
             return;
-        };
+        }
         match payload {
             Payload::Frame(Ok((stamp, data))) => {
-                let allowed = self.bridge_input_enabled(pic);
+                let allowed = self.active_picture().is_some();
                 let result = json!({"sessionId":item.session,"frameId":item.id,"signedOut":false,
                         "inputAllowed":allowed,"encodedWidth":item.width,"encodedHeight":item.height,"capturedUtc":stamp,"data":data});
                 if allowed {

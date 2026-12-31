@@ -118,10 +118,10 @@ fn validates_peer_target_cancellation_and_workspace_activation() -> io::Result<(
 
     let mut view = json!({"operation":"local.view", "id":ID, "args":{"view":"tray"},
         "targetId":format!("local-{}", "f".repeat(32)), "timeoutSeconds":5});
-    assert_eq!(
-        complete(call(&exe, &root, view.clone()))["error"],
-        "target_changed"
-    );
+    let stale = complete(call(&exe, &root, view.clone()));
+    assert_eq!(stale["error"], "target_changed");
+    assert_eq!(stale["targetId"], view["targetId"]);
+    assert!(stale["machine"].is_null() && stale["data"].is_null());
     assert!(rx.try_recv().is_err());
     view["targetId"] = app.target_id().into();
     let pending = call(&exe, &root, view.clone());

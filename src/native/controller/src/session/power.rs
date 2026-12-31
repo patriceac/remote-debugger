@@ -60,15 +60,8 @@ impl Target {
                 }
                 session.state().require_owner()
             }
-            Self::Saved(client, root) => {
-                if client.is_android()
-                    || SavedClient::load(&root.join("controller.connection"), None)?.connection_id()
-                        != client.connection_id()
-                {
-                    return Err(denied());
-                }
-                Ok(())
-            }
+            Self::Saved(client, _) if client.is_android() => Err(denied()),
+            Self::Saved(client, _) => client.check_current(),
         }
     }
 

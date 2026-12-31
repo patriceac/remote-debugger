@@ -167,8 +167,9 @@ fn execute(
             "reports" => target.is_empty(),
             "status" => target.is_empty() || remote_id(target),
             "system" | "processes" | "process.info" | "file.info" | "screenshot"
-            | "android.touch" | "android.text" | "android.key" | "command" | "download"
-            | "upload" => remote_id(target),
+            | "android.touch" | "android.text" | "android.key" | "download" | "upload" => {
+                remote_id(target)
+            }
             _ => false,
         };
         if !allowed || request.get("args").is_some_and(|args| !args.is_object()) {
@@ -206,12 +207,15 @@ fn execute(
     };
     if reply["id"] != id
         || !reply["ok"].is_boolean()
+        || !valid_target
+            && (!reply["targetId"].is_null()
+                || !reply["data"].is_null()
+                || !reply["machine"].is_null())
         || reply["ok"] == true
             && (!valid_target
                 || reply["rpcOk"] != true
                 || machine.trim().is_empty()
-                || (local && machine != machine_name()?)
-                || (operation == "command" && reply["exitCode"] != 0))
+                || (local && machine != machine_name()?))
     {
         return Ok(failure(id, target, "invalid_reply", INVALID_REPLY));
     }
@@ -400,6 +404,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reply, valid);
+        let mut stale = valid;
+        stale["ok"] = false.into();
+        stale["targetId"] = "other".into();
+        let rejected = execute(
+            &request,
+            None,
+            Cancel::default(),
+            || panic!(),
+            |_, _| Ok(stale),
+        )
+        .unwrap();
+        assert_eq!(rejected["error"], "invalid_reply");
+        assert!(rejected["data"].is_null() && rejected["machine"].is_null());
+        for field in ["targetId", "machine"] {
+            let mut failed = failure(
+                request["id"].as_str().unwrap(),
+                "",
+                "unavailable",
+                "offline",
+            );
+            failed[field] = json!({"unexpected":true});
+            let reply = execute(
+                &request,
+                None,
+                Cancel::default(),
+                || panic!(),
+                |_, _| Ok(failed),
+            )
+            .unwrap();
+            assert_eq!(reply["error"], "invalid_reply");
+        }
+        let mut excluded = request.clone();
+        excluded["operation"] = "command".into();
+        assert!(
+            execute(
+                &excluded,
+                None,
+                Cancel::default(),
+                || panic!(),
+                |_, _| panic!()
+            )
+            .is_err()
+        );
         let cancelled = Arc::new(AtomicBool::new(true));
         assert!(execute(&request, None, cancelled, || panic!(), |_, _| panic!()).is_err());
     }

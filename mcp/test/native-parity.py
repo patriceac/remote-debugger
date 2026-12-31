@@ -24,7 +24,6 @@ cases = {
     "local_viewer_key": dict(**frame, key="space"),
     "remote_reports": {}, "remote_status": {}, "remote_system": {}, "remote_processes": {},
     "remote_process_info": dict(pid=42), "remote_file_info": dict(path="file"),
-    "remote_run": dict(file="echo", arguments=["", "é ☃ 🚀", "a\nb"]),
     "remote_upload": paths, "remote_download": paths, "remote_screenshot": {},
     "remote_android_tap": dict(layoutId=layout, x=1, y=2),
     "remote_android_swipe": dict(layoutId=layout, x=1, y=2, endX=0, endY=3),
@@ -56,8 +55,8 @@ def check(proc, log):
     tools = rpc("tools/list", {})["tools"]
     assert len(tools) == len(cases) and {t["name"] for t in tools} == cases.keys()
     digest = hashlib.sha256(json.dumps(sorted(tools, key=lambda t: t["name"]), sort_keys=True).encode()).hexdigest()
-    # Canonical schemas, descriptions and annotations with the Windows PID limit from 9923e5d.
-    assert digest == "f96d6597354812e48649c5ef318e80aefac7209df2828cdf8534d1805cd63fbe", digest
+    # The 22 retained tools keep their original schemas, descriptions and annotations.
+    assert digest == "b6b4dc06cc4a242fdc11cd1c50514988891a55afe4dca560d0be39762987e5b4", digest
     assert not log.exists()
     for name, args in cases.items():
         target = {} if name in ("local_status", "remote_status", "remote_reports") else {
@@ -68,8 +67,6 @@ def check(proc, log):
         assert json.loads(result["content"][0]["text"]) == reply
         uuid.UUID(reply["id"])
         op = "local." + name[6:] if name.startswith("local_") else name[7:].replace("_", ".")
-        if op == "run":
-            op = "command"
         if name == "remote_screenshot":
             args = dict(monitor=0, maxWidth=1920, quality=80)
         if op in ("android.tap", "android.swipe", "android.gesture"):
@@ -85,14 +82,14 @@ def check(proc, log):
     for name, args in [
         ("remote_system", dict(targetId=local)), ("local_devices", dict(targetId=remote)),
         ("remote_status", dict(timeoutSeconds=301)), ("local_status", dict(extra=1)),
-        ("remote_run", dict(targetId=remote, file="a\0b", arguments=[])),
+        ("remote_run", dict(targetId=remote, file="unused", arguments=[])),
         ("remote_android_tap", dict(targetId=remote, x=1, y=2)),
     ]:
         assert call(name, **args)["isError"], name
     assert len(log.read_text().splitlines()) == len(cases), "Invalid or duplicate dispatch"
     for name, args, expected in [
         ("remote_system", dict(targetId="E" * 64 + "." + "F" * 64), "invalid_reply"),
-        ("remote_run", dict(targetId=remote, file="nonzero", arguments=[]), "command_failed"),
+        ("remote_process_info", dict(targetId="E" * 64 + "." + "F" * 64, pid=99999), "invalid_reply"),
         ("remote_android_text", dict(targetId=remote, text="unconfirmed"), "input_rejected"),
         ("remote_process_info", dict(targetId=remote, pid=99999), "not_connected"),
         ("local_viewer_frame", dict(targetId=local, sessionId="E" * 64), "invalid_reply"),
@@ -101,12 +98,12 @@ def check(proc, log):
         result = call(name, requestId=rid, **args)
         reply = result["structuredContent"]
         assert result["isError"] and reply["error"] == expected and reply["id"] == rid, result
-        if name == "local_viewer_frame":
+        if expected == "invalid_reply":
             assert reply["data"] is None and len(result["content"]) == 1
     assert len(log.read_text().splitlines()) == len(cases) + 5
     # Cancel only after the subprocess sees the request. Its stdin must close before
     # the next tool can run, and the original operation must never be replayed.
-    params = dict(name="remote_run", arguments=dict(targetId=remote, file="wait-until-cancelled", arguments=[]))
+    params = dict(name="remote_file_info", arguments=dict(targetId=remote, path="wait-until-cancelled"))
     proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=77, method="tools/call", params=params)) + "\n")
     proc.stdin.flush()
     deadline = time.monotonic() + 5
@@ -117,7 +114,7 @@ def check(proc, log):
     reply = json.loads(proc.stdout.readline())
     assert reply["id"] == 77 and reply["result"]["structuredContent"]["error"] == "cancelled", reply
     assert not call("local_status")["isError"]
-    assert log.read_text().splitlines()[len(cases) + 5:] == ["command", "eof", "local.status"]
+    assert log.read_text().splitlines()[len(cases) + 5:] == ["file.info", "eof", "local.status"]
 
 
 with tempfile.TemporaryDirectory(dir=root / "artifacts") as tmp:

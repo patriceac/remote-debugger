@@ -29,6 +29,21 @@ fn video_source(heartbeat: &Value) -> &'static str {
     }
 }
 
+// A refreshed invitation can change during pairing. The selected device,
+// platform and authenticated peer must still identify the same machine.
+fn requested_peer(desktop: &str, id: &str, selected: &Peer, connected: &Peer) -> bool {
+    selected.platform == connected.platform
+        && selected
+            .fingerprint
+            .eq_ignore_ascii_case(&connected.fingerprint)
+        && device_id(
+            desktop,
+            &selected.platform,
+            &selected.fingerprint,
+            &selected.support_id,
+        ) == id
+}
+
 #[derive(Default)]
 pub struct Local {
     // Alternate profiles cannot see or signal the installed support session.
@@ -40,10 +55,11 @@ pub struct Local {
     pub instance: Option<Instance>,
     pub viewer_frame: Option<crate::viewer_commands::Observation>,
     pub viewer_busy: bool,
-    pub pending_discovery: Vec<(Request, u64)>,
+    pub pending_discovery: Vec<(Request, (u64, i64))>,
     pub selection_revision: u64,
     pub(super) discovering: bool,
     pub connect: Option<Request>,
+    pub route_failures: Option<std::sync::mpsc::Receiver<(&'static str, io::ErrorKind)>>,
     pub ending: Option<Request>,
     ending_receiver: Option<(Request, Instant)>,
     pub generation: i64,
@@ -104,6 +120,15 @@ impl App {
             )
         })
     }
+    pub(super) fn pairing_cancelled(&self, peer: &Peer) -> bool {
+        self.local.connect.as_ref().is_some_and(|request| {
+            request.cancelled()
+                || !crate::presence::active_user()
+                || !self.active_peer.as_ref().is_some_and(|selected| {
+                    requested_peer(self.target(), &request.command.device_id, selected, peer)
+                })
+        })
+    }
     pub fn local_state(&self) -> Value {
         let s = &self.view.status;
         let presence = &self.view.presence;
@@ -133,7 +158,7 @@ impl App {
             "blackouts":gaps,"maxBlackMs":longest,"videoRestarts":p.socket_recoveries,
             "maxNonLiveMs":non_live,"previewFrames":previews,
             "manualInputReady":self.active_picture().is_some(),
-            "controlEnabled":self.view.viewer.prefs.control && !self.view_only,
+            "controlEnabled":self.view.viewer.prefs.control && !self.view_only && !self.view.viewer.view_only,
             "live":!s.reconnecting&&p.fresh()&&p.picture.as_ref().is_some_and(|f|p.last_drawn==Some((p.epoch,f.sequence))),
             "width":p.picture.as_ref().map(|v|v.frame.width),"height":p.picture.as_ref().map(|v|v.frame.height),
             "sequence":p.picture.as_ref().map(|v|v.sequence),"route":p.session.route(),
@@ -362,9 +387,10 @@ impl App {
                     );
                     return;
                 }
-                self.local
-                    .pending_discovery
-                    .push((request, self.local.selection_revision));
+                self.local.pending_discovery.push((
+                    request,
+                    (self.local.selection_revision, self.local.generation),
+                ));
                 if !self.local.discovering {
                     self.local.discovering = true;
                     let tx = self.tx.clone();
@@ -424,7 +450,7 @@ impl App {
     }
     pub fn after_discovery(&mut self, result: io::Result<Vec<Peer>>) {
         self.local.discovering = false;
-        for (request, generation) in std::mem::take(&mut self.local.pending_discovery) {
+        for (request, (revision, generation)) in std::mem::take(&mut self.local.pending_discovery) {
             if request.cancelled() {
                 continue;
             }
@@ -458,8 +484,11 @@ impl App {
             }
             if self.view.status.connected
                 || self.view.status.connecting
+                || self.view.status.ending
+                || self.installed_busy
                 || !crate::presence::active_user()
-                || generation != self.local.selection_revision
+                || revision != self.local.selection_revision
+                || generation != self.local.generation
                 || self.closing
                 || self.view.modal
                 || self.view.device_modal()
@@ -481,6 +510,11 @@ impl App {
             self.remember();
             self.local.connect = Some(request);
             self.connect_selected();
+            if !self.view.status.connecting
+                && let Some(request) = self.local.connect.take()
+            {
+                request.fail("local_busy", "The desktop could not start this connection.");
+            }
         }
     }
     pub fn completed_pair(&mut self) {
@@ -520,6 +554,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pairing_keeps_the_selected_identity_when_an_invitation_rotates() {
+        let mut peer = Peer {
+            platform: "windows".into(),
+            fingerprint: "AB".repeat(32),
+            support_id: "first".into(),
+            ..Default::default()
+        };
+        let id = device_id(
+            "desktop",
+            &peer.platform,
+            &peer.fingerprint,
+            &peer.support_id,
+        );
+        let selected = peer.clone();
+        peer.support_id = "new".into();
+        peer.fingerprint.make_ascii_lowercase();
+        assert!(requested_peer("desktop", &id, &selected, &peer));
+        assert!(!requested_peer("different", &id, &selected, &peer));
+        peer.platform = "android".into();
+        assert!(!requested_peer("desktop", &id, &selected, &peer));
+        peer.platform = selected.platform.clone();
+        peer.fingerprint = "CD".repeat(32);
+        assert!(!requested_peer("desktop", &id, &selected, &peer));
+    }
+
     #[test]
     fn video_source_does_not_infer_a_login_from_an_empty_picture() {
         assert_eq!(video_source(&json!({})), "unknown");

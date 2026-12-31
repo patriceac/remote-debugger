@@ -175,6 +175,7 @@ fn status_data(hb: &Value, status: &Value, machine: &str) -> Value {
             "session":session,"inputAllowed":hb["inputAllowed"]==true})
     } else {
         let ready = session["connected"] == true
+            && rd_controller::ToolAvailability::require_saved_desktop(hb, "screenshot").is_ok()
             && session.get("ready").map_or_else(
                 || session["state"].as_str().unwrap_or("connected") == "connected",
                 |r| *r == true,
@@ -202,6 +203,18 @@ impl Reply<'_> {
         }
     }
 
+    fn confirm_target(&mut self, observed: String) -> io::Result<()> {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|expected| expected != &observed)
+        {
+            return Err(changed());
+        }
+        self.target = Some(observed);
+        Ok(())
+    }
+
     fn query(
         &mut self,
         query: Query<'_>,
@@ -227,19 +240,16 @@ impl Reply<'_> {
         // The native controller verifies the current user's encrypted grant,
         // approved device, binary, session process, start and desktop generation.
         // The budget covers attachment and the single diagnostic call together.
+        // A worker without a viewer at startup may still read local reports.
+        // It must never acquire a later viewer just because a grant appeared.
+        let viewer = viewer.ok_or(io::ErrorKind::NotConnected)?;
         let owner = Controller::open(root)?;
         active(cancel)?;
         let budget = Duration::from_secs(seconds);
-        let session = match viewer {
-            Some(id) => owner.attach_native_diagnostic(id, expected, budget)?,
-            None => owner.attach_saved_for_timeout(expected, budget)?,
-        };
+        let session = owner.attach_native_diagnostic(viewer, expected, budget)?;
         active(cancel)?;
         let target = session.target_id()?;
-        if !expected.is_empty() && expected != target {
-            return Err(changed());
-        }
-        self.target = Some(target.clone());
+        self.confirm_target(target.clone())?;
         let hb = session.latest_heartbeat()?;
         let phone = session.is_android();
         if hb["session"]["connected"] != true || phone && hb["session"]["ready"] != true {
@@ -373,7 +383,10 @@ pub(super) fn connected_for(
     let mut reply = Reply::for_request(request);
     let result = timeout(request)
         .and_then(|seconds| reply.query(parse(operation, request)?, root, seconds, cancel, viewer));
-    Some(Ok(reply.finish(result, cancel)))
+    Some(Ok(match result {
+        Ok(data) => reply.finish(Ok(data), cancel),
+        Err(error) => failure(request, error, cancel),
+    }))
 }
 
 #[cfg(test)]
@@ -455,12 +468,29 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_viewer_cannot_supply_a_new_target_on_an_old_request() {
+        let request = json!({"id":ID,"operation":"status","targetId":"original"});
+        let mut reply = Reply::for_request(&request);
+        let error = reply.confirm_target("replacement".into()).unwrap_err();
+        let result = reply.finish(Err(error), &AtomicBool::new(false));
+        assert_eq!(result["error"], "target_changed");
+        assert_eq!(result["targetId"], "original");
+        assert!(!result.to_string().contains("replacement"));
+    }
+
+    #[test]
     fn status_distinguishes_permission_from_readiness_and_matching() {
         let mut hb =
             json!({"session":{"connected":true,"state":"connected"},"binaryMatched":false});
         let win = status_data(&hb, &json!({"machine":"Fixture"}), "Fixture");
         assert_eq!(win["ready"], true);
         assert_eq!(win["binaryMatched"], false);
+        hb["signedOut"] = true.into();
+        assert_eq!(status_data(&hb, &Value::Null, "Fixture")["ready"], false);
+        hb["signedOut"] = false.into();
+        hb["desktopReady"] = false.into();
+        assert_eq!(status_data(&hb, &Value::Null, "Fixture")["ready"], false);
+        hb["desktopReady"] = true.into();
         hb["session"]["ready"] = false.into();
         assert_eq!(status_data(&hb, &Value::Null, "Fixture")["ready"], false);
         hb["platform"] = "android".into();

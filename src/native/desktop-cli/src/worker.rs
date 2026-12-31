@@ -133,19 +133,28 @@ fn serve(
 /// Only for the unscoped, native cli connected --worker invocation.
 pub fn run_worker(root: &Path) -> i32 {
     let mut input = io::stdin().lock();
-    run_worker_with(root, || read(&mut input))
+    if let Ok(Some(id)) = rd_controller::Controller::native_connection_id(root) {
+        return run_worker_with(root, &id, || read(&mut input));
+    }
+    run_worker_dispatch(
+        || read(&mut input),
+        |request, cancel| dispatch(root, request, cancel),
+    )
 }
 
 pub(super) fn bound(root: &Path, id: &str) -> i32 {
     let mut input = io::stdin().lock();
-    run_worker_dispatch(
-        || read(&mut input),
-        |request, cancel| dispatch_for(root, request, cancel, Some(id)),
-    )
+    run_worker_with(root, id, || read(&mut input))
 }
 
-pub fn run_worker_with(root: &Path, next: impl FnMut() -> io::Result<Option<Value>>) -> i32 {
-    run_worker_dispatch(next, |request, cancel| dispatch(root, request, cancel))
+pub fn run_worker_with(
+    root: &Path,
+    viewer: &str,
+    next: impl FnMut() -> io::Result<Option<Value>>,
+) -> i32 {
+    run_worker_dispatch(next, |request, cancel| {
+        dispatch_for(root, request, cancel, Some(viewer))
+    })
 }
 
 pub fn run_worker_dispatch(
@@ -208,6 +217,9 @@ mod tests {
 
     #[test]
     fn invalid_or_out_of_scope_requests_cannot_reach_a_grant_or_desktop() {
+        let request = json!({"id":ID,"operation":"status"});
+        let reply = dispatch(Path::new(""), &request, Arc::new(AtomicBool::new(false)));
+        assert_eq!(reply["error"], "not_connected");
         for operation in [
             "local.view",
             "local.connect",

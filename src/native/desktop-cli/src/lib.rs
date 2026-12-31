@@ -38,6 +38,16 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
     attached::connected(request, root, cancel)
 }
 
+/// Bind a read to the viewer captured before waiting for its request.
+pub fn connected_for_viewer(
+    request: &Value,
+    root: &Path,
+    cancel: &AtomicBool,
+    viewer: &str,
+) -> Option<io::Result<Value>> {
+    attached::connected_for(request, root, cancel, Some(viewer))
+}
+
 fn discovery(mut peers: Vec<Peer>, fallback: bool) -> Value {
     // Keep LAN replies first, preserving the reconciled roster order.
     peers.sort_by_key(|peer| peer.host.eq_ignore_ascii_case(&peer.support_id));

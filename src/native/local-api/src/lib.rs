@@ -14,10 +14,10 @@ pub use identity::{
     desktop_mutex, desktop_parent, machine_name, product, support_paths, tray_event, user_root,
     wake_self,
 };
-pub use protocol::{Command, controller_id, device_id, identifier, remote_id, uuid};
+pub use protocol::{Command, controller_id, device_id, failure, identifier, remote_id, uuid};
 
 use identity::{Identity, Workspace};
-use protocol::{LIMIT, failure};
+use protocol::LIMIT;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -372,7 +372,7 @@ async fn handle(
     timeout(budget, async {
         let id = command.id.clone();
         let mut reply = if command.operation != "local.status" && command.target_id != target {
-            failure(&id, target, "target_changed", "The desktop restarted. Check local_status again.")
+            failure(&id, &command.target_id, "target_changed", "The desktop restarted. Check local_status again.")
         } else {
             let (send, receive) = oneshot::channel();
             let request = Request { command: Box::new(command), reply: send, deadline: Instant::now() + budget };
@@ -395,7 +395,9 @@ async fn handle(
                 }
             }
         };
-        reply["machine"] = machine.into();
+        if reply["targetId"] == target {
+            reply["machine"] = machine.into();
+        }
         write_body(pipe, &reply).await
     }).await?
 }

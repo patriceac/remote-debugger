@@ -1,6 +1,6 @@
 //! A paired receiver may know a LAN address that discovery missed or have a
 //! temporary WAN lease. Neither is trusted as an identity or written to disk.
-use super::{Route, RouteCooldown, interfaces, lan_address, wire};
+use super::{Route, RouteCooldown, interfaces, lan_address, unicast, wire};
 use crate::automatic_wan_enabled;
 use futures_util::{StreamExt, stream};
 use if_addrs::Ifv4Addr;
@@ -34,7 +34,7 @@ fn offered(data: &Value, adapters: &[Ifv4Addr], wan: bool) -> (Vec<Endpoint>, Op
         .flatten()
         .filter_map(endpoint)
     {
-        if lan_address(ip, adapters) && !adapters.iter().any(|a| a.broadcast == Some(ip)) {
+        if lan_address(ip, adapters) {
             let key = (ip.to_string(), port);
             if !lan.contains(&key) {
                 lan.push(key);
@@ -47,6 +47,7 @@ fn offered(data: &Value, adapters: &[Ifv4Addr], wan: bool) -> (Vec<Endpoint>, Op
     let mapped = endpoint(&data["wan"])
         .filter(|(ip, _)| {
             wan && public(*ip)
+                && unicast(*ip, adapters)
                 && !lan_address(*ip, adapters)
                 && !adapters.iter().any(|a| a.ip == *ip)
         })
@@ -140,7 +141,7 @@ impl Route {
             .map(|a| (a.ip, a.prefixlen))
             .collect::<Vec<_>>();
         network.sort_unstable();
-        {
+        let generation = {
             let state = self.cooldown.lock().map_err(|_| super::denied())?;
             if state.network != network {
                 return Ok(());
@@ -148,8 +149,9 @@ impl Route {
             // A peer may advertise the same failed address on every probe.
             lan.retain(|key| !state.failed.contains_key(key));
             mapped = mapped.filter(|key| !state.failed.contains_key(key));
-        }
-        let observed = &network;
+            state.generation
+        };
+        let adapters = &adapters;
         // The TLS handshake verifies the selected receiver's certificate and
         // current membership before sending the existing session's status.
         let probe = |key: Endpoint, public_offer: bool| async move {
@@ -157,7 +159,7 @@ impl Route {
                 return Ok(None);
             }
             let connect = async {
-                let mut client = self.tcp(&key.0, key.1).await?;
+                let mut client = self.tcp(&key.0, key.1, adapters).await?;
                 wire::send(&mut client, status).await?;
                 wire::reply(&mut client, &status.id).await
             };
@@ -174,16 +176,14 @@ impl Route {
                 }
                 _ => {
                     let mut state = self.cooldown.lock().map_err(|_| super::denied())?;
-                    if &state.network == observed {
-                        state.fail(key.0, key.1, Instant::now());
-                    }
+                    state.fail(generation, key, Instant::now());
                     Ok(None)
                 }
             }
         };
         let (nearby, temporary) = prefer_lan(lan, mapped, probe).await?;
         let mut state = self.cooldown.lock().map_err(|_| super::denied())?;
-        if state.network == network {
+        if state.generation == generation {
             if let Some(key) = nearby {
                 state.failed.remove(&key);
                 state.nearby = Some(key);

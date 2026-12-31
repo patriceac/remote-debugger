@@ -31,6 +31,18 @@ pub(super) mod grant;
 pub(super) mod input;
 pub(super) mod power;
 
+// Older Windows agents omit this field. A malformed generation must never
+// turn a desktop-bound grant into a generation-zero grant.
+pub(super) fn desktop_generation(report: &Value) -> io::Result<i64> {
+    match report.get("desktopGeneration") {
+        None => Ok(0),
+        Some(value) => value
+            .as_i64()
+            .filter(|v| *v >= 0)
+            .ok_or_else(|| invalid("Invalid desktop generation.")),
+    }
+}
+
 /// Feature advertisements supplement, and never replace, grant and desktop
 /// checks. Older peers omit these fields. A malformed explicit flag fails closed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,12 +51,8 @@ pub struct ToolAvailability {
     pub maintenance: bool,
     pub power: bool,
     pub automatic_wan: bool,
-    user_commands: bool,
-    applications: bool,
     scripted_input: bool,
     lock_screen: bool,
-    maintenance_commands: bool,
-    debug: bool,
 }
 
 impl ToolAvailability {
@@ -55,12 +63,8 @@ impl ToolAvailability {
             maintenance: enabled("maintenanceAvailable"),
             power: enabled("powerAvailable"),
             automatic_wan: enabled("automaticWanAvailable"),
-            user_commands: enabled("userCommands"),
-            applications: enabled("applicationControlAvailable"),
             scripted_input: enabled("scriptedInputAvailable"),
             lock_screen: enabled("canLockScreen"),
-            maintenance_commands: enabled("maintenanceCommandsAvailable"),
-            debug: enabled("debugAvailable"),
         }
     }
 
@@ -72,25 +76,54 @@ impl ToolAvailability {
         }
     }
 
-    /// Honor explicit receiver limits before sending a saved-session operation.
-    /// A missing flag on older releases never substitutes for authorization.
-    pub fn require(self, operation: &str) -> io::Result<()> {
+    // Older receivers can still advertise operations outside the Windows client's scope.
+    pub(crate) fn require_remote_request(operation: &str, args: &Value) -> io::Result<()> {
         let message = match operation {
-            "start" | "stop" | "restart" if !self.applications => {
-                "This receiver does not offer application control."
+            "start" | "stop" | "restart" => "Remote application control is unavailable.",
+            "command" | "maintenance.session" | "maintenance.elevated" | "maintenance.command" => {
+                "Remote commands are unavailable."
             }
+            "debug.attach" | "debug.dump" => "Remote process debugging is unavailable.",
+            "install" => "Remote software installation is unavailable.",
+            "power.issue"
+                if args.get("oneTimeLogin").is_none_or(|v| v == false)
+                    && args["password"].is_null() =>
+            {
+                return Ok(());
+            }
+            "power.validateLogin" | "power.issue" => "Automatic Windows sign-in is unavailable.",
+            _ => return Ok(()),
+        };
+        Err(io::Error::new(io::ErrorKind::Unsupported, message))
+    }
+
+    /// Apply the viewer's desktop restrictions to standalone Windows grants too.
+    pub fn require_saved_desktop(heartbeat: &Value, operation: &str) -> io::Result<()> {
+        let generation = desktop_generation(heartbeat)?;
+        if heartbeat
+            .get("desktopReady")
+            .map_or(generation > 0, |v| v != true)
+            || heartbeat.get("signedOut").is_some_and(|v| v != false)
+        {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        if heartbeat.get("screenShareOnly").is_some_and(|v| v != false)
+            && !matches!(operation, "screenshot" | "Screenshot" | "Stream")
+        {
+            return Err(denied());
+        }
+        Self::from_heartbeat(heartbeat).require(operation)
+    }
+
+    /// Honor explicit receiver limits before sending a saved-session operation.
+    pub fn require(self, operation: &str) -> io::Result<()> {
+        Self::require_remote_request(operation, &Value::Null)?;
+        let message = match operation {
             "ui.click" | "ui.text" | "ui.key" | "ui.mouse" if !self.scripted_input => {
                 "This receiver supports live viewer input only."
             }
             "screen.lock" if !self.lock_screen => "Remote screen locking is unavailable.",
-            "command" if !self.user_commands => "This receiver does not accept user commands.",
-            "maintenance.session" | "maintenance.elevated" if !self.maintenance_commands => {
-                "This receiver does not accept maintenance commands."
-            }
-            "debug.attach" | "debug.dump" if !self.debug => {
-                "This receiver does not offer process debugging."
-            }
-            "power.preflight" | "power.issue" | "power.validateLogin" if !self.power => {
+            "power.preflight" | "power.issue" if !self.power => {
                 "This receiver does not offer remote power control."
             }
             "maintenance.verifyRD" if !self.maintenance => {
@@ -204,9 +237,12 @@ impl Desktop {
         {
             return Err(denied());
         }
-        let generation = data["desktopGeneration"].as_i64().unwrap_or_default();
-        if generation < 0 {
-            return Err(invalid("Invalid desktop generation."));
+        let generation = desktop_generation(&data)?;
+        if ["desktopReady", "signedOut", "screenShareOnly"]
+            .iter()
+            .any(|key| data.get(*key).is_some_and(|v| !v.is_boolean()))
+        {
+            return Err(invalid("Invalid desktop state."));
         }
         Ok(Self {
             generation,
@@ -231,6 +267,18 @@ pub struct TransportInfo {
     pub screen_route: String,
     pub screen: String,
     pub heartbeat: String,
+    heartbeat_route: String,
+    screen_live: bool,
+}
+
+impl TransportInfo {
+    fn current_route(&self) -> &str {
+        if self.screen_live && !self.screen_route.is_empty() {
+            &self.screen_route
+        } else {
+            &self.heartbeat_route
+        }
+    }
 }
 
 pub(super) struct State {
@@ -384,7 +432,9 @@ impl Controller {
             if !self.may_manage(&fresh) {
                 return Err(denied());
             }
-            Route::new(self.network.clone(), fresh)
+            let mut route = Route::new(self.network.clone(), fresh);
+            route.failures = self.failures.clone();
+            route
         };
         let peer = &route.peer;
         let android = peer.platform == "android";
@@ -508,9 +558,9 @@ impl State {
             return;
         }
         let route = self
-            .label
+            .transports
             .read()
-            .map(|name| name.clone())
+            .map(|info| info.current_route().to_owned())
             .unwrap_or_default();
         let _ = super::discovery::contact(
             &self.route.network,
@@ -668,18 +718,22 @@ impl State {
                 binary()?,
             )?;
             self.check()?;
-            if data["persistent"] == true && self.deadline.is_none() {
-                if open && let Ok(mut info) = self.transports.write() {
-                    info.heartbeat = uuid::Uuid::new_v4().simple().to_string();
-                }
-                link.tls = Some(client);
-            }
             {
                 let previous = self.desktop.borrow();
                 if !previous.report.is_null() && !previous.same_session(&next) {
                     return Err(wire::ended());
                 }
                 self.viewer.observe(&previous, &next);
+            }
+            let persistent = data["persistent"] == true && self.deadline.is_none();
+            if open && let Ok(mut info) = self.transports.write() {
+                info.heartbeat_route.clone_from(&link.label);
+                if persistent {
+                    info.heartbeat = uuid::Uuid::new_v4().simple().to_string();
+                }
+            }
+            if persistent {
+                link.tls = Some(client);
             }
             self.desktop.send_replace(next);
             Ok(data)
@@ -923,6 +977,20 @@ impl Session {
         info
     }
 
+    /// Connection details and history follow fresh video, then the last
+    /// confirmed heartbeat. Opening a diagnostic socket changes neither.
+    pub fn sync_display_route(&self, live: bool, label: &mut String) -> bool {
+        let Ok(mut info) = self.state().transports.write() else {
+            return false;
+        };
+        info.screen_live = live;
+        if info.current_route() == label {
+            return false;
+        }
+        info.current_route().clone_into(label);
+        true
+    }
+
     pub fn heartbeat(&self) -> io::Result<Value> {
         self.runtime.block_on(self.state().beat())
     }
@@ -1072,6 +1140,20 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
+    fn only_a_live_picture_takes_precedence_over_the_last_heartbeat_route() {
+        let mut info = TransportInfo {
+            heartbeat_route: "Relay".into(),
+            screen_route: "Direct LAN".into(),
+            ..Default::default()
+        };
+        assert_eq!(info.current_route(), "Relay");
+        info.screen_live = true;
+        info.heartbeat_route = "Direct WAN".into();
+        assert_eq!(info.current_route(), "Direct LAN");
+        info.screen_live = false;
+        assert_eq!(info.current_route(), "Direct WAN");
+    }
+    #[test]
     fn offered_phone_address_needs_an_enabled_relay_session() {
         let mut phone = Desktop::parse(
             json!({
@@ -1092,7 +1174,35 @@ mod tests {
     fn older_receivers_use_existing_checks_and_explicit_tool_denials_win() {
         let legacy = ToolAvailability::from_heartbeat(&json!({"desktopReady":true}));
         assert!(legacy.files && legacy.maintenance && legacy.power);
-        assert!(legacy.require("command").is_ok() && legacy.automatic_wan);
+        assert!(legacy.automatic_wan);
+        let advertised = ToolAvailability::from_heartbeat(&json!({
+            "userCommands":true, "maintenanceCommandsAvailable":true,
+            "debugAvailable":true, "applicationControlAvailable":true
+        }));
+        for operation in [
+            "command",
+            "maintenance.session",
+            "maintenance.elevated",
+            "maintenance.command",
+            "install",
+            "start",
+            "stop",
+            "restart",
+            "debug.attach",
+            "debug.dump",
+            "power.validateLogin",
+        ] {
+            for peer in [legacy, advertised] {
+                assert_eq!(
+                    peer.require(operation).unwrap_err().kind(),
+                    io::ErrorKind::Unsupported
+                );
+            }
+        }
+        let power = |args: Value| ToolAvailability::require_remote_request("power.issue", &args);
+        assert!(power(json!({"action":"restart","oneTimeLogin":false})).is_ok());
+        assert!(power(json!({"oneTimeLogin":true})).is_err());
+        assert!(power(json!({"password":"unused"})).is_err());
         let limited = ToolAvailability::from_heartbeat(&json!({
             "filesAvailable":true, "maintenanceAvailable":null, "powerAvailable":false
         }));
@@ -1106,14 +1216,7 @@ mod tests {
         }));
         assert!(!current.automatic_wan);
         for op in [
-            "command",
-            "maintenance.session",
-            "maintenance.elevated",
-            "debug.dump",
             "power.issue",
-            "start",
-            "stop",
-            "restart",
             "ui.key",
             "ui.text",
             "ui.click",
@@ -1138,6 +1241,26 @@ mod tests {
         ] {
             assert!(current.require(op).is_ok());
         }
+    }
+
+    #[test]
+    fn saved_windows_tools_follow_the_current_desktop() {
+        let require = ToolAvailability::require_saved_desktop;
+        assert!(require(&json!({}), "system").is_ok());
+        for state in [
+            json!({"signedOut":true}),
+            json!({"desktopReady":false}),
+            json!({"desktopGeneration":4}),
+            json!({"desktopGeneration":-1}),
+            json!({"desktopGeneration":"4"}),
+            json!({"desktopGeneration":null}),
+        ] {
+            assert!(require(&state, "screenshot").is_err());
+            assert!(require(&state, "system").is_err());
+        }
+        let share = json!({"desktopGeneration":4,"desktopReady":true,"screenShareOnly":true});
+        assert!(require(&share, "screenshot").is_ok());
+        assert!(require(&share, "file.info").is_err());
     }
 
     #[test]

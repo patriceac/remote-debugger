@@ -54,7 +54,7 @@ impl TransferContext for SavedTransfer<'_> {
         {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        Ok(())
+        self.client.check_grant()
     }
 
     async fn open(&self) -> io::Result<Channel> {

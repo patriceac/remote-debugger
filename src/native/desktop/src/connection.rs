@@ -457,7 +457,16 @@ impl View {
         );
         y += 69;
         c.fill(Rect(x, y, width, 1), p.border);
-        let route = match d.route.as_str() {
+        let current = self.status.connected
+            && !self.status.reconnecting
+            && !self.status.ending
+            && !self.status.route.is_empty()
+            && self.status.remote_id.eq_ignore_ascii_case(&d.fingerprint);
+        let route = match if current {
+            self.status.route.as_str()
+        } else {
+            d.route.as_str()
+        } {
             "lan" | "direct" | "Direct LAN" => self.text("ConnectionDirectLan"),
             "relay" | "Relay" => self.text("ConnectionRelay"),
             "wan" | "Direct WAN" => self.text("ConnectionDirectWan"),
@@ -479,8 +488,18 @@ impl View {
                     "ConnectionLastSuccess",
                     self.history_time(&d.last_connection, false),
                 ),
-                ("ConnectionLastRoute", route.into()),
+                (
+                    if current {
+                        "ConnectionCurrentRoute"
+                    } else {
+                        "ConnectionLastRoute"
+                    },
+                    route.into(),
+                ),
             ] {
+                if value == "—" {
+                    continue;
+                }
                 c.text(
                     Rect(x, y, width / 2, 22),
                     self.text(key),

@@ -1,7 +1,7 @@
 //! Connected commands for a protected connection file. Viewer grants stay
 //! on their separate, read-only attachment path.
 use super::{Reply, active, changed, invalid, parse, status_data, timeout};
-use rd_controller::SavedClient;
+use rd_controller::{CliGrant, SavedClient};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -71,19 +71,6 @@ fn validate(op: &str, request: &Value) -> io::Result<Option<Value>> {
             }
             text(args, "remotePath")?;
         }
-        ("command", 2) => {
-            text(args, "file")?;
-            if !args["arguments"].as_array().is_some_and(|list| {
-                list.len() <= 128
-                    && list
-                        .iter()
-                        .all(|s| s.as_str().is_some_and(|v| !v.contains('\0')))
-            }) {
-                return Err(invalid(
-                    "arguments must be an array of at most 128 strings without NUL.",
-                ));
-            }
-        }
         ("android.text", 1) => {
             let s = args["text"]
                 .as_str()
@@ -134,15 +121,10 @@ fn validate(op: &str, request: &Value) -> io::Result<Option<Value>> {
 
 fn outcome(reply: &Reply<'_>, raw: &Value, op: &str) -> Value {
     let rpc = raw["ok"] == true;
-    let data = &raw["data"];
-    let exit = &data["exitCode"];
+    let data = if rpc { &raw["data"] } else { &Value::Null };
     let mut result = json!({"id":reply.id,"targetId":reply.target,"machine":reply.machine,"ok":rpc,
-        "data":data,"error":raw["error"],"message":raw["message"],"rpcOk":rpc,"exitCode":exit});
-    if rpc && op == "command" && exit != 0 {
-        result["ok"] = false.into();
-        result["error"] = "command_failed".into();
-        result["message"] = "The remote command did not exit successfully.".into();
-    } else if rpc && op == "ui.input" && data["applied"] != true {
+        "data":data,"error":raw["error"],"message":raw["message"],"rpcOk":rpc,"exitCode":null});
+    if rpc && op == "ui.input" && data["applied"] != true {
         result["ok"] = false.into();
         result["error"] = "input_rejected".into();
         result["message"] =
@@ -151,18 +133,37 @@ fn outcome(reply: &Reply<'_>, raw: &Value, op: &str) -> Value {
     result
 }
 
-// The connected interface historically treats this name as a user command.
-// Validate the receiver's restrictions for both names before forwarding.
-fn connected_operation(op: &str) -> &str {
-    if op == "maintenance.session" {
-        "command"
-    } else {
-        op
-    }
+fn matches_connection(bound: &CliGrant, target: &str, actual: &str) -> bool {
+    matches!(bound, CliGrant::Saved(id) if id == actual)
+        && (target.is_empty() || target.split_once('.').is_some_and(|(id, _)| id == actual))
 }
 
 impl SavedScope<'_> {
-    pub fn dispatch(&self, request: &Value, cancel: Arc<AtomicBool>) -> Value {
+    fn client(&self) -> io::Result<SavedClient> {
+        let scope = if self.worker {
+            Some(
+                self.root
+                    .or_else(|| self.config.parent())
+                    .ok_or_else(|| invalid("Missing controller root."))?,
+            )
+        } else {
+            self.root
+        };
+        SavedClient::load(self.config, scope)
+    }
+
+    /// An explicit connection file still has to refer to the same grant
+    /// when a waiting reader gets its next line.
+    pub fn saved_grant(&self) -> io::Result<CliGrant> {
+        Ok(CliGrant::Saved(self.client()?.connection_id()))
+    }
+
+    pub fn dispatch_bound(
+        &self,
+        request: &Value,
+        cancel: Arc<AtomicBool>,
+        connection: &CliGrant,
+    ) -> Value {
         let mut reply = Reply::for_request(request);
         let result = (|| {
             let seconds = timeout(request)?;
@@ -201,26 +202,15 @@ impl SavedScope<'_> {
                     "An isolated local workspace cannot open a remote connection.",
                 ));
             }
-            let input = validate(connected_operation(op), request)?;
+            let input = validate(op, request)?;
             let expected = reply.target.as_deref().unwrap_or_default();
             if !(rd_local_api::remote_id(expected) || (op == "status" && expected.is_empty())) {
                 return Err(invalid("Call remote_status first and supply its targetId."));
             }
             // Re-read the protected connection for every worker line. Never
             // reload between the status check and the operation it authorizes.
-            let scope = if self.worker {
-                Some(
-                    self.root
-                        .or_else(|| self.config.parent())
-                        .ok_or_else(|| invalid("Missing controller root."))?,
-                )
-            } else {
-                self.root
-            };
-            let client = SavedClient::load(self.config, scope)?;
-            if !expected.is_empty()
-                && expected.split_once('.').map(|x| x.0) != Some(client.connection_id().as_str())
-            {
+            let client = self.client()?;
+            if !matches_connection(connection, expected, &client.connection_id()) {
                 return Err(changed());
             }
             let (done, timer) = mpsc::channel::<()>();
@@ -243,12 +233,14 @@ impl SavedScope<'_> {
                     (seconds as i32, &cancel),
                 );
                 drop(done);
+                active(&cancel)?;
+                client.check_current()?;
                 result
             })
         })();
         match result {
             Ok(value) => value,
-            Err(error) => reply.finish(Err(error), &cancel),
+            Err(error) => super::failure(request, error, &cancel),
         }
     }
 
@@ -262,6 +254,7 @@ impl SavedScope<'_> {
         (seconds, cancel): (i32, &AtomicBool),
     ) -> io::Result<Value> {
         let probe = |op| {
+            client.check_current()?;
             client.connected_call(
                 op,
                 json!({}),
@@ -285,11 +278,7 @@ impl SavedScope<'_> {
         let target = client
             .target_id(hb)
             .map_err(|_| io::ErrorKind::InvalidData)?;
-        let mismatch = reply.target.as_ref().is_some_and(|t| t != &target);
-        reply.target = Some(target);
-        if mismatch {
-            return Err(changed());
-        }
+        reply.confirm_target(target)?;
         let details;
         let status =
             if !phone && (op == "status" || hb["machine"].as_str().is_none_or(str::is_empty)) {
@@ -311,6 +300,7 @@ impl SavedScope<'_> {
         if op == "status" {
             return Ok(outcome(reply, &json!({"ok":true,"data":state}), op));
         }
+        client.check_current()?;
         if let Some(input) = input {
             if !phone {
                 return Err(io::ErrorKind::Unsupported.into());
@@ -335,11 +325,8 @@ impl SavedScope<'_> {
             return Err(io::ErrorKind::NotConnected.into());
         }
         if !phone {
-            let tools = rd_controller::ToolAvailability::from_heartbeat(hb);
-            tools.require(op)?;
-            tools.require(connected_operation(op))?;
+            rd_controller::ToolAvailability::require_saved_desktop(hb, op)?;
         }
-        let op = connected_operation(op);
         if matches!(op, "upload" | "download") {
             let local = Path::new(text(&args, "localPath")?);
             let remote = text(&args, "remotePath")?;
@@ -350,30 +337,29 @@ impl SavedScope<'_> {
             };
             return Ok(outcome(reply, &json!({"ok":true,"data":data}), op));
         }
-        let raw = client.connected_call(op, args, reply.id, seconds, cancel);
-        if op == "command"
-            && raw.as_ref().is_err_and(|e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-                )
-            })
-        {
-            let _ = client.connected_call(
-                "cancel",
-                json!({"id":reply.id}),
-                &crate::request_id()?,
-                5,
-                &AtomicBool::new(false),
-            );
-        }
-        Ok(outcome(reply, &raw?, op))
+        let raw = client.connected_call(op, args, reply.id, seconds, cancel)?;
+        Ok(outcome(reply, &raw, op))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_waiting_reader_cannot_adopt_a_new_connection() {
+        let current = CliGrant::Saved("new".into());
+        for stale in [
+            CliGrant::Missing,
+            CliGrant::Viewer("new".into()),
+            CliGrant::Saved("old".into()),
+        ] {
+            assert!(!matches_connection(&stale, "", "new"));
+            assert!(!matches_connection(&stale, "new.generation", "new"));
+        }
+        assert!(!matches_connection(&current, "old.generation", "new"));
+        assert!(matches_connection(&current, "new.generation", "new"));
+    }
+
     #[test]
     fn saved_operations_are_validated_before_the_connection_is_opened() {
         let dir = std::env::temp_dir();
@@ -387,9 +373,10 @@ mod tests {
             worker: false,
         };
         let run = |op, args: Value| {
-            client.dispatch(
+            client.dispatch_bound(
                 &json!({"id":crate::request_id().unwrap(),"operation":op,"args":args}),
                 Arc::new(AtomicBool::new(false)),
+                &CliGrant::Missing,
             )
         };
         for (op, args) in [
@@ -413,18 +400,26 @@ mod tests {
                 ..client
             };
             let request = json!({"id":crate::request_id().unwrap(), "operation":op});
-            let reply = scoped.dispatch(&request, Arc::new(AtomicBool::new(false)));
+            let reply = scoped.dispatch_bound(
+                &request,
+                Arc::new(AtomicBool::new(false)),
+                &CliGrant::Missing,
+            );
             assert_eq!(reply["error"], "invalid_request");
         }
     }
     #[test]
-    fn successful_transport_requires_command_exit_or_gesture_acceptance() {
+    fn retired_operations_are_rejected_even_with_well_formed_arguments() {
+        let request = json!({"args":{"file":"fixture","arguments":[]}});
+        for op in ["command", "maintenance.session"] {
+            assert!(validate(op, &request).is_err());
+        }
+    }
+
+    #[test]
+    fn successful_transport_requires_gesture_acceptance() {
         let reply = Reply::for_request(&Value::Null);
-        let raw = json!({"ok":true,"data":{"exitCode":3,"applied":false}});
-        let error = outcome(&reply, &raw, "command");
-        assert_eq!(error["rpcOk"], true);
-        assert_eq!(error["ok"], false);
-        assert_eq!(error["exitCode"], 3);
+        let raw = json!({"ok":true,"data":{"applied":false}});
         assert_eq!(outcome(&reply, &raw, "ui.input")["error"], "input_rejected");
         let mut req = json!({"args":{"layoutId":crate::request_id().unwrap(),"strokes":[{"start":0,"duration":250,"points":[[12,34]]}]}});
         assert_eq!(

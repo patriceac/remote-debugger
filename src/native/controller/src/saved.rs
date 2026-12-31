@@ -11,7 +11,7 @@ pub(crate) use crate::session::grant::{Saved, remove_peer, remove_unleased};
 use serde_json::{Value, json};
 use std::{
     io,
-    path::{Path, absolute},
+    path::{Path, PathBuf, absolute},
     sync::atomic::{AtomicBool, AtomicI64, Ordering},
     time::Duration,
 };
@@ -71,6 +71,7 @@ fn checked_report(data: &Value) -> io::Result<i32> {
 /// automatic retries or viewer-owned listener are used by this transport.
 pub struct SavedClient {
     controller: Controller,
+    config: PathBuf,
     route: Route,
     token: Zeroizing<String>,
     generation: AtomicI64,
@@ -98,6 +99,7 @@ impl SavedClient {
         let route = Route::from_saved(controller.network.clone(), peer, saved.wan_endpoint)?;
         Ok(Self {
             controller,
+            config,
             route,
             token: Zeroizing::new(saved.token.into()),
             generation: AtomicI64::default(),
@@ -110,6 +112,24 @@ impl SavedClient {
 
     pub fn connection_id(&self) -> String {
         grant::identifier(self.fingerprint(), &self.token)
+    }
+
+    /// Do not return an in-flight reply to a different connection or viewer.
+    pub fn check_current(&self) -> io::Result<()> {
+        self.check_grant()?;
+        self.controller.check_role()
+    }
+
+    fn check_grant(&self) -> io::Result<()> {
+        let raw = enrollment::read(&self.config).map_err(|_| grant::changed())?;
+        let saved = Saved::parse(&raw).map_err(|_| grant::changed())?;
+        if !saved.native_lease.is_empty()
+            || !saved.matches(&self.connection_id())
+            || (saved.platform == "android") != self.is_android()
+        {
+            return Err(grant::changed());
+        }
+        Ok(())
     }
 
     pub fn is_android(&self) -> bool {
@@ -133,14 +153,16 @@ impl SavedClient {
             tokio::select! {
                 biased;
                 _ = cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
-                error = self.route.watch() => Err(error),
+                error = self.route.watch_with(|| self.check_grant()) => Err(error),
                 result = future => result,
             }
         })
     }
 
     async fn open(&self) -> io::Result<Channel> {
-        self.route.open(false).await.map(|(channel, _)| channel)
+        let (channel, _) = self.route.open(false).await?;
+        self.check_grant()?;
+        Ok(channel)
     }
 
     fn request<'a>(
@@ -164,6 +186,7 @@ impl SavedClient {
         id: Option<&str>,
         input: bool,
     ) -> io::Result<Value> {
+        crate::ToolAvailability::require_remote_request(op, &args)?;
         let budget = seconds.clamp(1, 300) as u64 + if input { 0 } else { 15 };
         timeout(Duration::from_secs(budget), async {
             let mut channel = self.open().await?;
@@ -215,16 +238,26 @@ impl SavedClient {
     }
 
     pub fn heartbeat(&self, operation: &str, cancel: &AtomicBool) -> io::Result<Value> {
+        crate::ToolAvailability::require_remote_request(operation, &Value::Null)?;
         let data = self.invoke("session.heartbeat", json!({}), 5, cancel)?;
-        let flags = checked_report(&data)?;
+        let flags = self.observe_heartbeat(&data)?;
         let android = self.is_android();
-        if !android {
-            crate::ToolAvailability::from_heartbeat(&data).require(operation)?;
+        if !android && flags & WINDOWS != 0 {
+            crate::ToolAvailability::require_saved_desktop(&data, operation)?;
         }
         let compatible = flags & (if android { ANDROID } else { WINDOWS }) != 0;
         Ok(
             json!({"compatible":compatible,"android":android,"legacy":!android && flags & NEEDS_UPDATE != 0}),
         )
+    }
+
+    fn observe_heartbeat(&self, data: &Value) -> io::Result<i32> {
+        let flags = checked_report(data)?;
+        if !self.is_android() && flags & WINDOWS != 0 {
+            let generation = crate::session::desktop_generation(data)?;
+            self.generation.store(generation, Ordering::Release);
+        }
+        Ok(flags)
     }
 
     pub fn call(
@@ -255,15 +288,7 @@ impl SavedClient {
         }
         let reply = self.call(op, args, id, seconds, cancel)?;
         if op == "session.heartbeat" && reply["ok"] == true {
-            let data = &reply["data"];
-            let flags = checked_report(data)?;
-            if !self.is_android() && flags & WINDOWS != 0 {
-                let generation = data["desktopGeneration"].as_i64().unwrap_or_default();
-                if generation < 0 {
-                    return Err(invalid("Invalid desktop generation."));
-                }
-                self.generation.store(generation, Ordering::Release);
-            }
+            self.observe_heartbeat(&reply["data"])?;
         }
         Ok(reply)
     }

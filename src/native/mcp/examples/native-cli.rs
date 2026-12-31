@@ -29,7 +29,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut calls = OpenOptions::new().create(true).append(true).open(&log)?;
     writeln!(calls, "{op}")?;
     let args = &request["args"];
-    if op == "command" && args["file"] == "wait-until-cancelled" {
+    if op == "file.info" && args["path"] == "wait-until-cancelled" {
         fs::write(format!("{log}.ready"), [])?;
         if input.read_line(&mut String::new())? == 0 {
             writeln!(calls, "eof")?;
@@ -46,7 +46,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let reply = json!({
         "id": request["id"], "targetId": target, "machine": "FIXTURE",
         "ok": !missing, "rpcOk": !missing, "error": missing.then_some("not_connected"),
-        "exitCode": if line.contains("nonzero") { 7 } else { 0 },
+        "exitCode": null,
         "data": {"request": request, "data": "/9j/2Q==", "sessionId": "C".repeat(64),
             "frameId": "d".repeat(32), "applied": !line.contains("unconfirmed")}
     });

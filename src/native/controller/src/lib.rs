@@ -39,6 +39,7 @@ pub use session::files::{
     path_check as file_path_check, transfer_descriptor, valid_transfer_name,
     validate_entries as validate_transfer_entries,
 };
+pub use session::grant::CliGrant;
 pub use session::input::{
     AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction, input_declined,
 };
@@ -56,6 +57,7 @@ pub use wire::remote_error_code;
 pub struct Controller {
     network: Arc<Network>,
     runtime: Arc<Runtime>,
+    failures: Option<std::sync::mpsc::SyncSender<(&'static str, io::ErrorKind)>>,
 }
 
 impl Controller {
@@ -89,6 +91,7 @@ impl Controller {
         Ok(Self {
             network: Arc::new(network),
             runtime: Arc::new(runtime),
+            failures: None,
         })
     }
 

@@ -59,7 +59,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 mod workspace;
 
 use crate::{model::*, preferences::Placement, presence::Presence};
-use rd_controller::{Controller, Peer};
+use rd_controller::{CliGrant, Controller, Peer};
 use std::{
     io,
     path::PathBuf,
@@ -838,23 +838,51 @@ pub fn run_standalone() {
                 // before consuming stdin or attempting the command.
                 std::process::exit(installed::forward_cli(&args));
             }
-            let status = rd_local_api::run_connected_with_fallback(
-                &args,
-                rd_local_api::wake_self,
-                |request, cancel| {
-                    if request["operation"] == "reports" || Controller::native_grant(&root)? {
-                        if let Some(result) = rd_desktop_cli::connected(&request, &root, &cancel) {
-                            return result;
+            let grant = if loopback {
+                Ok(CliGrant::Missing)
+            } else {
+                Controller::cli_grant(&root)
+            };
+            let status =
+                rd_local_api::run_connected_with_fallback(
+                    &args,
+                    rd_local_api::wake_self,
+                    |request, cancel| {
+                        if request["operation"] == "reports" {
+                            return rd_desktop_cli::connected(&request, &root, &cancel).unwrap();
                         }
-                        return Ok(serde_json::json!({
-                            "id":request["id"], "targetId":request["targetId"], "ok":false,
-                            "error":"unsupported", "message":"This operation is unavailable on the native trial session."
-                        }));
+                        let failed = |code, message| {
+                            rd_local_api::failure(
+                                request["id"].as_str().unwrap_or_default(),
+                                request["targetId"].as_str().unwrap_or_default(),
+                                code,
+                                message,
+                            )
+                        };
+                        let grant = grant?;
+                        match &grant {
+                        CliGrant::Viewer(viewer) => return rd_desktop_cli::connected_for_viewer(
+                            &request, &root, &cancel, viewer
+                        ).unwrap_or_else(|| Ok(failed("unsupported",
+                            "This operation is unavailable on the native trial session."))),
+                        CliGrant::Missing => return Ok(failed("not_connected",
+                            "An authenticated support session is required.")),
+                        CliGrant::Saved(_) => {}
                     }
-                    let official = installed::Installed::open()?;
-                    Ok(client::call(&official.path, None, &request, &cancel))
-                },
-            );
+                        let changed =
+                            || failed("target_changed", "Check the selected device again.");
+                        let official = installed::Installed::open()?;
+                        if Controller::cli_grant(&root)? != grant {
+                            return Ok(changed());
+                        }
+                        let result = client::call(&official.path, None, &request, &cancel);
+                        Ok(if Controller::cli_grant(&root)? == grant {
+                            result
+                        } else {
+                            changed()
+                        })
+                    },
+                );
             std::process::exit(status);
         }
         if let Some(status) = rd_desktop_cli::run(&args, &root) {

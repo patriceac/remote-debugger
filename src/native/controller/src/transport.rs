@@ -2,7 +2,7 @@
 //! private access are rechecked on every path including direct LAN connections.
 use super::{
     Peer, denied, digest,
-    discovery::{interfaces, lan_address, wan},
+    discovery::{interfaces, lan_address, unicast, wan},
     enrollment::binary,
     invalid, is_hex,
     relay::{Network, expired},
@@ -184,11 +184,13 @@ pub(super) struct Route {
     verified: Mutex<Option<Instant>>,
     revoked: AtomicBool,
     cooldown: std::sync::Mutex<RouteCooldown>,
+    pub(super) failures: Option<std::sync::mpsc::SyncSender<(&'static str, io::ErrorKind)>>,
 }
 
 #[derive(Default)]
 struct RouteCooldown {
     network: Vec<(Ipv4Addr, u8)>,
+    generation: u64,
     failed: std::collections::HashMap<(String, u16), Instant>,
     nearby: Option<(String, u16)>,
     temporary: Option<(String, u16)>,
@@ -202,6 +204,7 @@ impl RouteCooldown {
         network.sort_unstable();
         if self.network != network {
             self.network = network;
+            self.generation = self.generation.wrapping_add(1);
             self.failed.clear();
             self.nearby = None;
             self.temporary = None;
@@ -226,12 +229,72 @@ impl RouteCooldown {
                     .is_none_or(|key| self.failed.contains_key(key)))
     }
 
-    fn fail(&mut self, host: String, port: u16, now: Instant) {
-        self.failed
-            .insert((host, port), now + Duration::from_secs(120));
+    fn fail(&mut self, generation: u64, endpoint: (String, u16), now: Instant) {
+        // A socket opened on the previous network may time out after the reset.
+        if generation == self.generation {
+            self.failed.insert(endpoint, now + Duration::from_secs(120));
+        }
+    }
+
+    fn direct_attempts(
+        &mut self,
+        peer: &Peer,
+        saved: Option<super::discovery::Endpoint>,
+        near: impl Fn(&str) -> bool,
+        fallback: bool,
+        root: &std::path::Path,
+    ) -> Vec<(String, u16)> {
+        let mut attempts = Vec::with_capacity(5);
+        let mut add = |key| {
+            if !attempts.contains(&key) {
+                attempts.push(key);
+            }
+        };
+        let nearby = self.nearby.as_ref().map(|(h, p)| (h, *p));
+        for (host, port) in nearby.into_iter().chain([
+            (&peer.host, peer.port),
+            (&peer.direct_host, peer.direct_port),
+        ]) {
+            if port != 0 && near(host) {
+                add((host.clone(), port));
+            }
+        }
+        if let Some(address) = saved {
+            add((address.host, address.port));
+        }
+        // Exclusive checks still try configured addresses that are cooling
+        // down, and never use a temporary offer or a relay.
+        if fallback {
+            if let Some(address) = self.temporary_wan(root) {
+                add(address.clone());
+            }
+            attempts.retain(|key| !self.failed.contains_key(key));
+        }
+        attempts
     }
 }
 
+impl super::Controller {
+    /// Subscribe on the worker clone before pairing. Even a failed pairing
+    /// should report the failed routes, without endpoints or error text.
+    pub fn observe_route_failures(
+        &mut self,
+    ) -> std::sync::mpsc::Receiver<(&'static str, io::ErrorKind)> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(32);
+        self.failures = Some(sender);
+        receiver
+    }
+}
+
+fn report_failure(
+    sender: &std::sync::mpsc::SyncSender<(&'static str, io::ErrorKind)>,
+    label: &'static str,
+    kind: io::ErrorKind,
+) {
+    if kind != io::ErrorKind::Interrupted {
+        let _ = sender.try_send((label, kind));
+    }
+}
 // A selected loopback address is local, but cannot be a discovery candidate.
 fn direct_label(host: &str, adapters: &[if_addrs::Ifv4Addr]) -> &'static str {
     if host
@@ -276,6 +339,7 @@ impl Route {
             verified: Mutex::new(None),
             revoked: AtomicBool::new(false),
             cooldown: Default::default(),
+            failures: None,
         }
     }
     /// CLI routes use the explicitly selected host or the encrypted grant's
@@ -350,8 +414,15 @@ impl Route {
     }
 
     pub async fn watch(&self) -> io::Error {
+        self.watch_with(|| Ok(())).await
+    }
+
+    pub(super) async fn watch_with(&self, selected: impl Fn() -> io::Result<()>) -> io::Error {
         loop {
             sleep(Duration::from_millis(500)).await;
+            if let Err(e) = selected() {
+                return e;
+            }
             if let Err(e) = self.require().await {
                 return e;
             }
@@ -369,10 +440,15 @@ impl Route {
         Ok(tls)
     }
 
-    async fn tcp(&self, host: &str, port: u16) -> io::Result<Channel> {
+    async fn tcp(
+        &self,
+        host: &str,
+        port: u16,
+        adapters: &[if_addrs::Ifv4Addr],
+    ) -> io::Result<Channel> {
         let addresses = tokio::net::lookup_host((host, port))
             .await?
-            .filter(|a| a.is_ipv4())
+            .filter(|a| matches!(a.ip(), std::net::IpAddr::V4(ip) if unicast(ip, adapters)))
             .collect::<Vec<_>>();
         let socket = TcpStream::connect(&addresses[..]).await?;
         socket.set_nodelay(true)?;
@@ -389,60 +465,49 @@ impl Route {
         };
         if matches!(self.source, Source::Saved(_)) && peer.support_id.is_empty() {
             let label = direct_label(&peer.host, &adapters);
-            return Ok((self.tcp(&peer.host, peer.port).await?, label));
+            return Ok((self.tcp(&peer.host, peer.port, &adapters).await?, label));
         }
         if matches!(self.source, Source::LanSelection) {
             if !near(&peer.host) {
                 return Err(denied());
             }
-            return Ok((self.tcp(&peer.host, peer.port).await?, "Direct LAN"));
-        }
-        let mut candidates = Vec::new();
-        for (host, port) in [
-            (&peer.host, peer.port),
-            (&peer.direct_host, peer.direct_port),
-        ] {
-            if port != 0 && near(host) {
-                candidates.push((host.clone(), port, "Direct LAN"));
-            }
+            return Ok((
+                self.tcp(&peer.host, peer.port, &adapters).await?,
+                "Direct LAN",
+            ));
         }
         let fallback_address = match &self.source {
             Source::Saved(address) => address.clone(),
             _ => wan(&self.network.profile.root, &peer.fingerprint),
         };
-        if let Some(address) = fallback_address {
-            let label = direct_label(&address.host, &adapters);
-            candidates.push((address.host, address.port, label));
-        }
-        let mut unique = std::collections::HashSet::new();
         let fallback = !direct_only && !peer.support_id.is_empty();
-        {
+        let (generation, candidates) = {
             let mut cooldown = self.cooldown.lock().map_err(|_| denied())?;
             cooldown.refresh(
                 adapters.iter().map(|a| (a.ip, a.prefixlen)).collect(),
                 Instant::now(),
             );
-            if let Some((host, port)) = &cooldown.nearby
-                && *port != 0
-                && near(host)
-            {
-                candidates.insert(0, (host.clone(), *port, "Direct LAN"));
-            }
-            if let Some((host, port)) = cooldown.temporary_wan(&self.network.profile.root) {
-                candidates.push((host.clone(), *port, "Direct WAN"));
-            }
-            candidates.retain(|(host, port, _)| {
-                let key = (host.clone(), *port);
-                (!fallback || !cooldown.failed.contains_key(&key)) && unique.insert(key)
-            });
-        }
+            let candidates = cooldown.direct_attempts(
+                peer,
+                fallback_address,
+                near,
+                fallback,
+                &self.network.profile.root,
+            );
+            (cooldown.generation, candidates)
+        };
         let mut last = None;
-        for (host, port, label) in candidates {
-            match timeout(Duration::from_secs(2), self.tcp(&host, port))
+        for (host, port) in candidates {
+            let label = direct_label(&host, &adapters);
+            match timeout(Duration::from_secs(2), self.tcp(&host, port, &adapters))
                 .await
                 .map_err(expired)
                 .and_then(|r| r)
-            {
+                .inspect_err(|error| {
+                    if fallback && let Some(sender) = &self.failures {
+                        report_failure(sender, label, error.kind());
+                    }
+                }) {
                 Ok(tls) => {
                     if let Some(i) = self.row {
                         discovery_log!("row={} {} pinned", i, label);
@@ -456,8 +521,8 @@ impl Route {
                     }
                     if fallback {
                         self.cooldown.lock().map_err(|_| denied())?.fail(
-                            host,
-                            port,
+                            generation,
+                            (host, port),
                             Instant::now(),
                         );
                     }
@@ -516,6 +581,58 @@ impl Route {
 mod tests {
     use super::*;
     #[test]
+    fn route_observations_survive_failed_pairing_and_skip_cancellation() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        report_failure(&sender, "Direct LAN", io::ErrorKind::Interrupted);
+        report_failure(&sender, "Direct WAN", io::ErrorKind::ConnectionRefused);
+        report_failure(&sender, "Direct LAN", io::ErrorKind::TimedOut);
+        drop(sender);
+        assert_eq!(
+            receiver.try_iter().collect::<Vec<_>>(),
+            [("Direct WAN", io::ErrorKind::ConnectionRefused)]
+        );
+    }
+
+    #[test]
+    fn direct_priority_and_exclusive_checks_match_the_trial() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let lan = ("192.168.1.2".to_string(), 45832);
+        let saved = ("saved.example".to_string(), 443);
+        let temporary = ("203.0.113.1".to_string(), 50842);
+        let peer = Peer {
+            host: lan.0.clone(),
+            port: lan.1,
+            ..Default::default()
+        };
+        let mut state = RouteCooldown {
+            nearby: Some(lan.clone()),
+            temporary: Some(temporary.clone()),
+            ..Default::default()
+        };
+        let plan = |state: &mut RouteCooldown, fallback| {
+            state.direct_attempts(
+                &peer,
+                Some(crate::discovery::Endpoint {
+                    host: saved.0.clone(),
+                    port: saved.1,
+                }),
+                |host| host == lan.0,
+                fallback,
+                &root,
+            )
+        };
+        assert_eq!(
+            plan(&mut state, true),
+            [lan.clone(), saved.clone(), temporary.clone()]
+        );
+        state.fail(state.generation, lan.clone(), Instant::now());
+        assert_eq!(plan(&mut state, true), [saved.clone(), temporary]);
+        assert_eq!(plan(&mut state, false), [lan.clone(), saved.clone()]);
+        state.temporary = Some(saved.clone());
+        assert_eq!(plan(&mut state, true), [saved]);
+    }
+
+    #[test]
     fn selected_loopback_is_local_but_excluded_from_discovery() {
         assert_eq!(direct_label("127.0.0.1", &[]), "Direct LAN");
         assert!(!lan_address(Ipv4Addr::LOCALHOST, &[]));
@@ -536,7 +653,8 @@ mod tests {
         assert!(!state.probe_due(now + Duration::from_secs(120), true));
         state.nearby = Some(("192.0.2.3".into(), 45832));
         state.temporary = Some(("8.8.8.8".into(), 50842));
-        state.fail("peer.example.test".into(), 45832, now);
+        let original = state.generation;
+        state.fail(original, ("peer.example.test".into(), 45832), now);
         state.refresh(lan.clone(), now + Duration::from_secs(119));
         assert!(
             state
@@ -550,8 +668,9 @@ mod tests {
         );
         state.refresh(lan, now + Duration::from_secs(120));
         assert!(state.failed.is_empty());
-        state.fail("peer.example.test".into(), 45832, now);
+        state.fail(original, ("peer.example.test".into(), 45832), now);
         state.refresh(vec![(Ipv4Addr::new(192, 0, 2, 4), 24)], now);
+        state.fail(original, ("peer.example.test".into(), 45832), now);
         assert!(state.failed.is_empty());
         assert!(state.nearby.is_none());
         assert!(state.temporary.is_none());

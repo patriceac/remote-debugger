@@ -403,7 +403,7 @@ impl App {
             }
             return;
         }
-        let Some(client) = self.controller.clone() else {
+        let Some(mut client) = self.controller.clone() else {
             return;
         };
         let current = self.peers.get(self.view.roster.selected);
@@ -457,6 +457,7 @@ impl App {
         self.view.status.message = self.view.text("Connecting").to_owned();
         self.view.status.remote = Device::from(&peer).name;
         self.active_peer = Some(peer.clone());
+        self.local.route_failures = Some(client.observe_route_failures());
         self.cancel_connect = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel_connect.clone();
         let tx = self.tx.clone();
@@ -481,9 +482,11 @@ impl App {
         match result {
             Err(e) => {
                 if !self.cancel_connect.load(Ordering::Acquire) {
+                    self.route_failures();
                     self.device_failure("synchronization_failed", &e);
                     self.view.status.message = e.to_string();
                 }
+                self.local.route_failures = None;
                 self.active_peer = None;
                 self.view.controller_finished();
                 if self.closing {
@@ -491,6 +494,7 @@ impl App {
                 }
             }
             Ok(session) => {
+                let cancelled = self.pairing_cancelled(session.peer());
                 if self.view.lan_only {
                     self.view.status.remote = Device::from(session.peer()).name;
                     self.active_peer = Some(session.peer().clone());
@@ -501,15 +505,16 @@ impl App {
                     .as_ref()
                     .map(|p| p.fingerprint.clone())
                     .unwrap_or_default();
-                self.view.status.route = session.route();
+                session.sync_display_route(false, &mut self.view.status.route);
                 self.view.status.subtitle = self.view.text("ConnectingStream").into();
                 let playback = Playback::new(session);
                 self.view.status.sleep_suspended = playback.activity.prevents_sleep();
                 self.playback = Some(playback);
-                if self.closing || self.cancel_connect.load(Ordering::Acquire) {
+                if cancelled || self.closing || self.cancel_connect.load(Ordering::Acquire) {
                     self.end_session();
                     return;
                 }
+                self.route_failures();
                 self.view.set_page(Page::Screen);
                 self.init_viewer();
                 // A view-only trial must not publish the session to a second
@@ -733,10 +738,19 @@ impl App {
         self.view.status.subtitle.clear();
     }
     pub fn sync_connection_health(&mut self) {
+        if self.playback.is_some() {
+            self.route_failures();
+        }
         let waiting = self
             .playback
             .as_ref()
             .is_some_and(|p| p.session.reconnecting());
+        if let Some(p) = &self.playback {
+            self.dirty |= p.session.sync_display_route(
+                self.view.status.streaming && !waiting && p.picture.is_some(),
+                &mut self.view.status.route,
+            );
+        }
         if self.view.status.reconnecting != waiting {
             self.view.status.reconnecting = waiting;
             if waiting
@@ -814,7 +828,8 @@ impl App {
             let first_preview = p.preview.is_some() && !self.view.status.preview;
             self.view.status.streaming = live;
             self.view.status.preview = p.preview.is_some();
-            self.view.status.route = p.session.route();
+            p.session
+                .sync_display_route(live, &mut self.view.status.route);
             if p.picture.is_some() || p.preview.is_some() {
                 self.view.status.subtitle.clone_from(&p.meter.text);
             } else {
@@ -906,6 +921,8 @@ impl App {
         });
     }
     pub fn session_closed(&mut self, result: io::Result<()>) {
+        self.route_failures();
+        self.local.route_failures = None;
         self.close_chat();
         let ended = result
             .as_ref()
@@ -931,6 +948,7 @@ impl App {
         self.view.files.reset();
         self.view.diagnostics = Default::default();
         self.view.viewer = Default::default();
+        self.local.viewer_frame = None;
         self.playback = None;
         self.view.status.sleep_suspended = false;
         if let Some(peer) = self.active_peer.take() {

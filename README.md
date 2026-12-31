@@ -8,7 +8,7 @@ New Windows installations are receivers. An existing controller must approve the
 
 The command path is **Codex → local controller CLI → encrypted connection → remote agent → Windows application**. GUI buttons and the CLI use the same controller implementation and remote operations. Optional internet support uses outbound WebSockets on port 443 through a private Cloudflare relay, with the existing endpoint authentication and encryption inside that connection. See [internet setup](docs/INTERNET.md).
 
-Screen sharing uses DXGI capture on supported single displays and tries hardware H.264 encoding before software H.264/JPEG. Rotated, combined, or unsupported displays retain GDI capture. Unchanged desktops back off quickly and remote input wakes capture immediately. The viewer reuses frame buffers, updates statistics four times per second, and retains five-second resource refresh on direct connections. The first resource sample establishes a baseline; utilization appears with the next sample. MCP uses a persistent worker with fresh target/session checks for every operation.
+Screen sharing uses DXGI capture on supported single displays and tries hardware H.264 encoding before software H.264/JPEG. Rotated, combined, or unsupported displays retain GDI capture. Unchanged desktops back off quickly and remote input wakes capture immediately. The viewer reuses frame buffers, updates statistics four times per second, and retains five-second resource refresh on direct connections. The first resource sample establishes a baseline and utilization appears with the next sample. MCP starts a CLI process for each request and checks the selected session before returning a result.
 
 ## Windows Rust trial (0.12.7)
 
@@ -24,7 +24,7 @@ The trial supports live viewing, clipboard sharing, scoped files, diagnostics, r
 | `ui.inspect` | `{"pid":1234}` | Up to 250 controls in the main window, with password names masked. |
 | `update.snapshot` | `{}` | Running client and platform status. Use `update.status` with a transaction ID for transfer progress. |
 
-UI inspection requires a visible, unelevated app owned by the receiving account. The trial excludes pre-login and cross-account access, remote lock and power actions, remote commands and application control, scripted UI input, debugger attachment and dumps, automatic router mappings, reverse phone connections and direct client replacement. Older authenticated peers advertise their own capabilities.
+UI inspection requires a visible, unelevated app owned by the receiving account. The trial excludes pre-login and cross-account access, remote lock and power actions, unrestricted scripted input, automatic router mappings, reverse phone connections and direct client replacement. The controller also rejects remote commands, program launch and termination, general software installation, debugger attachment and dumps when an older receiver advertises them. The application catalog remains available for review. Signed maintenance orders are limited to Remote Debugger repair and rollback.
 
 ## Using released clients through Windows 0.12.6
 

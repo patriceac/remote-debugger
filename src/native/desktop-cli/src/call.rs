@@ -184,9 +184,7 @@ fn dispatch(
             Query::ProcessInfo(pid) => session.process_info(pid),
         };
         check()?;
-        if session.target_id()? != generation {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
+        session.check_attachment(&generation)?;
         result
     })
 }

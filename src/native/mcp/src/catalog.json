@@ -25,7 +25,6 @@
     "strokes": {"minItems":1,"maxItems":10,"type":"array","items":{"type":"object","properties":{"start":{"default":0,"type":"integer","minimum":0,"maximum":1000},"duration":{"type":"integer","minimum":1,"maximum":1000},"points":{"minItems":1,"maxItems":128,"type":"array","items":{"minItems":2,"maxItems":2,"type":"array","items":{"type":"integer","minimum":0,"maximum":2147483647}},"description":"Path of [x, y] pairs in phone geometry pixels."}},"required":["duration","points"],"additionalProperties":false}},
     "androidText": {"type":"string","minLength":1,"maxLength":8192},
     "androidKey": {"type":"string","enum":["back","home","overview","notifications","quick_settings","enter","backspace","tab","delete","left","right","up","down"]},
-    "arguments": {"maxItems":128,"type":"array","items":{"type":"string","maxLength":32768}},
     "uploadSource": {"type":"string","minLength":1,"maxLength":32768,"description":"Absolute path on the controlling PC."},
     "uploadDestination": {"type":"string","minLength":1,"maxLength":32768,"description":"Destination on the remote PC; relative paths are below its workspace."},
     "downloadDestination": {"type":"string","minLength":1,"maxLength":32768,"description":"Absolute destination on the controlling PC; its parent directory must exist."}
@@ -187,14 +186,6 @@
       "readOnly": false,
       "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","key":"androidKey"},
       "required": ["targetId","key"]
-    },
-    {
-      "name": "remote_run",
-      "operation": "command",
-      "description": "Run an explicitly named executable and argument array as the signed-in Windows user, including administrators. Uses the current desktop token without elevation or a broker fallback. May modify the computer. Shells must be named explicitly. Stay within the authorized task and check both RPC success and exit code.",
-      "readOnly": false,
-      "properties": {"targetId":"remoteTarget","timeoutSeconds":"timeout","requestId":"requestId","file":"text","arguments":"arguments"},
-      "required": ["targetId","file","arguments"]
     },
     {
       "name": "remote_upload",

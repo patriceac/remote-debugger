@@ -61,7 +61,7 @@ pub(crate) fn identifier(fingerprint: &str, token: &str) -> String {
     )
 }
 
-fn changed() -> io::Error {
+pub(crate) fn changed() -> io::Error {
     io::Error::new(
         io::ErrorKind::Interrupted,
         "The selected device or support session changed. Call remote_status again.",
@@ -85,7 +85,7 @@ pub(crate) fn target(id: &str, phone: bool, report: &Value) -> io::Result<String
             .ok_or_else(denied)?;
         OffsetDateTime::parse(started, &Rfc3339)
             .map_err(|_| invalid("Missing support session start."))?;
-        let generation = report["desktopGeneration"].as_i64().unwrap_or_default();
+        let generation = super::desktop_generation(report)?;
         if generation > 0 {
             format!("{pid}|{started}|{generation}")
         } else {
@@ -161,7 +161,7 @@ impl<'a> Saved<'a> {
         })
     }
 
-    fn matches(&self, id: &str) -> bool {
+    pub(crate) fn matches(&self, id: &str) -> bool {
         identifier(self.fingerprint, self.token) == id
     }
 }
@@ -378,33 +378,47 @@ impl Session {
     }
 }
 
+/// Public connection identities only. An empty workspace at the start of
+/// a read must not silently become a newly selected device at dispatch.
+#[derive(PartialEq, Eq)]
+pub enum CliGrant {
+    Missing,
+    Saved(String),
+    Viewer(String),
+}
+
 impl Controller {
-    /// A viewer lease can only be borrowed through the viewer's bounded
-    /// attachment path. A standalone connection must use its issuing image.
-    pub fn native_grant(root: &Path) -> io::Result<bool> {
-        Ok(Self::native_connection_id(root)?.is_some())
+    pub fn cli_grant(root: &Path) -> io::Result<CliGrant> {
+        match Self::connection_owner(root)? {
+            None => Ok(CliGrant::Missing),
+            Some((image, id)) if image.is_empty() => Ok(CliGrant::Saved(id)),
+            Some((image, id)) if image == enrollment::binary()? => Ok(CliGrant::Viewer(id)),
+            Some(_) => Err(denied()),
+        }
     }
 
     /// Snapshot the viewer identity before a potentially blocking request
     /// read. Attachment still validates the live lease and target separately.
     pub fn native_connection_id(root: &Path) -> io::Result<Option<String>> {
-        match Self::native_viewer(root)? {
-            Some((image, id)) if image == enrollment::binary()? => Ok(Some(id)),
-            Some(_) => Err(denied()),
-            None => Ok(None),
+        match Self::cli_grant(root)? {
+            CliGrant::Viewer(id) => Ok(Some(id)),
+            _ => Ok(None),
         }
     }
 
     /// Only the two public identifiers are used to route a CLI request.
     /// Never substitute the owner's hash for the current executable's hash.
     pub fn native_viewer(root: &Path) -> io::Result<Option<(String, String)>> {
+        Ok(Self::connection_owner(root)?.filter(|(image, _)| !image.is_empty()))
+    }
+
+    fn connection_owner(root: &Path) -> io::Result<Option<(String, String)>> {
         match enrollment::read(&root.join(CONNECTION)) {
             Ok(raw) => {
                 let saved = Saved::parse(&raw)?;
-                if saved.native_lease.is_empty() {
-                    return Ok(None);
+                if !saved.native_lease.is_empty() {
+                    saved.live_viewer(root)?;
                 }
-                saved.live_viewer(root)?;
                 Ok(Some((
                     saved.native_owner.to_owned(),
                     identifier(saved.fingerprint, saved.token),
@@ -415,26 +429,11 @@ impl Controller {
         }
     }
 
-    pub fn attach_saved_for_timeout(
-        &self,
-        expected_target: &str,
-        budget: Duration,
-    ) -> io::Result<Session> {
-        self.borrow_session(None, expected_target, budget)
-    }
     /// Do not contact a replacement viewer if the CLI has been waiting
     /// for an operator to finish supplying a diagnostic request.
     pub fn attach_native_diagnostic(
         &self,
         expected_connection: &str,
-        expected_target: &str,
-        budget: Duration,
-    ) -> io::Result<Session> {
-        self.borrow_session(Some(expected_connection), expected_target, budget)
-    }
-    fn borrow_session(
-        &self,
-        expected_connection: Option<&str>,
         expected: &str,
         budget: Duration,
     ) -> io::Result<Session> {
@@ -448,7 +447,7 @@ impl Controller {
         let saved = Saved::parse(&data)?;
         let peer = saved.peer(&self.network.profile.origin)?;
         let id = identifier(saved.fingerprint, saved.token);
-        if expected_connection.is_some_and(|viewer| viewer != id) {
+        if expected_connection != id {
             return Err(changed());
         }
         if !expected.is_empty()
@@ -498,6 +497,8 @@ mod tests {
         );
         data["desktopGeneration"] = 5.into();
         assert_ne!(target("id", false, &data).unwrap(), first);
+        data["desktopGeneration"] = "5".into();
+        assert!(target("id", false, &data).is_err());
         assert_eq!(
             target("id", true, &data).unwrap(),
             format!("id.{}", digest("android|phone"))
@@ -511,7 +512,10 @@ mod tests {
         let token = "B".repeat(64);
         let lease = "C".repeat(32);
         let marker_path = lease_path(&root, &lease).unwrap();
-        assert!(!Controller::native_grant(&root).unwrap());
+        assert!(matches!(
+            Controller::cli_grant(&root).unwrap(),
+            CliGrant::Missing
+        ));
         let marker = OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -535,7 +539,9 @@ mod tests {
         record["nativeOwner"] = enrollment::binary().unwrap().into();
         let mut data = serde_json::to_vec(&record).unwrap();
         enrollment::save_grant(&root, &mut data).unwrap();
-        assert!(Controller::native_grant(&root).unwrap());
+        assert!(
+            matches!(Controller::cli_grant(&root).unwrap(), CliGrant::Viewer(id) if id == identifier(&fp, &token))
+        );
         let failure = crate::SavedClient::load(&root.join(CONNECTION), None)
             .err()
             .unwrap();
@@ -557,14 +563,20 @@ mod tests {
         drop(marker);
         assert!(!marker_path.try_exists().unwrap());
         assert!(Saved::parse(&data).unwrap().live_viewer(&root).is_err());
-        assert!(!Controller::native_grant(&root).unwrap());
+        assert!(matches!(
+            Controller::cli_grant(&root).unwrap(),
+            CliGrant::Missing
+        ));
         let mut managed = serde_json::to_vec(
             &json!({"host":"192.0.2.3","port":1,"fingerprint":fp,"token":token}),
         )
         .unwrap();
         enrollment::save_grant(&root, &mut managed).unwrap();
         enrollment::save_pair(&root.join(CONNECTION), &managed).unwrap();
-        assert!(!Controller::native_grant(&root).unwrap());
+        assert!(
+            matches!(Controller::cli_grant(&root).unwrap(), CliGrant::Saved(id) if id == identifier(&fp, &token))
+        );
+        assert!(Controller::native_viewer(&root).unwrap().is_none());
         assert!(remove_peer(&root, &"C".repeat(64)).is_err());
         remove_peer(&root, &fp).unwrap();
         assert!(!root.join(CONNECTION).try_exists().unwrap());

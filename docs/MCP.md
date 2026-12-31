@@ -13,15 +13,22 @@ the viewer and the CLI. Check `data.ready` for Windows support.
 Connect through Remote Debugger before using remote action tools.
 Local `remote_reports` requires controller version 0.5.0+ and works without a connected device.
 
+In the Windows Rust trial, `data.ready` describes the support session.
+The three `local_viewer_*` tools also require a visible foreground viewer and
+a positive desktop generation shared by the frame and heartbeat. The trial
+receiver reports generation zero, so a pair of trial clients cannot use these
+tools. A live picture alone does not establish that viewer input is available.
+
 ## Build and configure
 
 ```powershell
-./scripts/Build.ps1 -IncludeLab -Sign
-./scripts/Build-Mcp.ps1
+./scripts/Build.ps1 -Sign
+./scripts/Build-Mcp.ps1 -LocalOnly
 ```
 
-`artifacts/mcp` contains the signed Rust bridge and setup check. Example Codex
-configuration (use absolute paths):
+`artifacts/mcp` contains the signed Rust bridge and setup check. The signed
+trial is staged separately. For the example below, use the absolute path of
+the signed client that actually owns the desktop session.
 
 ```toml
 [mcp_servers.remote-debugger]
@@ -31,11 +38,9 @@ startup_timeout_sec = 20
 tool_timeout_sec = 330
 
 [mcp_servers.remote-debugger.env]
-REMOTE_DEBUGGER_EXE = 'D:\Disk\Dev\Remote Debugger\artifacts\release\RemoteDebugger.exe'
+REMOTE_DEBUGGER_EXE = 'C:\Program Files\RemoteDebugger\RemoteDebugger.exe'
 ```
 
-Use the same signed executable for the GUI and CLI. The installed
-`C:\Program Files\RemoteDebugger\RemoteDebugger.exe` can also be used once updated.
 `REMOTE_DEBUGGER_CONNECTION` optionally fixes a local DPAPI-protected profile;
 otherwise the adapter uses the GUI's current profile. Restart the MCP server in
 Codex settings after configuration changes. See the
@@ -58,14 +63,17 @@ prompt is present there. Verify the two Drive checksums after publishing.
 
 ### Local Windows client
 
-These tools work even when Remote Debugger is in the tray or has no connected
-device. Windows PC connections require desktop 0.9.14 or later on the enrolled
+Status and navigation work even when Remote Debugger is in the tray or has no
+connected device. Windows PC connections require desktop 0.9.14 or later on the enrolled
 private controller. Android still requires the owner's screen-sharing approval.
 
 | Tool | Purpose |
 | --- | --- |
 | `local_status` | Read the running client's view, receiver and controller state, and current controller route. |
 | `local_view` | Pass the local `targetId` and a `view` of `restore`, `tray`, `give_control` or `take_control`. |
+| `local_viewer_frame` | Read a fresh picture from the authorized foreground Windows viewer. |
+| `local_viewer_click` | Request one click on the observed frame while viewer input is enabled. |
+| `local_viewer_key` | Request one supported key on the observed frame while viewer input is enabled. |
 | `local_devices` | Pass the local `targetId` to list available Windows PCs and Android phones. Each entry has a `name`, `platform`, opaque `deviceId` and `lan` indicator. |
 | `local_connect` | Pass the local `targetId` and the selected `deviceId`. The desktop rechecks availability before connecting. It refuses to replace an active controller session or synchronize software. |
 | `local_end_support` | End one authorized session using the local `targetId`, `role` (`receiver` or `controller`) and that role's `sessionId`. |
@@ -117,7 +125,7 @@ Android grants a new token on each sharing approval.
 | `remote_android_text` | Insert text into the focused editor. |
 | `remote_android_key` | Use Back, Home, Overview, notifications, quick settings or an editing key. |
 
-The phone can stop sharing at any time. Commands, file transfers and process
+The phone can stop sharing at any time. File transfers and process
 diagnostics are Windows-only. No USB debugging or ADB is required.
 
 ### Shared and Windows tools
@@ -131,47 +139,33 @@ diagnostics are Windows-only. No USB debugging or ADB is required.
 | `remote_process_info` | Actual executable path, hash and version for a PID |
 | `remote_file_info` | Remote size, hash and version |
 | `remote_screenshot` | JPEG and geometry on either platform. Monitor, width and quality options apply to Windows. |
-| `remote_run` | Run a named executable with arguments as the signed-in Windows user |
 | `remote_upload` | Resumable upload with SHA-256 verification |
 | `remote_download` | Verified download before replacing the local destination |
 
 Results include `id`, `targetId`, `machine`, `ok`, `rpcOk`, `exitCode`, `data`,
-`error`, and `message` where available. A nonzero or missing command exit code is
-an MCP error even when the RPC succeeded. Screenshot bytes appear as image content,
+`error`, and `message` where available. Screenshot bytes appear as image content,
 with metadata in the structured result.
 
 `timeoutSeconds` is an overall 1–300 second budget including session checks.
-MCP cancellation sends a request-specific cancellation message; closing the adapter also closes the worker input pipe. The CLI cancels work and attempts a
-bounded cancellation RPC for a running command. A transport failure may leave an
-uncertain outcome. Inspect state, keep the returned ID, and supply the same
-`requestId` for an uncertain command retry in the same session. The existing
-agent replay cache prevents repeated execution; the adapter never automatically
-retries commands. Transfers use existing hash-bound resume state.
-
-Read-only annotations help clients present permissions but do not enforce the
-operator's intent. `remote_run` always sends `command` to the active Windows
-desktop. Standard users and administrators both run commands with their current
-desktop token. A denied command stays denied. The CLI never invokes the system
-broker for a command or requests elevation. PowerShell and cmd must be named
-explicitly. Keep commands within the authorized support task.
+Cancellation closes the request's input pipe. If a timeout or transport failure
+leaves the outcome uncertain, inspect the current session before acting again.
+The adapter never replays input. Transfers use existing hash-bound resume state.
+The Rust adapter excludes remote commands and program launches. A request
+waiting for input cannot inherit a newly selected viewer or connection.
 
 ## Guarded CLI and tests
 
 `cli connected --request FILE` accepts the usual UTF-8 JSON request envelope,
 plus `targetId` for every operation except `status`, `local.status` and `reports`. Use `--request -` for stdin.
 The local operations are `local.status`, `local.view`, `local.devices`,
-`local.connect` and `local.end_support`.
+`local.connect`, `local.end_support`, `local.viewer_frame`, `local.viewer_click` and
+`local.viewer_key`. The viewer requires the current controller session ID.
+Each action consumes its frame ID. A session change invalidates prior frames.
 The adapter sends one request to `cli connected --request - --cancel-on-stdin-close`.
 Closing stdin cancels the request. The adapter never replays an interrupted call.
 Tap, swipe and gesture use `android.touch` with `layoutId` and `strokes`.
-Text and key use `android.text` and `android.key`. Windows commands use `command`.
-The CLI maps the old `maintenance.session` name from running MCP adapters to
-`command` before validation and dispatch. Transfers take `localPath` and `remotePath`.
+Text and key use `android.text` and `android.key`. Transfers take `localPath` and `remotePath`.
 
-Run `python mcp/test/native-parity.py` after building to exercise all 23 tools over stdio with a disposable CLI fixture.
-`ConnectedCliTests` test guards, arguments, cancellation and success rules without
-launching an application. `./scripts/Test-Mcp.ps1` uses the Hyper-V SYSTEM broker
-in a disconnected VM: real stdio handshake, no-session behavior, confirmed
-diagnostics and transfers, and command identity and exit codes. The probe checks
-that the command runs as the signed-in Windows user in both standard and
-administrator sessions.
+Run `python mcp/test/native-parity.py` after building to exercise all 22 tools over stdio with a disposable CLI fixture.
+The Rust unit tests cover target checks, validation and cancellation. The older
+Hyper-V compatibility lab expects a command tool and targets the archived client.

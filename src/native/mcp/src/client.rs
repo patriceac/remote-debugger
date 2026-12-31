@@ -44,7 +44,7 @@ fn interrupted(request: &Value, reason: &str) -> Value {
     } else if op.starts_with("android.") {
         "The call was interrupted. Check the phone screen. Do not replay the input."
     } else {
-        "The call was interrupted. Inspect its result before retrying with the same request ID."
+        "The call was interrupted. Verify the active session before proceeding. Never replay it automatically."
     };
     failure(request, reason, message)
 }
@@ -138,7 +138,7 @@ pub fn call(
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
-    // A large command can fill the pipe during application startup. Keep the
+    // A large request can fill the pipe during application startup. Keep the
     // cancellation loop responsive and hold stdin open until cancellation.
     let writer = thread::spawn(move || {
         stdin.write_all(line.as_bytes())?;

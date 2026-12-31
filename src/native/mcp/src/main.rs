@@ -183,10 +183,11 @@ fn main() -> io::Result<()> {
     let worker = std::thread::spawn(move || {
         for job in jobs {
             let reply = client::call(&exe, connection.as_deref(), &job.request, &job.cancelled);
-            active.lock().unwrap().remove(&job.id);
             if success(&job.id, tools::result(&job.request, reply)).is_err() {
                 break;
             }
+            // Keep the ID reserved until its previous reply has been flushed.
+            active.lock().unwrap().remove(&job.id);
         }
     });
     let result = dispatch(io::stdin().lock(), queue, &pending);

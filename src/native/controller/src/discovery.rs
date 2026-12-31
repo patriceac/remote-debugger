@@ -513,11 +513,19 @@ pub(super) fn interfaces() -> io::Result<Vec<Ifv4Addr>> {
         .collect())
 }
 
+pub(super) fn unicast(ip: Ipv4Addr, list: &[Ifv4Addr]) -> bool {
+    !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+        && !list.iter().any(|a| {
+            a.broadcast == Some(ip) || (1..31).contains(&a.prefixlen) && (a.ip | !a.netmask) == ip
+        })
+}
+
 pub(super) fn lan_address(ip: Ipv4Addr, list: &[Ifv4Addr]) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
-        return false;
-    }
-    !list.iter().any(|i| i.ip == ip)
+    !ip.is_loopback()
+        && unicast(ip, list)
+        && !list.iter().any(|i| i.ip == ip)
         && list
             .iter()
             .any(|i| i.prefixlen > 0 && (ip & i.netmask) == (i.ip & i.netmask))
@@ -595,7 +603,7 @@ async fn probe(
     let addresses = interfaces()?;
     let mut targets = HashSet::new();
     if let Some(ip) = destination {
-        if !lan_address(ip, &addresses) || addresses.iter().any(|a| a.broadcast == Some(ip)) {
+        if !lan_address(ip, &addresses) {
             return Err(denied());
         }
         targets.insert(ip);
@@ -1008,7 +1016,6 @@ fn lan_candidates(mut rows: Vec<Peer>) -> Vec<Peer> {
     for row in &mut rows {
         row.online = true;
         row.state = "unknown".into();
-        row.route = "lan".into();
         row.last_seen_utc = now();
     }
     rows
@@ -1032,15 +1039,7 @@ pub(super) fn rebind(peer: &Peer, fresh: Vec<Peer>) -> io::Result<Peer> {
 }
 
 fn release(v: &str) -> Option<[u32; 4]> {
-    let mut version = [0; 4];
-    let parts: Vec<_> = v.split('.').collect();
-    if !(3..=4).contains(&parts.len()) {
-        return None;
-    }
-    for (n, item) in parts.iter().enumerate() {
-        version[n] = item.parse().ok()?;
-    }
-    Some(version)
+    rd_update_job::version(v).ok()
 }
 
 impl Peer {
@@ -1049,19 +1048,27 @@ impl Peer {
             return Err(denied());
         }
         let snapshot = &data["snapshot"];
-        let app = &snapshot["agent"];
-        let hash = app["sha256"]
-            .as_str()
-            .filter(|s| is_hex(s, 64))
-            .ok_or_else(denied)?;
-        let file_version = app["fileVersion"].as_str().ok_or_else(denied)?;
-        let remote = release(file_version).ok_or_else(denied)?;
+        let app = rd_update_job::ExecutableSnapshot::parse(&snapshot["agent"])?;
+        let remote = app.release()?;
         let current = release(version).ok_or_else(denied)?;
-        let same = hash == binary()?;
+        let same = app.sha256 == binary()?;
+        self.version = app.file_version.unwrap_or_default();
+        self.sha256 = app.sha256;
+        self.online = true;
+        self.last_seen_utc = now();
+        self.signed_in_user = string(&data["console"], "user");
+        self.detail.clear();
         self.sign_in_ready = data["receiverMode"] == "signedOut"
             && data["busy"] == false
             && data["updating"] == false;
         self.independent_updater = snapshot["independentUpdater"] == true;
+        // Earlier agents can return their full platform report to a version-only request.
+        if snapshot["platform"]["available"] == false {
+            self.hidden_service = false;
+            self.state = "failed".into();
+            self.detail = string(&snapshot["platform"], "message");
+            return Ok(());
+        }
         if let Some(mac) = snapshot["wakeAdapters"]
             .as_array()
             .and_then(|v| v.first())
@@ -1077,7 +1084,7 @@ impl Peer {
             && data["busy"] != true
             && data["updating"] != true
             && data["reclaimable"] != true;
-        self.state = if remote > current {
+        let state = if remote > current {
             "newer"
         } else if data["reclaimable"] == true {
             if same { "failed" } else { "available" }
@@ -1092,20 +1099,17 @@ impl Peer {
                 "failed"
             }
         } else if remote < current {
-            if self.independent_updater && data["canCheckNow"] != true {
-                "scheduled"
-            } else {
-                "available"
-            }
+            "available"
         } else {
             "conflict"
-        }
-        .into();
-        self.version = file_version.into();
-        self.sha256 = hash.into();
-        self.online = true;
-        self.last_seen_utc = now();
-        self.signed_in_user = string(&data["console"], "user");
+        };
+        self.state =
+            if state == "available" && self.independent_updater && data["canCheckNow"] != true {
+                "scheduled"
+            } else {
+                state
+            }
+            .into();
         Ok(())
     }
 }
@@ -1135,6 +1139,49 @@ fn saved_wan(data: &[u8], id: &str) -> Option<Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fleet_status_respects_snapshot_binding_platform_and_update_schedule() {
+        let mut peer = Peer {
+            fingerprint: "AB".repeat(32),
+            ..Peer::default()
+        };
+        let mut reply = json!({
+            "fingerprint":peer.fingerprint, "busy":false, "updating":false, "reclaimable":true,
+            "snapshot":{"independentUpdater":true, "agent":{
+                "path":r"C:\Test\RemoteDebugger.exe", "size":17, "sha256":"CD".repeat(32),
+                "fileVersion":"0.12.6.0", "signerThumbprint":rd_update_job::DEBUGGER_PUBLISHER
+            }}
+        });
+        peer.note_snapshot(&reply, "0.12.7").unwrap();
+        assert_eq!(peer.state, "scheduled");
+        reply["canCheckNow"] = true.into();
+        peer.note_snapshot(&reply, "0.12.7").unwrap();
+        assert_eq!(peer.state, "available");
+        reply["snapshot"]["platform"] = json!({"available":false,"message":"Unavailable"});
+        peer.note_snapshot(&reply, "0.12.7").unwrap();
+        assert_eq!(peer.state, "failed");
+        assert_eq!(peer.detail, "Unavailable");
+        reply["snapshot"]["agent"]["size"] = json!(0);
+        assert!(peer.note_snapshot(&reply, "0.12.7").is_err());
+        reply["snapshot"]["agent"]["size"] = json!(17);
+        reply["fingerprint"] = "EF".repeat(32).into();
+        assert!(peer.note_snapshot(&reply, "0.12.7").is_err());
+    }
+
+    #[test]
+    fn directed_broadcast_is_not_a_peer_even_without_a_broadcast_hint() {
+        let network = [Ifv4Addr {
+            ip: Ipv4Addr::new(192, 0, 2, 65),
+            prefixlen: 26,
+            netmask: Ipv4Addr::new(255, 255, 255, 192),
+            broadcast: None,
+        }];
+        assert!(lan_address(Ipv4Addr::new(192, 0, 2, 126), &network));
+        let broadcast = Ipv4Addr::new(192, 0, 2, 127);
+        assert!(!lan_address(broadcast, &network));
+        assert!(!unicast(broadcast, &network));
+    }
+
     #[test]
     fn lan_candidates_do_not_import_private_invitations_or_duplicate_devices() {
         let peer = Peer {
@@ -1167,6 +1214,10 @@ mod tests {
         let rows = lan_candidates(vec![private, peer.clone(), peer]);
         assert_eq!(rows.len(), 1);
         assert!(rows[0].online && rows[0].support_id.is_empty());
+        assert!(
+            rows[0].route.is_empty(),
+            "discovery is not a past connection"
+        );
     }
 
     #[test]

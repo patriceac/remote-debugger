@@ -185,6 +185,11 @@ pub fn result(request: &Value, mut reply: Value) -> Value {
     };
     if reply["id"] != request["id"]
         || !reply["ok"].is_boolean()
+        // A failure may omit the target before dispatch, but a reply for a
+        // different session must never expose its machine, message or data.
+        || !matching && (!reply["targetId"].is_null()
+            || !reply["machine"].is_null()
+            || !reply["data"].is_null())
         || (reply["ok"] == true
             && (reply["rpcOk"] != true
                 || !matching
@@ -200,13 +205,6 @@ pub fn result(request: &Value, mut reply: Value) -> Value {
             &mut reply,
             "invalid_reply",
             "The CLI result did not confirm the requested operation and target.",
-        );
-    }
-    if op == "command" && reply["ok"] == true && reply["exitCode"] != 0 {
-        reject(
-            &mut reply,
-            "command_failed",
-            "The remote command did not exit successfully.",
         );
     }
     let frame = op == "local.viewer_frame";
@@ -229,7 +227,7 @@ pub fn result(request: &Value, mut reply: Value) -> Value {
             );
         }
     }
-    if frame && reply["ok"] != true {
+    if (frame || input) && reply["ok"] != true {
         reply["data"] = Value::Null;
     }
     if (input || op.starts_with("android."))
@@ -284,7 +282,7 @@ mod tests {
 
     #[test]
     fn scope_defaults_and_arguments() {
-        assert_eq!(list().as_array().unwrap().len(), 23);
+        assert_eq!(list().as_array().unwrap().len(), 22);
         let args = json!({"deviceId":"D".repeat(64), "targetId":local()});
         let connect = request("local_connect", args.clone(), ID).unwrap();
         assert_eq!(connect["timeoutSeconds"], 90);
@@ -300,26 +298,13 @@ mod tests {
             screenshot["args"],
             json!({"monitor":0,"maxWidth":1920,"quality":80})
         );
-        let mut run =
-            json!({"targetId":remote(),"file":"tool.exe","arguments":["é🎨",""],"requestId":ID});
-        let cmd = request("remote_run", run.clone(), "different").unwrap();
-        assert_eq!(cmd["id"], ID);
-        assert_eq!(cmd["args"]["arguments"], run["arguments"]);
-        run["arguments"][0] = json!("a\0b");
-        assert!(request("remote_run", run, ID).is_err());
-        let mut reply =
-            json!({"id":ID,"ok":true,"rpcOk":true,"targetId":remote(),"machine":"test"});
-        assert_eq!(
-            result(&cmd, reply.clone())["structuredContent"]["error"],
-            "command_failed"
-        );
-        reply["exitCode"] = json!(0);
-        assert_eq!(result(&cmd, reply.clone())["isError"], false);
-        reply["targetId"] = json!(local());
-        assert_eq!(
-            result(&cmd, reply)["structuredContent"]["error"],
-            "invalid_reply"
-        );
+        assert!(request("remote_run", json!({}), ID).is_err());
+        let mut args = json!({"targetId":remote(),"path":"é🎨","requestId":ID});
+        let info = request("remote_file_info", args.clone(), "different").unwrap();
+        assert_eq!(info["id"], ID);
+        assert_eq!(info["args"]["path"], args["path"]);
+        args["path"] = json!("a\0b");
+        assert!(request("remote_file_info", args, ID).is_err());
     }
 
     #[test]
@@ -344,6 +329,14 @@ mod tests {
             assert!(!error.to_string().contains("other session"));
             reply[field] = previous;
         }
+        reply["ok"] = false.into();
+        reply["targetId"] = json!(format!("{}.{}", "A".repeat(64), "C".repeat(64)));
+        reply["message"] = "other session".into();
+        let crossed = result(&req, reply);
+        assert_eq!(crossed["structuredContent"]["error"], "invalid_reply");
+        assert!(!crossed.to_string().contains("other session"));
+        let offline = result(&req, json!({"id":ID,"ok":false,"error":"not_connected"}));
+        assert_eq!(offline["structuredContent"]["error"], "not_connected");
     }
 
     #[test]

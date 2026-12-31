@@ -1,5 +1,5 @@
 //! The CLI owns its protected grant, request validation, cancellation and output.
-use rd_controller::SavedClient;
+use rd_controller::{CliGrant, Controller, SavedClient};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -313,6 +313,15 @@ pub(super) fn run(
         interactive,
         worker: op == "Worker",
     };
+    // Missing or unreadable grants still allow local status and reports,
+    // but no later remote grant can be adopted while waiting for input.
+    let snapshot = if !matches!(op, "Worker" | "Connected") || scope.loopback {
+        CliGrant::Missing
+    } else if unscoped(job) {
+        Controller::cli_grant(root).unwrap_or(CliGrant::Missing)
+    } else {
+        scope.saved_grant().unwrap_or(CliGrant::Missing)
+    };
     if op == "Worker" {
         let mut input = Input::open()?;
         let next = || {
@@ -322,11 +331,11 @@ pub(super) fn run(
                 .map(rd_desktop_cli::parse_worker_line)
                 .transpose()
         };
-        let status = if unscoped(job) && rd_controller::Controller::native_grant(root)? {
-            rd_desktop_cli::run_worker_with(root, next)
+        let status = if let CliGrant::Viewer(viewer) = &snapshot {
+            rd_desktop_cli::run_worker_with(root, viewer, next)
         } else {
             rd_desktop_cli::run_worker_dispatch(next, |request, cancel| {
-                scope.dispatch(request, cancel)
+                scope.dispatch_bound(request, cancel, &snapshot)
             })
         };
         return Ok((status, String::new()));
@@ -370,10 +379,7 @@ pub(super) fn run(
             request["timeoutSeconds"] = 60.into();
         }
         let operation = request["operation"].as_str().unwrap_or_default();
-        let viewer = unscoped(job)
-            && !operation.starts_with("local.")
-            && operation != "reports"
-            && rd_controller::Controller::native_grant(root)?;
+        let remote = !operation.starts_with("local.") && operation != "reports";
         let interrupted = || {
             Ok(cancelled()
                 || match &input {
@@ -382,13 +388,13 @@ pub(super) fn run(
                 })
         };
         return output(monitored(interrupted, |cancel| {
-            if viewer {
-                rd_desktop_cli::connected(&request, root, &cancel).unwrap_or_else(|| {
+            if remote && let CliGrant::Viewer(viewer) = &snapshot {
+                rd_desktop_cli::connected_for_viewer(&request, root, &cancel, viewer).unwrap_or_else(|| {
                     Ok(json!({"id":request["id"],"targetId":request["targetId"],"ok":false,
                         "error":"unsupported","message":"This operation is unavailable on a borrowed viewer session."}))
                 })
             } else {
-                Ok(scope.dispatch(&request, cancel))
+                Ok(scope.dispatch_bound(&request, cancel, &snapshot))
             }
         })?);
     }
@@ -398,17 +404,15 @@ pub(super) fn run(
     let client = Arc::new(SavedClient::load(&config, None)?);
     let interrupted = || Ok(cancelled());
     let sync = || {
-        let current = SavedClient::load(&config, None)?;
-        if current.connection_id() != client.connection_id() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "The selected device changed. Reconnect before synchronizing.",
-            ));
-        }
-        monitored(interrupted, |cancel| synchronize(&current, &cancel))
+        client.check_current()?;
+        let result = monitored(interrupted, |cancel| synchronize(&client, &cancel));
+        client.check_current()?;
+        result
     };
     let ready = |operation: &str| {
+        client.check_current()?;
         let state = monitored(interrupted, |cancel| client.heartbeat(operation, &cancel))?;
+        client.check_current()?;
         if needs_upgrade(&state)? {
             sync()?;
         }
@@ -423,9 +427,12 @@ pub(super) fn run(
                 if operation == "cancel" && cancelled() {
                     return client.call(operation, args, id, seconds, &AtomicBool::new(false));
                 }
-                monitored(interrupted, |cancel| {
+                client.check_current()?;
+                let result = monitored(interrupted, |cancel| {
                     client.call(operation, args, id, seconds, &cancel)
-                })
+                });
+                client.check_current()?;
+                result
             },
             cancelled,
         );
@@ -454,6 +461,7 @@ pub(super) fn run(
                 })
             })?
             .to_string();
+            client.check_current()?;
             if let Some(path) = job["report"].as_str().filter(|s| !s.is_empty()) {
                 check(cancelled)?;
                 std::fs::write(path, &report)?;
@@ -464,6 +472,7 @@ pub(super) fn run(
             let start = Instant::now();
             let frame = monitored(interrupted, |cancel| client.screenshot(monitor, &cancel))?;
             check(cancelled)?;
+            client.check_current()?;
             output(rd_desktop_cli::save_screenshot(&frame, file, start)?)
         }
         "Upload" => {
@@ -502,29 +511,14 @@ fn synchronize(client: &SavedClient, cancelled: &AtomicBool) -> io::Result<Value
 }
 
 fn exact_match(controller: &Value, agent: &Value) -> io::Result<()> {
-    for snapshot in [controller, agent] {
-        if !snapshot["path"]
-            .as_str()
-            .is_some_and(|p| Path::new(p).is_absolute())
-            || !matches!(snapshot["size"].as_u64(), Some(1..=1_073_741_824))
-            || !["sha256", "signerThumbprint"].iter().all(|field| {
-                snapshot[field]
-                    .as_str()
-                    .is_some_and(|v| rd_update_job::digest_id(&v.to_ascii_uppercase()))
-            })
-        {
-            return Err(invalid("Invalid executable snapshot."));
-        }
-    }
+    let parse = |value| {
+        rd_update_job::ExecutableSnapshot::parse(value)
+            .map_err(|_| invalid("Invalid executable snapshot."))
+    };
+    let controller = parse(controller)?;
+    let agent = parse(agent)?;
     // Never enter a transfer or commit path in a private Windows trial.
-    if controller["size"] != agent["size"]
-        || !["sha256", "signerThumbprint"].iter().all(|field| {
-            controller[field]
-                .as_str()
-                .unwrap_or_default()
-                .eq_ignore_ascii_case(agent[field].as_str().unwrap_or_default())
-        })
-    {
+    if !controller.same_image(&agent) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "This local trial cannot update other PCs. Both PCs need the same published version.",

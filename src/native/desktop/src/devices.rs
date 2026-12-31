@@ -983,13 +983,36 @@ impl App {
 
 impl App {
     pub fn device_failure(&mut self, name: &'static str, error: &io::Error) {
+        self.record_device_failure(name, error, None);
+    }
+
+    pub(super) fn route_failures(&mut self) {
+        while let Some((route, kind)) = self
+            .local
+            .route_failures
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        {
+            self.record_device_failure("route_failed", &kind.into(), Some(route));
+        }
+    }
+
+    fn record_device_failure(
+        &mut self,
+        name: &'static str,
+        error: &io::Error,
+        route: Option<&str>,
+    ) {
         if self.isolated || self.closing || self.view.status.ending {
             return;
         }
         let Some(peer) = self.active_peer.as_ref() else {
             return;
         };
-        let context = incidents::context(self);
+        let mut context = incidents::context(self);
+        if let Some(route) = route {
+            context["route"] = route.into();
+        }
         let d = &mut self.view.devices;
         let Some(record) = d.incidents.record(
             &self.view.root,

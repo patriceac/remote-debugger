@@ -1,5 +1,7 @@
 # Getting started
 
+The [Windows Rust trial](../README.md#windows-rust-trial-0127) requires the receiving Windows user to be signed in and unlocked. The instructions below for sign-in after restart and **Update all devices** apply to earlier published clients. The trial can check the signed feed and display update status. It cannot distribute its own build.
+
 For internet access, use the personal **Private-Setup** installer on each device. It configures the relay automatically; follow [internet support](INTERNET.md) to connect. If the relay is unavailable, the private setup can fall back to LAN discovery after local support/firewall provisioning.
 
 The app automatically uses the Windows display language: French, English or Spanish, with English for other languages. Open **Settings** in the sidebar to change **Theme** or select **System default**, **English**, **Français** or **Español** under **Language**. Changes apply immediately, keep the current session and are remembered next time. Each device selects its own preferences. The instructions below use the English labels. Windows builds can differ once both devices support mixed-version sessions.
@@ -52,6 +54,6 @@ In **Files**, enter a full remote folder path and click **Go** (or press Enter),
 
 The assisted device also shows progress on **Give control** during application updates and incoming or outgoing files. File transfers identify the current filename and show speed and ETA; completed incoming files are marked as verified.
 
-The **Connection** page shows the selected device’s live route and recent connection errors. Open **Advanced tools → Diagnostics** during a support session for structured operations, bounded command output, process launch/stop/restart, event and service information, native debugger attachment, minidumps, and intervention history. `maintenance.session` uses the installed administrator broker within the authorized support session. `maintenance.status` reports actual helper availability. There is no separate administrator-support permission.
+The **Connection** page shows the selected device’s live route and recent connection errors. Open **Advanced tools → Diagnostics** during a support session for process details, event and service information, Remote Debugger verification and intervention history. `maintenance.status` reports helper availability.
 
 See [the CLI reference](CLI.md) for automation and [the validation record](VALIDATION.md) for the behavior actually exercised in isolated Release tests.
