@@ -756,7 +756,7 @@ impl Tree {
                     view.text(view.readiness()),
                     view.text("ConnectionStaysVisible"),
                     state,
-                    view.text("AuthenticatedControllerNote")
+                    view.text(view.receiving_note())
                 )
             } else if view.presence.pairing_code.is_some() {
                 format!(
@@ -1400,6 +1400,13 @@ pub(super) mod tests {
             assert!(description.contains(v.text("AuthenticatedControllerNote")));
             assert!(!description.contains(v.text("GiveInstructionOne")));
         }
+        v.presence.reconnecting = true;
+        v.presence.reconnect_seconds = Some(421);
+        let tree = Tree::from_view(&v, Rect(0, 0, 1280, 800), 96, &[]);
+        let description = &tree.nodes[0].description;
+        assert!(description.contains("07:01"));
+        assert!(description.contains(v.text("ReconnectionGraceNote")));
+        assert!(!description.contains(v.text("AuthenticatedControllerNote")));
     }
 
     #[test]

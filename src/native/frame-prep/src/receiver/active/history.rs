@@ -1,5 +1,5 @@
-//! Only fixed operation names and validated request IDs belong in audit history.
-//! Never persist the request, its payload, remote errors or local file paths.
+//! Keep the original binary evidence without persisting full paths, arguments,
+//! unbounded response data or remote error messages.
 use crate::receiver::operation::{Handler, classify};
 use rd_update_job::durable;
 use serde_json::{Value, json};
@@ -51,15 +51,50 @@ fn operation(request: &Value) -> Option<&str> {
     }
 }
 
+// On disk the evidence is flat. A fresh reply has the PID next to "binary",
+// except for upload.commit which directly returns the file information.
+fn evidence(op: &str, data: &Value, archived: bool) -> Option<Value> {
+    if !matches!(op, "process.info" | "upload.commit" | "start" | "restart") {
+        return None;
+    }
+    let binary = if archived || op == "upload.commit" {
+        data
+    } else {
+        &data["binary"]
+    };
+    let file = if archived {
+        binary["file"].as_str()?
+    } else {
+        Path::new(binary["path"].as_str()?).file_name()?.to_str()?
+    };
+    let hash = binary["sha256"].as_str()?;
+    let version = binary["fileVersion"].as_str().unwrap_or_default();
+    let valid = |s: &str| {
+        s.len() <= 1024 && !s.contains(['/', '\\', ':']) && !s.chars().any(char::is_control)
+    };
+    if !valid(file)
+        || matches!(file, "" | "." | "..")
+        || !valid(version)
+        || !rd_update_job::digest_id(hash)
+    {
+        return None;
+    }
+    let size = binary["size"].as_u64()?;
+    let pid = i32::try_from(data["pid"].as_u64().unwrap_or_default()).ok()?;
+    Some(json!({"file":file,"sha256":hash,"fileVersion":version,"size":size,"pid":pid}))
+}
+
 fn metadata(
     request: &Value,
     start: Option<&str>,
     end: &str,
-    ok: bool,
-    code: Option<&str>,
+    reply: Option<&Value>,
     version: Option<&str>,
 ) -> Option<Value> {
     let op = operation(request)?;
+    let status = reply.unwrap_or(request);
+    let ok = status["ok"].as_bool()?;
+    let code = status["error"].as_str();
     let error = if ok {
         None
     } else {
@@ -71,6 +106,10 @@ fn metadata(
                         | "access_denied"
                         | "cancelled_or_timeout"
                         | "invalid_request"
+                        | "permission_denied"
+                        | "input_blocked"
+                        | "update_failed"
+                        | "update_trust_rejected"
                         | "timeout"
                         | "cancelled"
                 )
@@ -78,7 +117,15 @@ fn metadata(
             .unwrap_or("operation_failed"),
         )
     };
-    let mut row = json!({"operation":op,"start":start,"end":end,"ok":ok,"error":error});
+    let version_evidence = if !ok {
+        None
+    } else if let Some(response) = reply {
+        evidence(op, &response["data"], false)
+    } else {
+        evidence(op, &request["versionEvidence"], true)
+    };
+    let mut row = json!({"operation":op,"start":start,"end":end,"ok":ok,"error":error,
+        "versionEvidence":version_evidence});
     if let Some(id) = request["id"].as_str().filter(|v| rd_local_api::uuid(v)) {
         row["id"] = json!(id);
     }
@@ -107,14 +154,7 @@ fn retained(line: &[u8], now: OffsetDateTime) -> Option<Value> {
     let start = v["start"]
         .as_str()
         .filter(|s| OffsetDateTime::parse(s, &Rfc3339).is_ok());
-    metadata(
-        &v,
-        start,
-        end,
-        v["ok"].as_bool()?,
-        v["error"].as_str(),
-        v["toolVersion"].as_str(),
-    )
+    metadata(&v, start, end, None, v["toolVersion"].as_str())
 }
 
 fn contents(path: &Path) -> io::Result<Vec<u8>> {
@@ -171,8 +211,7 @@ pub(super) fn record(
     root: &Path,
     request: &Value,
     start: OffsetDateTime,
-    ok: bool,
-    code: Option<&str>,
+    reply: &Value,
 ) -> io::Result<()> {
     let now = OffsetDateTime::now_utc();
     let start = start.format(&Rfc3339).map_err(io::Error::other)?;
@@ -181,8 +220,7 @@ pub(super) fn record(
         request,
         Some(&start),
         &end,
-        ok,
-        code,
+        Some(reply),
         Some(env!("CARGO_PKG_VERSION")),
     ) else {
         return Ok(());
@@ -238,6 +276,42 @@ pub(super) fn read(root: &Path, current: &dyn Fn() -> bool) -> io::Result<Value>
 mod tests {
     use super::*;
     #[test]
+    fn binary_evidence_survives_retention_without_the_original_path() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("history.jsonl");
+        let now = OffsetDateTime::now_utc();
+        let hash = "A".repeat(64);
+        let info =
+            json!({"file":"viewer.exe","size":20,"sha256":hash,"fileVersion":"1.0 beta","pid":14});
+        let mut old = json!({"operation":"start","ok":true,"end":now.format(&Rfc3339).unwrap(),
+            "versionEvidence":info});
+        old["versionEvidence"]["path"] = json!(r"C:\private\viewer.exe");
+        std::fs::write(&path, old.to_string())?;
+        let binary = json!({"path":r"C:\private\viewer.exe","size":20,"sha256":hash,"fileVersion":"1.0 beta"});
+        record(
+            home.path(),
+            &json!({"operation":"process.info"}),
+            now,
+            &json!({"ok":true,"data":{"binary":binary,"pid":14}}),
+        )?;
+        record(
+            home.path(),
+            &json!({"operation":"upload.commit"}),
+            now,
+            &json!({"ok":true,"data":binary}),
+        )?;
+        let rows = read(home.path(), &|| true)?;
+        assert_eq!(rows[0]["versionEvidence"], info);
+        assert_eq!(rows[1]["versionEvidence"], info);
+        assert_eq!(rows[2]["versionEvidence"]["pid"], 0);
+        assert_eq!(rows[2]["versionEvidence"]["file"], "viewer.exe");
+        assert!(!std::fs::read_to_string(path)?.contains("private"));
+        old["versionEvidence"]["file"] = json!(r"..\private");
+        assert!(retained(&serde_json::to_vec(&old)?, now).unwrap()["versionEvidence"].is_null());
+        Ok(())
+    }
+
+    #[test]
     fn history_only_keeps_bounded_public_metadata() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let root = home.path();
@@ -256,7 +330,7 @@ mod tests {
         let stale = json!({"operation":"network","end":old,"ok":true});
         std::fs::write(&path, format!("{data}\ninvalid\n{stale}\n"))?;
         let request = json!({"id":"private","operation":"windows","args":{"path":"private"}});
-        record(root, &request, now, false, Some("private"))?;
+        record(root, &request, now, &json!({"ok":false,"error":"private"}))?;
         for op in [
             "power.private",
             "private",
@@ -265,7 +339,7 @@ mod tests {
             "clipboard.read",
             "session.heartbeat",
         ] {
-            record(root, &json!({"operation":op}), now, true, None)?;
+            record(root, &json!({"operation":op}), now, &json!({"ok":true}))?;
         }
         let rows = read(root, &|| true)?;
         assert_eq!(rows.as_array().unwrap().len(), 200);

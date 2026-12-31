@@ -222,12 +222,10 @@ impl Live {
             })
     }
 
-    fn report(&self, started: i64, persistent: bool, details: bool) -> io::Result<Value> {
-        use time::format_description::well_known::Rfc3339;
+    fn report(&self, started: i64, heartbeat: Option<bool>) -> io::Result<Value> {
         let visible = !self.screen_only && rd_local_api::trial::active_user();
         let standard = visible && crate::user_context::standard_sid().is_some();
-        let maintenance =
-            standard && self.private.is_some() && rd_support_service::interactive_admin();
+        let admin = heartbeat.is_some() && standard && rd_support_service::interactive_admin();
         let mut state = self.state();
         if started != state.session.started || state.session.phase(self.now()) != Phase::Connected {
             return Err(DENIED.into());
@@ -236,37 +234,41 @@ impl Live {
         if rd_desktop::windows_ending() {
             return Ok(json!({"shuttingDown":true,"error":"device_shutting_down"}));
         }
-        let matched = state.session.matched;
-        let when = time::OffsetDateTime::from_unix_timestamp_nanos(
-            i128::from(started - TICKS_AT_UNIX_EPOCH) * 100,
-        )
-        .map_err(io::Error::other)?
-        .format(&Rfc3339)
-        .map_err(io::Error::other)?;
-        let mut data = json!({"platform":"windows","machine":rd_local_api::machine_name()?,
-            "version":env!("CARGO_PKG_VERSION"),"sessionId":rd_local_api::trial::console(),
-            "processId":std::process::id(),"persistent":persistent,
-            "session":{"startedUtc":when,"state":"connected","connected":true,"ready":true,"hasPaired":true,
-                "binaryMatched":matched}, "desktopGeneration":0,"desktopReady":true,"signedOut":false,
+        let machine = rd_local_api::machine_name()?;
+        let Some(persistent) = heartbeat else {
+            if self.screen_only {
+                return Ok(
+                    json!({"machine":machine,"screenShareOnly":true,"elevated":false,
+                    "signedOut":false,"display":null,"clock":null}),
+                );
+            }
+            let mut data = json!({"machine":machine,"version":env!("CARGO_PKG_VERSION"),
+                "sessionId":rd_local_api::trial::console(),"processId":std::process::id(),
+                "signedOut":false,"agentBinarySha256":rd_controller::executable_hash()?});
+            if standard {
+                data["os"] = crate::resources::os().into();
+                data["user"] = std::env::var("USERNAME").unwrap_or_default().into();
+                data["elevated"] = false.into();
+                if grant.peer.allows("files") {
+                    data["workspace"] = json!(self.root.join("workspace"));
+                }
+            }
+            return Ok(data);
+        };
+        Ok(
+            json!({"machine":machine,"session":state.snapshot()?,"persistent":persistent,
+            "desktopGeneration":0,"desktopReady":true,"signedOut":false,"console":null,
             "followDesktop":false,"screenShareOnly":self.screen_only,
             "inputAllowed":true,"userCommands":false,"clipboardAvailable":visible && grant.peer.allows("clipboard.begin"),
-            "powerAvailable":false,"maintenanceAvailable":maintenance && grant.peer.allows("maintenance.verifyRD"),
+            "powerAvailable":false,"maintenanceAvailable":admin && self.private.is_some() && grant.peer.allows("maintenance.verifyRD"),
             "maintenanceCommandsAvailable":false,"debugAvailable":false,"automaticWanAvailable":false,
             "applicationControlAvailable":false,"scriptedInputAvailable":false,
-            "processObservationAvailable":standard && grant.peer.mobile().is_none() && grant.peer.allows("process.info"),
-            "uiInspectionFiltersAvailable":standard && grant.peer.mobile().is_none() && grant.peer.allows("ui.inspect"),
             "filesAvailable":standard && grant.peer.allows("files"),
             "canLockScreen":false,"agentBinarySha256":rd_controller::executable_hash()?,
-            "controllerBinarySha256":grant.binary,"binaryMatched":matched,"maintenance":{"active":false}});
-        if details && standard {
-            data["os"] = crate::resources::os().into();
-            data["user"] = std::env::var("USERNAME").unwrap_or_default().into();
-            data["elevated"] = false.into();
-            if grant.peer.allows("files") {
-                data["workspace"] = json!(self.root.join("workspace"));
-            }
-        }
-        Ok(data)
+            "controllerBinarySha256":grant.binary,"binaryMatched":state.session.matched,
+            "processId":std::process::id(),
+            "maintenance":maintenance::installation_status(admin,None,self.registered)}),
+        )
     }
 
     pub(super) async fn requests<S: AsyncRead + AsyncWrite + Unpin + Send>(
@@ -361,9 +363,13 @@ impl Live {
                         bound = Some(Handler::Heartbeat);
                         timeout_secs = 15;
                     }
-                    self.report(started, persistent, false)
+                    if persistent && args["interactive"] == true && !rd_desktop::windows_ending() {
+                        Ok(json!({"ready":true}))
+                    } else {
+                        self.report(started, Some(persistent))
+                    }
                 }
-                Handler::Status => self.report(started, false, true),
+                Handler::Status => self.report(started, None),
                 Handler::Disconnect => {
                     let mut state = self.state();
                     if state.session.started != started {
@@ -373,23 +379,20 @@ impl Live {
                         grant.clipboard.pause();
                     }
                     state.session.disconnect(self.now());
-                    Ok(json!({"session":{"connected":false},"lockRequested":false}))
+                    Ok(json!({"session":state.snapshot()?,"lockRequested":false}))
                 }
                 Handler::End => {
                     // Acknowledge before invalidating other channels. The same
                     // session must still own the grant when cancellation runs.
-                    let sent = timeout(
-                        Duration::from_secs(2),
-                        wire::send(stream, &reply(id, json!({"ended":true}))),
-                    )
-                    .await;
+                    let response = reply(id, json!({"ended":true,"lockRequested":false}));
+                    let sent = timeout(Duration::from_secs(2), wire::send(stream, &response)).await;
                     let _ = self.end(started);
-                    let _ = history::record(&self.root, &request, start, true, None);
+                    let _ = history::record(&self.root, &request, start, &response);
                     return limited(sent);
                 }
                 Handler::Refresh => {
                     screen::refresh();
-                    Ok(json!({"refreshed":true}))
+                    Ok(json!({"requested":true}))
                 }
                 Handler::InputOpen if input_scope.is_none() => {
                     input_scope = Some(screen::input_scope()?);
@@ -447,8 +450,7 @@ impl Live {
                         &self.root,
                         &request,
                         start,
-                        result.as_ref().is_ok_and(|ok| *ok),
-                        None,
+                        result.as_ref().unwrap_or(&json!({"ok":false})),
                     );
                     return result.map(drop);
                 }
@@ -467,8 +469,9 @@ impl Live {
                     let peer = peer.clone();
                     let operation = op.to_owned();
                     let args = args.clone();
+                    let binary = hash(&request["binarySha256"])?.to_owned();
                     let mut data = tokio::task::spawn_blocking(move || {
-                        maintenance::read(&live.root, &operation, &args, || {
+                        maintenance::read(&live.root, &operation, &args, Some(&binary), || {
                             allowed() && live.authorized(started, &peer, &operation)
                         })
                     })
@@ -527,7 +530,8 @@ impl Live {
                     if let Ok(binding) = self.clipboard(started) {
                         binding.pause();
                     }
-                    let _ = history::record(&self.root, &request, start, result.is_ok(), None);
+                    let _ =
+                        history::record(&self.root, &request, start, &json!({"ok":result.is_ok()}));
                     return result;
                 }
                 _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
@@ -537,14 +541,9 @@ impl Live {
                 Ok(data) => reply(id, data),
                 Err(e)
                     if op == "update.status"
-                        && args.get("transactionId").is_some()
-                        && e.kind() == io::ErrorKind::NotFound =>
+                        && let Some((code, message)) = maintenance::status_error(&e) =>
                 {
-                    failed(
-                        id,
-                        "transaction_not_found",
-                        "No update transfer matches this transaction.",
-                    )
+                    failed(id, code, message)
                 }
                 Err(e)
                     if matches!(
@@ -589,13 +588,7 @@ impl Live {
                     "The user operation could not be completed.",
                 ),
             };
-            let _ = history::record(
-                &self.root,
-                &request,
-                start,
-                success,
-                response["error"].as_str(),
-            );
+            let _ = history::record(&self.root, &request, start, &response);
             limited(timeout(Duration::from_secs(10), wire::send(stream, &response)).await)?;
             if bound.is_none() || !success && bound != Some(Handler::Input) {
                 return Ok(());
@@ -704,6 +697,29 @@ mod tests {
             tokio::try_join!(pair, live.requests(&mut receiver, tls::Controller::Windows))?;
         assert!(live.status()["pairingCode"].is_null());
         let started = live.state().session.started;
+        assert_eq!(
+            session_timestamp(TICKS_AT_UNIX_EPOCH + 1)?,
+            "1970-01-01T00:00:00.0000001+00:00"
+        );
+        let (mut probe, mut socket) = tokio::io::duplex(8192);
+        let quick = async {
+            for args in [json!({"keepAlive":true}), json!({"interactive":true})] {
+                let call = wire::Request::new("session.heartbeat", &token, binary, args.clone(), 5);
+                wire::send(&mut probe, &call).await?;
+                let data = wire::reply(&mut probe, &call.id).await?;
+                if args["interactive"] == true {
+                    assert_eq!(data, json!({"ready":true}));
+                } else {
+                    assert_eq!(data["persistent"], true);
+                }
+            }
+            Ok::<_, io::Error>(())
+        };
+        tokio::select! {
+            result = quick => result?,
+            result = live.requests(&mut socket, tls::Controller::Windows) =>
+                panic!("heartbeat channel ended early: {result:?}"),
+        }
         let work = rd_desktop_cli::request_id()?;
         let job = live.running_jobs(started)?.begin(&work, 30).unwrap();
         let active = job.permit();
@@ -728,6 +744,13 @@ mod tests {
             }
         };
         assert_eq!(request("status", "0".repeat(64)).await?["ok"], false);
+        let status = request("status", token.to_string()).await?;
+        assert_eq!(status["data"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(status["data"].get("session").is_none());
+        assert_eq!(
+            request("screen.refresh", token.to_string()).await?["data"],
+            json!({"requested":true})
+        );
         assert_eq!(request("cancel", "0".repeat(64)).await?["ok"], false);
         assert!(active());
         assert_eq!(
@@ -736,12 +759,34 @@ mod tests {
         );
         assert!(!active());
         drop(job);
+        let disconnect = request("session.disconnect", token.to_string()).await?;
+        assert_eq!(disconnect["ok"], true);
+        let reconnecting = live.status();
+        let session = &disconnect["data"]["session"];
+        assert_eq!(session["state"], "reconnecting");
+        assert_eq!(session["ready"], false);
         assert_eq!(
-            request("session.disconnect", token.to_string()).await?["ok"],
-            true
+            session["disconnectDeadlineUtc"],
+            reconnecting["disconnectDeadlineUtc"]
         );
-        assert_eq!(live.status()["connected"], false);
+        assert_eq!(reconnecting["connected"], false);
+        assert_eq!(reconnecting["mobileController"], false);
+        assert_eq!(reconnecting["startedUtc"], session_timestamp(started)?);
+        assert!(reconnecting["disconnectDeadlineUtc"].is_string());
+        assert_eq!(
+            live.status()["disconnectDeadlineUtc"],
+            reconnecting["disconnectDeadlineUtc"]
+        );
         let heartbeat = request("session.heartbeat", token.to_string()).await?;
+        assert_eq!(
+            heartbeat["data"]["session"]["startedUtc"],
+            reconnecting["startedUtc"]
+        );
+        assert_eq!(heartbeat["data"]["session"]["mobileController"], false);
+        assert_eq!(heartbeat["data"]["maintenance"]["active"], false);
+        assert!(heartbeat["data"]["maintenance"]["inputReady"].is_boolean());
+        assert!(heartbeat["data"]["maintenance"]["message"].is_string());
+        assert!(live.status()["disconnectDeadlineUtc"].is_null());
         assert_eq!(heartbeat["data"]["session"]["connected"], true);
         assert_eq!(heartbeat["data"]["binaryMatched"], true);
         let old_epoch = *live.epoch.borrow();
@@ -773,10 +818,17 @@ mod tests {
         ] {
             assert_eq!(heartbeat["data"][field], false);
         }
-        assert_eq!(request("session.end", token.to_string()).await?["ok"], true);
+        assert_eq!(
+            request("session.end", token.to_string()).await?["data"],
+            json!({"ended":true,"lockRequested":false})
+        );
         assert_eq!(request("status", token.to_string()).await?["ok"], false);
-        assert_eq!(live.status()["paired"], false);
-        assert!(live.status()["pairingCode"].is_string());
+        let ended = live.status();
+        assert_eq!(ended["paired"], false);
+        for key in ["startedUtc", "disconnectDeadlineUtc", "mobileController"] {
+            assert!(ended[key].is_null());
+        }
+        assert!(ended["pairingCode"].is_string());
         Ok(())
     }
 

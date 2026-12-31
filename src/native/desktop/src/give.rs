@@ -4,7 +4,9 @@ impl View {
         self.can_control && !self.presence.support_enabled
     }
     pub fn readiness(&self) -> &'static str {
-        if self.presence.receiving {
+        if self.presence.receiving && self.presence.reconnecting {
+            "ConnectionInterruptedHeading"
+        } else if self.presence.receiving {
             "PcBeingAssisted"
         } else if self.presence.pairing_code.is_some() {
             "ShareCode"
@@ -27,12 +29,28 @@ impl View {
         if !self.presence.receiving {
             return None;
         }
+        if self.presence.reconnecting {
+            return Some(match self.presence.reconnect_seconds {
+                Some(seconds) => self.text("ReconnectionCountdown").replace(
+                    r"{0:mm\:ss}",
+                    &format!("{:02}:{:02}", seconds / 60 % 60, seconds % 60),
+                ),
+                None => self.text("WaitingForReconnection").to_owned(),
+            });
+        }
         let duration = match self.presence.receiving_minutes.unwrap_or_default() {
             0 => self.text("JustNow").to_owned(),
             minutes @ 1..=59 => format!("{minutes} min"),
             minutes => format!("{} h {:02}", minutes / 60, minutes % 60),
         };
         Some(self.text("ConnectedDuration").replace("{0}", &duration))
+    }
+    pub fn receiving_note(&self) -> &'static str {
+        if self.presence.reconnecting {
+            "ReconnectionGraceNote"
+        } else {
+            "AuthenticatedControllerNote"
+        }
     }
     pub fn give(&mut self, c: &Canvas, w: i32, h: i32) {
         let p = c.colors;
@@ -194,7 +212,7 @@ impl View {
             note + 4,
             lw - 54,
             if self.presence.receiving {
-                "AuthenticatedControllerNote"
+                self.receiving_note()
             } else if ready {
                 "GiveAuthorizedOnly"
             } else {

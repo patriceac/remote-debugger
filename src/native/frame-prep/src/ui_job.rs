@@ -119,23 +119,18 @@ fn launch(request: &Value, current: &dyn Fn() -> bool) -> io::Result<Value> {
 }
 
 /// Keep UI automation providers inside the existing cancellable helper.
-pub(crate) fn inspect(root: &Path, args: &Value, current: &dyn Fn() -> bool) -> io::Result<Value> {
+pub(crate) fn inspect(root: &Path, pid: u32, current: &dyn Fn() -> bool) -> io::Result<Value> {
     if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if !current() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let wait = automation::Args::parse(args)?.wait_ms;
-    let deadline =
-        std::time::Instant::now() + std::time::Duration::from_millis(10000 + u64::from(wait));
-    let request = json!({"root":root,"operation":"ui.inspect","args":args});
+    let request = json!({"root":root,"operation":"ui.inspect","args":{"pid":pid}});
     if serde_json::to_vec(&request)?.len() > MAX_JOB {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut answer = launch(&request, &|| {
-        current() && std::time::Instant::now() < deadline
-    })?;
+    let mut answer = launch(&request, current)?;
     if !current() {
         return Err(io::ErrorKind::Interrupted.into());
     }

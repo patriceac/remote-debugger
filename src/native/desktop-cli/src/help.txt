@@ -19,4 +19,6 @@ Use --connection FILE for pairing or a saved connection. Use --data-root DIRECTO
 to select a local profile for discovery, import or pairing. A borrowed viewer
 supports read-only queries. Check the receiver's status for available tools.
 Example request  {"operation":"status","args":{},"timeoutSeconds":60}
+The optional "id" field takes a UUID. The CLI generates one when omitted.
 Exit codes are 0 for success, 1 for operation failure and 2 for input or transport errors.
+See docs/CLI.md for command details and docs/MCP.md for guarded session requests.

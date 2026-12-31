@@ -16,10 +16,24 @@ pub struct Presence {
     pub support_enabled: bool,
     pub busy: bool,
     pub receiving: bool,
+    pub reconnecting: bool,
+    pub mobile_controller: Option<bool>,
+    pub started_utc: Option<String>,
+    pub disconnect_deadline_utc: Option<String>,
     pub incoming: Option<rd_local_api::incoming::Share>,
     pub receiving_minutes: Option<u64>,
+    pub reconnect_seconds: Option<u64>,
 }
 impl Presence {
+    pub(super) fn receiver_state(&self, receiving: bool) -> &'static str {
+        match (receiving, self.reconnecting, self.ready) {
+            (true, true, _) => "reconnecting",
+            (true, false, _) => "connected",
+            (false, _, true) => "ready",
+            (false, _, false) => "disabled",
+        }
+    }
+
     pub fn for_user(root: &std::path::Path) -> Self {
         let receiving = crate::tray::incoming_share();
         let notice = receiving

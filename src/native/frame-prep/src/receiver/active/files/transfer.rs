@@ -1,4 +1,5 @@
 use super::{Current, DENIED, Files, INVALID, check, paths, reply, text, wire};
+use crate::resources::binary_info;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rd_controller::file_transfer as bulk;
 use serde_json::{Value, json};
@@ -99,13 +100,6 @@ async fn digest(file: &mut File, current: Current<'_>) -> io::Result<String> {
     Ok(format!("{:X}", hash.finalize()))
 }
 
-fn info(path: &Path, size: u64, hash: &str) -> Value {
-    let version = rd_update_job::file_version(path)
-        .ok()
-        .map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}"));
-    json!({"path":path,"size":size,"sha256":hash,"fileVersion":version})
-}
-
 impl Files {
     async fn read<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
@@ -133,7 +127,7 @@ impl Files {
         }
         let hash = digest(&mut file, stream.current).await?;
         if op == "file.info" {
-            return Ok(info(&path, size, &hash));
+            return Ok(binary_info(&path, size, &hash));
         }
         let requested = offset(args)?;
         let at = if requested <= size
@@ -286,7 +280,7 @@ impl Files {
         drop(staged);
         discard()?;
         let _source = paths::open(&path, true)?;
-        Ok(info(&path, size, &hash))
+        Ok(binary_info(&path, size, &hash))
     }
 }
 

@@ -67,7 +67,7 @@ impl ToolAvailability {
     pub fn diagnostic(self, operation: &str) -> bool {
         match operation {
             "files" | "file.info" => self.files,
-            "maintenance.status" | "maintenance.verifyRD" => self.maintenance,
+            "maintenance.verifyRD" => self.maintenance,
             _ => true,
         }
     }
@@ -1066,7 +1066,8 @@ mod tests {
             "filesAvailable":true, "maintenanceAvailable":null, "powerAvailable":false
         }));
         assert!(limited.diagnostic("file.info") && limited.diagnostic("system"));
-        assert!(!limited.diagnostic("maintenance.status") && !limited.power);
+        assert!(limited.diagnostic("maintenance.status"));
+        assert!(!limited.diagnostic("maintenance.verifyRD") && !limited.power);
         let current = ToolAvailability::from_heartbeat(&json!({
             "userCommands":false, "maintenanceCommandsAvailable":false, "debugAvailable":false,
             "automaticWanAvailable":false, "filesAvailable":null, "powerAvailable":false,

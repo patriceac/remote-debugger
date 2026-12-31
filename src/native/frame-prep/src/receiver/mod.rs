@@ -1,5 +1,5 @@
 //! An authenticated receiver has one grant. Session deadlines use monotonic
-//! 100 ns ticks. Only the displayed start time uses the wall clock.
+//! 100 ns ticks. Only timestamps reported to the user use the wall clock.
 mod access;
 pub(crate) mod active;
 pub(crate) mod attended;
@@ -21,12 +21,17 @@ enum Phase {
     Expired,
 }
 
+struct Disconnect {
+    tick: i64,
+    utc: i64,
+}
+
 #[derive(Default)]
 struct Session {
     started: i64,
     matched: bool,
     seen: i64,
-    lost: Option<i64>,
+    lost: Option<Disconnect>,
     interrupted: Option<i64>,
 }
 
@@ -42,7 +47,25 @@ impl Session {
     }
 
     fn disconnect(&mut self, now: i64) {
-        self.lost.get_or_insert(now);
+        self.mark_lost(now, now);
+    }
+
+    fn mark_lost(&mut self, tick: i64, now: i64) {
+        self.lost.get_or_insert_with(|| Disconnect {
+            tick,
+            utc: active::utc().saturating_sub(now.saturating_sub(tick)),
+        });
+    }
+
+    fn deadline_utc(&self) -> Option<i64> {
+        let lost = self.lost.as_ref()?;
+        let limit = self.interrupted.map_or(GRACE, |prompt| {
+            prompt
+                .saturating_sub(lost.tick)
+                .saturating_add(LOCAL_PROMPT)
+                .min(GRACE)
+        });
+        Some(lost.utc.saturating_add(limit))
     }
 
     fn interrupt(&mut self, now: i64) -> bool {
@@ -69,11 +92,11 @@ impl Session {
         // A late poll must not extend reconnect grace.
         let missed = self.seen.saturating_add(SILENCE);
         if now >= missed {
-            self.disconnect(missed);
+            self.mark_lost(missed, now);
         }
-        match self.lost {
+        match &self.lost {
             None => Phase::Connected,
-            Some(tick) if now.saturating_sub(tick) < GRACE => Phase::Reconnecting,
+            Some(lost) if now.saturating_sub(lost.tick) < GRACE => Phase::Reconnecting,
             Some(_) => Phase::Expired,
         }
     }
@@ -113,7 +136,10 @@ mod tests {
         assert!(session.interrupt(1));
         assert!(!session.interrupt(2));
         assert_eq!(session.phase(2), Phase::Reconnecting);
+        let lost = session.lost.as_ref().unwrap();
+        assert_eq!(session.deadline_utc(), Some(lost.utc + LOCAL_PROMPT));
         assert!(session.touch(LOCAL_PROMPT));
+        assert_eq!(session.deadline_utc(), None);
         assert!(session.interrupt(LOCAL_PROMPT + 1));
         assert!(!session.touch(2 * LOCAL_PROMPT + 1));
         let mut late = Session::new(2, 0, true);
@@ -125,7 +151,9 @@ mod tests {
     fn repeated_disconnect_cannot_extend_grace() {
         let mut session = Session::new(1, 0, false);
         session.disconnect(1);
+        let deadline = session.deadline_utc().unwrap();
         session.disconnect(100);
+        assert_eq!(session.deadline_utc(), Some(deadline));
         assert_eq!(session.phase(GRACE + 1), Phase::Expired);
     }
 }

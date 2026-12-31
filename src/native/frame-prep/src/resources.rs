@@ -1,6 +1,6 @@
 //! Read-only resource sampling for the authenticated interactive receiver.
 mod query;
-pub(crate) use query::{os, process_info, processes, system, visible_app};
+pub(crate) use query::{binary_info, os, process_info, processes, system, visible_app};
 use std::{collections::HashMap, mem::size_of, ptr};
 use windows_sys::Win32::{
     Foundation::*,

@@ -38,8 +38,14 @@ pub(crate) use version_info::{VersionInfo, checked, require, wide};
 pub const DEBUGGER_PUBLISHER: &str =
     "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
 
+/// Diagnostics report the Windows FileVersion label verbatim. It may include
+/// build text or use fewer than four components.
+pub fn file_version_text(path: &Path) -> io::Result<String> {
+    VersionInfo::read(path)?.string("FileVersion")
+}
+
 pub fn file_version(path: &Path) -> io::Result<[u32; 4]> {
-    version(&VersionInfo::read(path)?.string("FileVersion")?)
+    version(&file_version_text(path)?)
 }
 
 /// Return true for a 32-byte digest encoded in the uppercase format used on the wire.

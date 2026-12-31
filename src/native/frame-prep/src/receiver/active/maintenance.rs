@@ -53,36 +53,40 @@ fn registered(paths: &Paths, sid: &str) -> io::Result<String> {
 }
 
 /// The caller authenticates the admin nonce and private access ticket first.
-pub(super) fn snapshot(root: &Path, current: impl Fn() -> bool) -> io::Result<Value> {
+pub(super) fn snapshot(
+    root: &Path,
+    version_only: bool,
+    current: impl Fn() -> bool,
+) -> io::Result<Value> {
     read(
         root,
         "update.snapshot",
-        &json!({"versionOnly":true}),
+        &json!({"versionOnly":version_only}),
+        None,
         current,
     )
 }
 
-fn installation_status(admin: bool, available: bool, provisioned: bool) -> Value {
+// A heartbeat can report the initial maintenance state without opening a
+// broker pipe. Only an explicit status request has a verified availability.
+pub(super) fn installation_status(
+    admin: bool,
+    available: Option<bool>,
+    provisioned: bool,
+) -> Value {
     let message = if !admin {
         REQUIRED
-    } else if available {
-        "Remote Debugger verification is available. Remote commands are disabled."
+    } else if available != Some(false) {
+        "Remote Debugger service maintenance has not started."
     } else {
         "The installed support service is unavailable."
     };
-    json!({"active":false,"brokerAvailable":available,"requiresProvisioning":admin && !provisioned,
-        "message":message,"leaseId":null,"inputReady":false})
+    json!({"active":false,"brokerAvailable":available == Some(true),"requiresProvisioning":admin && !provisioned,
+        "message":message,"leaseId":null,"inputReady":admin})
 }
 
 fn verified_status(paths: &Paths, sid: &str, current: &dyn Fn() -> bool) -> io::Result<Value> {
-    platform_status(paths, &registered(paths, sid)?, current)
-}
-
-fn platform_status(
-    paths: &Paths,
-    installed: &str,
-    current: &dyn Fn() -> bool,
-) -> io::Result<Value> {
+    let installed = registered(paths, sid)?;
     let data = broker_query("platform.status", &|| !current())?;
     if data["protocolVersion"] != 1
         || data["identityVerified"] != true
@@ -95,7 +99,7 @@ fn platform_status(
         || data["serviceVersion"]
             .as_str()
             .and_then(|s| version(s).ok())
-            != Some(version(installed)?)
+            != Some(version(&installed)?)
     {
         return Err(DENIED.into());
     }
@@ -176,34 +180,13 @@ pub(super) fn confirm(
     }
 }
 
-fn updates(
-    root: &Path,
-    sid: &str,
-    op: &str,
-    short: bool,
-    current: &dyn Fn() -> bool,
-) -> io::Result<Value> {
+fn updates(root: &Path, sid: &str, short: bool, current: &dyn Fn() -> bool) -> io::Result<Value> {
     let agent = running_image()?;
     let paths = Paths::system()?;
     let service = registered(&paths, sid).ok();
-    let updater = service
-        .as_ref()
-        .and_then(|_| update::registered_updater(&paths));
-    let receipt = updater.and_then(|v| update::receipt(&paths, v, &agent));
+    let independent = service.is_some() && update::independent(&paths).unwrap_or(false);
     if check(root, current)? != sid {
         return Err(DENIED.into());
-    }
-    let transaction = if !short && service.is_some() {
-        let broker = match broker_query("update.status", &|| !current()) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
-            result => result.ok(),
-        };
-        update::transaction(&paths, &agent, updater.is_some(), receipt.as_ref(), broker)?
-    } else {
-        None
-    };
-    if op == "update.status" {
-        return transaction.ok_or(io::ErrorKind::Unsupported.into());
     }
     let adapters = match adapters::wake(current) {
         Ok(mut data) => data["wakeAdapters"].take(),
@@ -211,23 +194,24 @@ fn updates(
         Err(_) => json!([]),
     };
     let mut data = json!({"agent":agent,"serviceVersion":service,
-        "independentUpdater":receipt.is_some(),"wakeAdapters":adapters});
+        "independentUpdater":independent,"wakeAdapters":adapters});
     if short {
         return Ok(data);
     }
-    let platform = service
-        .as_deref()
-        .and_then(|v| platform_status(&paths, v, current).ok());
-    let provisioned = paths.config().try_exists()?;
+    let transaction = if service.is_some() {
+        match broker_query("update.status", &|| !current()) {
+            // The original broker sent only active=false when it had no transaction.
+            Ok(v) if v["active"] == false && v["state"] == "Idle" => Some(json!({"active":false})),
+            Ok(v) if v["active"].is_boolean() => Some(v),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+            _ => None,
+        }
+    } else {
+        None
+    };
     data["actualRunningSha256"] = agent["sha256"].clone();
-    data["platform"] = platform.unwrap_or_else(|| {
-        json!({"availability":"Unavailable",
-        "provisioned":provisioned,"available":false,"identityVerified":false,
-        "firewallReady":false,"requiresAdministratorConsent":!provisioned,
-        "message":"The installed update service is unavailable.",
-        "registeredApplicationPath":null,"publisherThumbprint":null,
-        "serviceVersion":null,"interactiveInputAvailable":false})
-    });
+    data["platform"] =
+        update::platform(&agent, transaction.is_some(), paths.config().try_exists()?);
     data["transaction"] = transaction.unwrap_or(Value::Null);
     data["signedOut"] = false.into();
     data["requiresUpdateAdmin"] = true.into();
@@ -237,38 +221,47 @@ fn updates(
 
 fn version_only(op: &str, args: &Value) -> io::Result<bool> {
     let fields = args.as_object().ok_or(INVALID)?;
-    if fields.is_empty() {
+    if op == "update.snapshot" {
+        return Ok(args["versionOnly"] == true);
+    }
+    if fields.is_empty() || op == "update.status" {
         return Ok(false);
     }
-    // Legacy callers ask for a byte offset. The independent updater has no
-    // resumable controller upload, so never substitute its general status.
-    if op == "update.status"
-        && fields.len() == 1
-        && args["transactionId"].as_str().is_some_and(guid)
-    {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    if op == "update.snapshot" && fields.len() == 1 {
-        return args["versionOnly"].as_bool().ok_or(INVALID.into());
-    }
     Err(INVALID.into())
+}
+
+/// Preserve the old transfer reply without exposing a local filename or
+/// propagating an arbitrary exception from the filesystem.
+pub(super) fn status_error(error: &io::Error) -> Option<(&'static str, &'static str)> {
+    let message = match error.kind() {
+        io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => return None,
+        io::ErrorKind::PermissionDenied => {
+            return Some(("update_trust_rejected", "Update transfer access denied."));
+        }
+        io::ErrorKind::InvalidInput => "Update transaction id must be a UUID in N format.",
+        io::ErrorKind::NotFound => "No update transfer matches this transaction.",
+        _ => "Update transfer metadata is invalid.",
+    };
+    Some(("update_failed", message))
 }
 
 pub(super) fn read(
     root: &Path,
     op: &str,
     args: &Value,
+    controller_binary: Option<&str>,
     current: impl Fn() -> bool,
 ) -> io::Result<Value> {
     let sid = check(root, &current)?;
     let short = version_only(op, args)?;
     let result = match op {
-        "update.snapshot" | "update.status" => updates(root, &sid, op, short, &current)?,
+        "update.snapshot" => updates(root, &sid, short, &current)?,
+        "update.status" => update::progress(root, args, controller_binary.ok_or(DENIED)?)?,
         "maintenance.status" => {
             let paths = Paths::system()?;
             let admin = rd_support_service::interactive_admin();
             let available = admin && verified_status(&paths, &sid, &current).is_ok();
-            installation_status(admin, available, paths.config().try_exists()?)
+            installation_status(admin, Some(available), paths.config().try_exists()?)
         }
         "maintenance.verifyRD" => {
             // The grant owner also checks current private controller access.
@@ -328,34 +321,35 @@ mod tests {
         assert!(version_only("maintenance.verifyRD", &json!({"path":"somewhere"})).is_err());
         assert!(version_only("maintenance.status", &json!({"versionOnly":false})).is_err());
         assert!(version_only("update.snapshot", &json!({"versionOnly":true})).unwrap());
-        assert!(version_only("update.snapshot", &json!({"versionOnly":"yes"})).is_err());
-        let ordinary = installation_status(false, false, true);
+        assert!(!version_only("update.snapshot", &json!({"versionOnly":"yes"})).unwrap());
+        let ordinary = installation_status(false, Some(false), true);
         assert!(
             ordinary["active"] == false
                 && ordinary["inputReady"] == false
                 && ordinary["leaseId"].is_null()
         );
-        let current = installation_status(true, true, true);
+        let current = installation_status(true, Some(true), true);
         assert!(current["active"] == false && current["brokerAvailable"] == true);
-        assert_eq!(current["inputReady"], false);
-        assert!(snapshot(Path::new("."), || false).is_err());
+        assert_eq!(current["inputReady"], true);
+        assert!(snapshot(Path::new("."), true, || false).is_err());
         assert!(broker_query("maintenance.repairRD", &|| false).is_err());
     }
     #[test]
-    fn transfer_status_never_substitutes_an_unrelated_transaction() {
-        assert!(!version_only("update.status", &json!({})).unwrap());
-        assert_eq!(
-            version_only("update.status", &json!({"transactionId":"a".repeat(32)}))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        assert_eq!(
-            version_only("update.status", &json!({"transactionId":".."}))
-                .unwrap_err()
-                .kind(),
-            INVALID
-        );
-        assert!(version_only("update.status", &json!({"versionOnly":true})).is_err());
+    fn missing_or_malformed_transfer_id_has_the_original_wire_error() {
+        for args in [
+            json!({}),
+            json!({"transactionId":".."}),
+            json!({"transactionId":"-".repeat(32)}),
+        ] {
+            let error = update::progress(Path::new("."), &args, &"C".repeat(64)).unwrap_err();
+            assert_eq!(
+                status_error(&error),
+                Some((
+                    "update_failed",
+                    "Update transaction id must be a UUID in N format."
+                ))
+            );
+        }
+        assert!(status_error(&io::ErrorKind::Interrupted.into()).is_none());
     }
 }

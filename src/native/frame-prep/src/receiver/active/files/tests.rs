@@ -42,10 +42,10 @@ async fn call_id(files: &Files, id: &str, op: &str, args: Value) -> Value {
         drop(server);
         sent
     };
-    let (ok, received) = tokio::join!(response, wire::read(&mut client));
+    let (sent, received) = tokio::join!(response, wire::read(&mut client));
     let reply = received.unwrap();
     assert_eq!(reply["id"], id);
-    assert_eq!(reply["ok"], ok);
+    assert_eq!(reply, sent);
     reply
 }
 
@@ -73,7 +73,7 @@ async fn controller_upload_and_resumed_download_share_frames_and_hashes() {
         wire::reply(&mut client, "test").await.unwrap()
     };
     let (response, committed) = tokio::join!(files.handle(&mut server, &upload, || true), sender);
-    assert!(response.unwrap());
+    assert_eq!(response.unwrap()["data"], committed);
     assert_eq!(committed["sha256"], hash);
     assert_eq!(fs::read(&target).unwrap(), bytes);
     assert_eq!(
@@ -100,7 +100,7 @@ async fn controller_upload_and_resumed_download_share_frames_and_hashes() {
         };
         let (response, done) =
             tokio::join!(files.handle(&mut server, &download, || true), receiver);
-        assert!(response.unwrap());
+        assert_eq!(response.unwrap()["data"], done);
         assert_eq!(done, json!({"verified":true,"sha256":hash}));
     }
 }

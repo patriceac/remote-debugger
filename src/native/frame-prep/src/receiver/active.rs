@@ -41,8 +41,18 @@ const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
 const PORT: u16 = 45832;
 const TICKS_AT_UNIX_EPOCH: i64 = 621355968000000000;
 
-fn utc() -> i64 {
+pub(super) fn utc() -> i64 {
     TICKS_AT_UNIX_EPOCH + (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 100) as i64
+}
+
+fn session_timestamp(ticks: i64) -> io::Result<String> {
+    let nanos = (i128::from(ticks) - i128::from(TICKS_AT_UNIX_EPOCH)) * 100;
+    let value = time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+        .map_err(io::Error::other)?
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(io::Error::other)?;
+    // The controller includes the literal .NET DateTimeOffset in its session ID.
+    Ok(value.replace('Z', "+00:00"))
 }
 
 fn runtime() -> io::Result<Runtime> {
@@ -84,6 +94,19 @@ struct State {
 }
 
 impl State {
+    fn snapshot(&self) -> io::Result<Value> {
+        let grant = self.grant.as_ref().ok_or(DENIED)?;
+        let session = &self.session;
+        let connected = session.lost.is_none();
+        let deadline = session.deadline_utc().map(session_timestamp).transpose()?;
+        Ok(
+            json!({"connected":connected,"hasPaired":true,"disconnectDeadlineUtc":deadline,
+            "state":if connected {"connected"} else {"reconnecting"},
+            "binaryMatched":session.matched,"startedUtc":session_timestamp(session.started)?,
+            "mobileController":grant.peer.mobile().is_some(),"ready":connected}),
+        )
+    }
+
     fn reset(&mut self, private: bool) {
         self.session = Session::default();
         self.grant = None;
@@ -210,6 +233,12 @@ impl Live {
         let paired = running && matches!(phase, Phase::Connected | Phase::Reconnecting);
         let connected = paired && phase == Phase::Connected;
         let ready = running && state.session.interrupted.is_none();
+        let started_ticks = state.session.started;
+        let session = if paired {
+            state.snapshot().unwrap_or_default()
+        } else {
+            Value::Null
+        };
         let code = if ready && !paired {
             state.gate.current(utc()).0
         } else {
@@ -218,7 +247,9 @@ impl Live {
         json!({"agentRunning":running,"supportEnabled":running,"current":running,
             "ready":ready,"relay":self.relay.load(Ordering::Acquire),"paired":paired,
             "busy":self.pairing.available_permits()==0,"receiving":paired,"connected":connected,
-            "pairingCode":code,"started":state.session.started,"updating":false})
+            "mobileController":session["mobileController"],
+            "startedUtc":session["startedUtc"],"disconnectDeadlineUtc":session["disconnectDeadlineUtc"],
+            "pairingCode":code,"started":started_ticks,"updating":false})
     }
 
     // A check applies to exactly the grant for which it was started. A

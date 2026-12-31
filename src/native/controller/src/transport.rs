@@ -232,6 +232,18 @@ impl RouteCooldown {
     }
 }
 
+// A selected loopback address is local, but cannot be a discovery candidate.
+fn direct_label(host: &str, adapters: &[if_addrs::Ifv4Addr]) -> &'static str {
+    if host
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback() || lan_address(ip, adapters))
+    {
+        "Direct LAN"
+    } else {
+        "Direct WAN"
+    }
+}
+
 impl Route {
     /// Only the visible stream owner can start an active-session lookup.
     /// Save a candidate for the next socket. Never move an open connection.
@@ -376,11 +388,7 @@ impl Route {
                 .is_ok_and(|ip| lan_address(ip, &adapters))
         };
         if matches!(self.source, Source::Saved(_)) && peer.support_id.is_empty() {
-            let label = if near(&peer.host) {
-                "Direct LAN"
-            } else {
-                "Direct WAN"
-            };
+            let label = direct_label(&peer.host, &adapters);
             return Ok((self.tcp(&peer.host, peer.port).await?, label));
         }
         if matches!(self.source, Source::LanSelection) {
@@ -403,11 +411,7 @@ impl Route {
             _ => wan(&self.network.profile.root, &peer.fingerprint),
         };
         if let Some(address) = fallback_address {
-            let label = if near(&address.host) {
-                "Direct LAN"
-            } else {
-                "Direct WAN"
-            };
+            let label = direct_label(&address.host, &adapters);
             candidates.push((address.host, address.port, label));
         }
         let mut unique = std::collections::HashSet::new();
@@ -511,6 +515,13 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_loopback_is_local_but_excluded_from_discovery() {
+        assert_eq!(direct_label("127.0.0.1", &[]), "Direct LAN");
+        assert!(!lan_address(Ipv4Addr::LOCALHOST, &[]));
+        assert_eq!(direct_label("example.test", &[]), "Direct WAN");
+    }
+
     #[test]
     fn direct_failures_expire_per_endpoint_or_on_a_network_change() {
         let now = Instant::now();

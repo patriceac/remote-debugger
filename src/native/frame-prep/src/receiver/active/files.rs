@@ -18,6 +18,11 @@ type Current<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidInput;
 const DENIED: io::ErrorKind = io::ErrorKind::PermissionDenied;
 
+/// Share the same path and link checks with read-only update progress.
+pub(super) fn open_readonly(path: &Path, contents: bool) -> io::Result<std::fs::File> {
+    paths::open(path, contents)
+}
+
 fn check(current: Current<'_>) -> io::Result<()> {
     current()
         .then_some(())
@@ -87,7 +92,7 @@ impl Files {
         socket: &mut S,
         request: &Value,
         current: impl Fn() -> bool + Send + Sync,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Value> {
         check(&current)?;
         let op = text(request, "operation")?;
         let id = text(request, "id")?;
@@ -152,7 +157,7 @@ impl Files {
             tokio::time::timeout(Duration::from_secs(10), wire::send(&mut stream, &response))
                 .await
                 .map_err(|_| io::ErrorKind::TimedOut)??;
-            Ok(response["ok"] == true)
+            Ok(response)
         };
         tokio::select! {biased; r=revoked=>r,r=run=>r}
     }

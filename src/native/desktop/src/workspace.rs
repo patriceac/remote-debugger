@@ -51,6 +51,7 @@ impl View {
         let hero = matches!(self.page, Give | Connection);
         let outgoing = self.showing_controller_session();
         let incoming = self.page == Give && self.presence.receiving;
+        let interrupted = incoming && self.presence.reconnecting;
         let ending = outgoing && self.status.ending;
         if !hero && outgoing {
             self.session_header(c, w, heading)
@@ -92,18 +93,25 @@ impl View {
                     end.is_some() && !ending,
                 );
                 let pill = Rect(w - inset - 274, 27, 134, 34);
-                c.round(pill, 17., if p.dark { p.input } else { 0xe3f3e9 }, None);
-                c.dot(Rect(pill.0 + 12, pill.1 + 12, 9, 9), TEAL);
+                let (fill, dot, ink) = match (interrupted, p.dark) {
+                    (true, false) => (0xfff4de, 0x8b5e12, 0x8b5e12),
+                    (true, true) => (p.input, 0xe7bc6a, 0xe7bc6a),
+                    (false, _) => (if p.dark { p.input } else { 0xe3f3e9 }, TEAL, p.text),
+                };
+                c.round(pill, 17., fill, None);
+                c.dot(Rect(pill.0 + 12, pill.1 + 12, 9, 9), dot);
                 c.text(
                     Rect(pill.0 + 30, pill.1, 100, 34),
                     self.text(if ending {
                         "ConnectionPending"
+                    } else if interrupted {
+                        "Reconnecting"
                     } else {
                         "Connected"
                     }),
                     13,
                     false,
-                    p.text,
+                    ink,
                     LEFT,
                 );
             }
@@ -141,7 +149,11 @@ impl View {
             };
             c.text(
                 Rect(282, h - 47, left_width, 48),
-                self.text(notice.unwrap_or(if self.lan_only {
+                self.text(notice.unwrap_or(if interrupted {
+                    "WaitingForController"
+                } else if incoming && self.presence.started_utc.is_some() {
+                    "SupportActive"
+                } else if self.lan_only {
                     "ConnectionDirectLan"
                 } else {
                     "ConnectionPrivateNetwork"
@@ -262,6 +274,7 @@ impl View {
                 }
                 if self.allow_power
                     && self.status.connected
+                    && self.viewer.available.power
                     && !self.viewer.phone
                     && !self.viewer.view_only
                 {
@@ -484,4 +497,18 @@ impl View {
         }
         c.text(t, label, 16, false, fg, CENTER);
     }
+}
+
+#[test]
+fn unsupported_power_controls_leave_the_original_controller_rail_intact() {
+    use crate::{accessibility::tests::test_view, charts::tests::raster};
+    let _drawing = Drawing::start().unwrap();
+    let mut view = test_view();
+    view.advanced = true;
+    view.status.connected = true;
+    view.viewer.available.power = false;
+    let actual = raster(218, 680, 96, false, |c| view.rail(c, 680));
+    view.allow_power = false;
+    let original = raster(218, 680, 96, false, |c| view.rail(c, 680));
+    assert!(actual == original);
 }

@@ -265,6 +265,9 @@ mod tests {
         assert!(
             help.contains("local preference only") && help.contains("cannot update another PC")
         );
+        for item in ["UUID", "docs/CLI.md", "docs/MCP.md"] {
+            assert!(help.contains(item), "Missing {item} from CLI help");
+        }
         for line in [
             "cli auto-wan",
             "cli auto-wan STATUS",

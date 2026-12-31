@@ -30,13 +30,13 @@ pub(super) fn read(
     let value = match operation {
         "system" => resources::system(&current),
         "processes" => resources::processes(root, &current),
-        "process.info" => resources::process_info(pid(args, false)?, args, &current),
+        "process.info" => resources::process_info(pid(args, false)?, &current),
         "network" | "services" | "events" => diagnostics::read(operation, args, &current),
         "windows" => diagnostics::windows(pid(args, true)? as i32, &current),
         "history" => super::history::read(root, &current),
         "wake.info" => diagnostics::adapters::wake(&current),
         "connection.candidates" => diagnostics::adapters::candidates(super::PORT, &current),
-        "ui.inspect" => ui_job::inspect(root, args, &current),
+        "ui.inspect" => ui_job::inspect(root, pid(args, false)?, &current),
         _ => Err(io::ErrorKind::Unsupported.into()),
     }?;
     if !current() {

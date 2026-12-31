@@ -214,15 +214,9 @@ impl SavedClient {
         self.run(cancel, self.exchange(op, args, seconds))
     }
 
-    pub fn heartbeat(
-        &self,
-        operation: &str,
-        args: &Value,
-        cancel: &AtomicBool,
-    ) -> io::Result<Value> {
+    pub fn heartbeat(&self, operation: &str, cancel: &AtomicBool) -> io::Result<Value> {
         let data = self.invoke("session.heartbeat", json!({}), 5, cancel)?;
         let flags = checked_report(&data)?;
-        require_options(&data, operation, args)?;
         let android = self.is_android();
         if !android {
             crate::ToolAvailability::from_heartbeat(&data).require(operation)?;
@@ -275,44 +269,9 @@ impl SavedClient {
     }
 }
 
-// Older clients silently discard unknown diagnostic options. Never report
-// their unfiltered result as a successful assertion or an observation.
-fn require_options(report: &Value, operation: &str, args: &Value) -> io::Result<()> {
-    let fields = match operation {
-        "ui.inspect" => "uiInspectionFiltersAvailable",
-        "process.info" => "processObservationAvailable",
-        _ => return Ok(()),
-    };
-    if report[fields] != true
-        && args
-            .as_object()
-            .is_some_and(|v| v.keys().any(|k| k != "pid"))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "This receiver does not support the requested diagnostic options.",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn older_receivers_cannot_silently_ignore_new_diagnostic_options() {
-        let legacy = json!({});
-        let modern =
-            json!({"processObservationAvailable":true,"uiInspectionFiltersAvailable":true});
-        for (op, args) in [
-            ("ui.inspect", json!({"pid":1,"name":"Save"})),
-            ("process.info", json!({"pid":1,"observeSeconds":2})),
-        ] {
-            assert!(require_options(&legacy, op, &json!({"pid":1})).is_ok());
-            assert!(require_options(&legacy, op, &args).is_err());
-            assert!(require_options(&modern, op, &args).is_ok());
-        }
-    }
     #[test]
     fn ready_requires_the_correct_platform_and_legacy_requires_an_explicit_mismatch() {
         let mut reply = json!({"session":{"connected":true}});

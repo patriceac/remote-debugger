@@ -57,8 +57,7 @@ impl Live {
                 let version_only=request["args"]["versionOnly"]==true;
                 let snapshot=tokio::task::spawn_blocking(move||{
                     let active=||live.permitted() && active_user();
-                    if version_only {maintenance::snapshot(&live.root,active)}
-                    else {maintenance::read(&live.root,"update.snapshot",&json!({}),active)}
+                    maintenance::snapshot(&live.root,version_only,active)
                 }).await.map_err(io::Error::other)??;
                 if !current(){return Err(DENIED.into())}
                 let busy=self.state().grant.is_some();
@@ -85,8 +84,9 @@ impl Live {
         }).await);
         let response = match outcome {
             Ok(data) => {
-                let _ = history::record(&self.root, request, start, true, None);
-                reply(id, data)
+                let response = reply(id, data);
+                let _ = history::record(&self.root, request, start, &response);
+                response
             }
             Err(_) => failed(
                 id,

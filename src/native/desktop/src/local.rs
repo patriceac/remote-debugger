@@ -144,8 +144,10 @@ impl App {
         });
         json!({
             "version":VERSION,"view":view,"viewOnly":self.view_only,
-            "receiver":{"state":if receiving{"connected"}else if presence.ready{"ready"}else{"disabled"},"sessionId":receiver_id,
-                "listening":presence.ready,"relayConnected":presence.relay,"mobileController":Value::Null,"startedUtc":Value::Null,"disconnectDeadlineUtc":Value::Null},
+            "receiver":{"state":presence.receiver_state(receiving),"sessionId":receiver_id,
+                "listening":presence.ready,"relayConnected":presence.relay,
+                "mobileController":presence.mobile_controller,"startedUtc":presence.started_utc,
+                "disconnectDeadlineUtc":presence.disconnect_deadline_utc},
             "controller":{"state":state,"sessionId":self.session_id(),
                 "device":s.connected.then_some(&s.remote),"route":s.connected.then_some(&s.route),"video":video}
         })
