@@ -34,16 +34,42 @@ pub(super) fn previous_id(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(old.id))
 }
 
+fn step(label: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |err| io::Error::new(err.kind(), format!("{label} failed ({err})"))
+}
+
 fn lock(p: &Paths) -> io::Result<File> {
+    // Setup shares the updater's writer lock, but never uses its private job store.
+    storage::safe(&p.install)?;
+    for target in &p.targets {
+        storage::safe(target)?;
+    }
     let end = Instant::now() + Duration::from_secs(35);
     loop {
-        match p.lock() {
+        match rd_update_job::durable::update_lock(&p.product) {
             Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && Instant::now() < end => {
                 thread::sleep(Duration::from_millis(100))
             }
             result => return result,
         }
     }
+}
+
+#[test]
+fn setup_excludes_other_writers_without_the_private_job_store() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = Paths::new(dir.path().into(), dir.path().into());
+    std::fs::create_dir(&paths.product)?;
+    let writer = lock(&paths)?;
+    assert!(!paths.data.try_exists()?);
+    assert!(matches!(
+        rd_update_job::durable::update_lock(&paths.product)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32 | 33)
+    ));
+    drop(writer);
+    rd_update_job::durable::update_lock(&paths.product).map(drop)
 }
 
 /// A pending marker belongs exclusively to its live installer. Refresh may
@@ -130,14 +156,17 @@ impl Guard {
         hash: String,
         metadata: &[u8],
     ) -> io::Result<Self> {
-        legacy::require_installer_idle(p)?;
-        standby::require_stable(p)?;
-        package::require_empty(p)?;
-        let owner_start = legacy::process_start(owner)?.ok_or(INVALID)?;
+        legacy::require_installer_idle(p).map_err(step("Check pending operations"))?;
+        standby::require_stable(p).map_err(step("Verify stable installation"))?;
+        package::require_empty(p).map_err(step("Check previous desktop removal"))?;
+        let owner_start = legacy::process_start(owner)
+            .map_err(step("Identify setup process"))?
+            .ok_or(INVALID)?;
         let id = unique_id()?;
-        let relaunch = service::desktop(p, false)?;
+        let relaunch = service::desktop(p, false).map_err(step("Check running desktop"))?;
         let prepare = || -> io::Result<Self> {
-            let (slot, stable, previous_updater) = slot::save(p, &id, package, metadata)?;
+            let (slot, stable, previous_updater) =
+                slot::save(p, &id, package, metadata).map_err(step("Save rollback files"))?;
             let record = Guard {
                 id: id.clone(),
                 transaction_id: None,
@@ -153,11 +182,14 @@ impl Guard {
                 previous_updater,
                 desktop: Some(slot),
             };
-            record.verify_backups(p, package)?;
-            install_copy(exe, &recovery_task::worker(p), &record.candidate)?;
-            recovery_task::register(p)?;
+            record
+                .verify_backups(p, package)
+                .map_err(step("Verify rollback files"))?;
+            install_copy(exe, &recovery_task::worker(p), &record.candidate)
+                .map_err(step("Install recovery worker"))?;
+            recovery_task::register(p).map_err(step("Register recovery task"))?;
             need(record.active()? && !legacy::active(p)?)?;
-            storage::write(&pending(p), &record)?;
+            storage::write(&pending(p), &record).map_err(step("Save pending upgrade"))?;
             Ok(record)
         };
         let result = prepare();
@@ -173,10 +205,11 @@ impl Guard {
         storage::copy(&recovery_task::worker(p), &next)?;
         verify(&next, &self.candidate)?;
         need(self.active()? && !legacy::active(p)?)?;
-        service::desktop(p, true)?;
-        service::stop(p)?;
-        storage::replace(&next, p.app())?;
+        service::desktop(p, true).map_err(step("Close previous client"))?;
+        service::stop(p).map_err(step("Stop previous support service"))?;
+        storage::replace(&next, p.app()).map_err(step("Replace client"))?;
         self.install(p, package, metadata)
+            .map_err(step("Install desktop files"))
     }
 
     fn commit(&self, p: &Paths, package: &Package<'_>) -> io::Result<()> {
@@ -187,11 +220,13 @@ impl Guard {
                 && storage::hash(&p.product.join(BUILD))? == slot.metadata
                 && registered_version(p)? == TRIAL,
         )?;
-        let stamps = images(p, &self.candidate)?;
-        scm::wait_broker(p)?;
-        package.verify_files(&p.product)?;
-        standby::install(p, self, package)?;
-        links::switch(p, &self.id, false)?;
+        let stamps = images(p, &self.candidate).map_err(step("Verify installed client"))?;
+        scm::wait_broker(p).map_err(step("Check support service"))?;
+        package
+            .verify_files(&p.product)
+            .map_err(step("Verify installed desktop"))?;
+        standby::install(p, self, package).map_err(step("Install standby service"))?;
+        links::switch(p, &self.id, false).map_err(step("Update shortcuts"))?;
         let last = previous(p);
         let old = previous_id(&last)?;
         need(self.active()?)?;
@@ -226,19 +261,21 @@ pub(super) fn upgrade(
     let hash = digest(&held)?;
     if action == "--installer-begin-upgrade" {
         let directory = exe.parent().ok_or(INVALID)?;
-        let metadata =
-            package.build(&directory.join("RemoteDebugger-InstallerBuild.json"), &hash)?;
-        if service::standby(p)? {
-            standby::restore_before_refresh(p, package)?;
+        let metadata = package
+            .build(&directory.join("RemoteDebugger-InstallerBuild.json"), &hash)
+            .map_err(step("Read installer manifest"))?;
+        if service::standby(p).map_err(step("Check standby registration"))? {
+            standby::restore_before_refresh(p, package)
+                .map_err(step("Restore stable installation"))?;
         }
-        let _lock = lock(p)?;
+        let _lock = lock(p).map_err(step("Lock installation"))?;
         let mut guard = Guard::arm(p, package, owner, exe, hash, &metadata)?;
         if let Err(e) = guard.begin(p, package, &metadata) {
             guard.abort(p)?;
             return Err(e);
         }
     } else {
-        let _lock = lock(p)?;
+        let _lock = lock(p).map_err(step("Lock installation"))?;
         let mut guard = Guard::read(&pending(p))?;
         need(
             guard.owner == owner
@@ -255,7 +292,7 @@ pub(super) fn upgrade(
 }
 
 pub(super) fn restore(p: &Paths, package: &Package<'_>) -> io::Result<i32> {
-    let _lock = lock(p)?;
+    let _lock = lock(p).map_err(step("Lock installation"))?;
     if pending(p).try_exists()? || legacy::active(p)? {
         return Ok(4);
     }
@@ -270,7 +307,7 @@ pub(super) fn restore(p: &Paths, package: &Package<'_>) -> io::Result<i32> {
 
 pub(super) fn recover(p: &Paths, package: &Package<'_>) -> io::Result<i32> {
     security::require_system()?;
-    let _lock = lock(p)?;
+    let _lock = lock(p).map_err(step("Lock installation"))?;
     let marker = pending(p);
     if !marker.try_exists()? {
         let _ = recovery_task::update(p, false);
