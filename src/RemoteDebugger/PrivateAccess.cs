@@ -8,8 +8,7 @@ namespace RemoteDebugger;
 
 internal static class PrivateAccess
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 4096 };
+    private static readonly HttpClient Http = RdHttp.Create(TimeSpan.FromSeconds(4), 4096);
     private static readonly object StateLock = new();
 
 #if RD_NATIVE_DESKTOP

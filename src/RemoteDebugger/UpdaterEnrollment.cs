@@ -7,8 +7,7 @@ namespace RemoteDebugger;
 
 internal static class UpdaterEnrollment
 {
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = 128 * 1024 };
+    private static readonly HttpClient Http = RdHttp.Create(TimeSpan.FromSeconds(30), 128 * 1024);
 
     internal static bool Ready => File.Exists(WindowsFeed.Receipt) &&
         (string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||

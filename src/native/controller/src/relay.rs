@@ -36,6 +36,18 @@ pub(super) struct Network {
 }
 
 type Socket = WebSocketStream<TlsStream<TcpStream>>;
+
+/// Both the standalone controller and the host carry at most one 64 KiB
+/// encrypted relay message at a time. Never accept oversized fragments.
+pub fn relay_websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(8192)
+        .write_buffer_size(0)
+        .max_write_buffer_size(256 * 1024)
+        .max_message_size(Some(65536))
+        .max_frame_size(Some(65536))
+}
+
 pub(super) const WINDOWS_ORIGIN: &str = "https://remote-debugger-relay.pmelekian.workers.dev";
 const JOBS: &str = "/v1/windows/jobs";
 const CATALOG: &str = "/v1/windows/jobs/catalog";
@@ -387,15 +399,10 @@ impl Network {
                 v,
             );
         }
-        let config = WebSocketConfig::default()
-            .read_buffer_size(8192)
-            .write_buffer_size(0)
-            .max_write_buffer_size(256 * 1024)
-            .max_message_size(Some(65536))
-            .max_frame_size(Some(65536));
-        let (mut ws, _) = client_async_with_config(request, self.tls().await?, Some(config))
-            .await
-            .map_err(|_| io::Error::other("Internet session unavailable."))?;
+        let (mut ws, _) =
+            client_async_with_config(request, self.tls().await?, Some(relay_websocket_config()))
+                .await
+                .map_err(|_| io::Error::other("Internet session unavailable."))?;
         loop {
             match ws.next().await {
                 Some(Ok(Message::Text(ready))) if ready == "ready" => break,

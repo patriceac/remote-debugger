@@ -242,15 +242,25 @@ public sealed partial class AgentServer
                 delivery.SupportId != Internet.SupportId) throw new InvalidDataException("Stale machine receiver.");
             Internet.ReceiveFromStandby(delivery);
             if (delivery.Socket == null) continue;
+#if RD_NATIVE_DESKTOP
+            var socket = NativeTcp.Import(delivery.Socket);
+#else
             var socket = new Socket(new SocketInformation
             {
                 Options = SocketInformationOptions.Connected, ProtocolInformation = delivery.Socket
             });
+#endif
             if (stop.IsCancellationRequested || !SupportEnabled || !slots.Wait(0)) { socket.Dispose(); continue; }
             _ = ServeAcceptedAsync(socket);
         }
     }
 
+#if RD_NATIVE_DESKTOP
+    private async Task ServeAcceptedAsync(NativeTcp socket)
+    {
+        using (socket) await ServeAsync(socket, directSource: socket.RemoteEndPoint.Address).ConfigureAwait(false);
+    }
+#else
     private async Task ServeAcceptedAsync(Socket socket)
     {
         using (socket)
@@ -267,4 +277,5 @@ public sealed partial class AgentServer
             using (stream) await ServeAsync(stream, directSource: address);
         }
     }
+#endif
 }

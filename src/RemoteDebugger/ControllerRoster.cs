@@ -18,8 +18,7 @@ internal static class ControllerRoster
     private sealed record Reply(Row[] Devices);
     private const int Limit = 128;
 #endif
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(3), MaxResponseContentBufferSize = 128 * 1024 };
+    private static readonly HttpClient Http = RdHttp.Create(TimeSpan.FromSeconds(3), 128 * 1024);
 
 #if RD_NATIVE_DESKTOP
     internal static byte[] RequestBody(string self, string? remove = null, Row? approve = null) =>

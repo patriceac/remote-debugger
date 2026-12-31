@@ -3,6 +3,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+#if RD_NATIVE_DESKTOP
+using TcpClient = RemoteDebugger.NativeTcp;
+using TcpListener = RemoteDebugger.NativeTcpListener;
+#endif
 
 namespace RemoteDebugger;
 
@@ -72,8 +76,12 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
                 var tcp = await listener.AcceptTcpClientAsync(timeout.Token).ConfigureAwait(false);
                 try
                 {
+#if RD_NATIVE_DESKTOP
+                    if (!source.Equals(tcp.RemoteEndPoint.Address)) continue;
+#else
                     if (tcp.Client.RemoteEndPoint is not IPEndPoint peer || !source.Equals(peer.Address)) continue;
                     tcp.NoDelay = true;
+#endif
                     await TryAcceptAsync(tcp, source, timeout.Token, listener).ConfigureAwait(false);
                 }
                 finally { if (!incoming.Task.IsCompletedSuccessfully) tcp.Dispose(); }
@@ -100,13 +108,17 @@ internal sealed class PhoneWan(IPAddress phoneIp, string controllerIp) : IDispos
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             byte[] header = new byte[65];
+#if RD_NATIVE_DESKTOP
+            if (await tcp.PeekAsync(header.AsMemory(0, 1), timeout.Token).ConfigureAwait(false) == 0)
+#else
             if (await tcp.Client.ReceiveAsync(header.AsMemory(0, 1), SocketFlags.Peek, timeout.Token).ConfigureAwait(false) == 0)
+#endif
                 throw new EndOfStreamException();
             if (header[0] != (byte)'R') return false;
             var stream = tcp.GetStream();
             await stream.ReadExactlyAsync(header, timeout.Token).ConfigureAwait(false);
             string ticket = Encoding.ASCII.GetString(header, 1, 64);
-            // The returned NetworkStream owns the socket. Only the first matching callback can claim it.
+            // The returned stream owns the socket. Only the first matching callback can claim it.
             if (!Pending.TryRemove((listener, source, ticket), out var incoming) || !incoming.TrySetResult(stream)) tcp.Dispose();
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)

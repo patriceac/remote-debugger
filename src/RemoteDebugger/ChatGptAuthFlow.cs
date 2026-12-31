@@ -6,6 +6,9 @@ using System.Text;
 using System.Text.Json;
 using System.Web;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using TcpListener = RemoteDebugger.NativeTcpListener;
+#endif
 
 namespace RemoteDebugger;
 

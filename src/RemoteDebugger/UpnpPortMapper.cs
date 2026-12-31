@@ -10,8 +10,7 @@ namespace RemoteDebugger;
 internal static class UpnpPortMapper
 {
     private const string Service = "urn:schemas-upnp-org:service:";
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false })
-        { Timeout = TimeSpan.FromMilliseconds(1500), MaxResponseContentBufferSize = 128 * 1024 };
+    private static readonly HttpClient Http = RdHttp.Create(TimeSpan.FromMilliseconds(1500), 128 * 1024, gateway: true);
 
     internal static async Task<PortLease?> TryMapAsync(IPAddress local, IPAddress gateway, int port, int lifetimeSeconds, CancellationToken ct)
     {
@@ -19,8 +18,12 @@ internal static class UpnpPortMapper
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(1500);
+#if RD_NATIVE_DESKTOP
+            using var udp = new NativeUdp(new IPEndPoint(local, 0), multicast: true);
+#else
             using var udp = new UdpClient(new IPEndPoint(local, 0));
             udp.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, local.GetAddressBytes());
+#endif
             var group = new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900);
             foreach (var target in new[] { "urn:schemas-upnp-org:device:InternetGatewayDevice:1", Service + "WANIPConnection:1", Service + "WANPPPConnection:1" })
             {
@@ -47,11 +50,12 @@ internal static class UpnpPortMapper
     private static string? DiscoveryLocation(byte[] packet)
     {
 #if RD_NATIVE_DESKTOP
-        if (NativeStandby.Installed) return NativeNetwork.DiscoveryLocation(packet);
-#endif
+        return NativeNetwork.DiscoveryLocation(packet);
+#else
         var lines = Encoding.ASCII.GetString(packet).Split('\n');
         if (!lines[0].StartsWith("HTTP/1.1 200 ", StringComparison.OrdinalIgnoreCase)) return null;
         return lines.FirstOrDefault(l => l.StartsWith("LOCATION:", StringComparison.OrdinalIgnoreCase))?[9..].Trim();
+#endif
     }
 
     private static bool OnGateway(Uri url, IPAddress gateway) =>
@@ -120,10 +124,11 @@ internal static class UpnpPortMapper
                 var code = envelope.Descendants().FirstOrDefault(e => e.Name.LocalName == "errorCode")?.Value.Trim();
                 int fault =
 #if RD_NATIVE_DESKTOP
-                    NativeStandby.Installed ? NativeNetwork.UpnpFault(action, code) :
-#endif
+                    NativeNetwork.UpnpFault(action, code);
+#else
                     action == "GetSpecificPortMappingEntry" && code == "714" ? 714 :
                     action == "AddPortMapping" && code == "718" ? 718 : 0;
+#endif
                 if (fault == 714) return null;
                 if (fault == 718) throw new PortConflictException();
             }

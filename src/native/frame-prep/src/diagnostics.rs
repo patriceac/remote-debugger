@@ -111,7 +111,7 @@ fn rows(mut list: Vec<Value>) -> Value {
 }
 
 // SAFETY: the pointer belongs to the current Windows enumeration buffer.
-unsafe fn wide(p: *const u16) -> String {
+pub(super) unsafe fn wide(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
     }

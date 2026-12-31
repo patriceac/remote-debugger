@@ -13,6 +13,9 @@ using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
 using AdaptiveFrameRate = RemoteDebugger.NativePacing;
+using TcpClient = RemoteDebugger.NativeTcp;
+using TcpListener = RemoteDebugger.NativeTcpListener;
+using UdpClient = RemoteDebugger.NativeUdp;
 using RpcConnectionPool = RemoteDebugger.NativeRpcPool;
 using Wire = RemoteDebugger.NativeRpc;
 #else
@@ -759,9 +762,16 @@ public sealed partial class AgentServer : IDisposable
             while (!stop.IsCancellationRequested)
             {
                 var tcp = await activeListener.AcceptTcpClientAsync(stop.Token);
+#if RD_NATIVE_DESKTOP
+                bool remoteAllowed = privateNetworkEnabled || IsLocalPeer(tcp.RemoteEndPoint.Address);
+#else
                 bool remoteAllowed = privateNetworkEnabled || tcp.Client.RemoteEndPoint is IPEndPoint remote && IsLocalPeer(remote.Address);
+#endif
                 if (!remoteAllowed || !slots.Wait(0)) { tcp.Dispose(); continue; }
-                tcp.NoDelay = true; _ = ServeAsync(tcp);
+#if !RD_NATIVE_DESKTOP
+                tcp.NoDelay = true;
+#endif
+                _ = ServeAsync(tcp);
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
@@ -796,15 +806,23 @@ public sealed partial class AgentServer : IDisposable
             if (IPAddress.TryParse(value, out var address) && address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(address))
                 hosts.Add(address.ToString());
         }
+#if RD_NATIVE_DESKTOP
+        foreach (var address in NativeUdp.LocalAddresses()) Add(address);
+#else
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(x => x.OperationalStatus == OperationalStatus.Up))
             foreach (var address in nic.GetIPProperties().UnicastAddresses.Where(x => x.Address.AddressFamily == AddressFamily.InterNetwork))
                 Add(address.Address.ToString());
+#endif
         if (Internet?.PublicIp is { Length: > 0 } publicIp) Add(publicIp);
         return hosts.Select(host => new DirectEndpoint(host, Port)).ToArray();
     }
     private async Task ServeAsync(TcpClient tcp)
     {
+#if RD_NATIVE_DESKTOP
+        var source = tcp.RemoteEndPoint.Address;
+#else
         var source = (tcp.Client.RemoteEndPoint as IPEndPoint)?.Address;
+#endif
         if (await PhoneWan.TryAcceptAsync(tcp, source, stop.Token)) { slots.Release(); return; }
         using (tcp) await ServeAsync(tcp.GetStream(), directSource: source);
     }

@@ -6,6 +6,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using RelaySocket = RemoteDebugger.NativeWebSocket;
+#else
+using RelaySocket = System.Net.WebSockets.ClientWebSocket;
+#endif
 
 namespace RemoteDebugger;
 
@@ -40,8 +45,7 @@ public sealed record InternetSettings(string RelayUrl,
     public async Task<List<Peer>> FindAsync(CancellationToken ct = default, string? controllerRoot = null)
     {
         Validate();
-        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-        { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 16384 };
+        using var http = RdHttp.Create(TimeSpan.FromSeconds(10), 16384);
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(RelayUrl), "/v1/clients"));
         DeviceProof.Authorize(request, [], controllerRoot ?? Vault.DefaultRoot, this);
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
@@ -158,15 +162,22 @@ public sealed record InternetSettings(string RelayUrl,
                 DeviceWanAddress.Load(root, peer.Fingerprint), peer.Platform);
     }
 
-    internal ClientWebSocket Socket(Uri uri, string root, string? sessionKey = null)
+    internal RelaySocket Socket(Uri uri, string root, string? sessionKey = null,
+        Dictionary<string, string>? additional = null)
     {
         Validate();
+        var headers = DeviceProof.Sign(root, "GET", uri.PathAndQuery, [], sessionKey);
+        if (sessionKey != null) headers.Add("X-Session-Key", sessionKey);
+        if (additional != null)
+            foreach (var header in additional) headers.Add(header.Key, header.Value);
+#if RD_NATIVE_DESKTOP
+        return new NativeWebSocket(headers);
+#else
         var socket = new ClientWebSocket();
-        foreach (var header in DeviceProof.Sign(root, "GET", uri.PathAndQuery, [], sessionKey))
-            socket.Options.SetRequestHeader(header.Key, header.Value);
-        if (sessionKey != null) socket.Options.SetRequestHeader("X-Session-Key", sessionKey);
+        foreach (var header in headers) socket.Options.SetRequestHeader(header.Key, header.Value);
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         return socket;
+#endif
     }
     internal Dictionary<string, string> ControllerHeaders(string path, string root)
     {
@@ -199,6 +210,9 @@ public static class ConnectionTransport
 
     private static async Task<Stream> OpenTcpAsync(string host, int port, CancellationToken ct)
     {
+#if RD_NATIVE_DESKTOP
+        return await NativeTcp.ConnectAsync(host, port, ct).ConfigureAwait(false);
+#else
         var tcp = new TcpClient { NoDelay = true };
         try
         {
@@ -209,6 +223,7 @@ public static class ConnectionTransport
             return tcp.GetStream();
         }
         catch { tcp.Dispose(); throw; }
+#endif
     }
 
     private static async Task<Stream> OpenRelayAsync(Connection target, CancellationToken ct, string controllerRoot)
@@ -217,11 +232,9 @@ public static class ConnectionTransport
         if (settings == null || new Uri(settings.RelayUrl) != new Uri(target.RelayUrl))
             throw new IOException(UiText.InternetSetupRequired);
         var address = settings.Address(target.Host, "connect");
-        var socket = settings.Socket(address, controllerRoot);
+        var socket = settings.Socket(address, controllerRoot, additional: settings.ControllerHeaders(address.PathAndQuery, controllerRoot));
         try
         {
-            foreach (var header in settings.ControllerHeaders(address.PathAndQuery, controllerRoot))
-                socket.Options.SetRequestHeader(header.Key, header.Value);
             await socket.ConnectAsync(address, ct).ConfigureAwait(false);
             string ready = await WebSocketStream.ReadTextAsync(socket, ct).ConfigureAwait(false);
             if (ready != "ready") throw new IOException("Internet session unavailable.");
@@ -378,7 +391,7 @@ public sealed partial class InternetAgent : IDisposable
     private readonly Func<Stream, Task> accept;
     private readonly string fingerprint;
     private readonly CancellationTokenSource stop = new();
-    private volatile ClientWebSocket? control;
+    private volatile RelaySocket? control;
 #if !RD_NATIVE_DESKTOP
     private readonly SemaphoreSlim channels = new(12);
     private volatile bool enabled = true;
@@ -466,16 +479,18 @@ public sealed partial class InternetAgent : IDisposable
             try
             {
                 var address = settings.Address(invitation.Id, plan.Path);
-                using var socket = settings.Socket(address, root, invitation.Key);
+                var headers = new Dictionary<string, string> { ["X-Computer-Name"] = Uri.EscapeDataString(Environment.MachineName) };
+                if (plan.Wan) headers.Add("X-Automatic-WAN", "1");
+                if (fingerprint.Length > 0) headers.Add("X-Computer-Fingerprint", fingerprint);
+                using var socket = settings.Socket(address, root, invitation.Key, headers);
+#if !RD_NATIVE_DESKTOP
                 socket.Options.CollectHttpResponseDetails = settings.SecurityId.Length > 0;
-                socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
-                if (plan.Wan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
-                if (fingerprint.Length > 0) socket.Options.SetRequestHeader("X-Computer-Fingerprint", fingerprint);
+#endif
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(plan.Connect);
                 control = socket;
                 if (!Current(plan)) continue;
                 try { await socket.ConnectAsync(address, connect.Token).ConfigureAwait(false); }
-                catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Gone && Removed != null)
+                catch (WebSocketException) when (settings.SecurityId.Length > 0 && socket.HttpStatusCode == HttpStatusCode.Gone && Removed != null)
                 {
                     Removed.Invoke();
                     return;
@@ -505,7 +520,7 @@ public sealed partial class InternetAgent : IDisposable
 #else
         TimeSpan.FromSeconds(Math.Min(300, Math.Pow(2, Math.Clamp((long)failures - 1, 0, 9))) * (0.8 + 0.2 * Math.Clamp(jitter, 0, 1)));
 #endif
-    private async Task PulseAsync(ClientWebSocket socket, int interval, CancellationToken ct)
+    private async Task PulseAsync(RelaySocket socket, int interval, CancellationToken ct)
     {
         while (true)
         {

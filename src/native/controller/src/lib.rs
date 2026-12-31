@@ -26,6 +26,7 @@ pub use enrollment::{admin_message, checked_authority, device_fingerprint, is_ad
 pub use phone::{PhoneMatch, PhonePairing, PhoneQr};
 pub use preferences::{DeviceOptions, WakeSettings};
 use relay::Network;
+pub use relay::relay_websocket_config;
 pub use session::Session;
 pub use session::clipboard::Clipboard;
 pub use session::files::{TransferProgress, VerifiedTransfer};

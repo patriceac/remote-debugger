@@ -19,6 +19,13 @@ internal static class WakeOnLan
         return string.Join(":", Enumerable.Range(0, 6).Select(i => hex.Substring(i * 2, 2)));
     }
 
+#if RD_NATIVE_DESKTOP
+    internal static WakeAdapter[] GetAdapters()
+    {
+        try { return NativeUdp.WakeAdapters(); }
+        catch (IOException) { return []; }
+    }
+#else
     internal static byte[] CreatePacket(string macAddress)
     {
         byte[] mac = Convert.FromHexString(NormalizeMac(macAddress).Replace(":", ""));
@@ -45,11 +52,15 @@ internal static class WakeOnLan
             .Select(a => new WakeAdapter(n.Name, NormalizeMac(n.GetPhysicalAddress().ToString()), a.Address.ToString(),
                 new IPAddress(a.Address.GetAddressBytes().Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip | ~mask)).ToArray()).ToString())))
         .Take(32).ToArray();
+#endif
 
     internal static async Task<WakeSendResult> SendAsync(string macAddress, string destination, int port, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var settings = DeviceWakeSettings.Validate(new(macAddress, destination, port));
+#if RD_NATIVE_DESKTOP
+        return await NativeUdp.WakeAsync(settings, ct).ConfigureAwait(false);
+#else
         byte[] packet = CreatePacket(settings.MacAddress);
         var endpoints = new List<(IPAddress? Local, IPAddress Target)>();
         if (settings.Destination.Length == 0)
@@ -78,5 +89,6 @@ internal static class WakeOnLan
         }
         if (sent == 0) throw new IOException(UiText.WakeSendFailed, lastError);
         return new(sent, destinations.ToArray(), settings.Port);
+#endif
     }
 }

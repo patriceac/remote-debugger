@@ -23,43 +23,35 @@ internal static class UdpPortMapper
         {
             byte[] request;
 #if RD_NATIVE_DESKTOP
-            if (NativeStandby.Installed)
-                request = NativeNetwork.MapRequest(local, port, lifetimeSeconds, suggestedPort, suggestedAddress, nonce);
-            else
+            request = NativeNetwork.MapRequest(local, port, lifetimeSeconds, suggestedPort, suggestedAddress, nonce);
+#else
+            request = new byte[60];
+            request[0] = 2;
+            request[1] = 1;
+            WriteInt32BigEndian(request.AsSpan(4), lifetimeSeconds);
+            local.MapToIPv6().GetAddressBytes().CopyTo(request, 8);
+            nonce.CopyTo(request, 24);
+            request[36] = (byte)ProtocolType.Tcp;
+            WriteUInt16BigEndian(request.AsSpan(40), (ushort)port);
+            WriteUInt16BigEndian(request.AsSpan(42), (ushort)suggestedPort);
+            suggestedAddress.MapToIPv6().GetAddressBytes().CopyTo(request, 44);
 #endif
-            {
-                request = new byte[60];
-                request[0] = 2;
-                request[1] = 1;
-                WriteInt32BigEndian(request.AsSpan(4), lifetimeSeconds);
-                local.MapToIPv6().GetAddressBytes().CopyTo(request, 8);
-                nonce.CopyTo(request, 24);
-                request[36] = (byte)ProtocolType.Tcp;
-                WriteUInt16BigEndian(request.AsSpan(40), (ushort)port);
-                WriteUInt16BigEndian(request.AsSpan(42), (ushort)suggestedPort);
-                suggestedAddress.MapToIPv6().GetAddressBytes().CopyTo(request, 44);
-            }
 
             var reply = await ExchangeAsync(request, token);
             int seconds;
 #if RD_NATIVE_DESKTOP
-            if (NativeStandby.Installed)
-            {
-                seconds = NativeNetwork.ReplySeconds(request, reply);
-                if (seconds == -1) return await NatPmpAsync(port, token);
-                if (reply == null || seconds <= 0) return null;
-            }
-            else
+            seconds = NativeNetwork.ReplySeconds(request, reply);
+            if (seconds == -1) return await NatPmpAsync(port, token);
+            if (reply == null || seconds <= 0) return null;
+#else
+            // Some older NAT-PMP gateways silently drop PCP instead of reporting Unsupported Version.
+            if (suggestedPort == 0 && (reply == null || reply is [0, 0x81, 0, 1, ..]))
+                return await NatPmpAsync(port, token);
+            if (reply is not [2, 0x81, _, 0, ..] || reply.Length is < 60 or > 1100 || reply.Length % 4 != 0 ||
+                !reply.AsSpan(24, 12).SequenceEqual(nonce) || reply[36] != (byte)ProtocolType.Tcp ||
+                ReadUInt16BigEndian(reply.AsSpan(40)) != port) return null;
+            seconds = ReadInt32BigEndian(reply.AsSpan(4));
 #endif
-            {
-                // Some older NAT-PMP gateways silently drop PCP instead of reporting Unsupported Version.
-                if (suggestedPort == 0 && (reply == null || reply is [0, 0x81, 0, 1, ..]))
-                    return await NatPmpAsync(port, token);
-                if (reply is not [2, 0x81, _, 0, ..] || reply.Length is < 60 or > 1100 || reply.Length % 4 != 0 ||
-                    !reply.AsSpan(24, 12).SequenceEqual(nonce) || reply[36] != (byte)ProtocolType.Tcp ||
-                    ReadUInt16BigEndian(reply.AsSpan(40)) != port) return null;
-                seconds = ReadInt32BigEndian(reply.AsSpan(4));
-            }
 
             var address = new IPAddress(reply.AsSpan(44, 16));
             int mapped = ReadUInt16BigEndian(reply.AsSpan(42));
@@ -77,36 +69,26 @@ internal static class UdpPortMapper
             if (address == null) return null;
             byte[] request;
 #if RD_NATIVE_DESKTOP
-            if (NativeStandby.Installed)
-            {
-                if (NativeNetwork.ReplySeconds(inquiry, address) != 1) return null;
-                request = NativeNetwork.MapRequest(local, port, lifetimeSeconds, suggestedPort);
-            }
-            else
+            if (NativeNetwork.ReplySeconds(inquiry, address) != 1) return null;
+            request = NativeNetwork.MapRequest(local, port, lifetimeSeconds, suggestedPort);
+#else
+            if (address is not [0, 0x80, 0, 0, ..] || address.Length != 12) return null;
+            request = new byte[12];
+            request[1] = 2;
+            WriteUInt16BigEndian(request.AsSpan(4), (ushort)port);
+            WriteUInt16BigEndian(request.AsSpan(6), (ushort)suggestedPort);
+            WriteInt32BigEndian(request.AsSpan(8), lifetimeSeconds);
 #endif
-            {
-                if (address is not [0, 0x80, 0, 0, ..] || address.Length != 12) return null;
-                request = new byte[12];
-                request[1] = 2;
-                WriteUInt16BigEndian(request.AsSpan(4), (ushort)port);
-                WriteUInt16BigEndian(request.AsSpan(6), (ushort)suggestedPort);
-                WriteInt32BigEndian(request.AsSpan(8), lifetimeSeconds);
-            }
             var reply = await ExchangeAsync(request, token);
             if (reply == null) return null;
             int seconds;
 #if RD_NATIVE_DESKTOP
-            if (NativeStandby.Installed)
-            {
-                seconds = NativeNetwork.ReplySeconds(request, reply);
-                if (seconds <= 0) return null;
-            }
-            else
+            seconds = NativeNetwork.ReplySeconds(request, reply);
+            if (seconds <= 0) return null;
+#else
+            if (reply is not [0, 0x82, 0, 0, ..] || reply.Length != 16 || ReadUInt16BigEndian(reply.AsSpan(8)) != port) return null;
+            seconds = ReadInt32BigEndian(reply.AsSpan(12));
 #endif
-            {
-                if (reply is not [0, 0x82, 0, 0, ..] || reply.Length != 16 || ReadUInt16BigEndian(reply.AsSpan(8)) != port) return null;
-                seconds = ReadInt32BigEndian(reply.AsSpan(12));
-            }
             int mapped = ReadUInt16BigEndian(reply.AsSpan(10));
             if (mapped == 0 || seconds <= 0) return null;
             request.AsSpan(6).Clear();
@@ -116,6 +98,9 @@ internal static class UdpPortMapper
         async Task<byte[]?> ExchangeAsync(byte[] request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+#if RD_NATIVE_DESKTOP
+            return await NativeUdp.ExchangeAsync(local, gateway, request, token).ConfigureAwait(false);
+#else
             try
             {
                 using var udp = new UdpClient(new IPEndPoint(local, 0));
@@ -134,6 +119,7 @@ internal static class UdpPortMapper
             }
             catch (SocketException) { }
             return null;
+#endif
         }
     }
 }

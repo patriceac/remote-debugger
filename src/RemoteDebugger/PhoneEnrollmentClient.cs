@@ -29,8 +29,7 @@ internal sealed class PhoneEnrollmentClient(string root, InternetSettings relay)
         }
     }
 
-    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 16384 };
+    private static readonly HttpClient Http = RdHttp.Create(TimeSpan.FromSeconds(10), 16384);
     private static string Name => Environment.MachineName;
     internal static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 

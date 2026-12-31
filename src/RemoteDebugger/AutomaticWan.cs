@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+#if RD_NATIVE_DESKTOP
+using TcpListener = RemoteDebugger.NativeTcpListener;
+#endif
 
 namespace RemoteDebugger;
 
@@ -16,14 +19,16 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
     private const int UpnpLeaseSeconds = 1800;
     internal static int RenewalSeconds(int granted) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? NativeNetwork.RenewalSeconds(granted) :
-#endif
+        NativeNetwork.RenewalSeconds(granted);
+#else
         Math.Clamp(granted / 2, 1, UpnpLeaseSeconds / 2);
+#endif
     internal static int RetrySeconds(int failures) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? NativeNetwork.RetrySeconds(failures) :
-#endif
+        NativeNetwork.RetrySeconds(failures);
+#else
         failures switch { 1 => 2, 2 => 5, 3 => 15, 4 => 30, _ => 60 };
+#endif
     private readonly object sync = new();
     private CancellationTokenSource? lifetime;
     private volatile Task worker = Task.CompletedTask;
@@ -47,19 +52,21 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
 
     internal static bool IsPrivate(IPAddress address) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? NativeNetwork.IsPrivate(address) :
-#endif
+        NativeNetwork.IsPrivate(address);
+#else
         address.GetAddressBytes() is
         [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
+#endif
 
     internal static bool IsPublic(IPAddress address) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? NativeNetwork.IsPublic(address) :
-#endif
+        NativeNetwork.IsPublic(address);
+#else
         !IsPrivate(address) &&
         address.GetAddressBytes() is [> 0 and < 224 and not 127, _, _, _] and not
             ([100, >= 64 and <= 127, _, _] or [169, 254, _, _] or [192, 0, 0 or 2, _] or
              [198, 18 or 19, _, _] or [198, 51, 100, _] or [203, 0, 113, _]);
+#endif
 
     internal async Task<DirectEndpoint?> RequestAsync(string source, string publicIp, CancellationToken grant, CancellationToken stop)
     {
@@ -112,6 +119,11 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
         try
         {
             NetworkChange.NetworkAddressChanged += NetworkChanged;
+#if RD_NATIVE_DESKTOP
+            var selected = await NativeUdp.RouteAsync(remote, ct).ConfigureAwait(false);
+            if (selected == null) return;
+            var (local, gateway) = selected.Value;
+#else
             // UDP connect selects the OS route without sending anything to the controller.
             using var route = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             route.Connect(remote, 443);
@@ -121,6 +133,7 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
                 .Select(n => n.GetIPProperties()).FirstOrDefault(n => n.UnicastAddresses.Any(a => a.Address.Equals(local)));
             var gateway = adapter?.GatewayAddresses.Select(g => g.Address).FirstOrDefault(IsPrivate);
             if (gateway == null) return;
+#endif
 
             using var start = CancellationTokenSource.CreateLinkedTokenSource(ct);
             start.CancelAfter(TimeSpan.FromSeconds(9));
@@ -142,14 +155,11 @@ internal sealed class AutomaticWan(bool phoneCallback = false)
             {
                 IPAddress.TryParse(publicIp, out var observed);
 #if RD_NATIVE_DESKTOP
-                if (NativeStandby.Installed)
-                {
-                    if (!NativeNetwork.WanMatch(lease.ExternalAddress, remote, observed)) break;
-                }
-                else
-#endif
+                if (!NativeNetwork.WanMatch(lease.ExternalAddress, remote, observed)) break;
+#else
                 if (!IsPublic(lease.ExternalAddress) || lease.ExternalAddress.Equals(remote) ||
                     observed != null && IsPublic(observed) && !observed.Equals(lease.ExternalAddress)) break;
+#endif
                 endpoint = new(lease.ExternalAddress.ToString(), lease.ExternalPort);
                 ready!.TrySetResult();
                 var refresh = Task.Delay(TimeSpan.FromSeconds(RenewalSeconds(lease.LifetimeSeconds)), ct);

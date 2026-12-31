@@ -75,6 +75,8 @@ mod routing;
 mod rpc;
 #[cfg(windows)]
 mod tls;
+#[cfg(windows)]
+mod transport;
 mod pacing;
 #[cfg(windows)]
 #[path = "../../support-service/src/pipe_io.rs"]

@@ -275,53 +275,62 @@ impl Controller {
     ) -> io::Result<Value> {
         authorize()?;
         self.runtime.block_on(async {
-            timeout(Duration::from_secs(20), async {
-                let packet = packet(&shown.mac_address)?;
-                let destinations = destinations(shown).await?;
-                authorize()?;
-                if destinations.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NetworkUnreachable,
-                        "No IPv4 network is available to send wake packets.",
-                    ));
-                }
-                let mut sent = 0;
-                let mut targets = Vec::new();
-                for (source, address) in destinations {
-                    let Ok(socket) = UdpSocket::bind((source, 0)).await else {
-                        continue;
-                    };
-                    if socket.set_broadcast(true).is_err() {
-                        continue;
-                    }
-                    let before = sent;
-                    for _ in 0..3 {
-                        if socket
-                            .send_to(&packet, (address, shown.port))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                        sent += 1;
-                    }
-                    // Like WakeOnLan.SendAsync, count partial sends, but only
-                    // list a destination once a full burst was successful.
-                    if sent - before == 3 && !targets.contains(&address) {
-                        targets.push(address);
-                    }
-                }
-                if sent == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "Wake packets could not be sent.",
-                    ));
-                }
-                Ok(json!({"packetsSent":sent,"destinations":targets,"port":shown.port}))
-            })
-            .await
-            .map_err(expired)?
+            timeout(Duration::from_secs(20), shown.transmit(authorize))
+                .await
+                .map_err(expired)?
         })
+    }
+}
+
+impl WakeSettings {
+    /// Local packet delivery for an already authorized receiver operation.
+    /// No remote helper or saved grant is selected here.
+    pub async fn send_local(self) -> io::Result<Value> {
+        if !self.helper_fingerprint.is_empty() {
+            return Err(denied());
+        }
+        self.validated()?.transmit(|| Ok(())).await
+    }
+
+    async fn transmit(&self, authorize: impl Fn() -> io::Result<()>) -> io::Result<Value> {
+        let packet = packet(&self.mac_address)?;
+        let destinations = destinations(self).await?;
+        authorize()?;
+        if destinations.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NetworkUnreachable,
+                "No IPv4 network is available to send wake packets.",
+            ));
+        }
+        let mut sent = 0;
+        let mut targets = Vec::new();
+        for (source, address) in destinations {
+            let Ok(socket) = UdpSocket::bind((source, 0)).await else {
+                continue;
+            };
+            if socket.set_broadcast(true).is_err() {
+                continue;
+            }
+            let before = sent;
+            for _ in 0..3 {
+                if socket.send_to(&packet, (address, self.port)).await.is_err() {
+                    break;
+                }
+                sent += 1;
+            }
+            // Like WakeOnLan.SendAsync, count partial sends, but only
+            // list a destination once a full burst was successful.
+            if sent - before == 3 && !targets.contains(&address) {
+                targets.push(address);
+            }
+        }
+        if sent == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Wake packets could not be sent.",
+            ));
+        }
+        Ok(json!({"packetsSent":sent,"destinations":targets,"port":self.port}))
     }
 }
 
