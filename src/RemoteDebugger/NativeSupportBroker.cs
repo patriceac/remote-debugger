@@ -12,7 +12,7 @@ namespace RemoteDebugger;
 // existing verified Windows identity and typed handlers for one connection.
 internal static class NativeSupportBroker
 {
-    internal static readonly nint Module = SupportInstaller.UpdateGuard.LoadService();
+    private static readonly nint Module = SupportInstaller.UpdateGuard.LoadService();
     private delegate void Client(nint pipe, int pid, long ticks, int session, nint sid, nint image);
     [Flags] private enum WireFlags { Keep = 1, Lease = 2, Error = 4, Close = 8 }
     [StructLayout(LayoutKind.Sequential)]
@@ -42,7 +42,7 @@ internal static class NativeSupportBroker
     private delegate int Listener(byte[] security, SafeWaitHandle stop, SafeWaitHandle ready, Client accept);
     private delegate void Pump(nint pipe, SafeWaitHandle stop, Exchange exchange);
     private delegate int Schedule(byte[] operation, int length, int flags, out int slot);
-    private static T Export<T>(string name) where T : Delegate =>
+    internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Listener Listen = Export<Listener>("rd_broker_listen");
     private static readonly Pump Serve = Export<Pump>("rd_broker_serve");

@@ -60,8 +60,7 @@ internal static class RuntimeCache
             if (InstalledImages.ConnectionHash(app, InstalledImages.RecordPath, app, SupportPlatformPaths.ServiceExecutable) != hash) return;
 #if RD_NATIVE_DESKTOP
             // Only pass the verified host's extraction ID, never a caller-selected filesystem root.
-            var cleanup = Marshal.GetDelegateForFunctionPointer<Cleanup>(
-                NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_runtime_cache_after_commit"));
+            var cleanup = NativeSupportBroker.Export<Cleanup>("rd_runtime_cache_after_commit");
             byte[] name = Encoding.UTF8.GetBytes(active.Name), digest = Encoding.UTF8.GetBytes(hash);
             if (cleanup(temp, name, name.Length, digest, digest.Length) != 1) throw new IOException();
 #else

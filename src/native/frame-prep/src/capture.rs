@@ -160,11 +160,10 @@ pub unsafe extern "system" fn rd_capture_region(
     let layout = unsafe { slice::from_raw_parts(name, len as usize) };
     let compare = pool.layout == layout;
     let result = unsafe {
-        crate::rd_frame_jpeg_region(
+        crate::region::update(
             source,
             stride,
-            size.width,
-            size.height,
+            (size.width, size.height),
             pixels.cast(),
             size.width * size.height,
             i32::from(compare),

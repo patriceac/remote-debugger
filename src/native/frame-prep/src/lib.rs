@@ -115,7 +115,6 @@ mod user_software;
 mod viewer;
 #[cfg(windows)]
 mod wgc;
-pub use region::rd_frame_jpeg_region;
 #[cfg(test)]
 mod tests;
 
@@ -187,38 +186,6 @@ fn equal(a: &[u8], b: &[u8]) -> bool {
         return unsafe { avx2::equal(a, b) };
     }
     a == b
-}
-
-/// # Safety
-/// Both locked inputs must have height readable rows of width * 4 initialized
-/// bytes. Inputs may alias. Alpha participates, row padding does not.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_same(
-    a: *const u8,
-    a_stride: i32,
-    b: *const u8,
-    b_stride: i32,
-    width: i32,
-    height: i32,
-) -> i32 {
-    let (Some(a), Some(b)) = (
-        Rows::new(a, a_stride, width, height),
-        Rows::new(b, b_stride, width, height),
-    ) else {
-        return -1;
-    };
-    // Both rows have the same byte count. Packed buffers in the same
-    // orientation are one continuous span, including bottom-up pairs.
-    unsafe {
-        if a.packed() && a.stride == b.stride {
-            let len = a.end - a.low;
-            return equal(
-                slice::from_raw_parts(a.lowest_row(), len),
-                slice::from_raw_parts(b.lowest_row(), len),
-            ) as i32;
-        }
-        (0..a.height).all(|y| equal(a.row(y), b.row(y))) as i32
-    }
 }
 
 /// # Safety

@@ -278,6 +278,7 @@ fn run(
     };
     match route {
         "Reject" => return Ok(2),
+        "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
         "Cli" => {
             invoke(&json!({"action":"Cli"}))?;
             let (code, text) = cli::run(request, cancel, invoke);
@@ -430,6 +431,15 @@ mod tests {
 
     #[test]
     fn setup_routes_are_exact_and_never_open_a_workspace() {
+        let retired = cli::Request {
+            args: vec!["--elevated-job".into(), "ignored".into()],
+            root: std::env::temp_dir(),
+            installed: true,
+        };
+        assert_eq!(
+            run(retired, &|_| unreachable!(), &|| false, &|_| unreachable!()).unwrap(),
+            3
+        );
         assert_eq!(
             plan(&["--installer-begin-upgrade", "42"]),
             json!({"route":"Upgrade","pid":42})

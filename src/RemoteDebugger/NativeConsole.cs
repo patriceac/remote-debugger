@@ -42,14 +42,12 @@ internal static class NativeConsole
     internal delegate void ExitedCall(ref Lease lease, long now, int code);
     internal delegate Launch HelperCall(in Lease lease, ReceiverMode mode, int session, int running, long now, long signedOutAt);
     internal delegate int ConnectionCall(ReceiverMode mode, int session, int owner, int alive);
-    private static T Export<T>(string name) where T : Delegate =>
-        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name));
-    internal static readonly ObserveCall Observe = Export<ObserveCall>("rd_console_observe");
-    internal static readonly ExitedCall Exited = Export<ExitedCall>("rd_console_exited");
-    internal static readonly HelperCall Helper = Export<HelperCall>("rd_console_helper");
-    internal static readonly ConnectionCall Connection = Export<ConnectionCall>("rd_console_connection");
-    internal static readonly CurrentCall Current = Export<CurrentCall>("rd_console_current");
-    internal static readonly AttachCall Attach = Export<AttachCall>("rd_console_attach");
+    internal static readonly ObserveCall Observe = NativeSupportBroker.Export<ObserveCall>("rd_console_observe");
+    internal static readonly ExitedCall Exited = NativeSupportBroker.Export<ExitedCall>("rd_console_exited");
+    internal static readonly HelperCall Helper = NativeSupportBroker.Export<HelperCall>("rd_console_helper");
+    internal static readonly ConnectionCall Connection = NativeSupportBroker.Export<ConnectionCall>("rd_console_connection");
+    internal static readonly CurrentCall Current = NativeSupportBroker.Export<CurrentCall>("rd_console_current");
+    internal static readonly AttachCall Attach = NativeSupportBroker.Export<AttachCall>("rd_console_attach");
 }
 
 // Broker and desktop export the same read-only token and WTS functions.
@@ -59,7 +57,7 @@ internal static class NativeConsoleIdentity
     internal static TResult Call<T, TResult>(string name, Func<T, TResult> call) where T : Delegate
     {
         if (SupportService.UsingNativeBroker)
-            return call(Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name)));
+            return call(NativeSupportBroker.Export<T>(name));
         if (NativeStandby.Installed) return call(NativeFrames.Export<T>(name));
         return SupportInstaller.UpdateGuard.WithInstallModule(name, call);
     }

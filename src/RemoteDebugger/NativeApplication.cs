@@ -138,7 +138,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
             case "PresenceTray": return ConsoleShare.Run(args[1], presenceTray: true);
             case "ShareDesktop": return ConsoleShare.Run(args[1]);
             case "UnattendedAgent": return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
-            case "ElevatedJob": return ElevatedJob.ExecuteAsync(args[1]).GetAwaiter().GetResult();
             case "UiJob":
                 Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2);
                 return UiAutomationJob.Execute(args[1]);

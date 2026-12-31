@@ -1,11 +1,11 @@
 //! One adaptive sender owns its comparison baseline, fallback history and
 //! complete wire packet. The host writes the packet after releasing the bitmap.
-use super::{HEADER, MAX_BODY, Metadata, rd_stream_patch, write_header};
+use super::{HEADER, MAX_BODY, Metadata, patch_limit, write_header};
 use crate::{
     Rows,
     capture::{Pool, Size, rd_capture_create, rd_capture_dimensions, rd_capture_region},
     encoder::{Codec, rd_frame_h264_encode},
-    pacing::rd_frame_fallback,
+    pacing::should_fallback,
 };
 use std::{io::ErrorKind, ptr, slice, time::Instant};
 
@@ -109,7 +109,7 @@ impl Sender {
             return Err(INVALID);
         }
         let video = codec.is_some();
-        let limit = rd_stream_patch(
+        let limit = patch_limit(
             width,
             height,
             p.max_width,
@@ -162,11 +162,8 @@ impl Sender {
             };
             if packet.is_null() || !(1..=(MAX_BODY - HEADER) as i32).contains(&length) {
                 *fallback = 1;
-            } else if rd_frame_fallback(
-                start.elapsed().as_secs_f64() * 1000.,
-                p.fps,
-                &mut self.slow,
-            ) != 0
+            } else if should_fallback(start.elapsed().as_secs_f64() * 1000., p.fps, &mut self.slow)
+                != 0
             {
                 *fallback = 2;
             } else {

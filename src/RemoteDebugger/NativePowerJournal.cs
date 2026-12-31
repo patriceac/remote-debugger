@@ -1,5 +1,4 @@
 #if RD_NATIVE_DESKTOP
-using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using RemoteDebugger.Core;
@@ -14,11 +13,9 @@ internal static class NativePowerJournal
     internal enum Cleanup { Disable = 1, ClearSecret, Restore, ReleaseOwner }
     private delegate int Apply(Cleanup step);
     private delegate int Finish(int once, Apply apply);
-    private static T Export<T>(string name) where T : Delegate =>
-        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name));
-    private static readonly Read ReadRecord = Export<Read>("rd_power_journal_load");
-    private static readonly Write WriteRecord = Export<Write>("rd_power_journal_save");
-    private static readonly Finish FinishRecord = Export<Finish>("rd_power_journal_finish");
+    private static readonly Read ReadRecord = NativeSupportBroker.Export<Read>("rd_power_journal_load");
+    private static readonly Write WriteRecord = NativeSupportBroker.Export<Write>("rd_power_journal_save");
+    private static readonly Finish FinishRecord = NativeSupportBroker.Export<Finish>("rd_power_journal_finish");
 
     // Bind exactly the same camel-case fields that Rust validates before
     // offering a candidate. Reject malformed nested records and try the backup.

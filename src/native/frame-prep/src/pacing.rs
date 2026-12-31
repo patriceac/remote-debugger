@@ -18,8 +18,7 @@ pub struct Cadence {
     recovery: i32,
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_frame_observe(state: &mut Cadence, requested: i32, work_ms: f64) {
+pub(super) fn observe_work(state: &mut Cadence, requested: i32, work_ms: f64) {
     let cap = fps(requested);
     if state.rate == 0 {
         state.rate = cap;
@@ -52,15 +51,13 @@ pub extern "system" fn rd_frame_observe(state: &mut Cadence, requested: i32, wor
     };
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_frame_idle_ms(unchanged: i32, requested: i32, paced: i32) -> i32 {
+pub(super) fn idle_ms(unchanged: i32, requested: i32, paced: i32) -> i32 {
     let rate = fps(if unchanged < 2 { requested } else { paced });
     let shift = (unchanged.wrapping_add(1).max(0) / 3).min(5);
     ((1000 / rate) << shift).min(1000)
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_frame_fallback(encode_ms: f64, rate: i32, slow: &mut i32) -> i32 {
+pub(super) fn should_fallback(encode_ms: f64, rate: i32, slow: &mut i32) -> i32 {
     let budget = (1000.0 / fps(rate) as f64 * 0.75).max(50.0);
     *slow = if encode_ms > budget {
         slow.wrapping_add(1)
@@ -78,7 +75,7 @@ mod tests {
     fn pacing_recovers_in_half_steps_and_only_bursts_on_time_at_full_rate() {
         let mut state = Cadence::default();
         let mut observe = |ms| {
-            rd_frame_observe(&mut state, 60, ms);
+            observe_work(&mut state, 60, ms);
             (state.rate, state.interactive_ms < state.interval_ms)
         };
         assert_eq!(observe(0.0), (30, true));
@@ -92,16 +89,16 @@ mod tests {
         assert_eq!(observe(34.0), (30, false));
         assert_eq!(observe(-5.0), (30, false));
         assert_eq!(observe(20.0), (30, true));
-        rd_frame_observe(&mut state, 3, 5.0);
+        observe_work(&mut state, 3, 5.0);
         assert_eq!(state.rate, 3);
         assert_eq!(state.interactive_ms, state.interval_ms);
     }
 
     #[test]
     fn idle_uses_requested_rate_twice_and_fallback_requires_three_strict_overruns() {
-        assert_eq!(rd_frame_idle_ms(1, 24, 5), 41);
-        assert_eq!(rd_frame_idle_ms(2, 24, 5), 400);
-        assert_eq!(rd_frame_idle_ms(30, 24, 5), 1000);
+        assert_eq!(idle_ms(1, 24, 5), 41);
+        assert_eq!(idle_ms(2, 24, 5), 400);
+        assert_eq!(idle_ms(30, 24, 5), 1000);
         let mut slow = 0;
         for (ms, fps, expected) in [
             (51., 30, 0),
@@ -110,7 +107,7 @@ mod tests {
             (151., 5, 0),
             (51., 30, 1),
         ] {
-            assert_eq!(rd_frame_fallback(ms, fps, &mut slow), expected);
+            assert_eq!(should_fallback(ms, fps, &mut slow), expected);
         }
     }
 }

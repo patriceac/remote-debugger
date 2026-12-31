@@ -19,13 +19,11 @@ internal static class NativePowerExecution
     private delegate int RecoverCall();
     private delegate int BootReady();
     private delegate int PreflightCall(int facts, BootReady probe);
-    private static T Export<T>(string name) where T : Delegate =>
-        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, name));
-    private static readonly IssueCall Begin = Export<IssueCall>("rd_power_issue");
-    private static readonly CancelCall Abort = Export<CancelCall>("rd_power_abort");
-    private static readonly ModeCall Mode = Export<ModeCall>("rd_power_start_mode");
-    private static readonly RecoverCall Recovery = Export<RecoverCall>("rd_power_recovery_start");
-    private static readonly PreflightCall Inspect = Export<PreflightCall>("rd_power_preflight");
+    private static readonly IssueCall Begin = NativeSupportBroker.Export<IssueCall>("rd_power_issue");
+    private static readonly CancelCall Abort = NativeSupportBroker.Export<CancelCall>("rd_power_abort");
+    private static readonly ModeCall Mode = NativeSupportBroker.Export<ModeCall>("rd_power_start_mode");
+    private static readonly RecoverCall Recovery = NativeSupportBroker.Export<RecoverCall>("rd_power_recovery_start");
+    private static readonly PreflightCall Inspect = NativeSupportBroker.Export<PreflightCall>("rd_power_preflight");
 
     internal static (string Constraint, bool ExistingReturn) Preflight(bool local, bool pending, bool automatic,
         bool secret, bool interactive, bool matching, Func<bool> bootReady)

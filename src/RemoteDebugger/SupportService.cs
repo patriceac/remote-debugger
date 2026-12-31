@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text.Json;
 using RemoteDebugger.Core;
@@ -16,9 +15,8 @@ internal static class SupportService
 #if RD_NATIVE_DESKTOP
         if (!NativeStandby.Installed || !string.Equals(Environment.ProcessPath,
             SupportPlatformPaths.ServiceExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
-        var image = NativeSupportBroker.Module;
+        var run = NativeSupportBroker.Export<Dispatcher>("rd_support_run");
         UsingNativeBroker = true;
-        var run = Marshal.GetDelegateForFunctionPointer<Dispatcher>(NativeLibrary.GetExport(image, "rd_support_run"));
         var lifetime = new BrokerLifetime();
         // The delegate and its state stay rooted for the blocking SCM dispatch.
         return run(lifetime.Handle);

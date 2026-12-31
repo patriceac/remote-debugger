@@ -7,7 +7,7 @@ namespace RemoteDebugger;
 internal static class NativeSupervisor
 {
     private static T Export<T>(string name) where T : Delegate =>
-        Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_supervisor_" + name));
+        NativeSupportBroker.Export<T>("rd_supervisor_" + name);
     private delegate ReceiverMode SelectMode(int session, int facts);
     internal delegate int Scan();
     private delegate int MonitorConsole(SafeWaitHandle stop, SafeWaitHandle changed, Scan scan);

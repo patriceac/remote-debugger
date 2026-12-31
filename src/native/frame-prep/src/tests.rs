@@ -95,10 +95,12 @@ fn scans_and_copies_ignore_padding_but_distinguish_alpha_from_visible_rgb() {
                     }
                 }
                 assert_eq!(rd_frame_copy(src, s, dst, -s, width, 3), 1);
-                assert_eq!(rd_frame_same(src, s, dst, -s, width, 3), 1);
+                for y in 0..3 {
+                    let from = 1 + y * pitch;
+                    let to = 1 + (2 - y) * pitch;
+                    assert_eq!(&a[from..from + w * 4], &b[to..to + w * 4]);
+                }
                 assert_eq!(rd_frame_visible(dst, -s, width, 3), 0);
-                *dst.add(3) ^= 1;
-                assert_eq!(rd_frame_same(src, s, dst, -s, width, 3), 0);
                 if padding != 0 {
                     assert_eq!(*dst.add(4 * w), 0x55);
                 }
@@ -112,12 +114,9 @@ fn packed_comparison_sees_every_byte_in_multiple_blocks_and_tail() {
     let input = data(260);
     let mut previous = input.clone();
     for i in 0..input.len() {
-        let same = |other: &[u8]| unsafe {
-            rd_frame_same(input.as_ptr(), 260, other.as_ptr(), 260, 65, 1)
-        };
-        assert_eq!(same(&previous), 1);
+        assert!(equal(&input, &previous));
         previous[i] ^= 1;
-        assert_eq!(same(&previous), 0);
+        assert!(!equal(&input, &previous));
         previous[i] ^= 1;
     }
 }
@@ -138,11 +137,10 @@ fn jpeg_baseline_survives_full_frames_and_clips_partial_edge_tiles() {
             }
             let mut bounds = [-1; 4];
             let result = unsafe {
-                rd_frame_jpeg_region(
+                region::update(
                     pixels.as_ptr().add(row(0, h, pitch)),
                     pitch,
-                    w as i32,
-                    h as i32,
+                    (w as i32, h as i32),
                     previous.as_mut_ptr(),
                     (w * h) as i32,
                     compare,
@@ -173,11 +171,10 @@ fn jpeg_accepts_exactly_half_and_refuses_a_short_baseline_before_writing() {
     source[15 * 4] = 1;
     unsafe {
         assert_eq!(
-            rd_frame_jpeg_region(
+            region::update(
                 source.as_ptr(),
                 128,
-                32,
-                16,
+                (32, 16),
                 previous.as_mut_ptr(),
                 511,
                 1,
@@ -187,11 +184,10 @@ fn jpeg_accepts_exactly_half_and_refuses_a_short_baseline_before_writing() {
         );
         assert_eq!(previous[15 * 4], 0);
         assert_eq!(
-            rd_frame_jpeg_region(
+            region::update(
                 source.as_ptr(),
                 128,
-                32,
-                16,
+                (32, 16),
                 previous.as_mut_ptr(),
                 512,
                 1,
@@ -275,7 +271,6 @@ fn invalid_layouts_are_rejected_before_writing() {
         assert_eq!(rd_frame_copy_half(p, 16, p.add(32), 8, i32::MAX, 1), -1);
         assert_eq!(rd_frame_copy(p, 7, p.add(32), 8, 2, 1), -1);
         assert_eq!(rd_frame_empty(p, i32::MIN, 1, 1), -1);
-        assert_eq!(rd_frame_same(p, 4, ptr::null(), 4, 1, 1), -1);
         assert_eq!(rd_frame_visible(p, 4, 1, 0), -1);
     }
     assert_eq!(bytes, [42; 64]);
@@ -301,15 +296,8 @@ fn benchmark() {
         let copy = input.clone();
         let dark = vec![0u8; pitch * h];
         let mut dest = vec![0u8; pitch * h / 4];
-        let equal = median(|| unsafe {
-            black_box(rd_frame_same(
-                black_box(input.as_ptr()),
-                pitch as i32,
-                copy.as_ptr(),
-                pitch as i32,
-                w as i32,
-                h as i32,
-            ));
+        let equal = median(|| {
+            black_box(equal(black_box(&input), &copy));
         });
         let scan = median(|| {
             black_box(has_visible_pixels(black_box(&dark)));

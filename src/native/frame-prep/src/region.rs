@@ -8,12 +8,10 @@ use crate::{Rows, equal, rd_frame_copy};
 /// The locked source supplies height rows of width * 4 initialized bytes.
 /// Previous is a distinct, writable array of count BGRA pixels, initialized on
 /// comparison. Bounds points to four writable i32s disjoint from both buffers.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_jpeg_region(
+pub(super) unsafe fn update(
     source: *const u8,
     stride: i32,
-    width: i32,
-    height: i32,
+    (width, height): (i32, i32),
     previous: *mut u8,
     count: i32,
     compare: i32,

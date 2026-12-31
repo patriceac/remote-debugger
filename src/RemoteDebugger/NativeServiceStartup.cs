@@ -17,10 +17,8 @@ internal sealed partial class SupportBrokerHost
         [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Probe read);
     private delegate int Worker(int session, nint sid, nint order);
     private delegate int DeliveryListener(SafeWaitHandle stop, Probe read, Worker run);
-    private static readonly Advance Next = Marshal.GetDelegateForFunctionPointer<Advance>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_service_startup"));
-    private static readonly CheckNow RequestCheck = Marshal.GetDelegateForFunctionPointer<CheckNow>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_now"));
+    private static readonly Advance Next = NativeSupportBroker.Export<Advance>("rd_service_startup");
+    private static readonly CheckNow RequestCheck = NativeSupportBroker.Export<CheckNow>("rd_update_check_now");
 
     private object CheckForUpdatesNow()
     {
@@ -33,8 +31,7 @@ internal sealed partial class SupportBrokerHost
     {
         var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
         var security = SupportPipeSecurity.Create(interactive.Value).GetSecurityDescriptorBinaryForm();
-        var listen = Marshal.GetDelegateForFunctionPointer<UpdateListener>(
-            NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_update_check_serve"));
+        var listen = NativeSupportBroker.Export<UpdateListener>("rd_update_check_serve");
         var application = SupportPlatformPaths.ApplicationExecutable;
         var authority = Convert.FromBase64String(UpdateAdminProof.TrustedPublicKey);
         int error = listen(security, lifetime.WaitHandle.SafeWaitHandle, application, application.Length,
@@ -44,8 +41,7 @@ internal sealed partial class SupportBrokerHost
 
     private Task ListenForSoftwareAsync(Probe read) => Task.Factory.StartNew(() =>
     {
-        var listen = Marshal.GetDelegateForFunctionPointer<DeliveryListener>(
-            NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_software_delivery"));
+        var listen = NativeSupportBroker.Export<DeliveryListener>("rd_software_delivery");
         int error = listen(lifetime.WaitHandle.SafeWaitHandle, read, (session, sid, order) =>
         {
             try

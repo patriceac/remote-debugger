@@ -3,7 +3,7 @@
 //! for the duration of a synchronous encode.
 #[path = "sender.rs"]
 mod sender;
-use super::pacing::{Cadence, rd_frame_idle_ms, rd_frame_observe};
+use super::pacing::{Cadence, idle_ms, observe_work};
 
 const NO_SAMPLE: i64 = -2;
 const CONTROL: i64 = -1;
@@ -193,8 +193,7 @@ pub extern "system" fn rd_stream_preview(w: i32, h: i32, max: i32) -> i32 {
 }
 
 // Positive results bound dirty-region area. Zero selects a full frame.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_stream_patch(w: i32, h: i32, max: i32, flags: i32) -> i64 {
+fn patch_limit(w: i32, h: i32, max: i32, flags: i32) -> i64 {
     const ENABLED: i32 = 1;
     const VIDEO: i32 = 2;
     const GPU: i32 = 4;
@@ -261,13 +260,13 @@ pub extern "system" fn rd_stream_wait(
         0 => {
             // initialize
             *state = Schedule::default();
-            rd_frame_observe(&mut state.cadence, fps, 0.);
+            observe_work(&mut state.cadence, fps, 0.);
         }
         1 => {
             // input invalidates any idle backoff, even before a repaint
             if state.cadence.rate < fps || flags & REGION_INPUT != 0 {
                 state.cadence = Cadence::default();
-                rd_frame_observe(&mut state.cadence, fps, 0.);
+                observe_work(&mut state.cadence, fps, 0.);
             }
             state.unchanged = 0;
             state.retries = if gpu { 4 } else { 2 };
@@ -280,7 +279,7 @@ pub extern "system" fn rd_stream_wait(
             // issued a frame
             state.unchanged = 0;
             state.retries = 0;
-            rd_frame_observe(&mut state.cadence, fps, work - copy);
+            observe_work(&mut state.cadence, fps, work - copy);
             wait.ms = delay(&state.cadence, burst && now < state.interactive_until);
             wait.kind =
                 if (burst || state.cadence.rate < fps) && (wait.ms > 0. || flags & WAKE != 0) {
@@ -297,7 +296,7 @@ pub extern "system" fn rd_stream_wait(
                 wait.ms = if gpu { 0. } else { 8. };
             } else {
                 wait.kind = IDLE;
-                wait.ms = f64::from(rd_frame_idle_ms(state.unchanged, fps, state.cadence.rate));
+                wait.ms = f64::from(idle_ms(state.unchanged, fps, state.cadence.rate));
                 state.unchanged = state.unchanged.saturating_add(1);
             }
         }
@@ -391,9 +390,9 @@ mod tests {
         assert_eq!(rd_stream_preview(2560, 1600, 1920), 1280);
         assert_eq!(rd_stream_preview(3840, 2160, 1280), 0);
         assert_eq!(rd_stream_preview(2560, 1599, 1920), 0);
-        assert_eq!(rd_stream_patch(1920, 1080, 1920, 3), 0);
-        assert_eq!(rd_stream_patch(1920, 1080, 1920, 7), 32400);
-        assert_eq!(rd_stream_patch(1920, 1080, 1920, 15), 518400);
+        assert_eq!(patch_limit(1920, 1080, 1920, 3), 0);
+        assert_eq!(patch_limit(1920, 1080, 1920, 7), 32400);
+        assert_eq!(patch_limit(1920, 1080, 1920, 15), 518400);
     }
     #[test]
     fn input_resets_a_stalled_encoder_and_retries_before_backoff() {

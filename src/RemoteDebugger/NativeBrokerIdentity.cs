@@ -17,8 +17,7 @@ internal static unsafe class NativeBrokerIdentity
     }
 
     private delegate int Verify(int kind, in Identity actual, in Identity expected);
-    private static readonly Verify Check = Marshal.GetDelegateForFunctionPointer<Verify>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_broker_identity"));
+    private static readonly Verify Check = NativeSupportBroker.Export<Verify>("rd_broker_identity");
 
     internal static bool IsWorker(VerifiedProcessIdentity actual, VerifiedProcessIdentity? expected) =>
         expected != null && Matches(1, actual, expected);

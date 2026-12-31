@@ -16,15 +16,13 @@ internal unsafe struct NativeShareState
     private enum Action { Reset, Check, Remember, Machine }
     private delegate int Transition(ref NativeShareState state, Action action, long expected, int session,
         char* sid, int sidLength, char* controller, int controllerLength);
-    private static readonly Transition Move = Marshal.GetDelegateForFunctionPointer<Transition>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_share_state"));
+    private static readonly Transition Move = NativeSupportBroker.Export<Transition>("rd_share_state");
 
     internal enum PendingEvent { Prepare, BeforeLaunch, Take }
     internal enum PendingAction { Discard, Keep, Start, Reuse }
     private delegate PendingAction PendingPlan(PendingEvent phase, int session, int sidLength,
         int observedSession, int sameUser, int cancelled, int locked, int enabled);
-    private static readonly PendingPlan Plan = Marshal.GetDelegateForFunctionPointer<PendingPlan>(
-        NativeLibrary.GetExport(NativeSupportBroker.Module, "rd_share_pending"));
+    private static readonly PendingPlan Plan = NativeSupportBroker.Export<PendingPlan>("rd_share_pending");
 
     internal static PendingAction Pending(PendingEvent phase, int session, string? sid, int observedSession,
         string? observedSid, bool cancelled = false, bool locked = false, bool enabled = false) =>
