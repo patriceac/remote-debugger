@@ -33,7 +33,9 @@ public sealed record InternetSettings(string RelayUrl,
         return clean;
     }
 
+#if !RD_NATIVE_DESKTOP
     private sealed record OnlineClient(string Id, string Name, string Fingerprint = "");
+#endif
 
     public async Task<List<Peer>> FindAsync(CancellationToken ct = default, string? controllerRoot = null)
     {
@@ -44,6 +46,9 @@ public sealed record InternetSettings(string RelayUrl,
         DeviceProof.Authorize(request, [], controllerRoot ?? Vault.DefaultRoot, this);
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+#if RD_NATIVE_DESKTOP
+        return PeerDiscovery.Relay(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false));
+#else
         var clients = JsonSerializer.Deserialize<List<OnlineClient>>(await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false), Json.Options)
             ?? throw new IOException("Invalid device list.");
         if (clients.Count > 32 || clients.Any(c => string.IsNullOrWhiteSpace(c.Name) || c.Name.Length > 128 || c.Name.Any(char.IsControl)))
@@ -54,6 +59,7 @@ public sealed record InternetSettings(string RelayUrl,
             string platform = c.Name.EndsWith(" (Android)", StringComparison.Ordinal) ? "android" : "";
             return new Peer(c.Name, supportId, 443, PairingExchange.ValidHash(c.Fingerprint) ? c.Fingerprint.ToUpperInvariant() : "", supportId, platform);
         }).ToList();
+#endif
     }
 
     private static InternetSettings? ReadStored(string root)
@@ -120,9 +126,10 @@ public sealed record InternetSettings(string RelayUrl,
     public static bool IsSupportId(string value) => value.Trim().StartsWith("RD-", StringComparison.OrdinalIgnoreCase);
     internal static bool ValidId(string id, int expected) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? NativeNetwork.ValidId(id, expected) :
-#endif
+        NativeNetwork.ValidId(id, expected);
+#else
         id.Length == expected && id.All(Uri.IsHexDigit);
+#endif
     public static string SessionId(string value)
     {
         string id = value.Trim().Replace("-", "").ToUpperInvariant();
@@ -264,7 +271,13 @@ public sealed class WebSocketStream(WebSocket socket) : Stream
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
     {
         if (buffer.Length == 0) return 0;
-        await FlushAsync(ct).ConfigureAwait(false);
+        // A concurrent sender may already be blocked on the remote reader.
+        // Flush pending small writes without waiting behind that sender.
+        if (writeGate.Wait(0))
+        {
+            try { await FlushBufferAsync(ct).ConfigureAwait(false); }
+            finally { writeGate.Release(); }
+        }
         try
         {
             while (true)
@@ -301,11 +314,12 @@ public sealed class WebSocketStream(WebSocket socket) : Stream
         // Leave headroom below the relay's 16 MiB/s disconnect limit.
         long delayTicks =
 #if RD_NATIVE_DESKTOP
-            NativeStandby.Installed ? NativeNetwork.RelayDelay(writeBytes, buffer.Length, System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow).Ticks) :
-#endif
+            NativeNetwork.RelayDelay(writeBytes, buffer.Length, System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow).Ticks);
+#else
             writeBytes + buffer.Length > 1024 * 1024
                 ? Math.Max(0, TimeSpan.TicksPerMillisecond * 100 - System.Diagnostics.Stopwatch.GetElapsedTime(writeWindow).Ticks)
                 : -1;
+#endif
         if (delayTicks >= 0)
         {
             if (delayTicks > 0) await Task.Delay(TimeSpan.FromTicks(delayTicks), ct).ConfigureAwait(false);
@@ -354,20 +368,25 @@ public sealed class WebSocketStream(WebSocket socket) : Stream
     }
 }
 
-public sealed class InternetAgent : IDisposable
+public sealed partial class InternetAgent : IDisposable
 {
     private sealed record Invitation(string Id, string Key);
+    private sealed record Registration(string? Path, bool Wan, int Connect, int Pulse, int Idle, int Delay = 0);
     private readonly InternetSettings settings;
     private readonly string root;
     private readonly Invitation invitation;
     private readonly Func<Stream, Task> accept;
     private readonly string fingerprint;
     private readonly CancellationTokenSource stop = new();
+    private volatile ClientWebSocket? control;
+#if !RD_NATIVE_DESKTOP
     private readonly SemaphoreSlim channels = new(12);
-    private ClientWebSocket? control;
     private volatile bool enabled = true;
     private volatile bool automaticWan;
     private volatile bool trialRegistration;
+    private int failures;
+    private long connectedAt;
+#endif
     public string SupportId => InternetSettings.DisplayId(invitation.Id);
     public bool Connected { get; private set; }
     internal event Action? Removed;
@@ -376,7 +395,7 @@ public sealed class InternetAgent : IDisposable
     public InternetAgent(string root, InternetSettings settings, bool resume, Func<Stream, Task> accept, string fingerprint = "")
     {
         this.root = root; this.settings = settings; this.accept = accept; this.fingerprint = fingerprint;
-        automaticWan = AutomaticWan.Enabled(root) && !UnattendedSupport.IsWorker;
+        SetAutomaticWan(AutomaticWan.Enabled(root) && !UnattendedSupport.IsWorker);
         string path = Path.Combine(root, "internet-invitation.dpapi");
         if ((resume || UpdateTrial.IsPending) && File.Exists(path))
             invitation = JsonSerializer.Deserialize<Invitation>(Vault.Read(path), Json.Options) ?? throw new IOException("Invalid saved internet invitation.");
@@ -387,6 +406,7 @@ public sealed class InternetAgent : IDisposable
         }
     }
     public void Start() => _ = RunAsync();
+#if !RD_NATIVE_DESKTOP
     internal void ReceiveFromStandby(NativeDelivery delivery)
     {
         Connected = enabled && delivery.Connected;
@@ -405,28 +425,55 @@ public sealed class InternetAgent : IDisposable
         enabled = value;
         if (!value) { Connected = false; control?.Abort(); }
     }
+    private Registration Begin()
+    {
+        if (!enabled) return new(null, false, 0, 0, 0, 500);
+        trialRegistration = UpdateTrial.IsPending;
+        connectedAt = 0;
+        return new(trialRegistration ? "trial-agent" : "agent", automaticWan, 20000, 20000, 50000);
+    }
+    private bool Current(Registration plan) => enabled && plan.Wan == automaticWan;
+    private TimeSpan Closed()
+    {
+        Connected = false;
+        if (connectedAt != 0 && Environment.TickCount64 - connectedAt >= 60000) failures = 0;
+        return RetryDelay(failures = Math.Min(failures + 1, 10), Random.Shared.NextDouble());
+    }
+    private void Receive(string text)
+    {
+        if (text == "pong") return;
+        if (text == "trial-committed") { trialRegistration = false; return; }
+        using var message = JsonDocument.Parse(text); var data = message.RootElement;
+        if (data.Str("type") == "registered") { PublicIp = data.Str("publicIp"); Connected = true; Error = ""; connectedAt = Environment.TickCount64; }
+        else if (data.Str("type") == "open" && channels.Wait(0)) _ = OpenChannelAsync(data.Str("channel"), data.Str("controllerIp"));
+    }
+    private string[] Pulse() => trialRegistration && !UpdateTrial.IsPending ? ["ping", "commit-trial"] : ["ping"];
+    private void Release() => channels.Release();
+    public void Dispose() { stop.Cancel(); control?.Abort(); Connected = false; }
+#endif
     private async Task RunAsync()
     {
-        int failures = 0;
         while (!stop.IsCancellationRequested)
         {
-            if (!enabled)
+            Registration plan = Begin();
+            if (plan.Path == null)
             {
-                try { await Task.Delay(500, stop.Token).ConfigureAwait(false); }
+                try { await Task.Delay(plan.Delay, stop.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { return; }
                 continue;
             }
-            long connectedAt = 0;
+            TimeSpan retry;
             try
             {
-                trialRegistration = UpdateTrial.IsPending;
-                var address = settings.Address(invitation.Id, trialRegistration ? "trial-agent" : "agent");
-                using var socket = settings.Socket(address, root, invitation.Key); control = socket;
+                var address = settings.Address(invitation.Id, plan.Path);
+                using var socket = settings.Socket(address, root, invitation.Key);
                 socket.Options.CollectHttpResponseDetails = settings.SecurityId.Length > 0;
                 socket.Options.SetRequestHeader("X-Computer-Name", Uri.EscapeDataString(Environment.MachineName));
-                if (automaticWan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
+                if (plan.Wan) socket.Options.SetRequestHeader("X-Automatic-WAN", "1");
                 if (fingerprint.Length > 0) socket.Options.SetRequestHeader("X-Computer-Fingerprint", fingerprint);
-                using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(TimeSpan.FromSeconds(20));
+                using var connect = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); connect.CancelAfter(plan.Connect);
+                control = socket;
+                if (!Current(plan)) continue;
                 try { await socket.ConnectAsync(address, connect.Token).ConfigureAwait(false); }
                 catch (WebSocketException) when (socket.HttpStatusCode == HttpStatusCode.Gone && Removed != null)
                 {
@@ -434,44 +481,37 @@ public sealed class InternetAgent : IDisposable
                     return;
                 }
                 using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                Task pulse = PulseAsync(socket, heartbeat.Token);
+                Task pulse = PulseAsync(socket, plan.Pulse, heartbeat.Token);
                 try
                 {
                     while (!stop.IsCancellationRequested)
                     {
-                        using var idle = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); idle.CancelAfter(TimeSpan.FromSeconds(50));
-                        string text = await WebSocketStream.ReadTextAsync(socket, idle.Token).ConfigureAwait(false);
-                        if (text == "pong") continue;
-                        if (text == "trial-committed") { trialRegistration = false; continue; }
-                        using var message = JsonDocument.Parse(text); var data = message.RootElement;
-                        if (data.Str("type") == "registered") { PublicIp = data.Str("publicIp"); Connected = true; Error = ""; connectedAt = Environment.TickCount64; }
-                        else if (data.Str("type") == "open" && channels.Wait(0)) _ = OpenChannelAsync(data.Str("channel"), data.Str("controllerIp"));
+                        using var idle = CancellationTokenSource.CreateLinkedTokenSource(stop.Token); idle.CancelAfter(plan.Idle);
+                        Receive(await WebSocketStream.ReadTextAsync(socket, idle.Token).ConfigureAwait(false));
                     }
                 }
                 finally { heartbeat.Cancel(); try { await pulse.ConfigureAwait(false); } catch (OperationCanceledException) { } }
             }
             catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException or JsonException)
             { Error = ex is OperationCanceledException ? "Connection timed out" : ex.Message; }
-            finally { Connected = false; control = null; }
-            if (connectedAt != 0 && Environment.TickCount64 - connectedAt >= 60000) failures = 0;
-            try { await Task.Delay(RetryDelay(failures = Math.Min(failures + 1, 10), Random.Shared.NextDouble()), stop.Token).ConfigureAwait(false); }
+            finally { control = null; retry = Closed(); }
+            try { await Task.Delay(retry, stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { break; }
         }
     }
     internal static TimeSpan RetryDelay(int failures, double jitter) =>
 #if RD_NATIVE_DESKTOP
-        NativeStandby.Installed ? TimeSpan.FromSeconds(NativeNetwork.RelayRetry(failures, jitter)) :
-#endif
+        TimeSpan.FromSeconds(NativeNetwork.RelayRetry(failures, jitter));
+#else
         TimeSpan.FromSeconds(Math.Min(300, Math.Pow(2, Math.Clamp((long)failures - 1, 0, 9))) * (0.8 + 0.2 * Math.Clamp(jitter, 0, 1)));
-    private async Task PulseAsync(ClientWebSocket socket, CancellationToken ct)
+#endif
+    private async Task PulseAsync(ClientWebSocket socket, int interval, CancellationToken ct)
     {
         while (true)
         {
-            await Task.Delay(20000, ct).ConfigureAwait(false);
-            await socket.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
-            // Repeat until acknowledged. A reconnect after commit registers normally.
-            if (trialRegistration && !UpdateTrial.IsPending)
-                await socket.SendAsync("commit-trial"u8.ToArray(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            await Task.Delay(interval, ct).ConfigureAwait(false);
+            foreach (var text in Pulse())
+                await socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
         }
     }
     private async Task OpenChannelAsync(string channel, string controllerIp)
@@ -488,7 +528,6 @@ public sealed class InternetAgent : IDisposable
             await accept(stream).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException) { /* Controller retry owns recovery. */ }
-        finally { channels.Release(); }
+        finally { Release(); }
     }
-    public void Dispose() { stop.Cancel(); control?.Abort(); Connected = false; }
 }

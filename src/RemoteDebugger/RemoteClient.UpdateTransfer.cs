@@ -1,4 +1,7 @@
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using Wire = RemoteDebugger.NativeRpc;
+#endif
 
 namespace RemoteDebugger;
 

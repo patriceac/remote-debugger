@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using Wire = RemoteDebugger.NativeRpc;
+#endif
 
 namespace RemoteDebugger;
 

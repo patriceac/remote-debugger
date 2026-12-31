@@ -64,7 +64,7 @@ pub(super) fn session_id(text: &str) -> io::Result<String> {
     Ok(value.into())
 }
 
-fn display_id(value: &str) -> io::Result<String> {
+pub fn display_id(value: &str) -> io::Result<String> {
     let id = session_id(value)?;
     Ok(format!(
         "RD-{}-{}-{}-{}",
@@ -533,6 +533,56 @@ async fn local(
         return Ok(());
     }
     let ticket = network.ticket(None).await?;
+    probe(
+        window,
+        permitted,
+        |nonce| {
+            let hash = binary()?;
+            let proof = network
+                .profile
+                .sign(nonce, &digest(QUERY), "support.discover", hash)?;
+            Ok(serde_json::to_vec(
+                &json!({"nonce":nonce,"binary":hash,"proof":proof,"mobile":null,"discovery":&*ticket}),
+            )?)
+        },
+        |row, address| {
+            if let Some(mut peer) = parse_peer(row).filter(|p| p.port != 0) {
+                peer.host = address.to_string();
+                peers.push(peer);
+            }
+        },
+    ).await
+}
+
+/// Run the same LAN exchange for an authorized host which may have no
+/// private relay profile. All callbacks stay on the calling worker thread.
+pub fn probe_lan(
+    window: Duration,
+    cancelled: impl Fn() -> bool,
+    authorize: impl Fn(&str) -> io::Result<Vec<u8>>,
+    accept: impl FnMut(&Value, Ipv4Addr),
+) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    runtime.block_on(async {
+        tokio::select! {
+            result = probe(window, || !cancelled(), authorize, accept) => result,
+            _ = async { while !cancelled() { tokio::time::sleep(Duration::from_millis(40)).await; } } => Ok(())
+        }
+    })
+}
+
+async fn probe(
+    window: Duration,
+    permitted: impl Fn() -> bool,
+    authorize: impl Fn(&str) -> io::Result<Vec<u8>>,
+    mut accept: impl FnMut(&Value, Ipv4Addr),
+) -> io::Result<()> {
+    if !permitted() {
+        return Ok(());
+    }
     let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     udp.set_broadcast(true)?;
     let addresses = interfaces()?;
@@ -585,18 +635,12 @@ async fn local(
                 continue;
             }
             pending.remove(nonce);
-            if let Some(mut peer) = parse_peer(row).filter(|p| p.port != 0) {
-                peer.host = addr.ip().to_string();
-                peers.push(peer);
-            }
+            accept(row, *addr.ip());
         } else if seen.len() < 128 && seen.insert(nonce.to_owned()) {
-            let hash = binary()?;
-            let proof = network
-                .profile
-                .sign(nonce, &digest(QUERY), "support.discover", hash)?;
-            let response = serde_json::to_vec(
-                &json!({"nonce":nonce,"binary":hash,"proof":proof,"mobile":null,"discovery":&*ticket}),
-            )?;
+            if !permitted() {
+                return Ok(());
+            }
+            let response = authorize(nonce)?;
             pending.insert(nonce.to_owned(), from);
             if !permitted() {
                 return Ok(());
@@ -604,12 +648,7 @@ async fn local(
             let _ = udp.send_to(&response, from).await;
         }
     }
-    discovery_log!(
-        "LAN challenges={} pending={} accepted={}",
-        seen.len(),
-        pending.len(),
-        peers.len()
-    );
+    discovery_log!("LAN challenges={} pending={}", seen.len(), pending.len());
     Ok(())
 }
 

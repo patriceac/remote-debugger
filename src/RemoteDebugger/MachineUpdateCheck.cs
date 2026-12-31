@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using Wire = RemoteDebugger.NativeRpc;
 #else
 using System.IO.Pipes;
 using System.Security.Cryptography;

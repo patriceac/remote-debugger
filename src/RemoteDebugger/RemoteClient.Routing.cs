@@ -3,17 +3,25 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using Wire = RemoteDebugger.NativeRpc;
+#endif
 
 namespace RemoteDebugger;
 
 public sealed partial class RemoteClient
 {
+    private readonly bool discoverRoutes;
+#if RD_NATIVE_DESKTOP
+    private readonly NativeRouting routing = new();
+    private int DiscoveredVersion { init => routing.Apply(new { op = "discovered", version = value }); }
+#else
     private readonly ConcurrentDictionary<string, DateTimeOffset> failedRoutes = new();
     private readonly SemaphoreSlim routeProbe = new(1, 1);
-    private readonly bool discoverRoutes;
     private DateTimeOffset nextRouteProbe;
     private int phoneWanFailures;
     private int observedNetworkVersion;
+#endif
     private static int networkVersion;
     private (IPAddress Phone, string Controller)? reverseOffer;
     public string ActiveRoute { get; private set; } = "";
@@ -28,8 +36,12 @@ public sealed partial class RemoteClient
         AdminRoot = root,
         DirectOnly = directOnly,
         // The caller just ran LAN/relay discovery. Network changes still invalidate it immediately.
+#if RD_NATIVE_DESKTOP
+        DiscoveredVersion = Volatile.Read(ref networkVersion)
+#else
         nextRouteProbe = DateTimeOffset.UtcNow.AddMinutes(1),
         observedNetworkVersion = Volatile.Read(ref networkVersion)
+#endif
     };
 
     static RemoteClient() => NetworkChange.NetworkAddressChanged += (_, _) => Interlocked.Increment(ref networkVersion);
@@ -39,8 +51,8 @@ public sealed partial class RemoteClient
         if (!IPAddress.TryParse(host, out var address)) return false;
         if (IPAddress.IsLoopback(address)) return true;
 #if RD_NATIVE_DESKTOP
-        if (NativeStandby.Installed) return NativeNetwork.IsLanAddress(address);
-#endif
+        return NativeNetwork.IsLanAddress(address);
+#else
         byte[] candidate = address.GetAddressBytes();
         return NetworkInterface.GetAllNetworkInterfaces().Where(nic => nic.OperationalStatus == OperationalStatus.Up)
             .SelectMany(nic => nic.GetIPProperties().UnicastAddresses)
@@ -56,10 +68,12 @@ public sealed partial class RemoteClient
                 }
                 return true;
             });
+#endif
     }
 
     internal static string DirectRouteName(string host) => IsLanAddress(host) ? "Direct LAN" : "Direct WAN";
 
+#if !RD_NATIVE_DESKTOP
     internal static (IPAddress Phone, string Controller)? ReadPhoneOffer(JsonElement data)
     {
         if (data.TryGetProperty("reverse", out var offer) && offer.ValueKind == JsonValueKind.Object &&
@@ -68,6 +82,7 @@ public sealed partial class RemoteClient
             !phone.Equals(controller)) return (phone, controller.ToString());
         return null;
     }
+#endif
 
     internal void ClosePhoneWan()
     {
@@ -82,7 +97,11 @@ public sealed partial class RemoteClient
         if (heartbeatRoute?.PhoneWan == null) return false;
         heartbeatRoute = null;
         ClosePhoneWan();
+#if RD_NATIVE_DESKTOP
+        routing.Apply(new { op = "lost" });
+#else
         nextRouteProbe = DateTimeOffset.MinValue;
+#endif
         return true;
     }
 
@@ -112,10 +131,18 @@ public sealed partial class RemoteClient
             OpenAuthenticatedTransportOnceAsync(target, AdminRoot, deadline, raw), ct).ConfigureAwait(false))
         {
             WanLatency.Frame("callbackFailed", -1, DateTimeOffset.UnixEpoch);
+#if RD_NATIVE_DESKTOP
+            routing.Apply(new { op = "phone", ok = false });
+#else
             nextRouteProbe = DateTimeOffset.UtcNow.AddSeconds(AutomaticWan.RetrySeconds(++phoneWanFailures));
+#endif
             return false;
         }
+#if RD_NATIVE_DESKTOP
+        routing.Apply(new { op = "phone", ok = true });
+#else
         phoneWanFailures = 0;
+#endif
         if (ct.IsCancellationRequested || target.Token != Connection.Token || !AutomaticWan.Enabled(AdminRoot))
         {
             link.Dispose();
@@ -126,6 +153,7 @@ public sealed partial class RemoteClient
         return true;
     }
 
+#if !RD_NATIVE_DESKTOP
     private bool CoolingDown(DirectEndpoint endpoint) => failedRoutes.TryGetValue($"{endpoint.Host}:{endpoint.Port}", out var until) && until > DateTimeOffset.UtcNow;
     private void CoolDown(string host, int port) => failedRoutes[$"{host}:{port}"] = DateTimeOffset.UtcNow.AddMinutes(2);
 
@@ -137,6 +165,7 @@ public sealed partial class RemoteClient
             yield return wan;
         if (route.TemporaryWan is { } mapped && mapped != route.WanEndpoint) yield return mapped;
     }
+#endif
 
     internal Task<Stream> OpenTransportAsync(CancellationToken ct) => OpenTransportAsync(ct, null);
 
@@ -154,6 +183,7 @@ public sealed partial class RemoteClient
         return stream;
     }
 
+#if !RD_NATIVE_DESKTOP
     private async Task<Stream> OpenTransportAsync(CancellationToken ct, Action<string>? selectedRoute)
     {
         RequireController();
@@ -258,4 +288,5 @@ public sealed partial class RemoteClient
         catch (Exception) when (!ct.IsCancellationRequested) { }
         finally { routeProbe.Release(); }
     }
+#endif
 }

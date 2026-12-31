@@ -5,6 +5,9 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using RemoteDebugger.Core;
+#if RD_NATIVE_DESKTOP
+using Wire = RemoteDebugger.NativeRpc;
+#endif
 
 namespace RemoteDebugger;
 
@@ -54,6 +57,14 @@ internal static class PairingTransport
         string fingerprint = "";
         // This channel is provisional until the code exchange confirms its actual
         // certificate. No reusable credential or plaintext pairing code is sent.
+#if RD_NATIVE_DESKTOP
+        using var tls = new NativeTlsStream(transport, true, certificate =>
+        {
+            fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+            return true;
+        });
+        await tls.AuthenticateAsync(controllerCertificate, false, deadline.Token).ConfigureAwait(false);
+#else
         using var tls = new SslStream(transport, true, (_, certificate, _, _) =>
         {
             if (certificate == null) return false;
@@ -66,6 +77,7 @@ internal static class PairingTransport
             LocalCertificateSelectionCallback = (_, _, _, _, _) => controllerCertificate,
             AllowRenegotiation = false
         }, deadline.Token).ConfigureAwait(false);
+#endif
         if (target.Fingerprint.Length != 0 && !Safety.Equal(fingerprint, target.Fingerprint.ToUpperInvariant().Replace(":", "")))
             throw new AuthenticationException("The selected device's identity changed. Refresh discovery and pair again.");
         var access = new ControllerAccess();

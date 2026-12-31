@@ -13,6 +13,8 @@ using System.Text.Json;
 using RemoteDebugger.Core;
 #if RD_NATIVE_DESKTOP
 using AdaptiveFrameRate = RemoteDebugger.NativePacing;
+using RpcConnectionPool = RemoteDebugger.NativeRpcPool;
+using Wire = RemoteDebugger.NativeRpc;
 #else
 using IdlePolicy = RemoteDebugger.Core.StreamPolicy;
 #endif
@@ -88,6 +90,12 @@ public static class Discovery
         authority.RequireController();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline);
         string? discovery = await PrivateAccess.DiscoveryTicketAsync(controllerRoot, timeout.Token);
+#if RD_NATIVE_DESKTOP
+        return await PeerDiscovery.ProbeAsync(milliseconds, timeout.Token, ct, nonce =>
+            JsonSerializer.SerializeToUtf8Bytes(new Authorization(nonce, ExecutableIdentity.Sha256,
+                authority.Sign(nonce, Identity, "support.discover", ExecutableIdentity.Sha256), Discovery: discovery), Json.Options))
+            .ConfigureAwait(false);
+#else
         using var udp = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
         udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
         var endpoints = new HashSet<string> { "255.255.255.255" };
@@ -156,11 +164,13 @@ public static class Discovery
         // A shared discovery deadline can expire after valid replies have arrived.
         ct.ThrowIfCancellationRequested();
         return PeerDiscovery.DistinctPeers(peers.Values);
+#endif
     }
 }
 
 internal sealed record PeerDiscoveryResult(IReadOnlyList<Peer> Peers, bool UsedLanFallback);
 
+#if !RD_NATIVE_DESKTOP
 internal static class PeerDiscovery
 {
     internal static bool IsLocalPeer(Peer peer, string? localSupportId, string? localFingerprint = null)
@@ -250,6 +260,7 @@ internal static class PeerDiscovery
                 ? string.Equals(previous.SupportId, peer.SupportId, StringComparison.OrdinalIgnoreCase)
                 : PeerDiscoveryPolicy.IsSameEndpoint(previous.Host, previous.Port, peer.Host, peer.Port));
 }
+#endif
 
 public sealed partial class AgentServer : IDisposable
 {
@@ -639,8 +650,14 @@ public sealed partial class AgentServer : IDisposable
                 if (Internet != null && !UnattendedSupport.IsWorker)
                 {
                     bool enabled = AutomaticWan.Enabled(securityRoot);
+#if RD_NATIVE_DESKTOP
+                    var wan = session.Wan(automaticWan.Active, enabled);
+                    if (wan.Configure) Internet.SetAutomaticWan(enabled);
+                    if (wan.Stop) _ = automaticWan.Stop();
+#else
                     if (!Session.HasPaired) Internet.SetAutomaticWan(enabled);
                     if (automaticWan.Active && (!Session.Connected || !enabled)) _ = automaticWan.Stop();
+#endif
                 }
                 if (permission.RoleRefreshDue(Environment.TickCount64, Paired))
                 {
@@ -752,12 +769,13 @@ public sealed partial class AgentServer : IDisposable
         if (IPAddress.IsLoopback(peer)) return true;
         if (peer.AddressFamily != AddressFamily.InterNetwork) return false;
 #if RD_NATIVE_DESKTOP
-        if (NativeStandby.Installed) return NativeNetwork.IsLanAddress(peer);
-#endif
+        return NativeNetwork.IsLanAddress(peer);
+#else
         var addresses = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
             .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
         byte[] remote = peer.GetAddressBytes();
         return addresses.Any(a => a.Address.GetAddressBytes().Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask)).SequenceEqual(remote.Zip(a.IPv4Mask.GetAddressBytes(), (ip, mask) => (byte)(ip & mask))));
+#endif
     }
     private IReadOnlyList<DirectEndpoint> DirectEndpoints()
     {
@@ -809,7 +827,11 @@ public sealed partial class AgentServer : IDisposable
         CancellationTokenRegistration heartbeatGrant = default;
         CancellationTokenRegistration commandGrant = default;
         MobileController? mobile = null;
+#if RD_NATIVE_DESKTOP
+        using (var encrypted = localDesktop ? null : new NativeTlsStream(transport, true, peer =>
+#else
         using (var encrypted = localDesktop ? null : new SslStream(transport, true, (_, peer, _, _) =>
+#endif
         {
             if (UpdateAdminStore.IsControllerCertificate(peer)) return true;
             mobile = privateProfile == null ? null : MobileController.FromCertificate(peer, DateTimeOffset.UtcNow, privateProfile.GroupId);
@@ -836,10 +858,14 @@ public sealed partial class AgentServer : IDisposable
                     return;
                 }
                 if (encrypted != null)
+#if RD_NATIVE_DESKTOP
+                    await encrypted.AuthenticateAsync(certificate, true, handshake.Token);
+#else
                     await encrypted.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                         ServerCertificate = certificate, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                         ClientCertificateRequired = true, AllowRenegotiation = false
                     }, handshake.Token);
+#endif
                 var tls = (Stream?)encrypted ?? transport;
                 using var expiry = new CancellationTokenSource();
                 using var expiryLink = expiry.Token.Register(timeout.Cancel);
@@ -2187,6 +2213,7 @@ public sealed partial class RemoteClient
     internal static bool BinaryMatched(JsonElement heartbeat) =>
         heartbeat.TryGetProperty("binaryMatched", out var matched) && matched.ValueKind == JsonValueKind.True;
 
+#if !RD_NATIVE_DESKTOP
     internal static bool WindowsSessionReady(JsonElement heartbeat) => heartbeat.Str("platform") != "android" &&
         heartbeat.TryGetProperty("session", out var session) && session.TryGetProperty("connected", out var connected) &&
         connected.ValueKind == JsonValueKind.True && (session.TryGetProperty("ready", out var ready)
@@ -2204,6 +2231,7 @@ public sealed partial class RemoteClient
           session.TryGetProperty("connected", out var connected) && connected.ValueKind == JsonValueKind.True &&
           session.TryGetProperty("ready", out var ready) && ready.ValueKind == JsonValueKind.True
         : WindowsSessionReady(heartbeat);
+#endif
     public async Task PairAsync(string code, CancellationToken ct = default)
     {
         RequireController();
@@ -2219,9 +2247,14 @@ public sealed partial class RemoteClient
     {
         Connection = paired;
         RestoringLanAfterUpdate = false;
+#if RD_NATIVE_DESKTOP
+        routing.Record(new(paired.DirectHost, paired.DirectPort), true);
+#else
         failedRoutes.TryRemove($"{paired.DirectHost}:{paired.DirectPort}", out _);
+#endif
     }
     public string ScreenRoute { get; private set; } = "";
+#if !RD_NATIVE_DESKTOP
     internal async Task<IReadOnlyList<DirectEndpoint>> GetDirectEndpointsAsync(CancellationToken ct = default, bool includeWan = true)
     {
         if (Connection.RelayUrl.Length == 0) return [];
@@ -2306,6 +2339,8 @@ public sealed partial class RemoteClient
         }
         return includeWan && await TryPhoneWanAsync(relay, ct).ConfigureAwait(false);
     }
+#endif
+#if !RD_NATIVE_DESKTOP
     private static JsonElement CheckShutdown(JsonElement data)
     {
         if (data.Str("error") == "device_shutting_down" ||
@@ -2360,6 +2395,7 @@ public sealed partial class RemoteClient
         }
         finally { heartbeatGate.Release(); }
     }
+#endif
     private Task ClearCommandChannelsAsync() => Task.WhenAll(commands.ClearAsync(), ownerCommands.ClearAsync());
     internal async Task CloseHeartbeatChannelAsync()
     {
@@ -2368,6 +2404,7 @@ public sealed partial class RemoteClient
         try { var channel = heartbeatChannel; heartbeatChannel = null; legacyHeartbeats = false; if (channel != null) await channel.DisposeAsync().ConfigureAwait(false); }
         finally { heartbeatGate.Release(); }
     }
+#if !RD_NATIVE_DESKTOP
     public async Task EndSessionAsync(CancellationToken ct = default)
     {
         try { await EndSessionCoreAsync(ct).ConfigureAwait(false); }
@@ -2402,6 +2439,7 @@ public sealed partial class RemoteClient
             await CloseUpdateChannelAsync().ConfigureAwait(false);
         }
     }
+#endif
     public async Task<Reply> CallAsync(string operation, object? args = null, CancellationToken ct = default, string? id = null, int seconds = 60)
     {
         RequireController();
@@ -2584,9 +2622,18 @@ public sealed partial class RemoteClient
     {
         using var controllerCertificate = new UpdateAdminStore(controllerRoot).CreateClientCertificate();
         Stream transport = callback ?? await ConnectionTransport.OpenAsync(connection, ct, controllerRoot).ConfigureAwait(false);
+#if RD_NATIVE_DESKTOP
+        NativeTlsStream? tls = null;
+#else
         SslStream? tls = null;
+#endif
         try
         {
+#if RD_NATIVE_DESKTOP
+            string pin = connection.Fingerprint.ToUpperInvariant().Replace(":", "");
+            tls = new NativeTlsStream(transport, false, cert => Safety.Equal(cert.GetCertHashString(HashAlgorithmName.SHA256), pin));
+            await tls.AuthenticateAsync(controllerCertificate, false, ct).ConfigureAwait(false);
+#else
             tls = new SslStream(transport, false, (_, cert, _, _) => cert != null &&
                 Safety.Equal(Convert.ToHexString(SHA256.HashData(cert.GetRawCertData())), connection.Fingerprint.ToUpperInvariant().Replace(":", "")));
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
@@ -2597,6 +2644,7 @@ public sealed partial class RemoteClient
                 LocalCertificateSelectionCallback = (_, _, _, _, _) => controllerCertificate,
                 AllowRenegotiation = false
             }, ct).ConfigureAwait(false);
+#endif
             if (transport is WebSocketStream relay) relay.EnableWriteBuffering();
             await access.RequireAsync(controllerRoot, connection.Fingerprint, ct).ConfigureAwait(false);
             new UpdateAdminStore(controllerRoot).WatchAuthority(tls, access, connection.Fingerprint);
@@ -2650,7 +2698,11 @@ public sealed partial class RemoteClient
         {
             await previous.ConfigureAwait(false);
             var reply = await Wire.ReadAsync<Reply>(stream, ct).ConfigureAwait(false);
+#if RD_NATIVE_DESKTOP
+            NativeRpc.Validate(id, reply);
+#else
             if (reply.Id != id) throw new InvalidDataException("Reply did not match its request.");
+#endif
             return reply;
         }
         private async Task<Reply> SendAsync(string operation, object? args, CancellationToken ct, int seconds, ReadOnlyMemory<byte> binaryChunk = default)
@@ -2659,10 +2711,7 @@ public sealed partial class RemoteClient
             var request = new Request(Guid.NewGuid().ToString(), token, operation, args is JsonElement e ? e : Json.Element(args ?? new { }), seconds, binarySha256, DesktopGeneration: Generation);
             await Wire.WriteAsync(stream, request, ct).ConfigureAwait(false);
             if (!binaryChunk.IsEmpty) { await stream.WriteAsync(binaryChunk, ct).ConfigureAwait(false); await stream.FlushAsync(ct).ConfigureAwait(false); }
-            Reply reply = await Wire.ReadAsync<Reply>(stream, ct).ConfigureAwait(false);
-            if (!string.Equals(reply.Id, request.Id, StringComparison.Ordinal))
-                throw new InvalidDataException("Reply did not match its request.");
-            return reply;
+            return await ReadReplyAsync(Task.CompletedTask, request.Id, ct).ConfigureAwait(false);
         }
         public async ValueTask DisposeAsync()
         {

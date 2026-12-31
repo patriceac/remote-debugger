@@ -116,7 +116,7 @@ internal static class NativeTransfer
                 do
                 {
                     await flushed.WaitAsync(lifetime.Token).ConfigureAwait(false);
-                    confirmed = await Wire.ReadAsync<long>(destination, lifetime.Token).ConfigureAwait(false);
+                    confirmed = await NativeRpc.ReadAsync<long>(destination, lifetime.Token).ConfigureAwait(false);
                     Acknowledge(confirmed);
                     progress(confirmed);
                     credits.Release();

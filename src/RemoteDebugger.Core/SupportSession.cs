@@ -8,11 +8,16 @@ public sealed record SupportSessionSnapshot(bool Connected, bool HasPaired, Date
 }
 
 /// <summary>One logical session across many RPC sockets and rolling screen streams.</summary>
+#if RD_NATIVE_DESKTOP
+public static class SupportSession
+#else
 public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updating = null, Action<bool>? activity = null)
+#endif
 {
     public static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DisconnectGrace = TimeSpan.FromMinutes(10);
+#if !RD_NATIVE_DESKTOP
     private readonly TimeProvider time = clock ?? TimeProvider.System;
     private readonly object sync = new();
     private bool paired, matched, mobile, ended;
@@ -83,4 +88,5 @@ public sealed class SupportSession(TimeProvider? clock = null, Func<bool>? updat
             }
         }
     }
+#endif
 }

@@ -189,7 +189,7 @@ internal sealed class NativeAcknowledgements(Stream stream, CancellationToken ct
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        return await Wire.ReadAsync<JsonElement>(stream, timeout.Token);
+        return await NativeRpc.ReadAsync<JsonElement>(stream, timeout.Token);
     }
 
     public async ValueTask DisposeAsync()

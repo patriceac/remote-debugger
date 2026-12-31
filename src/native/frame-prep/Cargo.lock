@@ -987,6 +987,7 @@ dependencies = [
  "rd-update-job",
  "rd-video",
  "roxmltree",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

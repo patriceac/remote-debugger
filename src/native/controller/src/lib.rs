@@ -21,7 +21,7 @@ mod stream;
 mod transport;
 mod wire;
 
-pub use discovery::{Peer, RosterChange};
+pub use discovery::{Peer, RosterChange, display_id, probe_lan};
 pub use enrollment::{device_fingerprint, is_admin};
 pub use phone::{PhoneMatch, PhonePairing, PhoneQr};
 pub use preferences::{DeviceOptions, WakeSettings};

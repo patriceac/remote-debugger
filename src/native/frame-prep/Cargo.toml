@@ -20,6 +20,7 @@ roxmltree = "0.21"
 rd-controller = { path = "../controller" }
 rd-desktop-cli = { path = "../desktop-cli" }
 rd-local-api = { path = "../local-api" }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 rd-update-job = { path = "../update-job" }
 tempfile = "3"
 time = { version = "0.3", features = ["parsing"] }

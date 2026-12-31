@@ -20,6 +20,8 @@ mod cli_stream;
 #[cfg(windows)]
 mod host_instance;
 #[cfg(windows)]
+mod heartbeat;
+#[cfg(windows)]
 mod startup;
 #[cfg(windows)]
 mod clipboard;
@@ -55,6 +57,14 @@ mod maintenance_client;
 mod monitors;
 #[cfg(windows)]
 mod network;
+#[cfg(windows)]
+mod peer_discovery;
+#[cfg(windows)]
+mod routing;
+#[cfg(windows)]
+mod rpc;
+#[cfg(windows)]
+mod tls;
 mod pacing;
 #[cfg(windows)]
 #[path = "../../support-service/src/pipe_io.rs"]
