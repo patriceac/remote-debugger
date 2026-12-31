@@ -3,26 +3,29 @@
 use crate::{
     acl,
     pipe_io::stopped,
-    startup::{ENROLLED, FEED, Probe, TRIAL},
+    startup::{APPLICATION_ACCESS, ENROLLED, Effect, FEED, Probe, TRIAL},
     wts::{rd_console_identity, rd_console_locked},
 };
 use rd_update_job::{
     durable,
-    mailbox::{self, ResultCode, Ticket},
+    mailbox::{self, ResultCode, SoftwareExit, Ticket},
 };
 use std::{
     io,
+    os::windows::io::AsRawHandle,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 use time::OffsetDateTime;
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, HANDLE, WAIT_TIMEOUT},
-    System::{Diagnostics::Debug::OutputDebugStringA, Threading::WaitForSingleObject},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_TOKEN, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        Diagnostics::Debug::OutputDebugStringA,
+        Threading::{GetExitCodeProcess, WaitForMultipleObjects, WaitForSingleObject},
+    },
 };
 
-type Worker = extern "system" fn(i32, *const u16, *const u8) -> i32;
-const INTERRUPTED: i32 = 33;
+const INTERRUPTED: i32 = SoftwareExit::Interrupted as i32;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn active() -> bool {
@@ -33,7 +36,12 @@ fn allowed(read: Probe) -> bool {
     read(ENROLLED) == 1 && read(TRIAL) == 0 && read(FEED) == 0
 }
 
-fn publish(data: &Path, ticket: &Ticket, sid: &str, run: impl FnOnce() -> i32) -> io::Result<i32> {
+fn publish(
+    data: &Path,
+    ticket: &Ticket,
+    sid: &str,
+    run: impl FnOnce() -> io::Result<i32>,
+) -> io::Result<i32> {
     let path = data
         .parent()
         .ok_or(io::ErrorKind::InvalidInput)?
@@ -47,10 +55,65 @@ fn publish(data: &Path, ticket: &Ticket, sid: &str, run: impl FnOnce() -> i32) -
     }
     let exit = run();
     durable::remove(&path)?;
-    match exit {
-        -1 => Err(io::ErrorKind::Interrupted.into()),
-        20..=33 => Ok(exit),
-        _ => Ok(27), // SoftwareExit.Failed
+    exit
+}
+
+fn worker_result(exit: u32) -> i32 {
+    if (SoftwareExit::Prepared as u32..=SoftwareExit::Interrupted as u32).contains(&exit) {
+        exit as i32
+    } else {
+        SoftwareExit::Failed as i32
+    }
+}
+
+fn deliver(
+    product: &Path,
+    pin: &str,
+    session: i32,
+    sid: &str,
+    order: &str,
+    stop: HANDLE,
+    execute: Effect,
+) -> io::Result<i32> {
+    let app = product.join("RemoteDebugger.exe");
+    durable::safe(&app)?;
+    // Keep the installed image pinned across ACL repair, signature and product
+    // verification, launch and wait. No executable path comes from the order.
+    let _image = rd_update_job::pin_file(&app)?;
+    if execute(APPLICATION_ACCESS) != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let identity = rd_update_job::SignedImageIdentity::inspect(&app, pin)?;
+    if identity.product != "RemoteDebugger" || identity.original != "RemoteDebugger.dll" {
+        return Ok(SoftwareExit::InvalidPackage as i32);
+    }
+    if stopped(stop) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let worker = match crate::service_launch::software_worker(session, sid, order) {
+        Ok(handle) => handle,
+        Err(e) => {
+            return match e.raw_os_error().map(|n| n as u32) {
+                Some(ERROR_NO_TOKEN) => Ok(SoftwareExit::NoUser as i32),
+                Some(ERROR_ACCESS_DENIED) => Ok(SoftwareExit::Elevated as i32),
+                _ => Err(e),
+            };
+        }
+    };
+    // Observe the actual process, never a later occupant of its PID. An
+    // interrupted wait leaves the install claim intact for recovery.
+    let handles = [stop, worker.as_raw_handle()];
+    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 15 * 60 * 1000) } {
+        WAIT_OBJECT_0 => Err(io::ErrorKind::Interrupted.into()),
+        WAIT_TIMEOUT => Ok(INTERRUPTED),
+        result if result == WAIT_OBJECT_0 + 1 => {
+            let mut exit = 0;
+            if unsafe { GetExitCodeProcess(worker.as_raw_handle(), &mut exit) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(worker_result(exit))
+        }
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -88,7 +151,7 @@ fn complete(
     Ok(())
 }
 
-fn poll(product: &Path, stop: HANDLE, read: Probe, worker: Worker) -> io::Result<()> {
+fn poll(product: &Path, stop: HANDLE, pin: &str, read: Probe, execute: Effect) -> io::Result<()> {
     if !allowed(read) {
         return Ok(());
     }
@@ -132,36 +195,18 @@ fn poll(product: &Path, stop: HANDLE, read: Probe, worker: Worker) -> io::Result
     ACTIVE.store(true, Ordering::Release);
     let result = complete(product, &data, &ticket, || {
         publish(&data, &ticket, &sid, || {
-            // The signed host rechecks the unlocked console immediately before launch.
-            worker(session, console.as_ptr(), ticket.order.id.as_ptr())
+            deliver(product, pin, session, &sid, &ticket.order.id, stop, execute)
         })
     });
     ACTIVE.store(false, Ordering::Release);
     result
 }
 
-/// # Safety
-/// The installed service lends its stop event and synchronous callbacks until
-/// return. The worker borrows a terminated SID and a verified 32-byte order ID.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_software_delivery(
-    stop: HANDLE,
-    read: Probe,
-    worker: Worker,
-) -> i32 {
-    if stop.is_null() {
-        return ERROR_INVALID_PARAMETER as i32;
-    }
-    let Ok(host) = std::env::current_exe() else {
-        return ERROR_INVALID_PARAMETER as i32;
-    };
-    let Some(product) = host.parent().and_then(Path::parent) else {
-        return ERROR_INVALID_PARAMETER as i32;
-    };
+pub(super) fn listen(product: &Path, stop: HANDLE, pin: &str, read: Probe, execute: Effect) {
     // Standby publishes console presence even when this broker is parked.
     while !stopped(stop) {
         // Lock contention, incomplete records and failed workers defer to the next tick.
-        if let Err(error) = poll(product, stop, read, worker) {
+        if let Err(error) = poll(product, stop, pin, read, execute) {
             // Report the kind only. Paths, user identities and tickets stay private.
             let message = format!("Software dispatch deferred: {:?}\n\0", error.kind());
             unsafe {
@@ -172,13 +217,22 @@ pub unsafe extern "system" fn rd_software_delivery(
             break;
         }
     }
-    0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_known_software_results_are_published() {
+        for value in [19, 34, u32::MAX] {
+            assert_eq!(worker_result(value), SoftwareExit::Failed as i32);
+        }
+        for value in 20..=33 {
+            assert_eq!(worker_result(value), value as i32);
+        }
+    }
 
     #[test]
     fn interrupted_install_keeps_its_claim_and_never_reruns_setup() {

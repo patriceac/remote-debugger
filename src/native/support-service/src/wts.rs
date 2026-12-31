@@ -1,6 +1,9 @@
-//! Read-only console observations. A failed query must never be treated
+//! Console session identity. A failed query must never be treated
 //! as evidence of either an unlocked desktop or a signed-out console.
+#[path = "wts_launch.rs"]
+pub(crate) mod launch;
 use std::{
+    io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
 };
@@ -55,6 +58,51 @@ pub(super) fn token_sid(token: &OwnedHandle, session: u32) -> Option<Vec<u16>> {
 
         Some(sid)
     }
+}
+
+pub(super) fn user_token(session: i32, expected: &str) -> io::Result<OwnedHandle> {
+    if session <= 0 || expected.is_empty() || expected.eq_ignore_ascii_case("S-1-5-18") {
+        return Err(launch::denied());
+    }
+    let mut raw = null_mut();
+    let token = unsafe {
+        if WTSQueryUserToken(session as u32, &mut raw) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if raw.is_null() {
+            return Err(launch::denied());
+        }
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let sid = token_sid(&token, session as u32).ok_or_else(launch::denied)?;
+    if !sid.iter().copied().eq(expected.encode_utf16().chain([0])) {
+        return Err(launch::denied());
+    }
+    Ok(token)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn rd_console_active() -> u32 {
+    unsafe { WTSGetActiveConsoleSessionId() }
+}
+
+pub(super) fn unlocked(session: i32, sid: &str) -> bool {
+    session > 0
+        && rd_console_active() == session as u32
+        && user_token(session, sid).is_ok()
+        && rd_console_locked(session) == 0
+        && rd_console_active() == session as u32
+}
+
+/// # Safety
+/// Caller lends a bounded UTF-8 SID for this synchronous query.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn rd_console_unlocked(session: i32, sid: *const u8, len: usize) -> i32 {
+    if sid.is_null() || !(1..=256).contains(&len) {
+        return 0;
+    }
+    let sid = std::str::from_utf8(unsafe { std::slice::from_raw_parts(sid, len) });
+    i32::from(sid.is_ok_and(|s| unlocked(session, s)))
 }
 
 /// # Safety

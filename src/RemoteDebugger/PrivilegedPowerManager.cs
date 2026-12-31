@@ -35,10 +35,14 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     private const string OwnedLogonMarker = "RemoteDebuggerOneTimeSignIn";
     private readonly object gate = new();
     private PowerJournal? journal;
+#if RD_NATIVE_DESKTOP
+    private readonly NativePower.Handoff handoff = new();
+#else
     private (int Session, RestartAuthorization Grant)? returnedRestart;
     private bool restartClaimed;
     private int restartSessionId;
     private bool restartWasUnlocked;
+#endif
     internal bool RestartPending
     {
 #if RD_NATIVE_DESKTOP
@@ -55,8 +59,13 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         lock (gate)
             return journal?.Restart is { } restart && journal.Issued && journal.Action == "restart" &&
+#if RD_NATIVE_DESKTOP
+                journal.UserSid == configuration.RegisteredUserSid &&
+                NativePower.Authorized("return", restart, DateTimeOffset.UtcNow, WindowsBootIdentity.Current, ExecutableIdentity.Sha256)
+#else
                 journal.UserSid == configuration.RegisteredUserSid && restart.BootId != WindowsBootIdentity.Current &&
                 restart.ExpiresUtc > DateTimeOffset.UtcNow && Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)
+#endif
                 ? restart : null;
     }
 
@@ -64,6 +73,10 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     // temporary Windows logon) must still be cleaned up immediately.
     internal RestartAuthorization? ReturnedRestart(int session)
     {
+#if RD_NATIVE_DESKTOP
+        lock (gate) return handoff.Claim(session, ReturningRestart);
+    }
+#else
         lock (gate)
         {
             if (restartClaimed || session <= 0) return null;
@@ -75,6 +88,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 
     internal static RestartAuthorization? ForReturnedSession((int Session, RestartAuthorization Grant)? saved, int session, DateTimeOffset now) =>
         saved is { } value && session > 0 && value.Session == session && value.Grant.ExpiresUtc > now ? value.Grant : null;
+#endif
 
     public void Stop(bool windowsShutdown)
     {
@@ -83,7 +97,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             if (journal == null) return;
             var now = DateTimeOffset.UtcNow;
 #if RD_NATIVE_DESKTOP
-            var plan = NativePower.Evaluate(journal, now, restartSessionId, windowsShutdown: windowsShutdown, unlocked: restartWasUnlocked);
+            var plan = NativePower.Evaluate(journal, now, handoff.Tracked, windowsShutdown: windowsShutdown, unlocked: handoff.Unlocked);
             if (plan.HasFlag(NativePower.Plan.Preserve))
 #else
             if (windowsShutdown && journal.Issued && now < journal.ExpiresUtc)
@@ -130,6 +144,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
     {
         lock (gate)
         {
+#if RD_NATIVE_DESKTOP
+            handoff.Changed(change, journal, TracksRestartSession(journal, handoff.Tracked, change.SessionId, DateTimeOffset.UtcNow));
+#else
             if (change.Reason == SessionChangeReason.SessionLogoff && returnedRestart?.Session == change.SessionId)
                 returnedRestart = null;
             if (!TracksRestartSession(journal, restartSessionId, change.SessionId, DateTimeOffset.UtcNow)) return;
@@ -137,6 +154,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                 restartWasUnlocked = false;
             else if (change.Reason is SessionChangeReason.SessionUnlock or SessionChangeReason.ConsoleConnect or SessionChangeReason.SessionLogon)
                 restartWasUnlocked = InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, journal!.UserSid);
+#endif
         }
     }
 
@@ -170,7 +188,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         _ = Task.Run(WatchAsync);
     }
 
-    public object Dispatch(VerifiedProcessIdentity caller, string operation, JsonElement args)
+    public object Dispatch(VerifiedProcessIdentity caller, BrokerJob operation, JsonElement args)
     {
         caller.CreateLease().Validate();
         if (!string.Equals(caller.UserSid, configuration.RegisteredUserSid, StringComparison.OrdinalIgnoreCase) && caller.UserSid != UnattendedSupport.SystemSid)
@@ -179,12 +197,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         {
             return operation switch
             {
-                "power.preflight" => Preflight(caller),
-                "power.validateLogin" => ValidateLogin(caller, args.Str("password")),
-                "power.issue" => Issue(caller, args),
-                "power.cancel" => Cancel(caller, args.Str("operationId")),
-                "power.abandonRestart" when caller.UserSid == UnattendedSupport.SystemSid => AbandonRestart(args.Str("operationId"), args.Str("signInGrantHash")),
-                "power.returned" => Returned(caller),
+                BrokerJob.PowerPreflight => Preflight(caller),
+                BrokerJob.PowerValidateLogin => ValidateLogin(caller, args.Str("password")),
+                BrokerJob.PowerIssue => Issue(caller, args),
+                BrokerJob.PowerCancel => Cancel(caller, args.Str("operationId")),
+                BrokerJob.PowerAbandonRestart when caller.UserSid == UnattendedSupport.SystemSid => AbandonRestart(args.Str("operationId"), args.Str("signInGrantHash")),
+                BrokerJob.PowerReturned => Returned(caller),
                 _ => throw new ArgumentException("Unsupported power operation.")
             };
         }
@@ -271,14 +289,22 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         string boot = WindowsBootIdentity.Current;
         var restart = args.TryGetProperty("restart", out var authorization) && authorization.ValueKind == JsonValueKind.Object
             ? authorization.Deserialize<RestartAuthorization>(Json.Options) : null;
+#if RD_NATIVE_DESKTOP
+        if (restart != null && (action != "restart" || !NativePower.Authorized("issue", restart, now, boot, ExecutableIdentity.Sha256, id)))
+#else
         if (restart != null && (action != "restart" || restart.OperationId != id || restart.BootId != boot ||
             restart.ExpiresUtc <= now || restart.ExpiresUtc > now.AddHours(1) ||
             !PairingExchange.ValidHash(restart.TicketHash) || !PairingExchange.ValidHash(restart.GrantHash) ||
             !PairingExchange.ValidHash(restart.ControllerHash) || !Safety.Equal(restart.BinaryHash, ExecutableIdentity.Sha256)))
+#endif
             throw new InvalidDataException("Invalid restart authorization.");
         if (restart != null) restart = restart with { RestoreUnlocked = false };
+#if RD_NATIVE_DESKTOP
+        handoff.Begin(caller.SessionId, restart != null && !once && caller.UserSid == configuration.RegisteredUserSid);
+#else
         returnedRestart = null;
         restartClaimed = false;
+#endif
         journal = new(id, caller.UserSid, boot, action, now.AddHours(1), now.AddSeconds(10), once, startMode, values, Restart: restart);
         void PrepareLogin()
         {
@@ -294,8 +320,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         }
         void StartCountdown()
         {
+#if RD_NATIVE_DESKTOP
+            handoff.Countdown(caller.UserSid);
+#else
             restartSessionId = restart != null && !once && caller.UserSid == configuration.RegisteredUserSid ? caller.SessionId : 0;
             restartWasUnlocked = restartSessionId > 0 && InteractiveProcessLauncher.IsConsoleUnlocked(restartSessionId, caller.UserSid);
+#endif
             journal = journal with { CountdownEndUtc = DateTimeOffset.UtcNow.AddSeconds(10) };
         }
 
@@ -388,7 +418,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
 
     private object Returned(VerifiedProcessIdentity caller)
     {
+#if RD_NATIVE_DESKTOP
+        handoff.Returned(caller.SessionId, caller.UserSid == configuration.RegisteredUserSid);
+#else
         if (returnedRestart?.Session == caller.SessionId && caller.UserSid == configuration.RegisteredUserSid) returnedRestart = null;
+#endif
         bool afterBoot = journal != null && journal.UserSid == caller.UserSid && journal.BootId != WindowsBootIdentity.Current;
         if (afterBoot) Cleanup();
         return new { returned = afterBoot, temporaryLogonRemoved = journal?.OneTimeLogin != true };
@@ -409,11 +443,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
                             string boot = WindowsBootIdentity.Current;
                             int session = journal.BootId != boot ? LoggedOnSession(journal.UserSid) : 0;
                             bool returned = session > 0;
-                            if (returned && NativeStandby.Installed && !restartClaimed && ReturningRestart() is { } restart)
-                                returnedRestart = (session, restart);
 #if RD_NATIVE_DESKTOP
+                            if (returned && NativeStandby.Installed) handoff.Remember(session, ReturningRestart);
                             if (NativePower.Evaluate(journal, DateTimeOffset.UtcNow, returned: returned).HasFlag(NativePower.Plan.Cleanup)) Cleanup();
 #else
+                            if (returned && NativeStandby.Installed && !restartClaimed && ReturningRestart() is { } restart)
+                                returnedRestart = (session, restart);
                             if (!journal.Issued || returned || DateTimeOffset.UtcNow >= journal.ExpiresUtc) Cleanup();
 #endif
                         }
@@ -471,7 +506,11 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         File.Delete(JournalPath + ".recovery"); File.Delete(JournalPath);
 #endif
         journal = null;
+#if RD_NATIVE_DESKTOP
+        handoff.Cleanup();
+#else
         restartSessionId = 0; restartWasUnlocked = false;
+#endif
     }
 
 #if !RD_NATIVE_DESKTOP

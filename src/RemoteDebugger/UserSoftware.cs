@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
@@ -21,20 +22,6 @@ internal static class UserSoftware
         !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator) &&
         GetTokenInformation(user.AccessToken, 20 /* TokenElevation */, out int elevated, sizeof(int), out _) && elevated == 0;
 
-#if RD_NATIVE_DESKTOP
-    private delegate SoftwareExit Worker(byte[] id, nuint length, byte[] locale, nuint count);
-
-    internal static Task<SoftwareExit> RunAsync(string id) => Task.Run(() =>
-    {
-        try
-        {
-            var job = Encoding.UTF8.GetBytes(id);
-            var locale = Encoding.UTF8.GetBytes(System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
-            return NativeFrames.Export<Worker>("rd_user_software")(job, (nuint)job.Length, locale, (nuint)locale.Length);
-        }
-        catch (Exception) { return SoftwareExit.Failed; }
-    });
-#else
     private static readonly HttpClient Http = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false
@@ -168,5 +155,5 @@ internal static class UserSoftware
         }
         finally { File.Delete(partial); }
     }
-#endif
 }
+#endif

@@ -63,6 +63,49 @@ fn filtered_admin(token: HANDLE) -> bool {
     }
 }
 
+// Read membership from the duplicated identity, never from the service thread.
+fn membership(token: &OwnedHandle, kind: WELL_KNOWN_SID_TYPE) -> Option<bool> {
+    let mut sid = [0u32; 20];
+    let mut size = size_of_val(&sid) as u32;
+    let mut member = 0;
+    unsafe {
+        if CreateWellKnownSid(kind, null_mut(), sid.as_mut_ptr().cast(), &mut size) == 0
+            || CheckTokenMembership(token.as_raw_handle(), sid.as_mut_ptr().cast(), &mut member)
+                == 0
+        {
+            return None;
+        }
+    }
+    Some(member != 0)
+}
+
+/// # Safety
+/// Caller lends its expected SID bytes for this check only.
+#[unsafe(no_mangle)]
+unsafe extern "system" fn rd_console_admin(session: i32, sid: *const u8, len: usize) -> i32 {
+    use crate::wts::{rd_console_active, user_token};
+    if session <= 0
+        || sid.is_null()
+        || !(1..=256).contains(&len)
+        || rd_console_active() != session as u32
+    {
+        return 0;
+    }
+    let Ok(sid) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(sid, len) }) else {
+        return 0;
+    };
+    if sid == "S-1-5-7" {
+        return 0;
+    }
+    let Ok(token) = user_token(session, sid) else {
+        return 0;
+    };
+    i32::from(
+        rd_admin_token(token.as_raw_handle(), session) == 1
+            && rd_console_active() == session as u32,
+    )
+}
+
 // The caller lends a SafeAccessTokenHandle for this call. Never fall back to
 // checking the service's own token if any observation fails.
 #[unsafe(no_mangle)]
@@ -82,26 +125,15 @@ pub extern "system" fn rd_admin_token(token: HANDLE, session: i32) -> i32 {
             return 0;
         }
         let copy = OwnedHandle::from_raw_handle(raw);
-        let mut sid = [0u32; 20];
-        let mut size = size_of_val(&sid) as u32;
-        let mut member = 0;
-        if CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
-            null_mut(),
-            sid.as_mut_ptr().cast(),
-            &mut size,
-        ) == 0
-            || CheckTokenMembership(
-                copy.as_raw_handle(),
-                sid.as_ptr().cast_mut().cast(),
-                &mut member,
-            ) == 0
-        {
+        if membership(&copy, WinAuthenticatedUserSid) != Some(true) {
             return 0;
         }
+        let Some(member) = membership(&copy, WinBuiltinAdministratorsSid) else {
+            return 0;
+        };
         rd_broker_admin_role(
             kind,
-            i32::from(member != 0),
+            i32::from(member),
             i32::from(kind == 3 && filtered_admin(token)),
         )
     }
@@ -114,5 +146,6 @@ mod tests {
     fn missing_handle_cannot_fall_back_to_service_membership() {
         assert_eq!(rd_admin_token(null_mut(), 0), 0);
         assert_eq!(rd_admin_token(null_mut(), 1), 0);
+        assert_eq!(unsafe { rd_console_admin(0, std::ptr::null(), 0) }, 0);
     }
 }

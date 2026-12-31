@@ -14,6 +14,18 @@ namespace RemoteDebugger;
 internal static partial class ConsoleShare
 {
 #if RD_NATIVE_DESKTOP
+    private enum RequestMode { Deny, Prompt, Approved, Machine }
+    private enum ShareState { Close, End, Pause, Active }
+    private delegate RequestMode CheckRequest(int session, int targetSession, int pid, int facts);
+    private delegate ShareState PollShare(int facts);
+    private delegate int CheckDesktop();
+    private delegate long WaitDesktop(int machine, CheckDesktop check);
+    private static class Attended
+    {
+        internal static readonly CheckRequest Check = NativeFrames.Export<CheckRequest>("rd_attended_request");
+        internal static readonly WaitDesktop Wait = NativeFrames.Export<WaitDesktop>("rd_attended_wait");
+        internal static readonly PollShare State = NativeFrames.Export<PollShare>("rd_attended_state");
+    }
     internal static bool IsDesktopOperation(string operation) => AgentServer.IsDesktopOperation(operation);
     internal static bool IsUserOperation(string operation) => AgentServer.IsUserOperation(operation);
 #else
@@ -188,6 +200,23 @@ internal static partial class ConsoleShare
             lifetime.CancelAfter(TimeSpan.FromSeconds(22));
             var transport = request.Transport;
             using var identity = WindowsIdentity.GetCurrent();
+#if RD_NATIVE_DESKTOP
+            var mode = Attended.Check(session, transport.DesktopProcess.SessionId, transport.DesktopProcess.ProcessId,
+                (identity.User is { } user && user.Value == transport.DesktopProcess.UserSid ? 1 : 0) | (!identity.IsSystem ? 2 : 0) |
+                (request.MachineScope != null ? 4 : 0) | (request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) ? 8 : 0) |
+                (request.AlreadyApproved ? 16 : 0));
+            if (mode == RequestMode.Deny) return 3;
+            long WaitForDesktop() => Attended.Wait(mode == RequestMode.Machine ? 1 : 0, () =>
+            {
+                try
+                {
+                    if (ct.IsCancellationRequested || InteractiveProcessLauncher.ActiveConsoleSessionId != session) return -1;
+                    return Active() ? 1 : 0;
+                }
+                catch { return -1; }
+            });
+            bool prepareDuringUnlock = mode == RequestMode.Machine && !Active();
+#else
             if (session <= 0 || identity.IsSystem || identity.User?.Value != transport.DesktopProcess.UserSid ||
                 transport.DesktopProcess.ProcessId != self.Id || transport.DesktopProcess.SessionId != session) return 3;
             // Never acknowledge a share during Welcome.
@@ -202,6 +231,7 @@ internal static partial class ConsoleShare
             }
             // A cold login can deliver the request immediately. Use Welcome for the same preparation.
             bool prepareDuringUnlock = request.MachineScope != null && WindowsSharing.Enabled(request.MachineScope) && !Active();
+#endif
             var waiting = prepareDuringUnlock ? Task.Run(WaitForDesktop, ct) : null;
             if (prepareDuringUnlock)
             {
@@ -209,13 +239,23 @@ internal static partial class ConsoleShare
                 PrepareNotice(notice);
             }
             long desktopWaitMs = waiting == null ? WaitForDesktop() : waiting.GetAwaiter().GetResult();
+#if RD_NATIVE_DESKTOP
+            ShareState Current(bool established = false, bool closed = false)
+            {
+                if (closed || ct.IsCancellationRequested) return Attended.State(16);
+                bool unlocked = SameUnlockedSession();
+                return Attended.State((unlocked ? 1 : 0) | (unlocked && DesktopCapture.OnInputDesktop("Default") ? 2 : 0) |
+                    (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope) ? 4 : 0) |
+                    (established ? 8 : 0));
+            }
+            bool Authorized() => Current() == ShareState.Active;
+            if (!Authorized()) return 3;
+            if (mode == RequestMode.Prompt && (!NativeSessionNotice.AskToShare(Active, ct) || !Authorized())) return 0;
+#else
             if (!Active() || request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope)) return 3;
             bool Authorized() => Active() && (request.MachineScope == null || WindowsSharing.Enabled(request.MachineScope));
             if (!request.AlreadyApproved && request.MachineScope == null)
             {
-#if RD_NATIVE_DESKTOP
-                if (!NativeSessionNotice.AskToShare(Active, ct) || !Active()) return 0;
-#else
                 using var invitation = new SupportConnectionNotice(requestAccess: true);
                 void CheckInvitation(object? sender, EventArgs e) { if (ct.IsCancellationRequested || !Active()) invitation.Close(); }
                 timer.Tick += CheckInvitation;
@@ -224,8 +264,8 @@ internal static partial class ConsoleShare
                 timer.Stop();
                 timer.Tick -= CheckInvitation;
                 if (!invitation.AccessApproved || !Active()) return 0;
-#endif
             }
+#endif
             using var control = AgentServer.CreateDesktopPipe(transport);
             var handshake = Task.Run(async () =>
             {
@@ -269,10 +309,18 @@ internal static partial class ConsoleShare
             timer.Tick += (_, _) =>
             {
                 // An established share can wait for a local Windows prompt. Authorization still requires Default.
+#if RD_NATIVE_DESKTOP
+                switch (Current(closed != null, closed?.IsCompleted == true))
+                {
+                    case ShareState.Close: CloseShare(); break;
+                    case ShareState.End: EndSupport(null, EventArgs.Empty); break;
+                }
+#else
                 bool active = closed == null ? Active() : SameUnlockedSession();
                 if (ct.IsCancellationRequested || closed?.IsCompleted == true || !active) CloseShare();
                 else if (request.MachineScope != null && !WindowsSharing.Enabled(request.MachineScope))
                     EndSupport(null, EventArgs.Empty);
+#endif
             };
             timer.Start();
             var visible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

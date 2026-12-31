@@ -17,9 +17,13 @@ internal sealed record RestartAuthorization(string TicketHash, string GrantHash,
         Safety.Hash($"{fingerprint}/{Json.Text(this with { RestoreUnlocked = false })}");
 
     internal bool Pending(DateTimeOffset now, CancelledRestart? cancelled) =>
+#if RD_NATIVE_DESKTOP
+        NativePower.Authorized("pending", this, now, operation: cancelled?.OperationId, revoked: cancelled?.SignInGrantHash);
+#else
         ExpiresUtc > now && Guid.TryParseExact(OperationId, "N", out _) &&
         AgentServer.ValidPrivateIdentity(ControllerFingerprint) &&
         (cancelled == null || cancelled.OperationId != OperationId && !Safety.Equal(cancelled.SignInGrantHash, GrantHash));
+#endif
 
     internal bool MatchesPending(string binding, string fingerprint, string? boot, DateTimeOffset now) =>
         !string.IsNullOrEmpty(boot) && boot != BootId && Pending(now, null) &&
@@ -59,9 +63,13 @@ internal sealed class RestartResumeStore(string root, Func<string>? bootIdentity
                 Clear();
                 return null;
             }
+#if RD_NATIVE_DESKTOP
+            if (saved == null || !NativePower.Authorized("restore", saved, time.GetUtcNow(), boot(), binary(), cancelledOperation)) return null;
+#else
             if (saved == null || saved.ExpiresUtc <= time.GetUtcNow() || saved.ExpiresUtc > time.GetUtcNow().AddHours(1) ||
                 !PairingExchange.ValidHash(saved.GrantHash) || !PairingExchange.ValidHash(saved.ControllerHash) ||
                 saved.BootId == boot() || !Safety.Equal(saved.BinaryHash, binary())) return null;
+#endif
             return saved;
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or JsonException) { return null; }

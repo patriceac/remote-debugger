@@ -158,18 +158,15 @@ fn call(invoke: Invoke, request: &Value) -> io::Result<Value> {
     ))
 }
 
-fn restart_lock() -> io::Result<Option<OwnedHandle>> {
+pub(super) fn single_instance(name: &str) -> io::Result<Option<OwnedHandle>> {
     use windows_sys::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
         System::Threading::CreateMutexW,
     };
-    // Keep the named object alive for the lifetime of the attended restart window.
+    // The returned handle keeps the slot reserved until this launch finishes.
+    let name: Vec<_> = name.encode_utf16().chain([0]).collect();
     unsafe {
-        let handle = CreateMutexW(
-            std::ptr::null(),
-            0,
-            windows_sys::core::w!("Local\\RemoteDebugger.AttendedRestart"),
-        );
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -197,7 +194,7 @@ fn run_client(p: &Value, installed: bool, invoke: &Operations<'_>) -> io::Result
     };
     invoke(&json!({"action":"Initialize","plan":p}))?;
     if p["restartTarget"].is_string() {
-        let Some(_restart) = restart_lock()? else {
+        let Some(_restart) = single_instance(r"Local\RemoteDebugger.AttendedRestart")? else {
             return Ok(2);
         };
         return exit(action("Restart")?);
@@ -289,6 +286,10 @@ fn run(
         "Reject" => return Ok(2),
         "ElevatedJob" => return Ok(3), // Retired. Never dispatch to the host.
         "UiJob" => return crate::ui_job::execute(args[1]),
+        "UserSoftware" => return Ok(crate::user_software::execute(args[1])),
+        "UnattendedAgent" => {
+            return crate::receiver::host::unattended(&args, request.installed, invoke);
+        }
         "Cli" => {
             let interactive = invoke(&json!({"action":"Cli"}))? == true;
             let (code, text) = cli::run(request, cancel, invoke, interactive);

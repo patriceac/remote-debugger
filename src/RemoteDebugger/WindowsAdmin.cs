@@ -10,6 +10,7 @@ internal static class WindowsAdmin
     internal const string Required = "An administrator must be signed in and unlocked on the receiving PC.";
     internal static bool IsInstallationTask(string operation) => operation is "maintenance.verifyRD" or "maintenance.repairRD";
 #if RD_NATIVE_DESKTOP
+    private delegate int CheckConsole(int sessionId, byte[] sid, nuint length);
     private delegate int CheckToken(SafeAccessTokenHandle token, int session);
     private delegate int Role(int elevation, int member, int denyOnly);
 #else
@@ -53,12 +54,19 @@ internal static class WindowsAdmin
     {
         try
         {
+#if RD_NATIVE_DESKTOP
+            if (sessionId <= 0 || string.IsNullOrEmpty(sid)) return false;
+            byte[] expected = System.Text.Encoding.UTF8.GetBytes(sid);
+            return NativeConsoleIdentity.Call<CheckConsole, int>("rd_console_admin",
+                verify => verify(sessionId, expected, (nuint)expected.Length)) == 1;
+#else
             if (sessionId <= 0 || string.IsNullOrEmpty(sid) || sid == UnattendedSupport.SystemSid ||
                 InteractiveProcessLauncher.ActiveConsoleSessionId != sessionId ||
                 !WTSQueryUserToken((uint)sessionId, out var token)) return false;
             using (token)
             using (var user = new WindowsIdentity(token.DangerousGetHandle()))
                 return user.User?.Value == sid && IsAdministrator(user, sessionId) && InteractiveProcessLauncher.ActiveConsoleSessionId == sessionId;
+#endif
         }
         catch (Exception) { return false; }
     }
@@ -99,8 +107,8 @@ internal static class WindowsAdmin
 
     [DllImport("advapi32.dll", ExactSpelling = true)]
     private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int field, out int value, int size, out int length);
-#endif
 
     [DllImport("wtsapi32.dll", ExactSpelling = true)]
     private static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);
+#endif
 }

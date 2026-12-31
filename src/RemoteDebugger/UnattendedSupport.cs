@@ -211,28 +211,22 @@ internal static class UnattendedSupport
         catch (RemoteOperationException ex) when (ex.Code == "broker_invalid_request") { }
     }
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern bool SetProcessShutdownParameters(uint level, uint flags);
-
-    internal static async Task<int> RunAsync()
+    // The Windows container retains the live AgentServer and authenticated
+    // broker channel. No handoff, restart secret or transport crosses the ABI.
+    internal sealed class Worker : IDisposable
     {
-        // An older broker owns this process and will stop it during service replacement.
-        // Exit before signalling startup so that it automatically restores the old agent.
-        if (Environment.GetCommandLineArgs().Contains("--update-transaction")) return 2;
-        using var identity = WindowsIdentity.GetCurrent();
-        using var self = Process.GetCurrentProcess();
-        if (!ProcessIdentity.ProcessIdToSessionId(self.Id, out int sessionId)) return 3;
-        IsPresence = sessionId == 0;
-        if (!identity.IsSystem || IsPresence != Environment.GetCommandLineArgs().Contains("--console-presence") ||
-            !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return 3;
-        using var lifetime = new CancellationTokenSource();
-        AgentServer? agent = null;
-        try
+        private readonly CancellationTokenSource lifetime = new();
+        private AgentServer? agent;
+        private JsonElement initial;
+
+        internal int Attach(int session, bool desktopWorker)
         {
-            // Overlap cold, read-only setup with the broker handshake. Only the exact
-            // process started by the protected service may proceed past the checks below.
-            ServiceDesktopWorker = Environment.GetCommandLineArgs().Contains("--service-desktop");
-            if (ServiceDesktopWorker)
+            using var user = WindowsIdentity.GetCurrent();
+            if (!user.IsSystem || !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable,
+                    StringComparison.OrdinalIgnoreCase)) return 3;
+            IsPresence = session == 0;
+            ServiceDesktopWorker = desktopWorker;
+            if (desktopWorker)
             {
                 _ = Task.Run(() => ExecutableIdentity.Sha256);
                 Json.Options.MakeReadOnly(populateMissingResolver: true);
@@ -243,57 +237,94 @@ internal static class UnattendedSupport
                     _ = Json.Options.GetTypeInfo(typeof(Reply));
                 });
             }
-            var initial = await SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token);
+            initial = SupportPlatform.BrokerCallAsync("unattended.attach", new { }, lifetime.Token).GetAwaiter().GetResult();
             if (!initial.GetProperty("active").GetBoolean()) return 0;
             ReadConsoleChange(initial);
-            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(sessionId);
-            if (ServiceDesktopWorker)
+            if (initial.TryGetProperty("lockScreenOnly", out var locked) && locked.GetBoolean()) SetLockScreenSession(session);
+            if (desktopWorker)
             {
                 var target = initial.GetProperty("desktopTransport").Deserialize<DesktopTransport>(Json.Options);
-                if (IsPresence || target is not { ServiceOwned: true } || target.DesktopProcess != ProcessIdentity.Capture(self.Id)) return 3;
+                if (IsPresence || target is not { ServiceOwned: true } ||
+                    target.DesktopProcess != ProcessIdentity.Capture(Environment.ProcessId)) return 3;
                 pendingTransport = target;
-                // Let ordinary apps finish first. Windows still controls logoff and terminates the helper.
-                _ = SetProcessShutdownParameters(0x100, 0); // Last application priority.
             }
             if (initial.TryGetProperty("restart", out var restart) && restart.ValueKind == JsonValueKind.Object)
                 ReturningRestart = restart.Deserialize<RestartAuthorization>(Json.Options);
+            return 1;
+        }
+
+        internal readonly record struct State(bool Stopped, bool Connected = false, bool Listening = false, bool Paired = false);
+        private State Current => lifetime.IsCancellationRequested ? new(true) :
+            new(false, IsPresence && agent!.Session.Connected, agent!.IsListening, agent.Paired);
+
+        internal State Start()
+        {
             IsWorker = true;
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
             agent = new AgentServer(Root, enableInternet: pendingTransport == null, reuseInvitation: true);
             agent.TerminationRequested += _ => lifetime.Cancel();
             ReadServiceConsole(initial, agent);
+            initial = default;
             agent.Start();
-            while (!lifetime.IsCancellationRequested)
-            {
-                bool watch = IsPresence && agent.Session.Connected;
-                if (!watch && !(IsPresence && NativeStandby.Installed)) await Task.Delay(1000, lifetime.Token);
-                // Let the service replace an idle worker whose accept loop ended.
-                if (IsPresence && !agent.IsListening && !agent.Paired) break;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                if (!await PublishHandoffAsync(agent, timeout.Token, watch)) break;
-            }
-            return 0;
+            return Current;
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 0; }
-        catch (Exception ex)
+
+        internal State Wait()
         {
-            // Never persist request arguments, pairing secrets, or Windows input.
-            Trace.WriteLine("Unattended agent stopped: " + ex.GetType().Name);
-            return 2;
+            lifetime.Token.WaitHandle.WaitOne(1000);
+            return Current;
         }
-        finally
+
+        internal State Publish(bool watch)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try { return PublishHandoffAsync(agent!, timeout.Token, watch).GetAwaiter().GetResult() ? Current : new(true); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return new(true); }
+        }
+
+        public void Dispose()
         {
             if (lifetime.IsCancellationRequested)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                try { await SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = (DesktopHandoff?)null }, timeout.Token); }
+                try { SupportPlatform.BrokerCallAsync("unattended.attach", new { handoff = (DesktopHandoff?)null }, timeout.Token).GetAwaiter().GetResult(); }
                 catch (Exception) { }
             }
             agent?.Dispose();
+            lifetime.Dispose();
         }
     }
 
+#if !RD_NATIVE_DESKTOP
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetProcessShutdownParameters(uint level, uint flags);
+
+    internal static Task<int> RunAsync() => Task.Run(() =>
+    {
+        var args = Environment.GetCommandLineArgs();
+        if (args.Contains("--update-transaction")) return 2;
+        if (!ProcessIdentity.ProcessIdToSessionId(Environment.ProcessId, out int session) ||
+            (session == 0) != args.Contains("--console-presence")) return 3;
+        using var worker = new Worker();
+        try
+        {
+            int code = worker.Attach(session, args.Contains("--service-desktop"));
+            if (code != 1) return code;
+            if (ServiceDesktopWorker) _ = SetProcessShutdownParameters(0x100, 0);
+            var state = worker.Start();
+            while (!state.Stopped)
+            {
+                bool watch = IsPresence && state.Connected;
+                if (!watch && !(IsPresence && NativeStandby.Installed)) state = worker.Wait();
+                if (state.Stopped || IsPresence && !state.Listening && !state.Paired) break;
+                state = worker.Publish(watch);
+            }
+            return 0;
+        }
+        catch (Exception ex) { Trace.WriteLine("Unattended agent stopped: " + ex.GetType().Name); return 2; }
+    });
+#endif
     private static int transitionPrepared;
     private static void ReadServiceConsole(JsonElement state, AgentServer agent)
     {
@@ -306,13 +337,22 @@ internal static class UnattendedSupport
 
     internal static async Task<bool> PublishHandoffAsync(AgentServer agent, CancellationToken ct, bool watch = false)
     {
+#if RD_NATIVE_DESKTOP
+        int plan = NativeHandoff.Plan((IsPresence ? 1 : 0) | (agent.IsListening ? 2 : 0) | (agent.SupportEnabled ? 4 : 0) |
+            (agent.Paired ? 8 : 0) | (watch ? 16 : 0) | (agent.AwaitingDesktop ? 32 : 0) |
+            (NativeStandby.Installed ? 64 : 0) | (agent.WatchingConsoleVideo ? 128 : 0));
+#endif
         var state = await SupportPlatform.BrokerCallAsync("unattended.attach", new
         {
             handoff = ScreenOnly || agent.UsesDesktopTransport ? null : agent.DesktopHandoff(),
             relayConnected = agent.Internet?.Connected == true,
+#if RD_NATIVE_DESKTOP
+            ready = (plan & 1) != 0, watchVideo = (plan & 2) != 0, watchMs = plan >> 2
+#else
             ready = ShowIdleTray(IsPresence, agent.IsListening, agent.SupportEnabled, agent.Paired),
             watchVideo = IsPresence && watch && agent.WatchingConsoleVideo,
             watchMs = watch ? agent.AwaitingDesktop ? 25 : 150 : IsPresence && NativeStandby.Installed ? 1000 : 0
+#endif
         }, ct);
         if (state.TryGetProperty("shuttingDown", out var ending) && ending.ValueKind == JsonValueKind.True)
         {
@@ -333,8 +373,16 @@ internal static class UnattendedSupport
         return state.GetProperty("active").GetBoolean();
     }
 
+#if RD_NATIVE_DESKTOP
+    private delegate int HandoffPlan(int flags);
+    private static class NativeHandoff
+    {
+        internal static readonly HandoffPlan Plan = NativeFrames.Export<HandoffPlan>("rd_handoff_plan");
+    }
+#else
     internal static bool ShowIdleTray(bool presence, bool listening, bool enabled, bool paired) =>
         presence && listening && enabled && !paired;
+#endif
 }
 
 internal enum ReceiverMode { Disabled, Registered, SignedOut, Presence, LockScreen }

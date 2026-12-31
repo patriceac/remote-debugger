@@ -21,9 +21,8 @@ internal sealed class AdminSetupForm : Forms.Form
             string secret = password.Text; password.Clear(); activate.Enabled = false;
             try
             {
-                var store = new UpdateAdminStore(root);
-                await Task.Run(() => store.Restore(store.PendingPath, secret));
-                File.Delete(store.PendingPath); DialogResult = Forms.DialogResult.OK; Close();
+                await Task.Run(() => new UpdateAdminStore(root).ActivatePending(secret));
+                DialogResult = Forms.DialogResult.OK; Close();
             }
             catch (Exception) { state.Text = UiText.AdminCredentialRejected; activate.Enabled = true; }
             finally { secret = ""; }

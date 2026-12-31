@@ -1,6 +1,9 @@
 //! Local broker envelopes. Only handler arguments cross as JSON. They stay
 //! byte-for-byte intact, including property order, duplicate keys and numbers.
-use crate::pipe_io::MAX_FRAME;
+use crate::{
+    dispatch::{Facts, authorize},
+    pipe_io::MAX_FRAME,
+};
 use serde::{
     Deserialize, Serialize,
     de::{self, MapAccess, Visitor},
@@ -36,6 +39,8 @@ pub(super) struct Call {
     pub args: Text,
     pub seconds: i32,
     pub flags: u32,
+    pub slot: i32,
+    pub deadline: i32,
 }
 
 pub(super) type Exchange = extern "system" fn(&Call, &mut *const u8, &mut u32) -> i32;
@@ -227,6 +232,7 @@ fn malformed(length: usize) -> Option<Vec<u8>> {
 pub(super) unsafe fn respond(
     bytes: &[u8],
     lease: &mut bool,
+    facts: Facts,
     exchange: Exchange,
 ) -> Option<(Vec<u8>, bool)> {
     let Some(req) = decode(bytes) else {
@@ -243,12 +249,32 @@ pub(super) unsafe fn respond(
         };
         return Some((reply.encode()?, true));
     }
+    let (slot, deadline, keep) = if *lease {
+        (-1, req.seconds, false)
+    } else {
+        match authorize(&req.operation, req.keep, facts) {
+            Ok(plan) => (plan.slot, plan.deadline, plan.keep),
+            Err((error, message)) => {
+                let reply = Reply {
+                    id: &req.id,
+                    ok: false,
+                    data: None,
+                    error: Some(error),
+                    message: Some(message),
+                    keep_alive: false,
+                };
+                return Some((reply.encode()?, false));
+            }
+        }
+    };
     let call = Call {
         id: Text::new(&req.id),
         operation: Text::new(&req.operation),
         args: Text::new(req.args.map_or("", RawValue::get)),
         seconds: req.seconds,
-        flags: u32::from(req.keep) | if *lease { LEASE } else { 0 },
+        flags: u32::from(keep) | if *lease { LEASE } else { 0 },
+        slot,
+        deadline,
     };
     let mut result = ptr::null();
     let mut flags = 0;
@@ -266,7 +292,7 @@ pub(super) unsafe fn respond(
         }
         *lease = true;
     }
-    let keep = flags & KEEP != 0 && req.keep && !*lease && req.operation != "update.arm";
+    let keep = flags & KEEP != 0 && keep && !*lease;
     let [error, message] = if ok {
         [None, None]
     } else {
@@ -319,17 +345,34 @@ mod tests {
 
     #[test]
     fn malformed_frames_close_and_rejected_refreshes_stay_restricted() {
+        extern "system" fn retired(_: i32) -> i32 {
+            64
+        }
         extern "system" fn reject(_: &Call, out: &mut *const u8, flags: &mut u32) -> i32 {
             let body = br#"["maintenance_invalid_request","unavailable"]"#;
             *out = body.as_ptr();
             *flags = ERROR;
             body.len() as i32
         }
-        let mut lease = true;
+        let mut lease = false;
+        let (body, more) = unsafe {
+            respond(
+                br#"{"id":"blocked","operation":"update.status"}"#,
+                &mut lease,
+                retired,
+                reject,
+            )
+        }
+        .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["error"], "broker_identity_rejected");
+        assert!(!more && !lease);
+        lease = true;
         let (body, more) = unsafe {
             respond(
                 br#"{"id":"original","operation":"other"}"#,
                 &mut lease,
+                retired,
                 reject,
             )
         }
@@ -355,12 +398,13 @@ mod tests {
             let frame = format!(
                 r#"{{"id":"id","operation":"maintenance.command","timeoutSeconds":{timeout},"args":{{"file":"app","arguments":{arguments}}}}}"#
             );
-            let (body, more) = unsafe { respond(frame.as_bytes(), &mut lease, reject) }.unwrap();
+            let (body, more) =
+                unsafe { respond(frame.as_bytes(), &mut lease, retired, reject) }.unwrap();
             let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(reply["message"] == "unavailable", allowed);
             assert!(more && lease);
         }
-        let (body, more) = unsafe { respond(&[], &mut lease, reject) }.unwrap();
+        let (body, more) = unsafe { respond(&[], &mut lease, retired, reject) }.unwrap();
         assert!(!more);
         let err: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(err["error"], "broker_invalid_request");

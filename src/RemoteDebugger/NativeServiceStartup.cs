@@ -9,15 +9,13 @@ namespace RemoteDebugger;
 internal sealed partial class SupportBrokerHost
 {
     private enum Fact { Update = 1, Restart, Trial = 4, Feed, Standby = 7, Ready, Enrolled }
-    private enum Step { Wait, QueryAccess, ApplicationAccess, AfterCommit, Migrate, Listen, Enroll, Check, Done }
+    private enum Step { QueryAccess = 1, ApplicationAccess, AfterCommit, Migrate, Enroll }
     private delegate int Probe(Fact fact);
-    private delegate Step Advance(Step completed, Probe read);
+    private delegate int Effect(Step step);
     private delegate nint CheckNow(Probe read);
-    private delegate int UpdateListener(byte[] security, SafeWaitHandle stop,
-        [MarshalAs(UnmanagedType.LPWStr)] string application, int length, byte[] authority, int size, Probe read);
-    private delegate int Worker(int session, nint sid, nint order);
-    private delegate int DeliveryListener(SafeWaitHandle stop, Probe read, Worker run);
-    private static readonly Advance Next = NativeSupportBroker.Export<Advance>("rd_service_startup");
+    private delegate int Background(SafeWaitHandle stop, byte[] security, byte[] authority, int length,
+        [MarshalAs(UnmanagedType.LPStr)] string publisher, Probe read, Effect execute);
+    private static readonly Background RunBackground = NativeSupportBroker.Export<Background>("rd_service_background");
     private static readonly CheckNow RequestCheck = NativeSupportBroker.Export<CheckNow>("rd_update_check_now");
 
     private object CheckForUpdatesNow()
@@ -27,37 +25,17 @@ internal sealed partial class SupportBrokerHost
         return new { requested = true };
     }
 
-    private Task ListenForUpdateChecksAsync(Probe read) => Task.Factory.StartNew(() =>
+    // The Rust service borrows these handles and delegates until both listeners
+    // have stopped. The managed callbacks perform only installed-host effects.
+    private Task StartBackground() => Task.Factory.StartNew(() =>
     {
         var interactive = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
         var security = SupportPipeSecurity.Create(interactive.Value).GetSecurityDescriptorBinaryForm();
-        var listen = NativeSupportBroker.Export<UpdateListener>("rd_update_check_serve");
-        var application = SupportPlatformPaths.ApplicationExecutable;
         var authority = Convert.FromBase64String(UpdateAdminProof.TrustedPublicKey);
-        int error = listen(security, lifetime.WaitHandle.SafeWaitHandle, application, application.Length,
-            authority, authority.Length, read);
+        int error = RunBackground(lifetime.WaitHandle.SafeWaitHandle, security, authority, authority.Length,
+            configuration.PublisherThumbprint, ReadStartupFact, StartupEffect);
         if (error != 0) throw new System.ComponentModel.Win32Exception(error);
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    private Task ListenForSoftwareAsync(Probe read) => Task.Factory.StartNew(() =>
-    {
-        var listen = NativeSupportBroker.Export<DeliveryListener>("rd_software_delivery");
-        int error = listen(lifetime.WaitHandle.SafeWaitHandle, read, (session, sid, order) =>
-        {
-            try
-            {
-                lifetime.ThrowIfCancellationRequested();
-                return (int)SoftwareDelivery.RunWorkerAsync(configuration, Marshal.PtrToStringUTF8(order, 32)!,
-                    session, Marshal.PtrToStringUni(sid)!, lifetime).GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.WriteLine("Software dispatch deferred: " + ex.GetType().Name);
-                return -1;
-            }
-        });
-        if (error != 0) throw new System.ComponentModel.Win32Exception(error);
-    }, lifetime, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private int ReadStartupFact(Fact fact)
     {
@@ -83,26 +61,30 @@ internal sealed partial class SupportBrokerHost
         }
     }
 
-    private async Task AfterServiceStartAsync()
+    private int StartupEffect(Step step)
     {
-        Probe read = ReadStartupFact;
-        var step = Step.Wait;
-        while (!lifetime.IsCancellationRequested)
+        try
         {
-            step = Next(step, read);
+            lifetime.ThrowIfCancellationRequested();
             switch (step)
             {
-                case Step.Wait: await Task.Delay(1000, lifetime); break;
                 case Step.QueryAccess: EnsureQueryAccess(); break;
-                case Step.ApplicationAccess: EnsureApplicationAccess(); break;
+                case Step.ApplicationAccess:
+                    using (ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint)) { }
+                    break;
                 case Step.AfterCommit: RuntimeCache.AfterCommit(); break;
                 case Step.Migrate: MigrateUpdater(); break;
-                case Step.Listen: delivery = ListenForSoftwareAsync(read); break;
-                case Step.Enroll: await UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime); break;
-                case Step.Check: await ListenForUpdateChecksAsync(read); break;
-                case Step.Done: return;
-                default: throw new InvalidDataException("Unknown service startup action.");
+                case Step.Enroll:
+                    UpdaterEnrollment.StartMachineAsync(configuration, MachineEnrollmentIdentity, lifetime).GetAwaiter().GetResult();
+                    break;
+                default: return -1;
             }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"Support startup {step} deferred: {ex.GetType().Name}");
+            return -1;
         }
     }
 }

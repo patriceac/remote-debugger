@@ -7,6 +7,7 @@ namespace RemoteDebugger;
 
 internal static partial class ConsoleShare
 {
+#if !RD_NATIVE_DESKTOP
     // Arguments only identify the candidate. They are never authority to run
     // a receiver. The service must have launched this exact user process and
     // must independently bind its own authenticated pipe to that identity.
@@ -18,48 +19,59 @@ internal static partial class ConsoleShare
         pipe is { ServiceOwned: true, NetworkProcessId: > 0, BootId: null, PendingRestartBinding: null, UserTools: false } &&
         pipe.DesktopProcess == self && self.SessionId > 0 && self.UserSid != UnattendedSupport.SystemSid;
 
+#else
     [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessBasicInformation
+    private struct NoticeState { internal long Idle, NextCheck, Notified; }
+    [Flags] private enum NoticeAction { Quit = 1, Clear = 2, Show = 4, Check = 8 }
+    private delegate NoticeAction Poll(ref NoticeState state, long now, long started, int flags);
+    private delegate int CheckTransport(int session, int networkProcess, int flags);
+    private static class Receiver
     {
-        internal nint ExitStatus, Peb, Affinity, BasePriority, Id, Parent;
+        internal static readonly Poll Tick = NativeFrames.Export<Poll>("rd_receiver_notice");
+        internal static readonly CheckTransport Transport = NativeFrames.Export<CheckTransport>("rd_registered_transport");
     }
 
-    [DllImport("ntdll.dll")]
-    private static extern int NtQueryInformationProcess(nint process, int infoClass,
-        out ProcessBasicInformation info, int length, out int returned);
+    internal static bool RegisteredTransport(DesktopTransport? pipe, VerifiedProcessIdentity self) =>
+        pipe != null && Receiver.Transport(self.SessionId, pipe.NetworkProcessId,
+            (pipe.ServiceOwned ? 1 : 0) | (pipe.DesktopProcess == self ? 2 : 0) |
+            (self.UserSid != UnattendedSupport.SystemSid ? 4 : 0) | (pipe.BootId != null ? 8 : 0) |
+            (pipe.PendingRestartBinding != null ? 16 : 0) | (pipe.UserTools ? 32 : 0)) == 1;
 
-    internal static int RunRegisteredReceiver()
+    internal static bool VerifyParent(int parent)
     {
-        try
+        if (!NativeStandby.Trial || !NativeStandby.Installed || !SupportServiceRegistration.HasStandby ||
+            !SupportInstaller.UpdateGuard.CanOpenTrial()) return false;
+        ServiceProcessIdentity.VerifyRunningService(parent);
+        return true;
+    }
+
+    internal static object ReceiverAccess()
+    {
+        string root = Vault.DefaultRoot;
+        var profile = InternetSettings.Load(root);
+        return new
         {
-            string root = Vault.DefaultRoot;
-            using var process = Process.GetCurrentProcess();
-            if (!NativeStandby.Trial || !NativeStandby.Installed || !SupportServiceRegistration.HasStandby ||
-                !string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase) ||
-                !SupportInstaller.UpdateGuard.CanOpenTrial() ||
-                NtQueryInformationProcess(process.Handle, 0, out var info, Marshal.SizeOf<ProcessBasicInformation>(), out int size) != 0 ||
-                size != Marshal.SizeOf<ProcessBasicInformation>() || info.Id != process.Id || info.Parent <= 0) return 3;
-            ServiceProcessIdentity.VerifyRunningService(checked((int)info.Parent));
-            var self = ProcessIdentity.Capture(process.Id);
-            string name = SingleInstance.IdentityFor(self.UserSid, self.SessionId, false, null) + ".RegisteredReceiver";
-            using var receiver = new Mutex(true, @"Local\" + name, out bool owner);
-            if (!owner) return 0;
-            try
-            {
-                if (InternetSettings.Load(root) is not { IsProtected: true } profile || PrivateAccess.IsRemoved(root, profile) ||
-                    new UpdateAdminStore(root).IsAdmin && !AdminMaintenancePreference.Load(root) ||
-                    SupportPlatform.ReplacementPendingAsync().GetAwaiter().GetResult()) return 3;
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                UnattendedSupport.ClaimDesktopAsync(root, timeout.Token).GetAwaiter().GetResult();
-                if (!UnattendedSupport.HasRegisteredTransport(self)) return 3;
-                using var agent = new AgentServer(root, loopbackOnly: true);
-                if (!agent.IsServiceDesktop || !agent.SupportEnabled || !SupportInstaller.UpdateGuard.CanOpenTrial()) return 3;
-                RunRegisteredNotice(agent, self.SessionId);
-                return 0;
-            }
-            finally { receiver.ReleaseMutex(); }
-        }
-        catch (Exception ex) { Trace.WriteLine("Registered receiver unavailable: " + ex.GetType().Name); return 3; }
+            @protected = profile is { IsProtected: true },
+            removed = profile == null || PrivateAccess.IsRemoved(root, profile),
+            admin = new UpdateAdminStore(root).IsAdmin, maintenance = AdminMaintenancePreference.Load(root),
+            pending = SupportPlatform.ReplacementPendingAsync().GetAwaiter().GetResult()
+        };
+    }
+
+    internal static bool ClaimReceiver()
+    {
+        var self = ProcessIdentity.Capture(Environment.ProcessId);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        UnattendedSupport.ClaimDesktopAsync(Vault.DefaultRoot, timeout.Token).GetAwaiter().GetResult();
+        return UnattendedSupport.HasRegisteredTransport(self);
+    }
+
+    internal static bool RunRegisteredNotice()
+    {
+        using var agent = new AgentServer(Vault.DefaultRoot, loopbackOnly: true);
+        if (!agent.IsServiceDesktop || !agent.SupportEnabled || !SupportInstaller.UpdateGuard.CanOpenTrial()) return false;
+        RunRegisteredNotice(agent, ProcessIdentity.Capture(Environment.ProcessId).SessionId);
+        return true;
     }
 
     // No MainForm, local command listener, saved connection or network socket.
@@ -74,7 +86,7 @@ internal static partial class ConsoleShare
         Forms.NotifyIcon? tray = null;
         PowerHold? hold = null;
         DateTimeOffset? notified = null;
-        long idle = 0, nextCheck = 0;
+        NoticeState state = default;
         int stopped = 0;
         bool ending = false, checking = false;
         void ClearNotice()
@@ -106,17 +118,18 @@ internal static partial class ConsoleShare
         {
             if (ending) return;
             var session = agent.Session;
-            long now = Environment.TickCount64;
-            if (Volatile.Read(ref stopped) != 0 || !agent.SupportEnabled ||
-                InteractiveProcessLauncher.ActiveConsoleSessionId != sessionId ||
-                MainForm.CanReleaseWorkspace(ref idle, now, session.HasPaired || NativeStandby.Busy, checking))
-            { context.ExitThread(); return; }
+            bool current = Volatile.Read(ref stopped) == 0 && agent.SupportEnabled &&
+                InteractiveProcessLauncher.ActiveConsoleSessionId == sessionId;
+            var actions = Receiver.Tick(ref state, Environment.TickCount64, session.StartedUtc?.UtcTicks ?? 0,
+                (current ? 1 : 0) | (session.HasPaired ? 2 : 0) | (NativeStandby.Busy ? 4 : 0) |
+                (checking ? 8 : 0) | (session.Connected ? 16 : 0) | (session.Ready ? 32 : 0) |
+                (MainForm.IsOngoingUpdate(agent.UpdateProgress) ? 64 : 0));
+            if (actions.HasFlag(NoticeAction.Quit)) { context.ExitThread(); return; }
             if (!PowerHoldPolicy.ShouldHoldForAgent(session)) { hold?.Dispose(); hold = null; }
             else if (hold == null)
                 try { hold = PowerHold.Acquire(); } catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); }
-            bool updating = MainForm.IsOngoingUpdate(agent.UpdateProgress);
-            if (!session.HasPaired || session.StartedUtc != notified) ClearNotice();
-            if (MainForm.ShouldShowConnectionNotice(session, notified, updating))
+            if (actions.HasFlag(NoticeAction.Clear)) ClearNotice();
+            if (actions.HasFlag(NoticeAction.Show))
             {
                 notified = session.StartedUtc;
                 notice = new SessionNotice();
@@ -127,9 +140,8 @@ internal static partial class ConsoleShare
                 tray.Click += ViewSession;
                 ShowActiveTray(tray, EndSupport);
             }
-            if (checking || now < nextCheck) return;
+            if (!actions.HasFlag(NoticeAction.Check)) return;
             checking = true;
-            nextCheck = now + 3000;
             try { if (!await agent.ServiceDesktopCurrentAsync()) context.ExitThread(); }
             catch (Exception) { context.ExitThread(); }
             finally { checking = false; }
@@ -137,4 +149,5 @@ internal static partial class ConsoleShare
         try { agent.Start(); timer.Start(); Forms.Application.Run(context); }
         finally { timer.Stop(); ClearNotice(); hold?.Dispose(); }
     }
+#endif
 }

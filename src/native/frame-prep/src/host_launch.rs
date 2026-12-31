@@ -15,13 +15,14 @@ type Bindings<'a> = dyn Fn(&Value) -> io::Result<Value> + 'a;
 
 pub(super) struct Host {
     installed: bool,
+    registered: bool,
     root: PathBuf,
     profile: RefCell<Option<PathBuf>>,
     scope: RefCell<Option<PathBuf>>,
     claim: RefCell<Option<Claim>>,
 }
 
-fn application_path(product: &Path) -> bool {
+pub(crate) fn application_path(product: &Path) -> bool {
     std::env::current_exe().is_ok_and(|exe| {
         exe.as_os_str()
             .eq_ignore_ascii_case(product.join("RemoteDebugger.exe").as_os_str())
@@ -32,6 +33,7 @@ impl Host {
     pub(super) fn new(request: &cli::Request) -> Self {
         Self {
             installed: request.installed,
+            registered: crate::receiver::host::candidate(&request.args, &request.root),
             root: request.root.clone(),
             profile: RefCell::default(),
             scope: RefCell::default(),
@@ -144,6 +146,13 @@ impl Host {
                     rd_controller::is_admin(root)
                 }))
             }
+            "Registered" => Ok(Value::Bool(self.registered)),
+            "Receiver" if self.registered => {
+                Ok(crate::receiver::host::registered(self.installed, invoke)
+                    .unwrap_or(3)
+                    .into())
+            }
+            "Receiver" => Err(io::ErrorKind::PermissionDenied.into()),
             "ApplicationPath" => Ok(Value::Bool(application_path(&rd_local_api::product()?))),
             "Acquire" => {
                 let mut slot = self.claim.borrow_mut();

@@ -1,5 +1,7 @@
 //! Scoped Windows sleep requests and power-journal policy. The signed broker
 //! retains the verified caller, account checks, journal and all credentials.
+mod recovery;
+
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows_sys::{
     Win32::{

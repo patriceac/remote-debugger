@@ -216,6 +216,49 @@ fn handle(op: i32, document: &[u8], input: &[u8], password: &[u8], emit: Emit) -
     Some(emit(plain.as_ptr(), plain.len()))
 }
 
+// Pin the exact pending envelope through profile validation and publication.
+// The callback receives only the validated settings and a DPAPI-wrapped key.
+// A failed or interrupted restore must leave the pending file available.
+fn activate(root: &[u8], trusted: &[u8], password: &[u8], publish: Emit) -> Option<i32> {
+    use std::{
+        fs::OpenOptions,
+        io::Read,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let root = Path::new(std::str::from_utf8(root).ok()?);
+    if !root.is_absolute() || rd_controller::is_admin(root) {
+        return None;
+    }
+    let file = OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(root.join("admin.pending.rdadmin"))
+        .ok()?;
+    let mut document = vec![];
+    (&file).take(16_385).read_to_end(&mut document).ok()?;
+    let result = handle(4, &document, trusted, password, publish)?;
+    if result != 1 || !rd_controller::is_admin(root) {
+        return None;
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: delete only the open, exclusively-held file validated above.
+    let deleted = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::addr_of!(disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    (deleted != 0).then_some(1)
+}
+
 /// # Safety
 /// All three slices and the synchronous result callback are borrowed for this call.
 #[unsafe(no_mangle)]
@@ -239,7 +282,11 @@ pub unsafe extern "system" fn rd_protected_setup(
     ) else {
         return 0;
     };
-    handle(op, document, input, password, emit).unwrap_or_default()
+    if op == 4 {
+        activate(document, input, password, emit).unwrap_or_default()
+    } else {
+        handle(op, document, input, password, emit).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +294,20 @@ mod tests {
     use super::*;
     extern "system" fn forbidden(_: *const u8, _: usize) -> i32 {
         -99
+    }
+    #[test]
+    fn invalid_pending_setup_is_preserved() {
+        let root = std::env::temp_dir().join(format!("rd-pending-test-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("admin.pending.rdadmin");
+        std::fs::write(&path, b"{}").unwrap();
+        assert_eq!(
+            activate(root.to_str().unwrap().as_bytes(), b"", b"", forbidden),
+            None
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
     #[test]
     fn rejects_invalid_lengths_before_running_argon2() {

@@ -1,9 +1,8 @@
-using System.Diagnostics;
 #if !RD_NATIVE_DESKTOP
+using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using RemoteDebugger.Core;
-#endif
 
 namespace RemoteDebugger;
 
@@ -11,7 +10,6 @@ namespace RemoteDebugger;
 // interactive token. No application paths, arguments or exit text cross back.
 internal static class SoftwareDelivery
 {
-#if !RD_NATIVE_DESKTOP
     internal static bool Active => Volatile.Read(ref active) != 0;
     private static int active;
     internal static async Task ListenAsync(SupportConfiguration config, CancellationToken ct)
@@ -81,7 +79,6 @@ internal static class SoftwareDelivery
         try { return await RunWorkerAsync(config, ticket.Order.Id, session, sid, ct); }
         finally { File.Delete(path); }
     }
-#endif
 
     internal static async Task<SoftwareExit> RunWorkerAsync(SupportConfiguration config, string orderId,
         int session, string sid, CancellationToken ct)
@@ -110,3 +107,4 @@ internal static class SoftwareDelivery
         return Enum.IsDefined((SoftwareExit)worker.ExitCode) ? (SoftwareExit)worker.ExitCode : SoftwareExit.Failed;
     }
 }
+#endif

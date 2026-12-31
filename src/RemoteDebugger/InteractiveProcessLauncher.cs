@@ -1,13 +1,94 @@
 using System.ComponentModel;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
+#else
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+#endif
 using System.Security.Principal;
 using System.Text;
-using Microsoft.Win32.SafeHandles;
 
 namespace RemoteDebugger;
 
 internal static class InteractiveProcessLauncher
 {
+#if RD_NATIVE_DESKTOP
+    private delegate uint ActiveCall();
+    private delegate int UnlockedCall(int session, byte[] sid, nuint length);
+    private delegate int Borrow(nint token);
+    private delegate int ScopeCall(int session, byte[] sid, nuint length, Borrow apply);
+    private delegate int StartCall(byte[] request, nuint length, out int processId);
+
+    internal static uint ActiveConsoleSessionId =>
+        NativeConsoleIdentity.Call<ActiveCall, uint>("rd_console_active", read => read());
+
+    internal static (int Id, string? UserSid) ConsoleSession() => NativeConsoleIdentity.Read();
+
+    internal static bool? SessionLocked(int sessionId) =>
+        NativeConsoleIdentity.Locked(sessionId) switch { 0 => false, 1 => true, _ => null };
+
+    internal static bool IsConsoleUnlocked(int expectedSession, string expectedUserSid)
+    {
+        if (expectedSession <= 0 || string.IsNullOrEmpty(expectedUserSid)) return false;
+        byte[] sid = Encoding.UTF8.GetBytes(expectedUserSid);
+        return NativeConsoleIdentity.Call<UnlockedCall, int>("rd_console_unlocked",
+            check => check(expectedSession, sid, (nuint)sid.Length)) == 1;
+    }
+
+    // Only the verified service lends a console token. WindowsIdentity duplicates
+    // it and restores the managed execution context before the callback returns.
+    internal static T AsConsoleUser<T>(VerifiedProcessIdentity desktop, Func<T> action)
+    {
+        if (!SupportService.UsingNativeBroker) throw new UnauthorizedAccessException();
+        var run = NativeSupportBroker.Export<ScopeCall>("rd_console_scope");
+        var sid = Encoding.UTF8.GetBytes(desktop.UserSid);
+        ExceptionDispatchInfo? failure = null;
+        T result = default!;
+        int Apply(nint token)
+        {
+            try
+            {
+                using var identity = new WindowsIdentity(token);
+                result = WindowsIdentity.RunImpersonated(identity.AccessToken, action);
+                return 1;
+            }
+            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); return 0; }
+        }
+        int status = run(desktop.SessionId, sid, (nuint)sid.Length, Apply);
+        failure?.Throw();
+        if (status != 1) throw new UnauthorizedAccessException("The Windows desktop changed.");
+        return result;
+    }
+
+    internal static int StartUnattendedAgent(int sessionId, IReadOnlyList<string> arguments)
+    {
+        if (!SupportService.UsingNativeBroker) throw new UnauthorizedAccessException();
+        return Launch(NativeSupportBroker.Export<StartCall>("rd_service_desktop"), sessionId, "", arguments, "");
+    }
+
+    public static int Start(int sessionId, string expectedUserSid, string executable, IReadOnlyList<string> arguments, string workingDirectory)
+    {
+        if (sessionId <= 0) throw new ArgumentException("An interactive session is required.");
+        if (!string.Equals(executable, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Interactive image changed.");
+        return NativeConsoleIdentity.Call<StartCall, int>("rd_console_start",
+            start => Launch(start, sessionId, expectedUserSid, arguments, workingDirectory));
+    }
+
+    private static int Launch(StartCall start, int session, string sid, IReadOnlyList<string> arguments, string workingDirectory)
+    {
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { session, sid, arguments, workingDirectory });
+        try
+        {
+            int error = start(payload, (nuint)payload.Length, out int pid);
+            if (error == 5) throw new UnauthorizedAccessException("Interactive session access denied.");
+            if (error != 0) throw new Win32Exception(error);
+            return pid;
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(payload); }
+    }
+#else
     private const uint TokenAllAccess = 0x000F01FF;
     private const uint CreateUnicodeEnvironment = 0x00000400;
     private const int SecurityImpersonation = 2;
@@ -17,9 +98,6 @@ internal static class InteractiveProcessLauncher
 
     internal static (int Id, string? UserSid) ConsoleSession()
     {
-#if RD_NATIVE_DESKTOP
-        return NativeConsoleIdentity.Read();
-#else
         uint session = WTSGetActiveConsoleSessionId();
         if (session == uint.MaxValue || session == 0) return (0, null);
         if (!WTSQueryUserToken(session, out var token))
@@ -31,7 +109,6 @@ internal static class InteractiveProcessLauncher
         using (token)
         using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
             return (checked((int)session), identity.User?.Value ?? throw new UnauthorizedAccessException("Console user identity unavailable."));
-#endif
     }
 
     // Fixed Windows actions requested through the service still use the console user's own token.
@@ -61,9 +138,6 @@ internal static class InteractiveProcessLauncher
 
     internal static bool? SessionLocked(int sessionId)
     {
-#if RD_NATIVE_DESKTOP
-        return NativeConsoleIdentity.Locked(sessionId) switch { 0 => false, 1 => true, _ => null };
-#else
         if (!WTSQuerySessionInformationW(IntPtr.Zero, sessionId, 25 /* WTSSessionInfoEx */, out var info, out uint bytes)) return null;
         try
         {
@@ -73,7 +147,6 @@ internal static class InteractiveProcessLauncher
             return Marshal.ReadInt32(info, 16) switch { 0 => true, 1 => false, _ => null };
         }
         finally { WTSFreeMemory(info); }
-#endif
     }
 
     internal static int StartUnattendedAgent(int sessionId, IReadOnlyList<string> arguments)
@@ -183,13 +256,11 @@ internal static class InteractiveProcessLauncher
     [DllImport("wtsapi32.dll", SetLastError = true)]
     private static extern bool WTSQueryUserToken(uint sessionId, out SafeAccessTokenHandle token);
 
-#if !RD_NATIVE_DESKTOP
     [DllImport("wtsapi32.dll", ExactSpelling = true)]
     private static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int kind, out IntPtr buffer, out uint bytes);
 
     [DllImport("wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr buffer);
-#endif
 
     [DllImport("kernel32.dll")]
     private static extern uint WTSGetActiveConsoleSessionId();
@@ -211,4 +282,5 @@ internal static class InteractiveProcessLauncher
 
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
+#endif
 }

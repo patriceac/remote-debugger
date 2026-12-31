@@ -11,6 +11,7 @@ mod peer;
 mod pipe_io;
 mod power_execution;
 mod power_journal;
+mod service_launch;
 mod share;
 mod standby;
 mod startup;
@@ -20,6 +21,8 @@ mod update_check;
 #[path = "../../frame-prep/src/update_client.rs"]
 mod update_client;
 mod updater;
+#[path = "../../desktop-cli/src/account.rs"]
+mod user_context;
 mod wire;
 mod wts;
 use std::{

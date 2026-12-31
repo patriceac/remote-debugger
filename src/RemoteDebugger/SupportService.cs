@@ -136,7 +136,6 @@ internal sealed partial class SupportBrokerHost
     private int disposed;
 #else
     private static ulong Generation => NativeSupportBroker.Generation();
-    private volatile Task delivery = Task.CompletedTask;
 #endif
     private Task? server;
 
@@ -183,7 +182,7 @@ internal sealed partial class SupportBrokerHost
             case SupportService.Control.Standby:
                 server = Task.WhenAll(server!, NativeSupportBroker.ListenStandby(unattended, lifetime));
                 break;
-            case SupportService.Control.Background: _ = Task.Run(AfterServiceStartAsync, lifetime); break;
+            case SupportService.Control.Background: server = Task.WhenAll(server!, StartBackground()); break;
             case SupportService.Control.ResetShares: shares.Reset(); break;
             case SupportService.Control.Session: unattended.NoteSessionChange(new(reason, id)); break;
             case SupportService.Control.PowerSession: power.SessionChanged(new(reason, id)); break;
@@ -249,12 +248,14 @@ internal sealed partial class SupportBrokerHost
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Service query access deferred: " + ex.GetType().Name); }
     }
 
+#if !RD_NATIVE_DESKTOP
     private void EnsureApplicationAccess()
     {
         // A feed swap can replace the app's explicit ACL. Fix it before any user's shortcut needs it.
         try { using var image = ConsoleShareBroker.OpenInteractiveApplication(configuration.PublisherThumbprint); }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Application launch access deferred: " + ex.GetType().Name); }
     }
+#endif
 
     private void MigrateUpdater()
     {
@@ -352,13 +353,13 @@ internal sealed partial class SupportBrokerHost
     private async Task<Reply?> DispatchAsync(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
         Request request, CancellationTokenSource requestTimeout
 #if RD_NATIVE_DESKTOP
-        , Action<NativeSupportBroker.Refresh> restrict
+        , Action<NativeSupportBroker.Refresh> restrict, BrokerJob job
 #endif
         )
     {
         if (!Guid.TryParse(request.Id, out _)) throw new ArgumentException("Broker request id must be a UUID.");
 #if RD_NATIVE_DESKTOP
-        BrokerJob job = NativeSupportBroker.Route(request, caller, unattended, out bool keepAlive, requestTimeout);
+        bool keepAlive = request.KeepAlive;
 #else
         if (caller.SessionId == 0 && !WindowsAdmin.IsInstallationTask(request.Operation) &&
             request.Operation is not ("unattended.attach" or "update.status" or "updater.checkNow" or "console.share" or "console.forget"))
@@ -447,7 +448,7 @@ internal sealed partial class SupportBrokerHost
             BrokerJob.UpdateStatus => updates.Status(request.Args),
             BrokerJob.UpdateCancel => await updates.CancelAsync(request.Args, requestTimeout.Token),
             BrokerJob.PowerAbandonRestart or BrokerJob.PowerPreflight or BrokerJob.PowerValidateLogin or
-                BrokerJob.PowerIssue or BrokerJob.PowerCancel or BrokerJob.PowerReturned => power.Dispatch(caller, request.Operation, request.Args),
+                BrokerJob.PowerIssue or BrokerJob.PowerCancel or BrokerJob.PowerReturned => power.Dispatch(caller, job, request.Args),
             _ => throw new ArgumentException("Unsupported privileged broker operation.")
         };
         return Reply.Success(request.Id, result) with { KeepAlive = keepAlive };
@@ -608,7 +609,7 @@ internal sealed partial class SupportBrokerHost
         // Cancellation signals the listener and drains outstanding overlapped I/O.
         try
         {
-            if (server != null && !Task.WhenAll(server, delivery).Wait(TimeSpan.FromSeconds(5)))
+            if (server != null && !server.Wait(TimeSpan.FromSeconds(5)))
                 System.Diagnostics.Trace.WriteLine("Support operations still draining on shutdown.");
         }
         catch (AggregateException ex)

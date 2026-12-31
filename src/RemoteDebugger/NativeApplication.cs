@@ -19,6 +19,7 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     private NativeStartup plan = null!;
     private bool console;
     private JsonElement? setup;
+    private UnattendedSupport.Worker? worker;
     private string Root => plan.DataRoot ?? Vault.DefaultRoot;
 
     internal static int Run(string[] args)
@@ -36,7 +37,8 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     private int Enter(Entry entry, bool setupOnly)
     {
         var input = JsonSerializer.SerializeToUtf8Bytes(new { args, root = Vault.DefaultRoot, installed = NativeStandby.Installed });
-        return entry(input, (nuint)input.Length, setupOnly ? 1 : 0, Call, () => ct.IsCancellationRequested ? 1 : 0);
+        try { return entry(input, (nuint)input.Length, setupOnly ? 1 : 0, Call, () => ct.IsCancellationRequested ? 1 : 0); }
+        finally { worker?.Dispose(); }
     }
 
     private static int RunInstaller(string[] args, JsonElement action) => action.Str("route") switch
@@ -56,7 +58,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
         "UserStartup" => SupportInstaller.CreateOriginalUserStartup(),
         "Uninstall" => SupportInstaller.UninstallSupport(),
         "Refresh" => SupportInstaller.RefreshService(),
-        "UnattendedAgent" => UnattendedSupport.RunAsync().GetAwaiter().GetResult(),
         _ => 2
     };
 
@@ -121,11 +122,15 @@ internal sealed class NativeApplication(string[] args) : IDisposable
                 // Native UI workers can finish after the message loop closes.
                 // Keep a second verified module reference until process exit.
                 return NativeFrames.Module != 0 && SupportInstaller.UpdateGuard.CanOpenTrial();
-            case "UserSoftware": return (int)UserSoftware.RunAsync(args[1]).GetAwaiter().GetResult();
             case "WindowsSharing": return WindowsSharing.Confirm(args[1], args[2], args[3]);
             case "PresenceTray": return ConsoleShare.Run(args[1], presenceTray: true);
             case "ShareDesktop": return ConsoleShare.Run(args[1]);
-            case "UnattendedAgent": return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
+            case "WorkerAttach":
+                worker = new UnattendedSupport.Worker();
+                return worker.Attach(request.Int("session"), request.GetProperty("desktop").GetBoolean());
+            case "WorkerStart": return worker!.Start();
+            case "WorkerWait": return worker!.Wait();
+            case "WorkerPublish": return worker!.Publish(request.GetProperty("watch").GetBoolean());
             case "Initialize":
                 plan = request.GetProperty("plan").Deserialize<NativeStartup>(Json.Options)
                     ?? throw new InvalidDataException("Missing startup plan.");
@@ -141,8 +146,10 @@ internal sealed class NativeApplication(string[] args) : IDisposable
                 using (var setup = new AdminSetupForm(Root)) return setup.ShowDialog() == Forms.DialogResult.OK;
             case "Relaunch": return SupportPlatform.TryRelaunchManagedAgentAsync(args).GetAwaiter().GetResult();
             case "MachineReceiver": return UnattendedSupport.UsesMachineReceiver(Root);
-            case "Registered": return ConsoleShare.RegisteredLaunch(args, Vault.DefaultRoot);
-            case "Receiver": return ConsoleShare.RunRegisteredReceiver();
+            case "ReceiverParent": return ConsoleShare.VerifyParent(request.Int("pid"));
+            case "ReceiverAccess": return ConsoleShare.ReceiverAccess();
+            case "ReceiverClaim": return ConsoleShare.ClaimReceiver();
+            case "ReceiverNotice": return ConsoleShare.RunRegisteredNotice();
             case "PrepareUpdate":
                 SupportPlatform.PrepareUpdateTrialAsync(plan.Transaction!).GetAwaiter().GetResult();
                 return null;

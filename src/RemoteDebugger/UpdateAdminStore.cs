@@ -227,17 +227,35 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
 #endif
     }
 
+#if RD_NATIVE_DESKTOP
+    internal void ActivatePending(string password)
+    {
+        int Publish(nint data, nuint length)
+        {
+            if (data == 0 || length is 0 or > 65536) return 0;
+            byte[] bytes = new byte[(int)length];
+            try
+            {
+                System.Runtime.InteropServices.Marshal.Copy(data, bytes, 0, bytes.Length);
+                var recovery = JsonSerializer.Deserialize<Recovery>(bytes, Json.Options) ?? throw new InvalidDataException();
+                CommitRecovery(recovery.Settings, () => Vault.SaveProtected(KeyPath, recovery.ProtectedKey));
+                return 1;
+            }
+            catch { return 0; }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        ProtectedSetup.Activate(Path.GetFullPath(root), trustedPublicKey, password, Publish);
+    }
+#else
+    internal void ActivatePending(string password)
+    {
+        Restore(PendingPath, password);
+        File.Delete(PendingPath);
+    }
+
     public void Restore(string path, string password)
     {
         if (new FileInfo(path).Length > ProtectedSetup.MaximumBytes) throw new InvalidDataException("Invalid admin recovery file.");
-#if RD_NATIVE_DESKTOP
-        var envelope = ProtectedSetup.Read(File.ReadAllBytes(path));
-        var restored = ProtectedSetup.Run(4, JsonSerializer.SerializeToUtf8Bytes(envelope, Json.Options),
-            System.Text.Encoding.ASCII.GetBytes(trustedPublicKey), password);
-        var recovery = JsonSerializer.Deserialize<Recovery>(restored, Json.Options)
-            ?? throw new InvalidDataException("Invalid admin recovery file.");
-        CommitRecovery(recovery.Settings, () => Vault.SaveProtected(KeyPath, recovery.ProtectedKey));
-#else
         byte[] plain = ProtectedSetup.Read(File.ReadAllBytes(path)).Open(password);
         byte[]? privateKey = null;
         try
@@ -253,8 +271,8 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
             CryptographicOperations.ZeroMemory(plain);
             if (privateKey != null) CryptographicOperations.ZeroMemory(privateKey);
         }
-#endif
     }
+#endif
 
     private void CommitRecovery(InternetSettings? settings, Action saveKey)
     {

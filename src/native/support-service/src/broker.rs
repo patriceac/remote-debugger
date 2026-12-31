@@ -1,5 +1,6 @@
 //! Local-only support broker. The installed host supplies the provisioned DACL,
 //! and typed job handlers. Peer identity comes from the kernel, never the wire.
+use crate::dispatch::Facts;
 use crate::pipe_io::MAX_FRAME;
 pub(super) use crate::pipe_io::{exact, reply, stopped, transfer};
 use crate::wire::{Exchange, respond};
@@ -34,7 +35,12 @@ type Client = extern "system" fn(HANDLE, u32, i64, u32, *const u16, *const u16);
 /// request, returning a pinned response until the next invocation or return.
 /// The host can promote an approved connection to refresh-only mode once.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_broker_serve(pipe: HANDLE, stop: HANDLE, exchange: Exchange) {
+pub unsafe extern "system" fn rd_broker_serve_v2(
+    pipe: HANDLE,
+    stop: HANDLE,
+    facts: Facts,
+    exchange: Exchange,
+) {
     let mut data = Vec::new();
     let mut lease = false;
     while !stopped(stop) {
@@ -64,7 +70,7 @@ pub unsafe extern "system" fn rd_broker_serve(pipe: HANDLE, stop: HANDLE, exchan
             break;
         }
         let body = if valid { &data[..] } else { &[] };
-        let Some((bytes, more)) = (unsafe { respond(body, &mut lease, exchange) }) else {
+        let Some((bytes, more)) = (unsafe { respond(body, &mut lease, facts, exchange) }) else {
             break;
         };
         if !reply(pipe, stop, &bytes, 35000) || !more {
@@ -251,6 +257,9 @@ mod tests {
             System::Threading::CreateEventW,
         };
         static STOP: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn interactive(_: i32) -> i32 {
+            0
+        }
         extern "system" fn answer(
             call: &crate::wire::Call,
             reply: &mut *const u8,
@@ -273,7 +282,14 @@ mod tests {
             if pid != std::process::id() || ticks <= 0 || sid.is_null() || image.is_null() {
                 return;
             }
-            unsafe { rd_broker_serve(pipe, STOP.load(Ordering::Relaxed) as HANDLE, answer) }
+            unsafe {
+                rd_broker_serve_v2(
+                    pipe,
+                    STOP.load(Ordering::Relaxed) as HANDLE,
+                    interactive,
+                    answer,
+                )
+            }
         }
         unsafe {
             let stop = OwnedHandle::from_raw_handle(CreateEventW(ptr::null(), 1, 0, ptr::null()));

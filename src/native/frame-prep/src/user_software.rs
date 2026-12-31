@@ -26,7 +26,6 @@ use std::{
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::Path,
     process::Command,
-    slice, str,
 };
 use time::OffsetDateTime;
 use windows_sys::Win32::{
@@ -272,24 +271,21 @@ fn run(id: &str, locale: &str) -> Outcome<SoftwareExit> {
     }
 }
 
-/// # Safety
-/// The host lends the UTF-8 job ID and UI locale for this synchronous call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_user_software(
-    id: *const u8,
-    len: usize,
-    locale: *const u8,
-    count: usize,
-) -> i32 {
-    if len != 32 || id.is_null() || count == 0 || count > 16 || locale.is_null() {
+pub(super) fn execute(id: &str) -> i32 {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return InvalidPackage as i32;
     }
-    let id = unsafe { slice::from_raw_parts(id, len) };
-    let locale = unsafe { slice::from_raw_parts(locale, count) };
-    let (Ok(id), Ok(locale)) = (str::from_utf8(id), str::from_utf8(locale)) else {
-        return InvalidPackage as i32;
-    };
-    run(id, locale).unwrap_or_else(|exit| exit) as i32
+    let language = rd_desktop::preferences::Language::System.resolved();
+    // Preserve the worker's separate thread, including for a caller on the UI STA.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || {
+                run(id, language.code().unwrap_or("en")).unwrap_or_else(|exit| exit)
+            })
+            .ok()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or(Failed) as i32
+    })
 }
 
 #[cfg(test)]

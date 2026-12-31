@@ -15,12 +15,12 @@ use p256::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    ffi::{CStr, OsString},
+    ffi::CStr,
     fs::File,
     io::Read,
-    os::windows::{ffi::OsStringExt, io::AsRawHandle},
-    path::PathBuf,
-    ptr, slice,
+    os::windows::{ffi::OsStrExt, io::AsRawHandle},
+    path::Path,
+    ptr,
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -101,36 +101,21 @@ fn exchange(
     send(&serde_json::to_vec(&response).ok()?)
 }
 
-/// # Safety
-/// The installed service owns the descriptor, event, application path, DER
-/// public key and synchronous callback for the full lifetime of the listener.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_update_check_serve(
+pub(super) fn serve(
     sd: *mut std::ffi::c_void,
     stop: HANDLE,
-    app: *const u16,
-    chars: i32,
-    authority: *const u8,
-    size: i32,
+    root: &Path,
+    authority: &[u8],
     read: Probe,
 ) -> i32 {
-    let invalid = ERROR_INVALID_PARAMETER as i32;
-    if app.is_null()
-        || !(1..=32768).contains(&chars)
-        || authority.is_null()
-        || !(1..=256).contains(&size)
-    {
-        return invalid;
-    }
-    let application = unsafe { slice::from_raw_parts(app, chars as usize) };
-    let der = unsafe { slice::from_raw_parts(authority, size as usize) };
-    let Ok(key) = VerifyingKey::from_public_key_der(der) else {
-        return invalid;
+    let Ok(key) = VerifyingKey::from_public_key_der(authority) else {
+        return ERROR_INVALID_PARAMETER as i32;
     };
-    let path = PathBuf::from(OsString::from_wide(application));
-    let Some(root) = path.parent() else {
-        return invalid;
-    };
+    let application: Vec<u16> = root
+        .join("RemoteDebugger.exe")
+        .as_os_str()
+        .encode_wide()
+        .collect();
     let enrolled = root.join(r"Updater\enrolled.txt");
     listen_single(
         w!(r"\\.\pipe\RemoteDebugger.UpdateCheck.v1"),
@@ -139,7 +124,7 @@ pub unsafe extern "system" fn rd_update_check_serve(
         500,
         |pipe| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            let Some(peer) = Peer::verify(pipe).filter(|p| p.at_console(application)) else {
+            let Some(peer) = Peer::verify(pipe).filter(|p| p.at_console(&application)) else {
                 return Some(());
             };
             exchange(
@@ -159,7 +144,7 @@ pub unsafe extern "system" fn rd_update_check_serve(
                 },
                 || {
                     Peer::verify(pipe)
-                        .is_some_and(|p| peer.same_process(&p) && peer.at_console(application))
+                        .is_some_and(|p| peer.same_process(&p) && peer.at_console(&application))
                 },
                 || updater::check_now(read),
             )

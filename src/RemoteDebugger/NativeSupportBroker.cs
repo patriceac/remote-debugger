@@ -30,6 +30,7 @@ internal static class NativeSupportBroker
         internal readonly Text Id, Operation, Arguments;
         internal readonly int Seconds;
         internal readonly WireFlags Flags;
+        internal readonly int Slot, Deadline;
 
         // The signed pipe peer supplies identity. No credentials or desktop
         // capabilities from the remote protocol are used by broker handlers.
@@ -40,13 +41,12 @@ internal static class NativeSupportBroker
 
     private delegate int Exchange(in Call call, out nint result, out WireFlags flags);
     private delegate int Listener(byte[] security, SafeWaitHandle stop, SafeWaitHandle ready, Client accept);
-    private delegate void Pump(nint pipe, SafeWaitHandle stop, Exchange exchange);
-    private delegate int Schedule(byte[] operation, int length, int flags, out int slot);
+    private delegate int CallerFacts(int attaching);
+    private delegate void Pump(nint pipe, SafeWaitHandle stop, CallerFacts facts, Exchange exchange);
     internal static T Export<T>(string name) where T : Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(Module, name));
     private static readonly Listener Listen = Export<Listener>("rd_broker_listen");
-    private static readonly Pump Serve = Export<Pump>("rd_broker_serve");
-    private static readonly Schedule Check = Export<Schedule>("rd_broker_route");
+    private static readonly Pump Serve = Export<Pump>("rd_broker_serve_v2");
     internal delegate ulong Epoch();
     internal static readonly Epoch Generation = Export<Epoch>("rd_session_generation");
     private delegate int Target(int pid);
@@ -91,33 +91,9 @@ internal static class NativeSupportBroker
         finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
     }
 
-    internal static BrokerJob Route(Request request, VerifiedProcessIdentity caller,
-        UnattendedSupportHost unattended, out bool keepAlive, CancellationTokenSource deadline)
-    {
-        if (request.Operation is not { Length: > 0 and <= 128 }) throw new ArgumentException("Invalid broker operation.");
-        byte[] op = Encoding.UTF8.GetBytes(request.Operation);
-        bool locked = unattended.IsLockScreenWorker(caller);
-        bool current = locked && request.Operation != "unattended.attach" && unattended.IsCurrentSignInHelper(caller);
-        int flags = (caller.SessionId == 0 ? 1 : 0) | (locked ? 2 : 0) | (current ? 4 : 0) |
-            (request.KeepAlive ? 8 : 0) | (unattended.Owns(caller) ? 16 : 0) |
-            (unattended.Enabled ? 32 : 0) | (caller.UserSid == UnattendedSupport.SystemSid ? 64 : 0);
-        int plan = Check(op, op.Length, flags, out int slot) switch
-        {
-            -1 => throw new UnauthorizedAccessException("Machine presence cannot perform privileged operations."),
-            -2 => throw new UnauthorizedAccessException("This connection is limited to Windows sign-in."),
-            -4 => throw new UnauthorizedAccessException("Automatic WAN requires an interactive agent."),
-            -5 => throw new UnauthorizedAccessException("Unrecognized unattended agent."),
-            <= 0 => throw new ArgumentException("Invalid broker operation."),
-            int value => value
-        };
-        deadline.CancelAfter(TimeSpan.FromSeconds(plan & 0xffff));
-        keepAlive = (plan & 0x10000) != 0;
-        return BrokerJobs.Bind(slot, request.Operation);
-    }
-
     internal delegate Task<Reply?> Refresh(Request request);
     internal delegate Task<Reply?> Dispatch(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
-        Request request, CancellationTokenSource deadline, Action<Refresh> restrict);
+        Request request, CancellationTokenSource deadline, Action<Refresh> restrict, BrokerJob job);
 
     internal static Task Start(SupportConfiguration config, UnattendedSupportHost unattended,
         Dispatch dispatch, CancellationToken lifetime)
@@ -138,7 +114,7 @@ internal static class NativeSupportBroker
                         Marshal.PtrToStringUni(sid)!, Path.GetFullPath(Marshal.PtrToStringUni(image)!));
                     var caller = SupportPipeIdentity.VerifyIdentity(identity, config, unattended.Owns);
                     if (caller.SessionId > 0 && !unattended.Owns(caller)) unattended.NoteWorkspace(caller);
-                    Handle(pipe, caller, dispatch, stop, lifetime);
+                    Handle(pipe, caller, unattended, dispatch, stop, lifetime);
                 }
                 catch (Exception ex)
                 {
@@ -157,10 +133,23 @@ internal static class NativeSupportBroker
     }
 
     private static void Handle(NamedPipeServerStream pipe, VerifiedProcessIdentity caller,
-        Dispatch dispatch, SafeWaitHandle stop, CancellationToken lifetime)
+        UnattendedSupportHost unattended, Dispatch dispatch, SafeWaitHandle stop, CancellationToken lifetime)
     {
         GCHandle pinned = default;
         Refresh? refresh = null;
+        int Facts(int attaching)
+        {
+            try
+            {
+                bool locked = unattended.IsLockScreenWorker(caller);
+                bool current = locked && attaching == 0 && unattended.IsCurrentSignInHelper(caller);
+                return (caller.SessionId == 0 ? 1 : 0) | (locked ? 2 : 0) | (current ? 4 : 0) |
+                    (unattended.Owns(caller) ? 16 : 0) | (unattended.Enabled ? 32 : 0) |
+                    (caller.UserSid == UnattendedSupport.SystemSid ? 64 : 0);
+            }
+            catch { return -1; }
+        }
+
         int Respond(in Call call, out nint result, out WireFlags flags)
         {
             result = 0;
@@ -177,8 +166,9 @@ internal static class NativeSupportBroker
                     else if (!call.Flags.HasFlag(WireFlags.Lease) && refresh == null)
                     {
                         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-                        deadline.CancelAfter(TimeSpan.FromSeconds(35));
-                        reply = dispatch(pipe, caller, request, deadline, handler => refresh = handler)
+                        var job = BrokerJobs.Bind(call.Slot, request.Operation);
+                        deadline.CancelAfter(TimeSpan.FromSeconds(call.Deadline));
+                        reply = dispatch(pipe, caller, request, deadline, handler => refresh = handler, job)
                             .GetAwaiter().GetResult();
                         if (refresh != null) flags = WireFlags.Lease;
                     }
@@ -210,7 +200,7 @@ internal static class NativeSupportBroker
             }
             catch { return 0; }
         }
-        try { Serve(pipe.SafePipeHandle.DangerousGetHandle(), stop, Respond); }
+        try { Serve(pipe.SafePipeHandle.DangerousGetHandle(), stop, Facts, Respond); }
         finally { if (pinned.IsAllocated) pinned.Free(); }
     }
 }

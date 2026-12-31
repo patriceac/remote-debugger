@@ -1,11 +1,9 @@
 //! Exact-name dispatch for the installed broker. The request supplies only
 //! the operation. All other facts come from the verified connection and host.
-use std::slice;
 
 const MACHINE: u32 = 1;
 const SIGN_IN: u32 = 2;
 const CURRENT: u32 = 4;
-const KEEP: u32 = 8;
 const OWNED: u32 = 16;
 const ENABLED: u32 = 32;
 const SYSTEM: u32 = 64;
@@ -70,9 +68,9 @@ jobs! {
     MaintenanceOpen => b"maintenance.open",
 }
 
-fn route(name: &[u8], facts: u32) -> Result<(Job, i32), i32> {
+fn route(name: &[u8], facts: u32) -> Result<Job, i32> {
     use Job::*;
-    if facts & !127 != 0 {
+    if facts & !(MACHINE | SIGN_IN | CURRENT | OWNED | ENABLED | SYSTEM) != 0 {
         return Err(INVALID);
     }
     let machine = facts & MACHINE != 0;
@@ -119,35 +117,52 @@ fn route(name: &[u8], facts: u32) -> Result<(Job, i32), i32> {
         }
         _ => {}
     }
-    let seconds = match job {
+    Ok(job)
+}
+
+pub(super) type Facts = extern "system" fn(i32) -> i32;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Plan {
+    pub slot: i32,
+    pub deadline: i32,
+    pub keep: bool,
+}
+
+// Re-query the live, verified caller on every request. No fact comes from the
+// request body. Only an authorized job may cross back to a managed handler.
+pub(super) fn authorize(
+    name: &str,
+    keep: bool,
+    read: Facts,
+) -> Result<Plan, (&'static str, &'static str)> {
+    use Job::*;
+    let invalid = ("broker_invalid_request", "Invalid broker operation.");
+    if !(1..=128).contains(&name.len()) {
+        return Err(invalid);
+    }
+    let facts = read(i32::from(name == "unattended.attach"));
+    let job = route(name.as_bytes(), facts as u32).map_err(|why| {
+        let message = match why {
+            MACHINE_DENIED => "Machine presence cannot perform privileged operations.",
+            SIGN_IN_DENIED => "This connection is limited to Windows sign-in.",
+            INTERACTIVE_ONLY => "Automatic WAN requires an interactive agent.",
+            STALE => "Unrecognized unattended agent.",
+            _ => return invalid,
+        };
+        ("broker_identity_rejected", message)
+    })?;
+    let deadline = match job {
         UpdateStage => 300,
         UpdateArm | PlatformStatus => 60,
         FirewallEnsure => 120,
         _ => 35,
     };
-    let keep = facts & KEEP != 0 && job != UpdateArm;
-    Ok((job, seconds | if keep { 0x10000 } else { 0 }))
-}
-
-/// # Safety
-/// The host supplies an exact UTF-8 operation and a writable handler slot.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_broker_route(
-    name: *const u8,
-    len: i32,
-    facts: u32,
-    slot: *mut i32,
-) -> i32 {
-    if name.is_null() || slot.is_null() || !(1..=128).contains(&len) {
-        return INVALID;
-    }
-    match route(unsafe { slice::from_raw_parts(name, len as usize) }, facts) {
-        Ok((job, plan)) => {
-            unsafe { *slot = job as i32 };
-            plan
-        }
-        Err(code) => code,
-    }
+    Ok(Plan {
+        slot: job as i32,
+        deadline,
+        keep: keep && job != UpdateArm,
+    })
 }
 
 #[cfg(test)]
@@ -236,7 +251,16 @@ mod tests {
         }
         assert_eq!(route(b"firewall.wan.open", WORKER), Err(INTERACTIVE_ONLY));
         assert!(route(b"console.forget", 0).is_err());
-        assert_eq!(route(b"update.arm", KEEP).unwrap().1, 60);
-        assert_eq!(route(b"update.stage", KEEP).unwrap().1, 300 | 0x10000);
+        extern "system" fn interactive(_: i32) -> i32 {
+            0
+        }
+        extern "system" fn failed(_: i32) -> i32 {
+            -1
+        }
+        let arm = authorize("update.arm", true, interactive).unwrap();
+        assert_eq!((arm.deadline, arm.keep), (60, false));
+        let stage = authorize("update.stage", true, interactive).unwrap();
+        assert_eq!((stage.deadline, stage.keep), (300, true));
+        assert!(authorize("update.stage", false, failed).is_err());
     }
 }

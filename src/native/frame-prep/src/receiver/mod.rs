@@ -4,6 +4,7 @@ mod access;
 mod channel;
 mod discovery;
 mod handoff;
+pub(crate) mod host;
 mod operation;
 
 const SECOND: i64 = 10_000_000;
