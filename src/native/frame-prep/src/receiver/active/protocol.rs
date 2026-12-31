@@ -148,17 +148,41 @@ impl Live {
         result
     }
 
-    fn authenticate(&self, request: &Value, op: &str, peer: &tls::Controller) -> io::Result<i64> {
+    fn authenticate(
+        &self,
+        request: &Value,
+        op: &str,
+        peer: &tls::Controller,
+        epoch: u64,
+    ) -> io::Result<i64> {
         let token = hash(&request["token"])?;
         let binary = hash(&request["binarySha256"])?;
         if !self.permitted()
             || !peer.allows(op)
-            || !active_user()
             || request.get("signInDesktop").is_some_and(|s| s != false)
         {
             return Err(DENIED.into());
         }
+        match desktop_access() {
+            DesktopAccess::Ready => {}
+            DesktopAccess::Unavailable => return Err(DENIED.into()),
+            DesktopAccess::Interrupted => {
+                self.interrupt();
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+        }
         let mut state = self.state();
+        // Old channels may have queued data when the local prompt appeared.
+        // Resume only from a new, authenticated session check.
+        if *self.epoch.borrow() != epoch
+            || state.session.interrupted.is_some()
+                && !matches!(
+                    op,
+                    "session.heartbeat" | "status" | "session.end" | "revoke"
+                )
+        {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let now = self.now();
 
         let grant = state.grant.as_mut().ok_or(DENIED)?;
@@ -229,6 +253,8 @@ impl Live {
             "powerAvailable":false,"maintenanceAvailable":maintenance && grant.peer.allows("maintenance.verifyRD"),
             "maintenanceCommandsAvailable":false,"debugAvailable":false,"automaticWanAvailable":false,
             "applicationControlAvailable":false,"scriptedInputAvailable":false,
+            "processObservationAvailable":standard && grant.peer.mobile().is_none() && grant.peer.allows("process.info"),
+            "uiInspectionFiltersAvailable":standard && grant.peer.mobile().is_none() && grant.peer.allows("ui.inspect"),
             "filesAvailable":standard && grant.peer.allows("files"),
             "canLockScreen":false,"agentBinarySha256":rd_controller::executable_hash()?,
             "controllerBinarySha256":grant.binary,"binaryMatched":matched,"maintenance":{"active":false}});
@@ -250,6 +276,7 @@ impl Live {
     ) -> io::Result<()> {
         let mut bound = None;
         let mut input_scope = None;
+        let epoch = *self.epoch.borrow();
         let mut timeout_secs = 10;
         loop {
             let request =
@@ -273,12 +300,16 @@ impl Live {
                     .await,
                 );
             }
-            let Ok(started) = self.authenticate(&request, op, &peer) else {
-                return wire::send(
-                    stream,
-                    &failed(id, "access_denied", "The support grant is no longer valid."),
-                )
-                .await;
+            let started = match self.authenticate(&request, op, &peer, epoch) {
+                Ok(started) => started,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Err(_) => {
+                    return wire::send(
+                        stream,
+                        &failed(id, "access_denied", "The support grant is no longer valid."),
+                    )
+                    .await;
+                }
             };
             let job = if matches!(
                 handler,
@@ -427,8 +458,10 @@ impl Live {
                 Handler::Maintenance
                     if !self.screen_only
                         && peer.mobile().is_none()
-                        && (matches!(op, "maintenance.status" | "update.snapshot")
-                            || op == "maintenance.verifyRD" && self.private.is_some()) =>
+                        && (matches!(
+                            op,
+                            "maintenance.status" | "update.snapshot" | "update.status"
+                        ) || op == "maintenance.verifyRD" && self.private.is_some()) =>
                 {
                     let live = self.clone();
                     let peer = peer.clone();
@@ -453,6 +486,15 @@ impl Live {
                             state.grant.as_ref().is_some_and(|g| g.synchronized).into();
                     }
                     data
+                }
+                Handler::Diagnostics
+                    if peer.mobile().is_some()
+                        && op == "process.info"
+                        && args
+                            .as_object()
+                            .is_some_and(|v| v.keys().any(|k| k != "pid")) =>
+                {
+                    Err(io::ErrorKind::Unsupported.into())
                 }
                 Handler::Diagnostics | Handler::Candidates => {
                     let live = self.clone();
@@ -493,6 +535,17 @@ impl Live {
             let success = result.is_ok();
             let response = match result {
                 Ok(data) => reply(id, data),
+                Err(e)
+                    if op == "update.status"
+                        && args.get("transactionId").is_some()
+                        && e.kind() == io::ErrorKind::NotFound =>
+                {
+                    failed(
+                        id,
+                        "transaction_not_found",
+                        "No update transfer matches this transaction.",
+                    )
+                }
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -691,6 +744,24 @@ mod tests {
         let heartbeat = request("session.heartbeat", token.to_string()).await?;
         assert_eq!(heartbeat["data"]["session"]["connected"], true);
         assert_eq!(heartbeat["data"]["binaryMatched"], true);
+        let old_epoch = *live.epoch.borrow();
+        let job = live.running_jobs(started)?.begin(&work, 30).unwrap();
+        live.interrupt();
+        assert!(!job.permit()());
+        assert_eq!(live.status()["connected"], false);
+        let check = json!({"binarySha256":binary,"token":token.as_str()});
+        assert_eq!(
+            live.authenticate(&check, "status", &tls::Controller::Windows, old_epoch)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(
+            request("session.heartbeat", token.to_string()).await?["ok"],
+            true
+        );
+        assert_eq!(live.state().session.started, started);
+        assert!(!job.permit()());
         for field in [
             "userCommands",
             "maintenanceCommandsAvailable",

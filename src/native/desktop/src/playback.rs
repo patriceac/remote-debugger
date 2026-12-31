@@ -2,7 +2,9 @@
 //! thread. Swap a single owned picture into the UI, never a queue of bitmaps.
 use crate::{App, Event, draw::*, model::*};
 use rd_controller::{Geometry, Session, StreamOptions};
+use rd_local_api::desktop_state::bound_to_default;
 use rd_video::{Cursor, Decoder, Frame};
+use serde_json::Value;
 use std::{
     io,
     sync::{
@@ -25,6 +27,22 @@ fn recovery_deadline(result: &io::Result<()>, now: Instant) -> Option<Instant> {
         .as_ref()
         .is_err_and(rd_controller::recoverable_stream_error)
         .then(|| now + Duration::from_millis(500))
+}
+
+// Older peers can omit generation zero. An explicit transition, disconnect
+// or malformed field must still invalidate the previous picture.
+pub(super) fn ready_desktop(report: &Value) -> Option<(i64, bool)> {
+    let generation = report
+        .get("desktopGeneration")
+        .map_or(Some(0), Value::as_i64)?;
+    let ready = report
+        .get("desktopReady")
+        .map_or(Some(generation == 0), Value::as_bool)?;
+    let signed_out = report
+        .get("signedOut")
+        .map_or(Some(false), Value::as_bool)?;
+    (report["session"]["connected"] == true && generation >= 0 && ready)
+        .then_some((generation, signed_out))
 }
 
 #[derive(Default)]
@@ -209,6 +227,7 @@ pub struct Playback {
     pub economy: bool,
     pub retry: bool,
     recover_at: Option<Instant>,
+    resume_after_unlock: bool,
     meter: StreamMeter,
 }
 impl Playback {
@@ -233,6 +252,7 @@ impl Playback {
             economy: true,
             retry: false,
             recover_at: None,
+            resume_after_unlock: false,
             meter: Default::default(),
         }
     }
@@ -257,23 +277,32 @@ impl Playback {
     fn pause(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.recover_at = None;
+        self.resume_after_unlock = false;
         self.epoch = self.epoch.wrapping_add(1);
         self.pending = Default::default();
         self.clear()
     }
     pub fn fresh(&self) -> bool {
-        self.picture
-            .as_ref()
-            .is_some_and(|p| !p.transition && p.visible_at(self.last_seen, Instant::now()))
+        self.picture.as_ref().is_some_and(|p| {
+            !p.transition
+                && p.visible_at(self.last_seen, Instant::now())
+                && !self.session.reconnecting()
+                && bound_to_default()
+                && self
+                    .session
+                    .latest_heartbeat()
+                    .is_ok_and(|v| ready_desktop(&v) == Some((p.generation, p.signed_out)))
+        })
     }
     pub fn waiting_for_picture(&self) -> bool {
-        !self.stop.load(Ordering::Acquire)
-            && self.picture.is_none()
-            && self.preview.is_none()
-            && self
-                .meter
-                .started
-                .is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+        self.resume_after_unlock
+            || !self.stop.load(Ordering::Acquire)
+                && self.picture.is_none()
+                && self.preview.is_none()
+                && self
+                    .meter
+                    .started
+                    .is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
     }
     fn preview_visible(&self) -> bool {
         self.preview
@@ -281,6 +310,7 @@ impl Playback {
             .is_some_and(|p| p.visible(Instant::now(), false))
             && !self.stop.load(Ordering::Acquire)
             && !self.session.reconnecting()
+            && bound_to_default()
             && self
                 .session
                 .latest_heartbeat()
@@ -335,26 +365,7 @@ impl Playback {
             self.confirmations += 1;
         }
         if let Some(p) = &self.picture {
-            let valid = p.visible_at(self.last_seen, Instant::now())
-                && match self.session.latest_heartbeat() {
-                    Err(_) => false,
-                    Ok(_) if p.transition => false,
-                    Ok(v)
-                        if p.signed_out
-                            && (self.session.reconnecting()
-                                || v["session"]["connected"] != true) =>
-                    {
-                        false
-                    }
-                    Ok(v) if v["desktopReady"] == false => false,
-                    Ok(v) if p.generation > 0 => {
-                        v["desktopGeneration"] == p.generation
-                            && v["desktopReady"] == true
-                            && (v["signedOut"] == true) == p.signed_out
-                    }
-                    Ok(_) => true,
-                };
-            if !valid {
+            if !self.fresh() {
                 self.clear();
                 changed = true;
             } else if changed {
@@ -515,6 +526,24 @@ impl App {
     pub fn start_video(&mut self) {
         self.start_video_socket(false);
     }
+    pub(super) fn local_desktop_locked(&mut self) {
+        if self
+            .playback
+            .as_ref()
+            .is_some_and(|p| !p.stop.load(Ordering::Acquire) || p.recover_at.is_some())
+        {
+            self.wait_for_unlock();
+        }
+    }
+    fn wait_for_unlock(&mut self) {
+        // Invalidate queued frames, input and clipboard changes together.
+        // A later minimize, page change or session end cancels this resume.
+        self.pause_video();
+        if let Some(p) = &mut self.playback {
+            p.resume_after_unlock = true;
+        }
+        self.dirty = true;
+    }
     fn start_video_socket(&mut self, recovering: bool) {
         if self.view.status.ending
             || self.closing
@@ -529,6 +558,21 @@ impl App {
         let Some(p) = self.playback.as_mut() else {
             return;
         };
+        if !bound_to_default() {
+            self.wait_for_unlock();
+            return;
+        }
+        let resume = p.resume_after_unlock;
+        if resume
+            && (!p.session.video_retry_ready()
+                || !p
+                    .session
+                    .latest_heartbeat()
+                    .is_ok_and(|v| matches!(ready_desktop(&v), Some((_, false))))
+                || !crate::presence::active_user())
+        {
+            return;
+        }
         p.pause();
         self.view.viewer.desktop_paused = false;
         self.view.status.preview = false;
@@ -574,7 +618,9 @@ impl App {
                 repaint: Some(repaint.clone()),
                 h264: rd_video::h264_available(),
                 relay_economy,
-                recovering,
+                // The existing owner checks a new heartbeat before opening
+                // any replacement stream, including after a local unlock.
+                recovering: recovering || resume,
                 discover_routes: true,
                 ..Default::default()
             };
@@ -710,6 +756,14 @@ impl App {
         self.sync_connection_health();
         let Some(p) = &mut self.playback else { return };
         if self.view.status.ending {
+            return;
+        }
+        if !bound_to_default() {
+            self.local_desktop_locked();
+            return;
+        }
+        if p.resume_after_unlock {
+            self.start_video();
             return;
         }
         if let Some(at) = p.recover_at {
@@ -901,10 +955,7 @@ impl App {
             return;
         }
         let rect = b.scaled(c.dpi);
-        let pic = p
-            .picture
-            .as_ref()
-            .filter(|v| !v.transition && v.visible_at(p.last_seen, Instant::now()));
+        let pic = p.picture.as_ref().filter(|_| p.fresh());
         let preview = p.preview.as_ref().filter(|_| {
             self.view.status.connected
                 && !self.view.status.ending
@@ -956,6 +1007,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_legacy_picture_cannot_survive_a_lock_or_desktop_change() {
+        use serde_json::json;
+        let mut report = json!({"session":{"connected":true}});
+        assert_eq!(ready_desktop(&report), Some((0, false)));
+        report["signedOut"] = true.into();
+        assert_eq!(ready_desktop(&report), Some((0, true)));
+        report["desktopGeneration"] = 1.into();
+        assert_eq!(ready_desktop(&report), None);
+        report["desktopReady"] = false.into();
+        assert_eq!(ready_desktop(&report), None);
+        report["desktopReady"] = true.into();
+        report["signedOut"] = false.into();
+        assert_eq!(ready_desktop(&report), Some((1, false)));
+        report["session"]["connected"] = false.into();
+        assert_eq!(ready_desktop(&report), None);
+    }
+
     #[test]
     fn measures_each_painted_gap_once_and_excludes_startup() {
         let mut timing = Continuity::default();

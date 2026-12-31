@@ -33,7 +33,7 @@ pub(super) fn auto_wan(root: &Path, option: Option<&str>) -> io::Result<bool> {
     let enable = match option {
         Some("on") => true,
         Some("off") => false,
-        _ => return Ok(!marker.is_file()),
+        _ => return Ok(rd_controller::automatic_wan_enabled(root)),
     };
     if let Err(e) = fs::create_dir(root)
         && e.kind() != io::ErrorKind::AlreadyExists

@@ -20,13 +20,13 @@ Routing IDs remain internal and change between support sessions. **End support**
 
 The Rust Windows receiver does not request router port mappings. It reports `automaticWanAvailable: false` in the session heartbeat. LAN, saved WAN addresses and the relay remain available.
 
-Run this command on the receiving PC to read the saved preference.
+Run this command on the Windows controller to read its saved preference.
 
 ```powershell
 & "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe" cli auto-wan status
 ```
 
-The `enabled` field gives the saved preference, which defaults to `true`. The current receiver also reports `preferenceOnly: true` and `routerMappingAvailable: false`. Using `on` or `off` changes the local preference only. Neither command opens a port or changes a firewall rule.
+The `enabled` field defaults to `true`. The controller can try an already reachable address advertised by an authenticated receiver, including an Android phone. Setting `auto-wan off` stops using temporary WAN addresses on new connections and drops cached offers. Saved manual addresses, LAN and relay access still work. Neither setting opens a port, changes a firewall rule or requests a phone callback.
 
 ### Manual direct WAN access
 

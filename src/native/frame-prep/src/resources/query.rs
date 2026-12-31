@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::{Security::TOKEN_QUERY, System::RemoteDesktop::ProcessIdToSessionId};
 
 struct Sample<T> {
     at: Instant,
@@ -210,8 +210,18 @@ fn thread_count(pid: u32) -> io::Result<u32> {
     Err(io::ErrorKind::NotFound.into())
 }
 
-pub(crate) fn process_info(pid: u32, current: &dyn Fn() -> bool) -> io::Result<Value> {
-    checked(current)?;
+fn open_process(pid: u32) -> io::Result<Handle> {
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = Handle(raw);
     let mut session = 0;
     if pid == 0
         || unsafe { ProcessIdToSessionId(pid, &mut session) } == 0
@@ -220,27 +230,130 @@ pub(crate) fn process_info(pid: u32, current: &dyn Fn() -> bool) -> io::Result<V
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    Ok(process)
+}
+
+// Scope UI inspections and extended observations to visible, unelevated
+// applications of the receiving account. Retain the handle across PID reuse.
+fn own_window(process: &Handle, pid: u32) -> io::Result<HWND> {
+    use crate::user_context::{account::unelevated_token_sid, standard_sid};
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let denied = io::ErrorKind::PermissionDenied;
+    let mut raw = ptr::null_mut();
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(denied.into());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let sid = unelevated_token_sid(&token).ok_or(denied)?;
+    if standard_sid().as_ref() != Some(&sid) {
+        return Err(denied.into());
+    }
+    let window = main_window_handles()
+        .get(&pid)
+        .copied()
+        .ok_or(io::ErrorKind::NotFound)?;
+    if unsafe { WaitForSingleObject(process.0, 0) } != WAIT_TIMEOUT {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(window)
+}
+
+pub(crate) fn visible_app(pid: u32) -> io::Result<(impl Fn() -> bool, HWND)> {
+    let process = open_process(pid)?;
+    let window = own_window(&process, pid)?;
+    let current = move || {
+        let mut owner = 0;
+        unsafe {
+            GetWindowThreadProcessId(window, &mut owner);
+            owner == pid
+                && IsWindowVisible(window) != 0
+                && WaitForSingleObject(process.0, 0) == WAIT_TIMEOUT
+        }
+    };
+    Ok((current, window))
+}
+
+fn observation_time(args: &Value) -> io::Result<u64> {
+    let fields = args.as_object().ok_or(io::ErrorKind::InvalidInput)?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "pid" | "expectedStartUtc" | "observeSeconds"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    match args.get("observeSeconds") {
+        None => Ok(0),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=30).contains(n))
+            .ok_or(io::ErrorKind::InvalidInput.into()),
+    }
+}
+
+fn observe(
+    process: &Handle,
+    pid: u32,
+    seconds: u64,
+    current: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    let _window = own_window(process, pid)?;
+    let cpu = || {
+        let mut times = [FILETIME::default(); 4];
+        let [start, end, kernel, user] = &mut times;
+        if unsafe { GetProcessTimes(process.0, start, end, kernel, user) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ticks(*kernel).saturating_add(ticks(*user)))
+    };
+    let before = cpu()?;
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(seconds);
+    let code = loop {
+        checked(current)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match unsafe { WaitForSingleObject(process.0, remaining.as_millis().min(125) as u32) } {
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                break Some(code);
+            }
+            WAIT_TIMEOUT if Instant::now() >= deadline => break None,
+            WAIT_TIMEOUT => continue,
+            _ => return Err(io::Error::last_os_error()),
+        }
+    };
+    checked(current)?;
+    Ok(
+        json!({"elapsedMs":start.elapsed().as_millis(), "cpuMs":cpu()?.saturating_sub(before)/10000,
+        "exited":code.is_some(), "exitCode":code}),
+    )
+}
+
+pub(crate) fn process_info(
+    pid: u32,
+    args: &Value,
+    current: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    checked(current)?;
+    let seconds = observation_time(args)?;
+    let process = open_process(pid)?;
     let mut path = vec![0; 32768];
     let mut length = path.len() as u32;
     let mut times = [FILETIME::default(); 4];
-    let process = unsafe {
-        let handle = OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            0,
-            pid,
-        );
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let process = Handle(handle);
+    unsafe {
         let [start, end, kernel, user] = &mut times;
         if QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) == 0
             || GetProcessTimes(process.0, start, end, kernel, user) == 0
         {
             return Err(io::Error::last_os_error());
         }
-        process
-    };
+    }
+    let started = file_time(ticks(times[0])).ok_or(io::ErrorKind::InvalidData)?;
+    if args.get("expectedStartUtc").is_some_and(|s| s != &started) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..length as usize]));
     if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
     {
@@ -264,10 +377,12 @@ pub(crate) fn process_info(pid: u32, current: &dyn Fn() -> bool) -> io::Result<V
     if unsafe { WaitForSingleObject(process.0, 0) } != WAIT_TIMEOUT {
         return Err(io::ErrorKind::NotFound.into());
     }
-    Ok(
-        json!({"pid":pid,"name":name,"startUtc":file_time(ticks(times[0])),"responding":responding,
-        "threads":threads,"binary":{"path":path,"size":size,"sha256":hash,"fileVersion":version}}),
-    )
+    let mut data = json!({"pid":pid,"name":name,"startUtc":started,"responding":responding,
+        "threads":threads,"binary":{"path":path,"size":size,"sha256":hash,"fileVersion":version}});
+    if seconds != 0 {
+        data["observation"] = observe(&process, pid, seconds, current)?;
+    }
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -281,6 +396,12 @@ mod tests {
         );
         assert!(system(&|| false).is_err());
         assert!(processes(Path::new("unused"), &|| false).is_err());
-        assert!(process_info(1, &|| false).is_err());
+        assert!(process_info(1, &json!({}), &|| false).is_err());
+        assert_eq!(observation_time(&json!({})).unwrap(), 0);
+        assert_eq!(observation_time(&json!({"observeSeconds":30})).unwrap(), 30);
+        assert!(observation_time(&json!({"pid":1,"observeSec":5})).is_err());
+        for invalid in [json!(-1), json!(31), json!(true), json!("5")] {
+            assert!(observation_time(&json!({"observeSeconds":invalid})).is_err());
+        }
     }
 }

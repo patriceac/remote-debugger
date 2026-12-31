@@ -50,24 +50,29 @@ pub(crate) fn default_desktop() -> bool {
 
 /// UOI_IO avoids acquiring another desktop during a Windows transition.
 pub fn bound_to_default() -> bool {
+    default_activity() == Some(true)
+}
+
+/// Only an explicit inactive result indicates a desktop switch. A failed
+/// query or a thread bound elsewhere cannot safely preserve a connection.
+pub(crate) fn default_activity() -> Option<bool> {
     let handle = thread_desktop();
-    let Some(actual) = name(handle) else {
-        return false;
-    };
+    let actual = name(handle)?;
     let same = actual[..8].iter().copied().eq("Default\0".encode_utf16());
     let mut active = 0i32;
     let mut used = 0;
-    same && unsafe {
-        GetUserObjectInformationW(
-            handle,
-            UOI_IO,
-            (&raw mut active).cast(),
-            size_of::<i32>() as u32,
-            &mut used,
-        )
-    } != 0
-        && active != 0
-        && used == size_of::<i32>() as u32
+    (same
+        && unsafe {
+            GetUserObjectInformationW(
+                handle,
+                UOI_IO,
+                (&raw mut active).cast(),
+                size_of::<i32>() as u32,
+                &mut used,
+            )
+        } != 0
+        && used == size_of::<i32>() as u32)
+        .then_some(active != 0)
 }
 
 #[cfg(test)]

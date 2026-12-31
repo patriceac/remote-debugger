@@ -424,7 +424,7 @@ impl Route {
             {
                 candidates.insert(0, (host.clone(), *port, "Direct LAN"));
             }
-            if let Some((host, port)) = &cooldown.temporary {
+            if let Some((host, port)) = cooldown.temporary_wan(&self.network.profile.root) {
                 candidates.push((host.clone(), *port, "Direct WAN"));
             }
             candidates.retain(|(host, port, _)| {

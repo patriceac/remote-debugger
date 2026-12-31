@@ -16,7 +16,7 @@ use crate::tls;
 pub(crate) use bridge::{Desktop, Forwarder};
 use rd_controller::{Controller, pairing::Gate};
 use rd_device_proof::Identity;
-use rd_local_api::trial::active_user;
+use rd_local_api::trial::{DesktopAccess, active_user, desktop_access};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -209,13 +209,14 @@ impl Live {
         let phase = state.session.phase(self.now());
         let paired = running && matches!(phase, Phase::Connected | Phase::Reconnecting);
         let connected = paired && phase == Phase::Connected;
-        let code = if running && !paired {
+        let ready = running && state.session.interrupted.is_none();
+        let code = if ready && !paired {
             state.gate.current(utc()).0
         } else {
             None
         };
         json!({"agentRunning":running,"supportEnabled":running,"current":running,
-            "ready":running,"relay":self.relay.load(Ordering::Acquire),"paired":paired,
+            "ready":ready,"relay":self.relay.load(Ordering::Acquire),"paired":paired,
             "busy":self.pairing.available_permits()==0,"receiving":paired,"connected":connected,
             "pairingCode":code,"started":state.session.started,"updating":false})
     }
@@ -259,14 +260,30 @@ impl Live {
         }
     }
 
+    fn interrupt(&self) {
+        let mut state = self.state();
+        if state.session.interrupt(self.now()) {
+            if let Some(grant) = &mut state.grant {
+                grant.running.cancel_all();
+                grant.clipboard.pause();
+                grant.synchronized = false;
+            }
+            self.epoch
+                .send_modify(|value| *value = value.wrapping_add(1));
+        }
+    }
+
     async fn watch(self: Arc<Self>) {
         let mut last = Instant::now();
         while self.running() {
             sleep(Duration::from_millis(500)).await;
-            let unlocked = active_user();
-            if !self.permitted() || self.registered && !unlocked {
+            let access = desktop_access();
+            if !self.permitted() || self.registered && access == DesktopAccess::Unavailable {
                 self.stop();
                 break;
+            }
+            if access == DesktopAccess::Interrupted {
+                self.interrupt();
             }
             if last.elapsed() >= Duration::from_secs(3) {
                 last = Instant::now();
@@ -285,7 +302,7 @@ impl Live {
                 if phase == Phase::Reconnecting {
                     grant.clipboard.pause();
                 }
-                if !unlocked
+                if access == DesktopAccess::Unavailable
                     || !grant.peer.allows("session.heartbeat")
                     || phase == Phase::Expired
                     || self.private.is_some() && !grant.lease.valid(self.now() / 10000)
@@ -325,6 +342,7 @@ impl Live {
         let mut epoch = self.epoch.subscribe();
         tokio::spawn(async move {
             tokio::select! {
+                biased;
                 _=epoch.changed()=>{},
                 _=live.connection(socket)=>{}
             }

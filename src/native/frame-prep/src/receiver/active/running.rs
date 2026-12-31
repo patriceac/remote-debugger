@@ -34,6 +34,12 @@ impl Running {
             live.store(false, Ordering::Release);
         }
     }
+
+    pub fn cancel_all(&self) {
+        for live in self.0.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            live.store(false, Ordering::Release);
+        }
+    }
 }
 
 impl Job<'_> {
@@ -71,6 +77,8 @@ fn cancel_is_scoped_and_an_old_callback_never_borrows_a_reused_id() {
     let next = a.begin("one", 2).unwrap();
     let current = next.permit();
     assert!(current() && !old());
+    a.cancel_all();
+    assert!(!current());
     drop(next);
     assert!(!current());
 }

@@ -37,7 +37,6 @@ fn operation(request: &Value) -> Option<&str> {
                     | "update.begin"
                     | "update.commit"
                     | "update.cancel"
-                    | "update.status"
                     | "update.stage"
                     | "update.health"
                     | "update.release"

@@ -1,42 +1,11 @@
-//! Windows may refuse foreground activation. No input is sent until the
-//! original authorized target owns the foreground.
-use std::{ptr::null_mut, time::Duration};
+//! Restore the shell only when the foreground is a tiny placeholder.
+use std::ptr::null_mut;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND, RECT},
+    Foundation::{CloseHandle, RECT},
     Security::*,
     System::Threading::*,
     UI::WindowsAndMessaging::*,
 };
-
-pub(crate) fn activate(pid: u32, window: HWND) -> bool {
-    let owner = |h| unsafe {
-        let mut id = 0;
-        GetWindowThreadProcessId(h, &mut id);
-        id
-    };
-    if pid == 0 || window.is_null() || owner(window) != pid {
-        return false;
-    }
-    unsafe {
-        ShowWindow(window, SW_RESTORE);
-        SetForegroundWindow(window);
-        if owner(GetForegroundWindow()) != pid {
-            let current = GetCurrentThreadId();
-            let foreground = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
-            PeekMessageW(&mut MSG::default(), null_mut(), 0, 0, PM_NOREMOVE);
-            let attached = foreground != 0
-                && current != foreground
-                && AttachThreadInput(current, foreground, 1) != 0;
-            BringWindowToTop(window);
-            SetForegroundWindow(window);
-            if attached {
-                AttachThreadInput(current, foreground, 0);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(120));
-        owner(GetForegroundWindow()) == pid && owner(window) == pid
-    }
-}
 
 fn placeholder(r: RECT, [x, y]: [i32; 2]) -> bool {
     (1..=4).contains(&r.right.saturating_sub(r.left))
@@ -118,6 +87,5 @@ mod tests {
         assert!(!placeholder(r, [-5, 0]));
         assert!(!placeholder(RECT { bottom: 80, ..r }, [0, 0]));
         assert!(!placeholder(RECT::default(), [0, 0]));
-        assert!(!activate(0, null_mut()));
     }
 }

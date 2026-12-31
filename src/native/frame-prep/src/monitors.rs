@@ -222,23 +222,6 @@ pub(crate) fn matches(id: &str, point: Option<[i32; 2]>) -> bool {
     }) == Some(true)
 }
 
-/// Validate against the same snapshot used for the layout ID. The virtual
-/// rectangle alone includes gaps between monitors.
-/// # Safety
-/// digest points to 32 writable bytes.
-pub(crate) unsafe fn rd_capture_point(x: i32, y: i32, digest: *mut [u8; 32]) -> i32 {
-    if digest.is_null() {
-        return -1;
-    }
-    snapshot(|current, _| {
-        unsafe {
-            digest.write(current.hash);
-        }
-        i32::from(current.contains(x, y))
-    })
-    .unwrap_or(-1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

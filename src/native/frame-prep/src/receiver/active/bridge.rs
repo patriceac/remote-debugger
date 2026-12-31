@@ -197,7 +197,7 @@ impl Target {
                             .ok_or(DENIED)?;
                     live.requests(&mut pipe, peer).await
                 };
-                tokio::select! {_=epoch.changed()=>{},_=connection=>{}}
+                tokio::select! {biased; _=epoch.changed()=>{},_=connection=>{}}
             });
         }
         Ok(())

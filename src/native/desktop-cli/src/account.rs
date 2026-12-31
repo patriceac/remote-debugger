@@ -41,7 +41,7 @@ pub(crate) fn folder(id: &GUID) -> io::Result<PathBuf> {
     }
 }
 
-pub(crate) fn standard_token_sid(token: &OwnedHandle) -> Option<String> {
+pub(crate) fn unelevated_token_sid(token: &OwnedHandle) -> Option<String> {
     #[repr(C)]
     struct User {
         token: TOKEN_USER,
@@ -79,27 +79,6 @@ pub(crate) fn standard_token_sid(token: &OwnedHandle) -> Option<String> {
             return None;
         }
 
-        // Check the same token even if the calling thread is impersonating.
-        let mut copy = null_mut();
-        if DuplicateToken(token.as_raw_handle(), SecurityIdentification, &mut copy) == 0 {
-            return None;
-        }
-        let copy = OwnedHandle::from_raw_handle(copy);
-        for kind in [WinBuiltinGuestsSid, WinBuiltinAdministratorsSid] {
-            let mut group = [0u32; 20];
-            let mut member = 0;
-            size = size_of_val(&group) as u32;
-            if CreateWellKnownSid(kind, null_mut(), group.as_mut_ptr().cast(), &mut size) == 0
-                || CheckTokenMembership(
-                    copy.as_raw_handle(),
-                    group.as_mut_ptr().cast(),
-                    &mut member,
-                ) == 0
-                || member != 0
-            {
-                return None;
-            }
-        }
         let mut text = null_mut();
         if ConvertSidToStringSidW(sid, &mut text) == 0 {
             return None;
@@ -112,4 +91,32 @@ pub(crate) fn standard_token_sid(token: &OwnedHandle) -> Option<String> {
         LocalFree(text.cast());
         result
     }
+}
+
+pub(crate) fn standard_token_sid(token: &OwnedHandle) -> Option<String> {
+    let sid = unelevated_token_sid(token)?;
+    unsafe {
+        // Check the same token even if the calling thread is impersonating.
+        let mut copy = null_mut();
+        if DuplicateToken(token.as_raw_handle(), SecurityIdentification, &mut copy) == 0 {
+            return None;
+        }
+        let copy = OwnedHandle::from_raw_handle(copy);
+        for kind in [WinBuiltinGuestsSid, WinBuiltinAdministratorsSid] {
+            let mut group = [0u32; 20];
+            let mut member = 0;
+            let mut size = size_of_val(&group) as u32;
+            if CreateWellKnownSid(kind, null_mut(), group.as_mut_ptr().cast(), &mut size) == 0
+                || CheckTokenMembership(
+                    copy.as_raw_handle(),
+                    group.as_mut_ptr().cast(),
+                    &mut member,
+                ) == 0
+                || member != 0
+            {
+                return None;
+            }
+        }
+    }
+    Some(sid)
 }

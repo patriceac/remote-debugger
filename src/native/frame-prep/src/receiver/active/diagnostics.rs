@@ -1,7 +1,7 @@
 //! Existing read-only diagnostics. The receiver verifies the live grant and
 //! this adapter additionally requires the ordinary interactive user token.
 use crate::{diagnostics, resources, ui_job, user_context};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{io, path::Path};
 
 fn pid(args: &Value, optional: bool) -> io::Result<u32> {
@@ -30,18 +30,13 @@ pub(super) fn read(
     let value = match operation {
         "system" => resources::system(&current),
         "processes" => resources::processes(root, &current),
-        "process.info" => resources::process_info(pid(args, false)?, &current),
+        "process.info" => resources::process_info(pid(args, false)?, args, &current),
         "network" | "services" | "events" => diagnostics::read(operation, args, &current),
         "windows" => diagnostics::windows(pid(args, true)? as i32, &current),
         "history" => super::history::read(root, &current),
         "wake.info" => diagnostics::adapters::wake(&current),
         "connection.candidates" => diagnostics::adapters::candidates(super::PORT, &current),
-        "ui.inspect" => ui_job::run(
-            root,
-            "ui.inspect",
-            &json!({"pid":pid(args,false)?}),
-            &current,
-        ),
+        "ui.inspect" => ui_job::inspect(root, args, &current),
         _ => Err(io::ErrorKind::Unsupported.into()),
     }?;
     if !current() {
@@ -53,6 +48,7 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn cancelled_or_out_of_range_requests_stop_before_diagnostics() {
         assert!(read(Path::new("."), "history", &Value::Null, || false).is_err());

@@ -51,6 +51,7 @@ pub fn console() -> Option<u32> {
             let item = &*info.cast::<WTSINFOEXW>();
             item.Level == 1
                 && item.Data.WTSInfoExLevel1.SessionId == id
+                && item.Data.WTSInfoExLevel1.SessionState == WTSActive
                 && item.Data.WTSInfoExLevel1.SessionFlags == 1
         };
         WTSFreeMemory(info.cast());
@@ -73,13 +74,25 @@ pub fn setup_pending(root: &std::path::Path, product: &std::path::Path) -> bool 
 }
 
 pub fn active_user() -> bool {
-    if console().is_none() {
-        return false;
-    }
+    desktop_access() == DesktopAccess::Ready
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAccess {
+    Ready,
+    Interrupted,
+    Unavailable,
+}
+
+pub fn desktop_access() -> DesktopAccess {
+    use DesktopAccess::*;
+    let Some(id) = console() else {
+        return Unavailable;
+    };
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return false;
+            return Unavailable;
         }
         let mut size = 0;
         let mut elevation = TOKEN_ELEVATION::default();
@@ -91,7 +104,18 @@ pub fn active_user() -> bool {
             &mut size,
         );
         CloseHandle(token);
-        ok != 0 && elevation.TokenIsElevated == 0 && crate::desktop_state::default_desktop()
+        if ok == 0 || elevation.TokenIsElevated != 0 {
+            return Unavailable;
+        }
+    }
+    if crate::desktop_state::default_desktop() {
+        Ready
+    } else if crate::desktop_state::default_activity() == Some(false) && console() == Some(id) {
+        // The user is still signed in and unlocked but must handle a Windows
+        // prompt locally. This state never grants access to the input desktop.
+        Interrupted
+    } else {
+        Unavailable
     }
 }
 pub fn ready_for_trial() -> bool {

@@ -78,7 +78,7 @@ fn query(verb: &str, root: &Path, option: Option<&str>) -> io::Result<(Value, i3
             Ok((
                 json!({"ok":true,"enabled":enabled,"preferenceOnly":true,
                 "routerMappingAvailable":false,
-                "message":"This setting is local. This Windows receiver does not map router ports."}),
+                "message":"This setting controls temporary WAN addresses offered to this controller. It does not open router ports."}),
                 0,
             ))
         }

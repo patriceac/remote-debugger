@@ -1,14 +1,15 @@
 //! Existing authenticated, read-only installation observations. Neither an
 //! update snapshot nor a status request may start a service or create a lease.
+mod update;
+
 use crate::{
     cli_platform::{broker_query, live_status, running_image, update_pending},
-    deployment,
     diagnostics::adapters,
     user_context,
 };
 use rd_update_job::{
-    DEBUGGER_PUBLISHER, Product, digest, digest_id, durable, pin_file, security::Registration,
-    service::trial, storage::Paths, version,
+    DEBUGGER_PUBLISHER, Product, digest, digest_id, durable, journal::guid, pin_file,
+    security::Registration, storage::Paths, version,
 };
 use serde_json::{Value, json};
 use std::{io, path::Path};
@@ -51,44 +52,13 @@ fn registered(paths: &Paths, sid: &str) -> io::Result<String> {
     Ok(installed.version)
 }
 
-fn receipt(value: &Value, updater: [u32; 4]) -> bool {
-    value["sha256"].as_str().is_some_and(digest_id)
-        && value["version"]
-            .as_str()
-            .is_some_and(|s| version(s).is_ok())
-        && value["updaterVersion"]
-            .as_str()
-            .and_then(|s| version(s).ok())
-            == Some(updater)
-}
-
-fn independent(paths: &Paths) -> io::Result<bool> {
-    let bytes = durable::read(&paths.install.join("ready.json"), 16384)?;
-    let value: Value = durable::decode(&bytes)?;
-    Ok(!paths.install.join("removing").try_exists()?
-        && trial::registered_updater(paths)?
-        && receipt(&value, deployment::updater_version(paths)?))
-}
-
 /// The caller authenticates the admin nonce and private access ticket first.
 pub(super) fn snapshot(root: &Path, current: impl Fn() -> bool) -> io::Result<Value> {
-    let sid = check(root, &current)?;
-    let agent = running_image()?;
-    let paths = Paths::system()?;
-    let service = registered(&paths, &sid).ok();
-    let installed = std::env::current_exe()?
-        .as_os_str()
-        .eq_ignore_ascii_case(paths.app().as_os_str());
-    let independent = installed && independent(&paths).unwrap_or(false);
-    check(root, &current)?;
-    let adapters = match adapters::wake(&current) {
-        Ok(mut data) => data["wakeAdapters"].take(),
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
-        Err(_) => json!([]),
-    };
-    check(root, &current)?;
-    Ok(
-        json!({"agent":agent,"serviceVersion":service,"independentUpdater":independent,"wakeAdapters":adapters}),
+    read(
+        root,
+        "update.snapshot",
+        &json!({"versionOnly":true}),
+        current,
     )
 }
 
@@ -105,7 +75,14 @@ fn installation_status(admin: bool, available: bool, provisioned: bool) -> Value
 }
 
 fn verified_status(paths: &Paths, sid: &str, current: &dyn Fn() -> bool) -> io::Result<Value> {
-    let installed = registered(paths, sid)?;
+    platform_status(paths, &registered(paths, sid)?, current)
+}
+
+fn platform_status(
+    paths: &Paths,
+    installed: &str,
+    current: &dyn Fn() -> bool,
+) -> io::Result<Value> {
     let data = broker_query("platform.status", &|| !current())?;
     if data["protocolVersion"] != 1
         || data["identityVerified"] != true
@@ -118,7 +95,7 @@ fn verified_status(paths: &Paths, sid: &str, current: &dyn Fn() -> bool) -> io::
         || data["serviceVersion"]
             .as_str()
             .and_then(|s| version(s).ok())
-            != Some(version(&installed)?)
+            != Some(version(installed)?)
     {
         return Err(DENIED.into());
     }
@@ -199,28 +176,58 @@ pub(super) fn confirm(
     }
 }
 
-fn full_snapshot(root: &Path, current: &dyn Fn() -> bool, short: bool) -> io::Result<Value> {
-    let mut data = snapshot(root, current)?;
-    if short {
-        return Ok(data);
+fn updates(
+    root: &Path,
+    sid: &str,
+    op: &str,
+    short: bool,
+    current: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    let agent = running_image()?;
+    let paths = Paths::system()?;
+    let service = registered(&paths, sid).ok();
+    let updater = service
+        .as_ref()
+        .and_then(|_| update::registered_updater(&paths));
+    let receipt = updater.and_then(|v| update::receipt(&paths, v, &agent));
+    if check(root, current)? != sid {
+        return Err(DENIED.into());
     }
-    let transaction = if data["serviceVersion"].is_string() {
-        broker_query("update.status", &|| !current()).ok()
+    let transaction = if !short && service.is_some() {
+        let broker = match broker_query("update.status", &|| !current()) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+            result => result.ok(),
+        };
+        update::transaction(&paths, &agent, updater.is_some(), receipt.as_ref(), broker)?
     } else {
         None
     };
-    let available = transaction.is_some();
-    let provisioned = available || Paths::system()?.config().try_exists()?;
-    let agent = &data["agent"];
-    let platform = json!({"availability":if available{"Ready"}else{"Unavailable"},
-        "provisioned":provisioned,"available":available,"identityVerified":available,
-        "firewallReady":false,"requiresAdministratorConsent":!provisioned,
-        "message":if available{"Privileged update service is ready."}else{"The installed update service is unavailable."},
-        "registeredApplicationPath":available.then_some(&agent["path"]),
-        "publisherThumbprint":available.then_some(&agent["signerThumbprint"]),
-        "serviceVersion":null,"interactiveInputAvailable":false});
+    if op == "update.status" {
+        return transaction.ok_or(io::ErrorKind::Unsupported.into());
+    }
+    let adapters = match adapters::wake(current) {
+        Ok(mut data) => data["wakeAdapters"].take(),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+        Err(_) => json!([]),
+    };
+    let mut data = json!({"agent":agent,"serviceVersion":service,
+        "independentUpdater":receipt.is_some(),"wakeAdapters":adapters});
+    if short {
+        return Ok(data);
+    }
+    let platform = service
+        .as_deref()
+        .and_then(|v| platform_status(&paths, v, current).ok());
+    let provisioned = paths.config().try_exists()?;
     data["actualRunningSha256"] = agent["sha256"].clone();
-    data["platform"] = platform;
+    data["platform"] = platform.unwrap_or_else(|| {
+        json!({"availability":"Unavailable",
+        "provisioned":provisioned,"available":false,"identityVerified":false,
+        "firewallReady":false,"requiresAdministratorConsent":!provisioned,
+        "message":"The installed update service is unavailable.",
+        "registeredApplicationPath":null,"publisherThumbprint":null,
+        "serviceVersion":null,"interactiveInputAvailable":false})
+    });
     data["transaction"] = transaction.unwrap_or(Value::Null);
     data["signedOut"] = false.into();
     data["requiresUpdateAdmin"] = true.into();
@@ -232,6 +239,14 @@ fn version_only(op: &str, args: &Value) -> io::Result<bool> {
     let fields = args.as_object().ok_or(INVALID)?;
     if fields.is_empty() {
         return Ok(false);
+    }
+    // Legacy callers ask for a byte offset. The independent updater has no
+    // resumable controller upload, so never substitute its general status.
+    if op == "update.status"
+        && fields.len() == 1
+        && args["transactionId"].as_str().is_some_and(guid)
+    {
+        return Err(io::ErrorKind::NotFound.into());
     }
     if op == "update.snapshot" && fields.len() == 1 {
         return args["versionOnly"].as_bool().ok_or(INVALID.into());
@@ -245,10 +260,10 @@ pub(super) fn read(
     args: &Value,
     current: impl Fn() -> bool,
 ) -> io::Result<Value> {
-    let short = version_only(op, args)?;
     let sid = check(root, &current)?;
+    let short = version_only(op, args)?;
     let result = match op {
-        "update.snapshot" => full_snapshot(root, &current, short)?,
+        "update.snapshot" | "update.status" => updates(root, &sid, op, short, &current)?,
         "maintenance.status" => {
             let paths = Paths::system()?;
             let admin = rd_support_service::interactive_admin();
@@ -274,7 +289,9 @@ pub(super) fn read(
         }
         _ => return Err(io::ErrorKind::Unsupported.into()),
     };
-    check(root, &current)?;
+    if check(root, &current)? != sid {
+        return Err(DENIED.into());
+    }
     Ok(result)
 }
 
@@ -325,10 +342,20 @@ mod tests {
         assert!(broker_query("maintenance.repairRD", &|| false).is_err());
     }
     #[test]
-    fn receipt_is_bound_to_the_registered_signed_updater() {
-        let value = json!({"version":"0.12.7.0","updaterVersion":"1.2.0","sha256":"A".repeat(64)});
-        assert!(receipt(&value, [1, 2, 0, 0]));
-        assert!(!receipt(&value, [1, 2, 0, 1]));
-        assert!(!receipt(&Value::Null, [1, 2, 0, 0]));
+    fn transfer_status_never_substitutes_an_unrelated_transaction() {
+        assert!(!version_only("update.status", &json!({})).unwrap());
+        assert_eq!(
+            version_only("update.status", &json!({"transactionId":"a".repeat(32)}))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            version_only("update.status", &json!({"transactionId":".."}))
+                .unwrap_err()
+                .kind(),
+            INVALID
+        );
+        assert!(version_only("update.status", &json!({"versionOnly":true})).is_err());
     }
 }

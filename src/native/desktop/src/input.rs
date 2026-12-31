@@ -279,7 +279,7 @@ impl App {
             !pic.transition
                 // Wait for this desktop and layout to paint once. A new
                 // frame in the same view must not interrupt a held key.
-                && (!pic.signed_out || p.last_drawn.is_some_and(|(epoch, _)| epoch == p.epoch))
+                && p.last_drawn.is_some_and(|(epoch, _)| epoch == p.epoch)
                 && pic
                     .input_target
                     .as_ref()

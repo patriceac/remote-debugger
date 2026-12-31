@@ -127,6 +127,14 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
+    fn allow_wan_offer(&self, relay: bool, enabled: bool) -> bool {
+        relay
+            && enabled
+            && self.ready
+            && !self.sign_in
+            && ToolAvailability::from_heartbeat(&self.report).automatic_wan
+    }
+
     fn same_session(&self, next: &Self) -> bool {
         self.android == next.android
             && self.report["session"]["startedUtc"] == next.report["session"]["startedUtc"]
@@ -585,21 +593,23 @@ impl State {
         if !desktop.ready || self.route.peer.support_id.is_empty() || !self.route.advertised_due() {
             return Ok(());
         }
-        let wan = relay
-            && !desktop.android
-            && ToolAvailability::from_heartbeat(&desktop.report).automatic_wan;
+        // Request only existing addresses. Android can advertise its direct
+        // address without offering a reverse connection.
+        let accept_wan = desktop.allow_wan_offer(relay, self.route.automatic_wan_enabled());
         let probe = async {
             let data = self
                 .exchange(
                     &desktop,
                     "connection.candidates",
-                    json!({"automaticWan":wan}),
+                    json!({"automaticWan":false}),
                     10,
                 )
                 .await?;
             let mut status = self.request("status", json!({}), 5)?;
             status.desktop_generation = desktop.generation;
-            self.route.prefer_candidates(&data, &status, wan).await
+            self.route
+                .prefer_candidates(&data, &status, accept_wan)
+                .await
         };
         tokio::select! {
             biased;
@@ -1030,6 +1040,23 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offered_phone_address_needs_an_enabled_relay_session() {
+        let mut phone = Desktop::parse(
+            json!({
+                "platform":"android", "session":{"connected":true,"ready":true}
+            }),
+            true,
+            "",
+        )
+        .unwrap();
+        assert!(phone.allow_wan_offer(true, true));
+        assert!(!phone.allow_wan_offer(false, true));
+        assert!(!phone.allow_wan_offer(true, false));
+        phone.report["automaticWanAvailable"] = false.into();
+        assert!(!phone.allow_wan_offer(true, true));
+    }
+
     #[test]
     fn older_receivers_use_existing_checks_and_explicit_tool_denials_win() {
         let legacy = ToolAvailability::from_heartbeat(&json!({"desktopReady":true}));

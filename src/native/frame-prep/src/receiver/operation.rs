@@ -78,7 +78,9 @@ pub(super) fn classify(op: &str) -> Handler {
         | "file.upload"
         | "file.download" => Files,
         "update.confirm" | "platform.ensureCurrent" => Confirm,
-        "maintenance.status" | "update.snapshot" | "maintenance.verifyRD" => Maintenance,
+        "maintenance.status" | "update.status" | "update.snapshot" | "maintenance.verifyRD" => {
+            Maintenance
+        }
         "wake.info" | "system" | "processes" | "process.info" | "network" | "services"
         | "events" | "windows" | "history" | "ui.inspect" => Diagnostics,
         _ => Unsupported,
@@ -99,6 +101,7 @@ mod tests {
             "admin.inspect",
             "cancel",
             "update.confirm",
+            "update.status",
             "system",
             "shell.dropTarget",
             "unknown",
@@ -106,5 +109,7 @@ mod tests {
         ] {
             assert!(!classify(op).screen_scope());
         }
+        assert_eq!(classify("update.status"), Handler::Maintenance);
+        assert_eq!(classify("update.stage"), Handler::Unsupported);
     }
 }

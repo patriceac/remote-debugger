@@ -62,9 +62,10 @@ impl Live {
                 }).await.map_err(io::Error::other)??;
                 if !current(){return Err(DENIED.into())}
                 let busy=self.state().grant.is_some();
-                return Ok(json!({"canCheckNow":snapshot["independentUpdater"]==true && self.private.is_some(),
+                let updating=snapshot["transaction"]["active"]==true;
+                return Ok(json!({"canCheckNow":snapshot["independentUpdater"]==true && self.private.is_some() && !updating,
                     "snapshot":snapshot,"busy":busy,"serviceOwned":self.registered,"desktopAttached":true,
-                    "desktopReady":true,"receiverMode":"desktop","updating":false,"reclaimable":false,
+                    "desktopReady":true,"receiverMode":"desktop","updating":updating,"reclaimable":false,
                     "allWindowsUsers":false,
                     "fingerprint":self.fingerprint,"computer":rd_local_api::machine_name()?}))
             }

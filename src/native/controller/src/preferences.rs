@@ -18,6 +18,13 @@ const DIRECT: &str = "device-wan-addresses.dpapi";
 const WAKE: &str = "device-wake-settings.dpapi";
 static STORE: Mutex<()> = Mutex::new(());
 
+pub fn automatic_wan_enabled(root: &Path) -> bool {
+    // Both the CLI and the route selector fail closed for an unreadable
+    // marker or a broken link.
+    matches!(std::fs::symlink_metadata(root.join("automatic-wan.disabled")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
 #[derive(Default, Clone, Debug, Eq, PartialEq)]
 pub struct DeviceOptions {
     pub nickname: String,

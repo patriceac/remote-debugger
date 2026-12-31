@@ -15,7 +15,13 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+        },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::w,
@@ -81,6 +87,8 @@ pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> 
             DestroyWindow(hwnd);
             return Err(error);
         }
+        // The video timer also checks the active desktop if WTS is unavailable.
+        WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         app.tray_update(true);
         let visible = app.local.hidden_since.is_none();
         STATE.with(|slot| *slot.borrow_mut() = Some(app));
@@ -189,6 +197,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_SETFOCUS | WM_KILLFOCUS => crate::accessibility::focus(hwnd, msg == WM_SETFOCUS),
             WM_NCDESTROY => crate::accessibility::destroy(hwnd),
             WM_DESTROY => {
+                WTSUnRegisterSessionNotification(hwnd);
                 PostQuitMessage(0);
                 return 0;
             }
@@ -447,6 +456,11 @@ impl App {
             WM_PAINT => self.paint(),
             WM_TIMER if wp == 2 => self.full_timer(),
             WM_TIMER => self.tick(),
+            WM_WTSSESSION_CHANGE
+                if matches!(wp as u32, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT) =>
+            {
+                self.local_desktop_locked()
+            }
             WM_ENDSESSION if wp != 0 => {
                 self.tray_update(false);
                 return None;

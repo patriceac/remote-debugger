@@ -10,6 +10,7 @@ pub(crate) mod private;
 const SECOND: i64 = 10_000_000;
 const SILENCE: i64 = 15 * SECOND;
 const GRACE: i64 = 600 * SECOND;
+const LOCAL_PROMPT: i64 = 90 * SECOND;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -26,6 +27,7 @@ struct Session {
     matched: bool,
     seen: i64,
     lost: Option<i64>,
+    interrupted: Option<i64>,
 }
 
 impl Session {
@@ -35,6 +37,7 @@ impl Session {
             matched,
             seen: now,
             lost: None,
+            interrupted: None,
         }
     }
 
@@ -42,9 +45,26 @@ impl Session {
         self.lost.get_or_insert(now);
     }
 
+    fn interrupt(&mut self, now: i64) -> bool {
+        if self.interrupted.is_some()
+            || !matches!(self.phase(now), Phase::Connected | Phase::Reconnecting)
+        {
+            return false;
+        }
+        self.disconnect(now);
+        self.interrupted = Some(now);
+        true
+    }
+
     fn phase(&mut self, now: i64) -> Phase {
         if self.started == 0 {
             return Phase::Pairing;
+        }
+        if self
+            .interrupted
+            .is_some_and(|at| now.saturating_sub(at) >= LOCAL_PROMPT)
+        {
+            return Phase::Expired;
         }
         // A late poll must not extend reconnect grace.
         let missed = self.seen.saturating_add(SILENCE);
@@ -65,6 +85,7 @@ impl Session {
         }
         self.seen = now;
         self.lost = None;
+        self.interrupted = None;
         true
     }
 }
@@ -84,6 +105,20 @@ mod tests {
         assert_eq!(session.phase(last + 1), Phase::Connected);
         assert!(!session.touch(last + SILENCE + GRACE));
         assert_eq!(session.phase(last + SILENCE + GRACE), Phase::Expired);
+    }
+
+    #[test]
+    fn local_prompt_limits_recovery_without_extending_a_lost_grant() {
+        let mut session = Session::new(1, 0, true);
+        assert!(session.interrupt(1));
+        assert!(!session.interrupt(2));
+        assert_eq!(session.phase(2), Phase::Reconnecting);
+        assert!(session.touch(LOCAL_PROMPT));
+        assert!(session.interrupt(LOCAL_PROMPT + 1));
+        assert!(!session.touch(2 * LOCAL_PROMPT + 1));
+        let mut late = Session::new(2, 0, true);
+        assert!(late.interrupt(SILENCE + GRACE - 1));
+        assert!(!late.touch(SILENCE + GRACE));
     }
 
     #[test]

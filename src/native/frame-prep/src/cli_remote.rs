@@ -407,8 +407,10 @@ pub(super) fn run(
         }
         monitored(interrupted, |cancel| synchronize(&current, &cancel))
     };
-    let ready = |operation: &str| {
-        let state = monitored(interrupted, |cancel| client.heartbeat(operation, &cancel))?;
+    let ready = |operation: &str, args: &Value| {
+        let state = monitored(interrupted, |cancel| {
+            client.heartbeat(operation, args, &cancel)
+        })?;
         if needs_upgrade(&state)? {
             sync()?;
         }
@@ -418,7 +420,7 @@ pub(super) fn run(
         let (request, _) = read()?;
         return call(
             &request,
-            ready,
+            |operation| ready(operation, &request["args"]),
             |operation, args, id, seconds| {
                 if operation == "cancel" && cancelled() {
                     return client.call(operation, args, id, seconds, &AtomicBool::new(false));
@@ -433,11 +435,14 @@ pub(super) fn run(
     if op == "Sync" {
         return output(json!({"ok":true,"synchronization":sync()?}));
     }
-    ready(match op {
-        "Upload" => "upload",
-        "Download" => "download",
-        _ => op,
-    })?;
+    ready(
+        match op {
+            "Upload" => "upload",
+            "Download" => "download",
+            _ => op,
+        },
+        &Value::Null,
+    )?;
     let monitor = job["monitor"].as_i64().unwrap_or_default() as i32;
     let file = job["file"].as_str().unwrap_or_default();
     let remote = job["path"].as_str().unwrap_or_default();

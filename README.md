@@ -14,7 +14,17 @@ Screen sharing uses DXGI capture on supported single displays and tries hardware
 
 The Windows client builds from `src/native/windows-host`. Cargo links the application host, receiver and broker directly into `RemoteDebugger.exe`. The desktop, tray, standby service, updater and maintenance dialogs are also Rust. The package still uses the Windows APIs and pinned FFmpeg libraries. C# projects under `tests` are historical interoperability fixtures and never enter the client build.
 
-This branch stages a private PC-PATRICE trial. The receiver needs the approved Windows account signed in and unlocked. It supports the live viewer, clipboard, scoped files, diagnostics, UI inspection and signed update checks. It does not offer pre-login or other-account access, remote lock or power actions, commands, application launch and control, scripted UI input, debugger jobs, automatic router mappings or remote replacement of the client. Keep an existing release installed where those features are needed. Older authenticated peers can still advertise their own capabilities.
+This private trial runs on PC-PATRICE. The receiver requires the approved Windows account to be signed in and unlocked. A local Windows prompt interrupts all channels. The same grant can reconnect for up to 90 seconds after a fresh session check, provided the same account has stayed unlocked. Locking the receiver or changing users ends the grant. Locking the controller clears the viewer until the ordinary desktop returns and the connection is rechecked.
+
+The trial supports live viewing, clipboard sharing, scoped files, diagnostics, read-only UI checks and signed update checks. With an authorized saved connection, `cli call` supports these additional options.
+
+| Operation | Example arguments | Result |
+|---|---|---|
+| `process.info` | `{"pid":1234,"observeSeconds":3}` | CPU time, elapsed time and exit status over 1–30 seconds. Supply the previous `startUtc` as `expectedStartUtc` to reject a reused PID. |
+| `ui.inspect` | `{"pid":1234,"automationId":"save","enabled":true,"waitMs":5000}` | Up to 250 matching controls. Match an exact `automationId`, `name` or both. A wait of up to 30 seconds returns an empty list if no control matches. |
+| `update.status` | `{}` | Local updater state, including available failure or rollback evidence. `update.snapshot` also reports the running image and platform. |
+
+Extended process observations and UI inspection require a visible, unelevated app owned by the receiving account. The trial excludes pre-login and cross-account access, remote lock and power actions, remote commands and application control, scripted UI input, debugger attachment and dumps, automatic router mappings, reverse phone connections and direct client replacement. Older authenticated peers advertise their own capabilities.
 
 ## Using released clients through Windows 0.12.6
 

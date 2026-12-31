@@ -23,7 +23,7 @@ pub struct Viewer {
     pub chart_bounds: Rect,
     pub retry: bool,
     pub desktop_paused: bool,
-    waiting_for_lock: bool,
+    waiting_for_desktop: Option<&'static str>,
     pub warning: ReconnectWarning,
     pub desktop: i64,
     pub tools: bool,
@@ -187,7 +187,7 @@ impl App {
             return;
         };
         let generation = current["desktopGeneration"].as_i64().unwrap_or_default();
-        let ready = current["desktopReady"].as_bool().unwrap_or(generation == 0);
+        let ready = crate::playback::ready_desktop(&current).is_some();
         let tools = ready
             && current["signedOut"] != true
             && current["screenShareOnly"] != true
@@ -208,12 +208,17 @@ impl App {
             v.clipboard = clipboard;
             self.dirty = true;
         }
-        let allowed = !self.view_only && permitted;
+        let allowed = ready && !self.view_only && permitted;
         let sign_in = current["signedOut"] == true;
-        // Older receivers have no live desktop handoff or progress video.
-        let waiting = sign_in && current["followDesktop"] != true && p.waiting_for_picture();
-        if v.waiting_for_lock != waiting {
-            v.waiting_for_lock = waiting;
+        // A receiver can support handoff but still be waiting for a local
+        // Windows login without a usable progress image.
+        let waiting = match (p.waiting_for_picture(), sign_in, ready) {
+            (true, true, _) => Some("WaitingForLockScreen"),
+            (true, false, false) => Some("WaitingForUserDesktop"),
+            _ => None,
+        };
+        if v.waiting_for_desktop != waiting {
+            v.waiting_for_desktop = waiting;
             self.dirty = true;
         }
         if (v.sign_in, v.input_allowed) != (sign_in, allowed) {
@@ -1352,11 +1357,11 @@ impl View {
                 self.interruption(c, key, false);
             } else if self.viewer.desktop_paused && !self.status.reconnecting {
                 self.interruption(c, "WaitingForUserDesktop", false);
-            } else if self.viewer.waiting_for_lock
+            } else if let Some(message) = self.viewer.waiting_for_desktop
                 && !self.status.streaming
                 && !self.status.reconnecting
             {
-                self.interruption(c, "WaitingForLockScreen", false);
+                self.interruption(c, message, false);
             }
         }
         if self.dropdown == Some(Action::Monitor) && !self.full {
@@ -1405,7 +1410,12 @@ mod tests {
         assert!(paused.iter().any(|&pixel| pixel != 0));
         assert!(v.areas.is_empty());
         v.viewer.desktop_paused = false;
-        v.viewer.waiting_for_lock = true;
+        v.viewer.waiting_for_desktop = Some("WaitingForUserDesktop");
+        assert_eq!(
+            raster(464, 135, 96, false, |c| v.viewer_overlays(c)),
+            paused
+        );
+        v.viewer.waiting_for_desktop = Some("WaitingForLockScreen");
         let waiting = raster(464, 135, 96, false, |c| v.viewer_overlays(c));
         assert_ne!(waiting, initial);
         assert!(v.areas.is_empty());
@@ -1415,7 +1425,7 @@ mod tests {
             initial
         );
         v.status.streaming = false;
-        v.viewer.waiting_for_lock = false;
+        v.viewer.waiting_for_desktop = None;
         v.viewer.retry = true;
         v.language = Language::French;
         let retry = raster(464, 135, 96, false, |c| v.viewer_overlays(c));

@@ -29,7 +29,7 @@ pub use enrollment::{
     read as read_protected,
 };
 pub use phone::{PhoneMatch, PhonePairing, PhoneQr};
-pub use preferences::{DeviceOptions, WakeSettings};
+pub use preferences::{DeviceOptions, WakeSettings, automatic_wan_enabled};
 use relay::Network;
 pub use relay::{relay_stream, relay_websocket_config};
 pub use saved::{SavedClient, SavedFrames, inspect_heartbeat};

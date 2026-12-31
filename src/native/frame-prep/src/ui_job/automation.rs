@@ -1,28 +1,61 @@
-//! Windows UIA calls stay in the disposable helper process on its own STA.
-use crate::{desktop_state, explorer::Apartment, input, monitors, resources};
+//! Windows UIA providers run in a disposable STA. Inspection never activates
+//! another window, invokes a control, or requests a value pattern.
+use crate::{desktop_state, explorer::Apartment, resources};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::io;
+use std::{
+    io, thread,
+    time::{Duration, Instant},
+};
 use windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::HWND,
     System::{
         Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         Variant::VARIANT,
     },
     UI::Accessibility::*,
 };
-use windows_sys::Win32::UI::{
-    HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
-    WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Args {
-    #[serde(default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Args {
     pid: u32,
     automation_id: Option<String>,
     name: Option<String>,
+    enabled: Option<bool>,
+    #[serde(default)]
+    pub(super) wait_ms: u32,
+}
+
+impl Args {
+    pub(super) fn parse(value: &Value) -> io::Result<Self> {
+        let args: Self = serde_json::from_value(value.clone())?;
+        if !(1..=i32::MAX as u32).contains(&args.pid)
+            || args.wait_ms > 30000
+            || (args.enabled.is_some() || args.wait_ms != 0) && !args.filtered()
+            || [&args.automation_id, &args.name]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().is_empty() || s.len() > 512 || s.contains('\0'))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(args)
+    }
+
+    fn filtered(&self) -> bool {
+        self.automation_id.is_some() || self.name.is_some()
+    }
+
+    fn matches(&self, id: &str, name: &str, enabled: bool, password: bool) -> bool {
+        !(password && self.filtered())
+            && self.automation_id.as_deref().is_none_or(|s| s == id)
+            && self.name.as_deref().is_none_or(|s| s == name)
+            && self.enabled.is_none_or(|v| v == enabled)
+    }
 }
 
 // UIA's localized name is not the programmatic ControlType.* wire value.
@@ -74,146 +107,83 @@ fn control_type(id: UIA_CONTROLTYPE_ID) -> String {
     format!("ControlType.{}", NAMES.get(index).unwrap_or(&"Custom"))
 }
 
-fn inspect(ui: &IUIAutomation, root: &IUIAutomationElement) -> io::Result<Value> {
+fn inspect(
+    root: &IUIAutomationElement,
+    rule: &IUIAutomationCondition,
+    args: &Args,
+) -> io::Result<Vec<Value>> {
     unsafe {
-        let items = root.FindAll(TreeScope_Descendants, &ui.CreateTrueCondition()?)?;
+        if root.CurrentProcessId()? != args.pid as i32 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let items = root.FindAll(TreeScope_Descendants, rule)?;
         let mut rows = Vec::new();
         for index in 0..items.Length()?.min(250) {
             let item = items.GetElement(index)?;
-            let bounds = item.CurrentBoundingRectangle()?;
-            let name = if item.CurrentIsPassword()?.as_bool() {
+            if item.CurrentProcessId()? != args.pid as i32 {
+                continue;
+            }
+            let password = item.CurrentIsPassword()?.as_bool();
+            let id = item.CurrentAutomationId()?.to_string();
+            let name = if password {
                 "<password>".into()
             } else {
                 item.CurrentName()?.to_string()
             };
+            let enabled = item.CurrentIsEnabled()?.as_bool();
+            if !args.matches(&id, &name, enabled, password) {
+                continue;
+            }
+            let bounds = item.CurrentBoundingRectangle()?;
             rows.push(json!({
-                "automationId":item.CurrentAutomationId()?.to_string(),
-                "name":name,
-                "type":control_type(item.CurrentControlType()?),
-                "enabled":item.CurrentIsEnabled()?.as_bool(),
+                "automationId":id, "name":name, "type":control_type(item.CurrentControlType()?),
+                "enabled":enabled,
                 "bounds":{"x":bounds.left,"y":bounds.top,"width":bounds.right.saturating_sub(bounds.left),
                     "height":bounds.bottom.saturating_sub(bounds.top)}
             }));
         }
-        Ok(Value::Array(rows))
+        Ok(rows)
     }
 }
 
-fn require_desktop() -> io::Result<()> {
-    if !desktop_state::bound_to_default() {
-        return Err(io::Error::other(
-            "Interactive desktop unavailable or secure desktop active; unlock or handle the Windows prompt locally.",
-        ));
-    }
-    Ok(())
-}
-
-fn owner(window: HWND) -> u32 {
-    let mut pid = 0;
-    unsafe {
-        GetWindowThreadProcessId(window.0, &mut pid);
-    }
-    pid
-}
-
-fn verify_focus(window: HWND, pid: u32) -> io::Result<()> {
-    require_desktop()?;
-    if pid == 0 || owner(window) != pid || owner(HWND(unsafe { GetForegroundWindow() })) != pid {
-        return Err(io::Error::other(
-            "Windows refused foreground focus; no input was sent.",
-        ));
-    }
-    Ok(())
-}
-
-fn selector(args: &Args) -> io::Result<(UIA_PROPERTY_ID, &str)> {
-    let id = args.automation_id.as_deref().unwrap_or_default();
-    let name = args.name.as_deref().unwrap_or_default();
-    if id.trim().is_empty() && name.trim().is_empty() {
-        return Err(io::Error::other("automationId or name is required."));
-    }
-    Ok(if id.is_empty() {
-        (UIA_NamePropertyId, name)
-    } else {
-        (UIA_AutomationIdPropertyId, id)
-    })
-}
-
-fn click(ui: &IUIAutomation, window: HWND, args: &Args) -> io::Result<Value> {
-    let (property, value) = selector(args)?;
-    require_desktop()?;
-    let pid = owner(window);
-    if args.pid != 0 && !input::focus::activate(args.pid, window.0) {
-        return Err(io::Error::other(
-            "Windows refused foreground focus; no input was sent.",
-        ));
-    }
-    verify_focus(window, pid)?;
-    unsafe {
-        let rule = ui.CreatePropertyCondition(property, &VARIANT::from(value))?;
-        let matches = ui
-            .ElementFromHandle(window)?
-            .FindAll(TreeScope_Descendants, &rule)?;
-        let count = matches.Length()?;
-        if count != 1 {
-            return Err(io::Error::other(format!(
-                "Expected one control; found {count}. Inspect the window."
-            )));
-        }
-        let item = matches.GetElement(0)?;
-        let available = item.GetCurrentPropertyValue(UIA_IsInvokePatternAvailablePropertyId)?;
-        if bool::try_from(&available)? {
-            let invoke =
-                item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?;
-            verify_focus(window, pid)?;
-            invoke.Invoke()?;
-        } else {
-            verify_focus(window, pid)?;
-            item.SetFocus()?;
-            let mut point = POINT::default();
-            if !item.GetClickablePoint(&mut point)?.as_bool()
-                || monitors::rd_capture_point(point.x, point.y, &mut [0; 32]) != 1
-            {
-                return Err(io::Error::other(
-                    "The control has no visible clickable point.",
-                ));
-            }
-            verify_focus(window, pid)?;
-            if input::rd_input_send_pointer(input::CLICK, 1, 0, point.x, point.y) != 1 {
-                return Err(io::Error::other("Windows blocked input."));
-            }
-        }
-    }
-    Ok(json!({"clicked":true}))
-}
-
-pub(super) fn run(operation: &str, args: &Value) -> io::Result<Value> {
-    let args: Args = serde_json::from_value(args.clone())?;
-    // This process exits after one request. Match the old helper's per-monitor
-    // coordinates before any COM provider can create a window.
+pub(super) fn run(value: &Value) -> io::Result<Value> {
+    let args = Args::parse(value)?;
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let _sta = Apartment::open()?;
-    require_desktop()?;
-    let window = if args.pid == 0 && operation == "ui.click" {
-        HWND(unsafe { GetForegroundWindow() })
-    } else {
-        let target = resources::main_window_handles()
-            .get(&args.pid)
-            .copied()
-            .ok_or_else(|| io::Error::other("The process has no main window."))?;
-        HWND(target)
+    let (current, window) = resources::visible_app(args.pid)?;
+    let check = || {
+        if !current() || !desktop_state::bound_to_default() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok::<_, io::Error>(())
     };
-    if window.0.is_null() || (args.pid != 0 && owner(window) != args.pid) {
-        return Err(io::Error::other("The process has no main window."));
-    }
+    check()?;
     let ui: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-    match operation {
-        "ui.inspect" => inspect(&ui, &unsafe { ui.ElementFromHandle(window)? }),
-        "ui.click" => click(&ui, window, &args),
-        _ => Err(io::ErrorKind::InvalidInput.into()),
+    // Ask the provider for the target first so unrelated controls cannot
+    // displace it from the 250-row inspection budget.
+    let rule = unsafe {
+        if let Some(id) = &args.automation_id {
+            ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(id.as_str()))?
+        } else if let Some(name) = &args.name {
+            ui.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name.as_str()))?
+        } else {
+            ui.CreateTrueCondition()?
+        }
+    };
+    let deadline = Instant::now() + Duration::from_millis(args.wait_ms.into());
+    loop {
+        check()?;
+        let root = unsafe { ui.ElementFromHandle(HWND(window))? };
+        let rows = inspect(&root, &rule, &args)?;
+        check()?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !rows.is_empty() || left.is_zero() {
+            return Ok(Value::Array(rows));
+        }
+        thread::sleep(left.min(Duration::from_millis(250)));
     }
 }
 
@@ -221,24 +191,27 @@ pub(super) fn run(operation: &str, args: &Value) -> io::Result<Value> {
 mod tests {
     use super::*;
     #[test]
-    fn stable_control_names_and_unambiguous_selectors() {
+    fn bounded_inspection_uses_exact_selectors_and_skips_passwords() {
         assert_eq!(
             control_type(UIA_ListItemControlTypeId),
             "ControlType.ListItem"
         );
-        assert_eq!(control_type(UIA_WindowControlTypeId), "ControlType.Window");
-        let mut args = Args {
-            pid: 1,
-            automation_id: Some("save".into()),
-            name: Some("Save".into()),
-        };
-        assert_eq!(
-            selector(&args).unwrap(),
-            (UIA_AutomationIdPropertyId, "save")
-        );
-        args.automation_id = None;
-        assert_eq!(selector(&args).unwrap(), (UIA_NamePropertyId, "Save"));
-        args.name = Some(" ".into());
-        assert!(selector(&args).is_err());
+        let args = Args::parse(
+            &json!({"pid":5,"automationId":"save","name":"Save","enabled":true,"waitMs":500}),
+        )
+        .unwrap();
+        assert!(args.matches("save", "Save", true, false));
+        assert!(!args.matches("save", "Save", false, false));
+        assert!(!args.matches("save", "Other", true, false));
+        assert!(!args.matches("save", "Save", true, true));
+        for value in [
+            json!({"pid":0}),
+            json!({"pid":1,"name":" "}),
+            json!({"pid":1,"click":true}),
+            json!({"pid":1,"waitMs":500}),
+            json!({"pid":1,"name":"Save","waitMs":30001}),
+        ] {
+            assert!(Args::parse(&value).is_err());
+        }
     }
 }

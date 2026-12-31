@@ -1,4 +1,4 @@
-//! Run the existing UI Automation operations out of process. A stalled provider
+//! Run read-only UI inspection out of process. A stalled provider
 //! cannot block the receiver, and no UIA object crosses the helper boundary.
 use serde_json::{Value, json};
 use std::{
@@ -119,23 +119,23 @@ fn launch(request: &Value, current: &dyn Fn() -> bool) -> io::Result<Value> {
 }
 
 /// Keep UI automation providers inside the existing cancellable helper.
-pub(crate) fn run(
-    root: &Path,
-    operation: &str,
-    args: &Value,
-    current: &dyn Fn() -> bool,
-) -> io::Result<Value> {
-    if !matches!(operation, "ui.inspect" | "ui.click") || !root.is_absolute() {
+pub(crate) fn inspect(root: &Path, args: &Value, current: &dyn Fn() -> bool) -> io::Result<Value> {
+    if !root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     if !current() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let request = json!({"root":root,"operation":operation,"args":args});
+    let wait = automation::Args::parse(args)?.wait_ms;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(10000 + u64::from(wait));
+    let request = json!({"root":root,"operation":"ui.inspect","args":args});
     if serde_json::to_vec(&request)?.len() > MAX_JOB {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut answer = launch(&request, current)?;
+    let mut answer = launch(&request, &|| {
+        current() && std::time::Instant::now() < deadline
+    })?;
     if !current() {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -150,7 +150,7 @@ pub(crate) fn run(
     Ok(answer["data"].take())
 }
 
-fn validate(job: &Value, now: OffsetDateTime) -> io::Result<&str> {
+fn validate(job: &Value, now: OffsetDateTime) -> io::Result<()> {
     let expires = job["expires"]
         .as_str()
         .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok());
@@ -158,7 +158,7 @@ fn validate(job: &Value, now: OffsetDateTime) -> io::Result<&str> {
         return Err(io::Error::other("Expired UI job."));
     }
     match job["operation"].as_str() {
-        Some(op @ ("ui.inspect" | "ui.click")) => Ok(op),
+        Some("ui.inspect") => Ok(()),
         _ => Err(io::Error::other("Unsupported UI job.")),
     }
 }
@@ -178,7 +178,7 @@ pub(super) fn execute(path: &str) -> io::Result<i32> {
     }
     let job = read(path)?;
     let outcome =
-        validate(&job, OffsetDateTime::now_utc()).and_then(|op| automation::run(op, &job["args"]));
+        validate(&job, OffsetDateTime::now_utc()).and_then(|()| automation::run(&job["args"]));
     let code = i32::from(outcome.is_err());
     let mut result = NamedTempFile::new_in(dir)?;
     write(&mut result, &reply(outcome))?;
@@ -190,12 +190,13 @@ pub(super) fn execute(path: &str) -> io::Result<i32> {
 mod tests {
     use super::*;
     #[test]
-    fn only_fresh_inspect_and_click_jobs_can_reach_automation() {
+    fn only_fresh_inspection_jobs_can_reach_automation() {
         let now = OffsetDateTime::UNIX_EPOCH;
         for (op, seconds, allowed) in [
             ("ui.inspect", 300, true),
-            ("ui.click", 360, true),
-            ("ui.click", -1, false),
+            ("ui.inspect", 360, true),
+            ("ui.click", 60, false),
+            ("ui.inspect", -1, false),
             ("ui.inspect", 361, false),
             ("ui.text", 300, false),
         ] {
