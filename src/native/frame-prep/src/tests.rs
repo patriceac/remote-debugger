@@ -78,9 +78,9 @@ fn scans_and_copies_ignore_padding_but_distinguish_alpha_from_visible_rgb() {
                 let dst = b.as_mut_ptr().add(1 + pitch * 2);
                 let s = pitch as i32;
                 let width = w as i32;
-                assert_eq!(rd_frame_empty(src, s, width, 3), 1);
+                assert_eq!(frame_empty(src, s, width, 3), 1);
                 *src.add(3) = 255;
-                assert_eq!(rd_frame_empty(src, s, width, 3), 0);
+                assert_eq!(frame_empty(src, s, width, 3), 0);
                 assert_eq!(rd_frame_visible(src, s, width, 3), 0);
                 for x in 0..w {
                     *src.add(x * 4) = if x % 16 == 0 { 1 } else { 16 };
@@ -270,7 +270,7 @@ fn invalid_layouts_are_rejected_before_writing() {
         assert_eq!(rd_frame_copy_half(p, 16, p.add(8), 8, 2, 1), -1);
         assert_eq!(rd_frame_copy_half(p, 16, p.add(32), 8, i32::MAX, 1), -1);
         assert_eq!(rd_frame_copy(p, 7, p.add(32), 8, 2, 1), -1);
-        assert_eq!(rd_frame_empty(p, i32::MIN, 1, 1), -1);
+        assert_eq!(frame_empty(p, i32::MIN, 1, 1), -1);
         assert_eq!(rd_frame_visible(p, 4, 1, 0), -1);
     }
     assert_eq!(bytes, [42; 64]);

@@ -3,8 +3,8 @@
 use super::{HEADER, MAX_BODY, Metadata, patch_limit, write_header};
 use crate::{
     Rows,
-    capture::{Pool, Size, rd_capture_create, rd_capture_dimensions, rd_capture_region},
-    encoder::{Codec, rd_frame_h264_encode},
+    capture::{Pool, Size, capture_region, rd_capture_create, rd_capture_dimensions},
+    encoder::{Codec, encode_h264},
     pacing::should_fallback,
 };
 use std::{io::ErrorKind, ptr, slice, time::Instant};
@@ -40,7 +40,7 @@ pub struct Picture {
 
 impl Picture {
     // All callers have already validated the full surface and use either the
-    // clipped, tile-aligned region from rd_capture_region or the whole image.
+    // clipped, tile-aligned region from capture_region or the whole image.
     fn jpeg(&self, crop: Option<[i32; 4]>, quality: i32) -> Result<Vec<u8>, i32> {
         let [x, y, width, height] = crop.unwrap_or([0, 0, self.source.width, self.source.height]);
         let source = Size { width, height };
@@ -125,7 +125,7 @@ impl Sender {
             }
             let mut rect = [0; 4];
             let result = unsafe {
-                rd_capture_region(
+                capture_region(
                     self.baseline.as_mut().unwrap(),
                     p.pixels,
                     p.stride,
@@ -156,7 +156,7 @@ impl Sender {
             let start = Instant::now();
             let mut packet = ptr::null();
             let length = if (width, height) == (codec.width, codec.height) {
-                unsafe { rd_frame_h264_encode(codec, p.pixels, p.stride, p.sequence, &mut packet) }
+                unsafe { encode_h264(codec, p.pixels, p.stride, p.sequence, &mut packet) }
             } else {
                 -1
             };

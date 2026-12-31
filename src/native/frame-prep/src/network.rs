@@ -95,8 +95,7 @@ pub extern "system" fn rd_network_relay_delay(sent: i32, next: i32, elapsed_tick
     1_000_000 - elapsed_ticks.clamp(0, 1_000_000)
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_network_relay_retry(failures: i32, jitter: f64) -> f64 {
+pub(crate) fn relay_retry(failures: i32, jitter: f64) -> f64 {
     let seconds = (1 << failures.saturating_sub(1).clamp(0, 9)).min(300);
     f64::from(seconds) * (0.8 + 0.2 * jitter.clamp(0.0, 1.0))
 }
@@ -382,9 +381,9 @@ mod tests {
         for (grant, delay) in [(0, 1), (1, 1), (120, 60), (1800, 900), (i32::MAX, 900)] {
             assert_eq!(rd_network_renewal(grant), delay);
         }
-        assert_eq!(rd_network_relay_retry(i32::MIN, -1.0), 0.8);
-        assert_eq!(rd_network_relay_retry(4, 1.0), 8.0);
-        assert_eq!(rd_network_relay_retry(i32::MAX, 2.0), 300.0);
+        assert_eq!(relay_retry(i32::MIN, -1.0), 0.8);
+        assert_eq!(relay_retry(4, 1.0), 8.0);
+        assert_eq!(relay_retry(i32::MAX, 2.0), 300.0);
         assert_eq!(rd_network_relay_delay(1_048_575, 1, 100), -1);
         assert_eq!(rd_network_relay_delay(1_048_576, 1, 100), 999_900);
         assert_eq!(rd_network_relay_delay(1_048_576, 1, 1_000_001), 0);

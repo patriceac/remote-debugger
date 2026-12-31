@@ -12,7 +12,6 @@ internal static class NativeNetwork
 {
     internal delegate int Schedule(int value);
     internal delegate long Delay(int sent, int next, long elapsedTicks);
-    internal delegate double Backoff(int failures, double jitter);
     private delegate int RelayId([MarshalAs(UnmanagedType.LPWStr)] string text, int length, int expected);
     private delegate int Fault([MarshalAs(UnmanagedType.LPWStr)] string action, int actionLength,
         [MarshalAs(UnmanagedType.LPWStr)] string code, int codeLength);
@@ -27,7 +26,6 @@ internal static class NativeNetwork
     internal static readonly Schedule RenewalSeconds = Export<Schedule>("rd_network_renewal");
     internal static readonly Schedule RetrySeconds = Export<Schedule>("rd_network_retry");
     internal static readonly Delay RelayDelay = Export<Delay>("rd_network_relay_delay");
-    internal static readonly Backoff RelayRetry = Export<Backoff>("rd_network_relay_retry");
     private static readonly RelayId CheckId = Export<RelayId>("rd_network_relay_id");
     private static readonly Fault FaultCode = Export<Fault>("rd_network_upnp_fault");
     private static readonly Classify IPv4 = Export<Classify>("rd_network_ipv4");

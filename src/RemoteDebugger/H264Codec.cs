@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 #if !RD_NATIVE_DESKTOP
@@ -365,8 +364,9 @@ internal sealed class VideoDecoder(bool h264, bool regions, BitmapPool? pool = n
 
     public void Dispose() { canvas?.Dispose(); decoder?.Dispose(); }
 }
-#endif
+
 internal sealed record EncodedVideoFrame(byte[] Data, double EncodeMs);
+#endif
 
 internal sealed class DecodedStreamFrame : IDisposable
 {

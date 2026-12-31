@@ -38,7 +38,6 @@ internal static class NativeFrames
     private static readonly Gdi CopyDc = Export<Gdi>("rd_capture_gdi");
     private static readonly Rows Scale = Export<Rows>("rd_frame_copy_half");
     private static readonly Scan HasColor = Export<Scan>("rd_frame_visible");
-    private static readonly Scan IsZero = Export<Scan>("rd_frame_empty");
     private static readonly Jpeg Encode = Export<Jpeg>("rd_frame_jpeg_encode");
     private static readonly Free FreeJpeg = Export<Free>("rd_frame_jpeg_free");
 
@@ -80,7 +79,6 @@ internal static class NativeFrames
         0 => false, 1 => true, _ => throw new InvalidDataException("Invalid video surface.")
     };
     internal static bool Visible(BitmapData src) => Checked(HasColor(src.Scan0, src.Stride, src.Width, src.Height));
-    internal static bool Empty(nint src, int pitch, int width, int height) => Checked(IsZero(src, pitch, width, height));
     internal static void Copy(nint src, int pitch, BitmapData target, bool half)
     {
         if ((half ? Scale : CopyRows)(src, pitch, target.Scan0, target.Stride, target.Width, target.Height) != 1)

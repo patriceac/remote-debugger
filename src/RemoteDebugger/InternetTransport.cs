@@ -516,10 +516,8 @@ public sealed partial class InternetAgent : IDisposable
             catch (OperationCanceledException) { break; }
         }
     }
+#if !RD_NATIVE_DESKTOP
     internal static TimeSpan RetryDelay(int failures, double jitter) =>
-#if RD_NATIVE_DESKTOP
-        TimeSpan.FromSeconds(NativeNetwork.RelayRetry(failures, jitter));
-#else
         TimeSpan.FromSeconds(Math.Min(300, Math.Pow(2, Math.Clamp((long)failures - 1, 0, 9))) * (0.8 + 0.2 * Math.Clamp(jitter, 0, 1)));
 #endif
     private async Task PulseAsync(RelaySocket socket, int interval, CancellationToken ct)

@@ -18,14 +18,11 @@ pub extern "system" fn rd_share_begin() -> u64 {
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_share_poll(id: u64) -> u32 {
+pub(super) fn end_requested(id: u64) -> bool {
     TRAY.with_borrow(|current| {
-        u32::from(
-            current
-                .as_ref()
-                .is_some_and(|s| s.id() == id && s.requested()),
-        )
+        current
+            .as_ref()
+            .is_some_and(|s| s.id() == id && s.requested())
     })
 }
 

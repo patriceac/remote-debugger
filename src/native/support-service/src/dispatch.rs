@@ -16,7 +16,7 @@ const STALE: i32 = -5;
 #[path = "admin.rs"]
 mod admin;
 #[cfg(test)]
-use admin::rd_broker_admin_role;
+use admin::admin_role;
 
 macro_rules! jobs {
     ($($name:ident => $op:literal),+ $(,)?) => {
@@ -174,7 +174,7 @@ mod tests {
         for kind in 0..=4 {
             for member in 0..=1 {
                 for deny in 0..=1 {
-                    let active = rd_broker_admin_role(kind, member, deny) == 1;
+                    let active = admin_role(kind, member, deny) == 1;
                     assert_eq!(
                         active,
                         match kind {

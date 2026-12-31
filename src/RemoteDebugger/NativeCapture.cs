@@ -77,13 +77,11 @@ internal sealed class NativeCapture : IDisposable
     private delegate nint Create(Bounds full, int jpegWidth);
     private delegate int View(Storage pool, int preview, out Bounds size, out nint pixels);
     private delegate int Compare(Storage pool, int slot, nint layout, int length);
-    private unsafe delegate int Delta(Storage pool, nint source, int stride, char* layout, int length, int* bounds);
     private delegate void Free(nint pool);
     private delegate int Scale(Bounds source, int maxWidth, int h264, out Bounds result);
     private static readonly Create Open = NativeFrames.Export<Create>("rd_capture_create");
     private static readonly View Borrow = NativeFrames.Export<View>("rd_capture_view");
     private static readonly Compare Track = NativeFrames.Export<Compare>("rd_capture_track");
-    private static readonly Delta Region = NativeFrames.Export<Delta>("rd_capture_region");
     private static readonly Free Close = NativeFrames.Export<Free>("rd_capture_close");
     private static readonly Scale Resize = NativeFrames.Export<Scale>("rd_capture_dimensions");
 
@@ -124,21 +122,6 @@ internal sealed class NativeCapture : IDisposable
             return Track(storage, Array.IndexOf(views, image), (nint)id, layout.Length) switch
             {
                 1 => true, 0 => false, _ => throw new InvalidDataException("Unexpected capture buffer or layout.")
-            };
-    }
-
-    internal unsafe Rectangle? UpdateRegion(BitmapData src, string layout)
-    {
-        if (src.Width != Size.Width || src.Height != Size.Height || src.PixelFormat != PixelFormat.Format32bppArgb)
-            throw new InvalidDataException("Mismatched JPEG baseline.");
-        int* rect = stackalloc int[4];
-        fixed (char* id = layout)
-            return Region(storage, src.Scan0, src.Stride, id, layout.Length, rect) switch
-            {
-                0 => null,
-                1 => Rectangle.Empty,
-                2 => new Rectangle(rect[0], rect[1], rect[2], rect[3]),
-                _ => throw new InvalidDataException("Invalid JPEG frame layout.")
             };
     }
 

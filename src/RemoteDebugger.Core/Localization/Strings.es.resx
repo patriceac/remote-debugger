@@ -57,9 +57,6 @@
   <data name="AdminMaintenanceDisabledMessage" xml:space="preserve">
     <value>Este dispositivo no puede recibir asistencia.</value>
   </data>
-  <data name="AdminMaintenanceEnabled" xml:space="preserve">
-    <value>Activado</value>
-  </data>
   <data name="AdminMaintenanceEnabledMessage" xml:space="preserve">
     <value>La recepción de asistencia está habilitada.</value>
   </data>
@@ -843,7 +840,6 @@
   <data name="WakeMac" xml:space="preserve"><value>Dirección MAC del adaptador</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Dirección de difusión / router (opcional)</value></data>
   <data name="WakePort" xml:space="preserve"><value>Puerto UDP</value></data>
-  <data name="WakeHelp" xml:space="preserve"><value>Active Wake-on-LAN en el firmware y el adaptador de red del dispositivo de destino. Deje la dirección vacía para difundir en la LAN del emisor. Para otra red, elija un dispositivo Windows encendido en esa LAN. Usará su propia difusión local. Enviar un paquete no confirma el arranque.</value></data>
   <data name="WakeSettingsSaved" xml:space="preserve"><value>Configuración de Wake-on-LAN guardada para este dispositivo.</value></data>
   <data name="WakePacketSent" xml:space="preserve"><value>Paquetes de activación enviados. Actualice para comprobar si el dispositivo está en línea.</value></data>
   <data name="WakeSending" xml:space="preserve"><value>Enviando paquetes de activación…</value></data>
@@ -884,7 +880,6 @@
   <data name="PowerCountdownCancelled" xml:space="preserve"><value>Solicitud de energía cancelada</value></data>
   <data name="RestartWaitStopped" xml:space="preserve"><value>Espera de reconexión detenida</value></data>
   <data name="IssuedRestartCannotBeUndone" xml:space="preserve"><value>Detener la espera no deshace un reinicio que ya está en curso.</value></data>
-  <data name="SignInOnce" xml:space="preserve"><value>Iniciar sesión automáticamente una sola vez tras este reinicio</value></data>
   <data name="WindowsPasswordForOneRestart" xml:space="preserve"><value>Contraseña de Windows (no PIN). Se utiliza solo para este reinicio y después se elimina.</value></data>
   <data name="OneTimeLoginUnavailable" xml:space="preserve"><value>El inicio de sesión automático de un solo uso no está disponible con esta configuración de Windows.</value></data>
   <data name="CancelReconnectWait" xml:space="preserve"><value>Detener espera</value></data>

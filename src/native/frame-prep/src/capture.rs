@@ -140,8 +140,7 @@ pub unsafe extern "system" fn rd_capture_track(
 /// # Safety
 /// The caller supplies locked BGRA rows, a pinned layout id and four writable
 /// bounds, all distinct from the exclusive baseline pool and from one another.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_region(
+pub(crate) unsafe fn capture_region(
     pool: &mut Pool,
     source: *const u8,
     stride: i32,
@@ -206,7 +205,7 @@ mod tests {
             ))
         };
         let mut update = |frame: &[u32], id: u16, pitch| unsafe {
-            rd_capture_region(&mut pool, frame.as_ptr().cast(), pitch, &id, 1, &mut bounds)
+            capture_region(&mut pool, frame.as_ptr().cast(), pitch, &id, 1, &mut bounds)
         };
         assert_eq!(update(&frame, 1, 256), 0);
         assert_eq!(update(&frame, 1, 256), 1);

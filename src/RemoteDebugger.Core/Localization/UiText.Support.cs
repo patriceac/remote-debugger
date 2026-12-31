@@ -28,7 +28,6 @@ public static partial class UiText
     public static string PowerCountdownCancelled => Get(nameof(PowerCountdownCancelled));
     public static string RestartWaitStopped => Get(nameof(RestartWaitStopped));
     public static string IssuedRestartCannotBeUndone => Get(nameof(IssuedRestartCannotBeUndone));
-    public static string SignInOnce => Get(nameof(SignInOnce));
     public static string WindowsPasswordForOneRestart => Get(nameof(WindowsPasswordForOneRestart));
     public static string OneTimeLoginUnavailable => Get(nameof(OneTimeLoginUnavailable));
     public static string CancelReconnectWait => Get(nameof(CancelReconnectWait));

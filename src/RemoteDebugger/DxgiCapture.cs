@@ -216,20 +216,14 @@ internal sealed class DxgiCapture : IDisposable
         hasFrame = true; version++;
         return identity + ":" + version;
     }
-#endif
 
     internal static unsafe bool IsEmptyFrame(IntPtr data, int rowPitch, int width, int height)
     {
-#if RD_NATIVE_DESKTOP
-        return NativeFrames.Empty(data, rowPitch, width, height);
-#else
         for (int y = 0; y < height; y++)
             if (new ReadOnlySpan<byte>((byte*)data + y * rowPitch, width * 4).ContainsAnyExcept((byte)0)) return false;
         return true;
-#endif
     }
 
-#if !RD_NATIVE_DESKTOP
     public void Dispose()
     {
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) graphics?.Dispose();

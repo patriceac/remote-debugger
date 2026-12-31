@@ -1,6 +1,4 @@
 #if RD_NATIVE_DESKTOP
-using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using RemoteDebugger.Core;
@@ -16,10 +14,6 @@ internal static class FfmpegRuntime
     {
         try { return NativeFrames.Export<Check>("rd_frame_h264_available")() == 1; }
         catch { return false; }
-    }
-    internal static void EnsureAvailable()
-    {
-        if (!IsAvailable()) throw new InvalidOperationException("The bundled H.264 runtime is unavailable.");
     }
 }
 
@@ -41,40 +35,16 @@ internal sealed class H264Encoder : IDisposable
 {
     private delegate nint Create(int sw, int sh, int w, int h, int fps, int quality, int preferHardware);
     private delegate nint CodecName(CodecHandle value);
-    private delegate int Write(CodecHandle value, nint pixels, int pitch, long sequence, out nint packet);
     private static readonly Create Open = NativeFrames.Export<Create>("rd_frame_h264_open");
     private static readonly CodecName GetName = NativeFrames.Export<CodecName>("rd_frame_h264_name");
-    private static readonly Write Submit = NativeFrames.Export<Write>("rd_frame_h264_encode");
     private static readonly CodecHandle.Release Close = NativeFrames.Export<CodecHandle.Release>("rd_frame_h264_close");
-    private readonly Size size;
     private readonly CodecHandle codec;
     internal CodecHandle Handle => codec;
     internal string Name { get { lock (codec) return Marshal.PtrToStringUTF8(GetName(codec)) ?? ""; } }
 
     public H264Encoder(int sourceWidth, int sourceHeight, int width, int height, int fps, int quality, bool preferHardware = true)
     {
-        size = new Size(sourceWidth, sourceHeight);
         codec = new(Open(sourceWidth, sourceHeight, width, height, fps, quality, preferHardware ? 1 : 0), Close);
-    }
-
-    public EncodedVideoFrame Encode(Bitmap bitmap, long sequence)
-    {
-        lock (codec)
-        {
-            ObjectDisposedException.ThrowIf(codec.IsClosed, this);
-            if (bitmap.Size != size) throw new ArgumentException("The captured bitmap dimensions changed.", nameof(bitmap));
-            var watch = Stopwatch.StartNew();
-            var data = bitmap.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                int length = Submit(codec, data.Scan0, data.Stride, sequence, out var output);
-                if (length is <= 0 or > 4194279 || output == 0) throw new InvalidDataException("Failed to encode the H.264 frame.");
-                byte[] packet = new byte[length];
-                Marshal.Copy(output, packet, 0, length);
-                return new(packet, watch.Elapsed.TotalMilliseconds);
-            }
-            finally { bitmap.UnlockBits(data); }
-        }
     }
 
     public void Dispose() { lock (codec) codec.Dispose(); }

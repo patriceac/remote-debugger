@@ -1,6 +1,6 @@
 //! UI-thread notifications, delivered once. Never hold a borrow across an
 //! event handler: the handler can close this window or open its replacement.
-use crate::{Status, ffi::rd_notice_poll, share::rd_share_poll};
+use crate::{Status, ffi::rd_notice_poll, share::end_requested};
 use std::{cell::RefCell, ptr::null_mut};
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -62,7 +62,7 @@ unsafe extern "system" fn timer(_: HWND, _: u32, id: usize, _: u32) {
         return;
     };
     let status = if w.tray {
-        if rd_share_poll(w.token) == 0 {
+        if !end_requested(w.token) {
             return;
         }
         Status::EndSupport as u32

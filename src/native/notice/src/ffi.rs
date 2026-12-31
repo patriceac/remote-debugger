@@ -41,12 +41,6 @@ pub extern "system" fn rd_notice_show(language: u32, dark: u32, mode: u32) -> u6
     open(language, dark, mode)
 }
 
-/// Display the local access question. The caller cannot select a response.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_invitation_show(language: u32, dark: u32) -> u64 {
-    open(language, dark, Mode::Invitation)
-}
-
 fn open(language: u32, dark: u32, mode: Mode) -> u64 {
     catch_unwind(|| {
         let style = style(language, dark, mode)?;
@@ -72,13 +66,6 @@ pub extern "system" fn rd_notice_poll(token: u64) -> u32 {
     poll(token, false)
 }
 
-/// 0 failed, 1 visible, 2 dismissed, 3 timed out, 6 Allow, 7 Decline.
-/// Only a signed host can act on the response for this invitation.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_invitation_poll(token: u64) -> u32 {
-    poll(token, true)
-}
-
 // This is the dedicated invitation thread. Keep pumping its messages while
 // the signed host rechecks cancellation and the active desktop. A queued
 // click cannot outlive the original ten-second window.
@@ -93,17 +80,17 @@ pub extern "system" fn rd_invitation_run(
     if current() != 1 {
         return 0;
     }
-    let token = rd_invitation_show(language, dark);
+    let token = open(language, dark, Mode::Invitation);
     if token == 0 {
         return 0;
     }
-    if current() != 1 || rd_invitation_poll(token) != Status::Visible as u32 {
+    if current() != 1 || poll(token, true) != Status::Visible as u32 {
         rd_notice_close(token);
         return 0;
     }
     let mut result = 0;
     while start.elapsed() < crate::LIFETIME && current() == 1 {
-        let action = rd_invitation_poll(token);
+        let action = poll(token, true);
         if action != Status::Visible as u32 {
             if start.elapsed() < crate::LIFETIME && current() == 1 {
                 result = action;
@@ -225,9 +212,9 @@ fn malformed_arguments_and_stale_handles_fail_before_show() {
     assert_eq!(rd_notice_show(3, 0, 0), 0);
     assert_eq!(rd_notice_show(0, 2, 0), 0);
     assert_eq!(rd_notice_show(0, 0, 2), 0);
-    assert_eq!(rd_invitation_show(3, 0), 0);
-    assert_eq!(rd_invitation_show(1, 2), 0);
-    assert_eq!(rd_invitation_poll(0), 0);
+    assert_eq!(open(3, 0, Mode::Invitation), 0);
+    assert_eq!(open(1, 2, Mode::Invitation), 0);
+    assert_eq!(poll(0, true), 0);
     assert_eq!(rd_notice_poll(0), 0);
     assert_eq!(rd_notice_activate(u64::MAX), 0);
     assert_eq!(rd_notice_close(u64::MAX), 0);

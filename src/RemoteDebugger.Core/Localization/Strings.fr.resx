@@ -57,9 +57,6 @@
   <data name="AdminMaintenanceDisabledMessage" xml:space="preserve">
     <value>Cet appareil ne peut pas recevoir d’assistance.</value>
   </data>
-  <data name="AdminMaintenanceEnabled" xml:space="preserve">
-    <value>Activée</value>
-  </data>
   <data name="AdminMaintenanceEnabledMessage" xml:space="preserve">
     <value>La réception d’assistance est activée.</value>
   </data>
@@ -843,7 +840,6 @@
   <data name="WakeMac" xml:space="preserve"><value>Adresse MAC de la carte réseau</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Adresse de diffusion / routeur (facultatif)</value></data>
   <data name="WakePort" xml:space="preserve"><value>Port UDP</value></data>
-  <data name="WakeHelp" xml:space="preserve"><value>Activez le réveil réseau dans le micrologiciel et la carte réseau de l’appareil cible. Laissez l’adresse vide pour diffuser sur le réseau local de l’expéditeur. Pour un autre réseau, choisissez un appareil Windows allumé sur ce réseau. Il utilise sa propre diffusion locale. Un paquet envoyé ne confirme pas le démarrage.</value></data>
   <data name="WakeSettingsSaved" xml:space="preserve"><value>Réglages de réveil enregistrés pour cet appareil.</value></data>
   <data name="WakePacketSent" xml:space="preserve"><value>Paquets de réveil envoyés. Actualisez pour vérifier si l’appareil est en ligne.</value></data>
   <data name="WakeSending" xml:space="preserve"><value>Envoi des paquets de réveil…</value></data>
@@ -884,7 +880,6 @@
   <data name="PowerCountdownCancelled" xml:space="preserve"><value>Demande d’arrêt ou de redémarrage annulée</value></data>
   <data name="RestartWaitStopped" xml:space="preserve"><value>Attente de reconnexion arrêtée</value></data>
   <data name="IssuedRestartCannotBeUndone" xml:space="preserve"><value>L’arrêt de l’attente n’annule pas un redémarrage déjà en cours.</value></data>
-  <data name="SignInOnce" xml:space="preserve"><value>Se connecter automatiquement une seule fois après ce redémarrage</value></data>
   <data name="WindowsPasswordForOneRestart" xml:space="preserve"><value>Mot de passe Windows (pas le code PIN). Utilisé uniquement pour ce redémarrage, puis supprimé.</value></data>
   <data name="OneTimeLoginUnavailable" xml:space="preserve"><value>La connexion automatique unique n’est pas disponible avec cette configuration Windows.</value></data>
   <data name="CancelReconnectWait" xml:space="preserve"><value>Arrêter l’attente</value></data>

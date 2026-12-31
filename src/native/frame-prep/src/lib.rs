@@ -360,12 +360,6 @@ pub unsafe extern "system" fn rd_frame_visible(
 /// # Safety
 /// The locked input must supply width * 4 initialized bytes on every row.
 /// DXGI's empty-frame check requires zero in every byte, including alpha.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_empty(
-    p: *const u8,
-    stride: i32,
-    width: i32,
-    height: i32,
-) -> i32 {
+unsafe fn frame_empty(p: *const u8, stride: i32, width: i32, height: i32) -> i32 {
     unsafe { scan::<false>(p, stride, width, height) }
 }

@@ -1,6 +1,6 @@
 //! One synchronous transaction on the caller's existing DXGI/WGC session.
 //! The native capture session owns the COM interfaces. Only the output is borrowed.
-use crate::{Rows, rd_frame_copy, rd_frame_copy_half, rd_frame_empty};
+use crate::{Rows, frame_empty, rd_frame_copy, rd_frame_copy_half};
 
 // Keep in sync with NativeFrames.GpuOp. Only Acquire returns 0 (timeout)
 // or 2 (DXGI mouse-only update). All other successful operations return 1.
@@ -66,7 +66,7 @@ pub(crate) unsafe fn read(
             break 'copy -1;
         }
         if !has_frame {
-            match unsafe { rd_frame_empty(src.data, src.pitch, width, height) } {
+            match unsafe { frame_empty(src.data, src.pitch, width, height) } {
                 0 => (),
                 1 => break 'copy 0,
                 _ => break 'copy -1,

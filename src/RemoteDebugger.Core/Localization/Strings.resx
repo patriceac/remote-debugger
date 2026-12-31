@@ -57,9 +57,6 @@
   <data name="AdminMaintenanceDisabledMessage" xml:space="preserve">
     <value>This device cannot receive support.</value>
   </data>
-  <data name="AdminMaintenanceEnabled" xml:space="preserve">
-    <value>Enabled</value>
-  </data>
   <data name="AdminMaintenanceEnabledMessage" xml:space="preserve">
     <value>Receiving support is enabled.</value>
   </data>
@@ -843,7 +840,6 @@
   <data name="WakeMac" xml:space="preserve"><value>Network adapter MAC address</value></data>
   <data name="WakeDestination" xml:space="preserve"><value>Broadcast / router address (optional)</value></data>
   <data name="WakePort" xml:space="preserve"><value>UDP port</value></data>
-  <data name="WakeHelp" xml:space="preserve"><value>Enable Wake-on-LAN in the target device’s firmware and network adapter. Leave the address blank to broadcast on the sender’s LAN. For another network, select an awake Windows helper on that LAN. It uses its own local broadcasts. A sent packet does not confirm startup.</value></data>
   <data name="WakeSettingsSaved" xml:space="preserve"><value>Wake settings saved for this device.</value></data>
   <data name="WakePacketSent" xml:space="preserve"><value>Wake packets sent. Refresh to check whether the device is online.</value></data>
   <data name="WakeSending" xml:space="preserve"><value>Sending wake packets…</value></data>
@@ -884,7 +880,6 @@
   <data name="PowerCountdownCancelled" xml:space="preserve"><value>Power request cancelled</value></data>
   <data name="RestartWaitStopped" xml:space="preserve"><value>Reconnection wait stopped</value></data>
   <data name="IssuedRestartCannotBeUndone" xml:space="preserve"><value>Stopping the wait does not undo a restart already in progress.</value></data>
-  <data name="SignInOnce" xml:space="preserve"><value>Sign in automatically just once after this restart</value></data>
   <data name="WindowsPasswordForOneRestart" xml:space="preserve"><value>Windows password (not PIN). Used only for this restart, then removed.</value></data>
   <data name="OneTimeLoginUnavailable" xml:space="preserve"><value>One-time automatic sign-in is unavailable with this Windows configuration.</value></data>
   <data name="CancelReconnectWait" xml:space="preserve"><value>Stop waiting</value></data>

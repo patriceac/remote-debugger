@@ -1,6 +1,6 @@
 //! Relay agent control state. The signed WebSocket, invitation and stream
 //! callback stay in the Windows host. A standby delivery is already registered.
-use crate::network::rd_network_relay_retry;
+use crate::network::relay_retry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::net::IpAddr;
@@ -169,7 +169,7 @@ impl State {
                     self.failures = 0;
                 }
                 self.failures = (self.failures + 1).min(10);
-                json!({"delay":1000. * rd_network_relay_retry(self.failures,jitter)})
+                json!({"delay":1000. * relay_retry(self.failures,jitter)})
             }
             Event::Release => {
                 self.channels = self.channels.saturating_sub(1);

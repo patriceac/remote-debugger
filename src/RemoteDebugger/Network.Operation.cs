@@ -34,9 +34,6 @@ public sealed partial class AgentServer
 #if RD_NATIVE_DESKTOP
     internal static bool IsDesktopOperation(string name) => Classify(name).Has(Scope.Desktop);
     internal static bool IsUserOperation(string name) => Classify(name).Has(Scope.User);
-    internal static bool IsUpdateSessionOperation(string name) => Classify(name).Has(Scope.Update);
-    internal static bool IsSignInOperation(string name, bool restarting) => Classify(name).Has(restarting ? Scope.Restart : Scope.SignIn);
-    internal static bool AllowsPresenceRequest(string name) => Classify(name).Has(Scope.Presence);
     internal static bool OwnerOperation(string name) => Classify(name).Has(Scope.Owner);
     internal static bool DesktopRequestAllowed(ReceiverMode mode, string name) => Classify(name).Allows(mode, name);
 

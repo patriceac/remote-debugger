@@ -28,7 +28,6 @@ public static partial class UiText
     public static string AdminMaintenanceChangeFailedPrefix => Get(nameof(AdminMaintenanceChangeFailedPrefix));
     public static string AdminMaintenanceDisabled => Get(nameof(AdminMaintenanceDisabled));
     public static string AdminMaintenanceDisabledMessage => Get(nameof(AdminMaintenanceDisabledMessage));
-    public static string AdminMaintenanceEnabled => Get(nameof(AdminMaintenanceEnabled));
     public static string AdminMaintenanceEnabledMessage => Get(nameof(AdminMaintenanceEnabledMessage));
     public static string AfterConnection => Get(nameof(AfterConnection));
     public static string AgentAwaitingPreparation => Get(nameof(AgentAwaitingPreparation));
@@ -265,7 +264,6 @@ public static partial class UiText
     public static string WakeMac => Get(nameof(WakeMac));
     public static string WakeDestination => Get(nameof(WakeDestination));
     public static string WakePort => Get(nameof(WakePort));
-    public static string WakeHelp => Get(nameof(WakeHelp));
     public static string WakeSettingsSaved => Get(nameof(WakeSettingsSaved));
     public static string WakePacketSent => Get(nameof(WakePacketSent));
     public static string WakeSending => Get(nameof(WakeSending));

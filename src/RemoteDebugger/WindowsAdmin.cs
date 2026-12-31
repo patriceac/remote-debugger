@@ -12,7 +12,6 @@ internal static class WindowsAdmin
 #if RD_NATIVE_DESKTOP
     private delegate int CheckConsole(int sessionId, byte[] sid, nuint length);
     private delegate int CheckToken(SafeAccessTokenHandle token, int session);
-    private delegate int Role(int elevation, int member, int denyOnly);
 #else
     private const int TokenSessionId = 12, TokenElevationType = 18;
     private const int Default = 1, Full = 2, Limited = 3;
@@ -87,21 +86,17 @@ internal static class WindowsAdmin
 #endif
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool HasAdminRole(int type, bool member, bool denyOnly)
     {
-#if RD_NATIVE_DESKTOP
-        return NativeFrames.Export<Role>("rd_broker_admin_role")(type, member ? 1 : 0, denyOnly ? 1 : 0) == 1;
-#else
         return type switch
         {
             Default or Full => member && !denyOnly,
             Limited => !member && denyOnly,
             _ => false
         };
-#endif
     }
 
-#if !RD_NATIVE_DESKTOP
     private static int Read(SafeAccessTokenHandle token, int field) =>
         GetTokenInformation(token, field, out int value, sizeof(int), out int length) && length == sizeof(int) ? value : -1;
 

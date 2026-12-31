@@ -48,6 +48,7 @@ internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int Se
     internal ServiceConsole WithRegisteredPipe(DesktopTransport? pipe) =>
         Mode == ReceiverMode.LockScreen ? this with { parked = pipe } : this with { Transport = pipe };
 
+#if !RD_NATIVE_DESKTOP
     internal ServiceConsole Observe(ReceiverMode mode, int session, bool loginChanged)
     {
         bool sameLogin = !loginChanged && SessionId == session;
@@ -56,6 +57,7 @@ internal sealed record ServiceConsole(long Generation, ReceiverMode Mode, int Se
         return sameLogin && mode is ReceiverMode.Registered or ReceiverMode.LockScreen
             ? next.WithRegisteredPipe(RegisteredPipe) : next;
     }
+#endif
 }
 
 internal static class UnattendedSupport
@@ -912,12 +914,10 @@ internal sealed partial class UnattendedSupportHost(SupportConfiguration configu
         return 1;
     }
 
+#if !RD_NATIVE_DESKTOP
     // A healthy alternate login already has a service-owned receiver and status tray.
     // A disabled or revoked owner's profile must stay disabled.
     internal static bool NeedsDesktop(ReceiverMode mode, bool enrolled, bool hasOwnerProfile) =>
-#if RD_NATIVE_DESKTOP
-        (NativeSupervisor.Login(mode, false, enrolled, hasOwnerProfile, false, true, true) & NativeSupervisor.Desktop.Start) != 0;
-#else
         mode == ReceiverMode.Registered || mode == ReceiverMode.Disabled && enrolled && !hasOwnerProfile;
 #endif
 

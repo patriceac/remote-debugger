@@ -60,8 +60,7 @@ pub unsafe extern "system" fn rd_frame_h264_name(codec: *const Codec) -> *const 
 /// The caller owns an exclusive live handle and a writable, aligned
 /// `output` slot. All visible input rows remain readable for this call.
 /// The returned packet is borrowed until the next encode or close.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_frame_h264_encode(
+pub(crate) unsafe fn encode_h264(
     codec: *mut Codec,
     pixels: *const u8,
     pitch: i32,
@@ -245,15 +244,12 @@ mod tests {
         // SAFETY: sole owner of both handles, read before reuse, each input row fits the allocated buffer.
         unsafe {
             let mut packet = ptr::null();
-            assert_eq!(
-                rd_frame_h264_encode(e, pixels.as_ptr(), 1, 0, &mut packet),
-                -1
-            );
+            assert_eq!(encode_h264(e, pixels.as_ptr(), 1, 0, &mut packet), -1);
             for (i, stride) in [pitch as i32, -(pitch as i32)].into_iter().enumerate() {
                 let src = pixels
                     .as_ptr()
                     .add(if stride > 0 { 0 } else { (h - 1) * pitch });
-                let length = rd_frame_h264_encode(e, src, stride, i as i64, &mut packet);
+                let length = encode_h264(e, src, stride, i as i64, &mut packet);
                 assert!(length > 0);
                 let (mut output, mut width, mut height) = (ptr::null(), 0, 0);
                 assert_eq!(
