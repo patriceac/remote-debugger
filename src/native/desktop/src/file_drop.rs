@@ -15,7 +15,7 @@ use windows_sys::{
 
 #[derive(Clone)]
 enum Target {
-    Directory(String),
+    Directory(String, Option<rd_controller::DesktopDrop>),
     Picture(i32, i32),
 }
 
@@ -42,12 +42,18 @@ impl Drops {
         self.current.is_some() || self.exporting
     }
 
-    pub(super) fn listed(&mut self, directory: String, names: Vec<String>) {
+    pub(super) fn resolved(
+        &mut self,
+        directory: String,
+        position: Option<rd_controller::DesktopDrop>,
+    ) {
         if let Some(batch) = &mut self.current {
             // A retry is tied to the directory the user confirmed, never
             // whatever window happens to be under the previous mouse point.
-            batch.target = Target::Directory(directory);
+            batch.target = Target::Directory(directory, position);
         }
+    }
+    pub(super) fn listed(&self, names: Vec<String>) {
         if let Some(window) = &self.window {
             window.list(&names)
         }
@@ -80,12 +86,18 @@ impl Drops {
             let resolved = self
                 .current
                 .as_ref()
-                .is_some_and(|b| matches!(b.target, Target::Directory(_)));
+                .is_some_and(|b| matches!(b.target, Target::Directory(..)));
             window.pause(details, resolved);
             self.exporting = false;
         } else {
             *self = Self::default();
         }
+    }
+
+    pub(super) fn placement_warning(&mut self, details: &str) {
+        // The copy already succeeded. Show the warning without offering Resume.
+        self.current = None;
+        self.finish(false, details);
     }
 }
 
@@ -299,7 +311,10 @@ impl App {
         let (x, y) = (scale(point.x), scale(point.y));
         let v = &self.view;
         if v.page == Page::Files {
-            return v.files.drop_directory(x, y).map(Target::Directory);
+            return v
+                .files
+                .drop_directory(x, y)
+                .map(|path| Target::Directory(path, None));
         }
         if (v.full && y < v.viewer.bar) || v.hit(x, y).is_some() {
             return None;
@@ -423,7 +438,7 @@ impl App {
         }
         if command == RESUME && f.cancel.is_none() {
             if let Some(batch) = f.drops.current.clone()
-                && matches!(batch.target, Target::Directory(_))
+                && matches!(batch.target, Target::Directory(..))
             {
                 self.start_drop(batch)
             }
@@ -445,8 +460,8 @@ impl Worker {
         {
             return Err(invalid());
         }
-        let destination = match batch.target {
-            Target::Directory(path) => path,
+        let (destination, position) = match batch.target {
+            Target::Directory(path, position) => (path, position),
             Target::Picture(x, y) => self.session.file_drop_target(x, y)?,
         };
         let target = directory_path("", &destination)?;
@@ -454,7 +469,7 @@ impl Worker {
             return Err(invalid());
         }
         self.check()?;
-        self.send(Ok(Reply::DropList(target.clone(), Vec::new())));
+        self.send(Ok(Reply::DropResolved(target.clone(), position.clone())));
         // No listing, file bytes or upload request until this exact destination
         // has been shown. A negative answer is the default.
         let mut message = format!(
@@ -502,7 +517,8 @@ impl Worker {
         }
         self.check()?;
         self.upload(batch.files.to_vec(), &target, true)?;
-        Ok(Reply::Verified(false))
+        let warning = position.and_then(|p| p.position(&self.session, &batch.files).err());
+        Ok(Reply::Uploaded(warning))
     }
 }
 
@@ -946,6 +962,23 @@ mod tests {
             assert!(!source_name(bad), "{bad}");
         }
         assert!(!source_name(&format!(r"F:\{}", "t".repeat(257))));
+    }
+    #[test]
+    fn a_placement_warning_never_leaves_a_verified_upload_for_resume() {
+        let mut drops = Drops {
+            current: Some(Batch {
+                generation: 1,
+                desktop: 2,
+                computer: "receiver".into(),
+                files: Arc::from([PathBuf::from(r"C:\file")]),
+                target: Target::Picture(30, 60),
+            }),
+            ..Default::default()
+        };
+        drops.resolved(r"C:\Desktop".into(), None);
+        assert!(drops.busy());
+        drops.placement_warning("verified");
+        assert!(drops.current.is_none() && !drops.busy());
     }
     #[test]
     fn only_a_visible_owned_signed_in_windows_desktop_can_accept_drops() {

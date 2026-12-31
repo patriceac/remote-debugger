@@ -35,8 +35,9 @@ pub use relay::{relay_stream, relay_websocket_config};
 pub use saved::{SavedClient, SavedFrames, inspect_heartbeat};
 pub use session::clipboard::Clipboard;
 pub use session::files::{
-    TransferProgress, VerifiedTransfer, bulk as file_transfer, path_check as file_path_check,
-    transfer_descriptor, valid_transfer_name, validate_entries as validate_transfer_entries,
+    DesktopDrop, TransferProgress, VerifiedTransfer, bulk as file_transfer,
+    path_check as file_path_check, transfer_descriptor, valid_transfer_name,
+    validate_entries as validate_transfer_entries,
 };
 pub use session::input::{
     AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction, input_declined,

@@ -38,6 +38,50 @@ pub struct TransferProgress {
     pub total: u64,
 }
 
+/// Only a viewer drop resolved by Explorer on the live desktop has a position.
+#[derive(Clone)]
+pub struct DesktopDrop {
+    stream: uuid::Uuid,
+    directory: String,
+    x: i32,
+    y: i32,
+}
+
+impl DesktopDrop {
+    fn request(&self, stream: uuid::Uuid, roots: &[PathBuf]) -> io::Result<Value> {
+        if stream != self.stream {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if !(1..=256).contains(&roots.len()) {
+            return Err(denied());
+        }
+        let names = roots
+            .iter()
+            .map(|root| {
+                root.file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| valid_transfer_name(n))
+                    .ok_or_else(denied)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(json!({"directory":self.directory,"names":names,"x":self.x,"y":self.y}))
+    }
+
+    pub fn position(self, session: &Session, roots: &[PathBuf]) -> io::Result<()> {
+        let state = session.state();
+        state.require_owner()?;
+        if session.file_scope.is_none() {
+            return Err(denied());
+        }
+        let args = self.request(state.viewer.stream_id()?, roots)?;
+        let reply = session.file_request("shell.positionDesktop", args, 15)?;
+        if reply["positioned"] != true {
+            return Err(invalid("Desktop icon placement was not confirmed."));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedTransfer {
     pub path: String,
@@ -140,7 +184,7 @@ impl Session {
 
     /// Resolve a user-initiated Explorer drop only. This lookup neither
     /// reads the selection nor dispatches any transfer or shell changes.
-    pub fn file_drop_target(&self, x: i32, y: i32) -> io::Result<String> {
+    pub fn file_drop_target(&self, x: i32, y: i32) -> io::Result<(String, Option<DesktopDrop>)> {
         let state = self.state();
         state.require_owner()?;
         if self.file_scope.is_none() {
@@ -151,7 +195,7 @@ impl Session {
         if state.viewer.stream_id()? != stream {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        drop_directory(&result).map(str::to_owned)
+        drop_destination(&result, stream, x, y)
     }
 
     /// Only resolve a viewer drag on the exact desktop and input grant where
@@ -256,13 +300,24 @@ fn folder(directory: &str, entries: &[Value]) -> io::Result<std::collections::Ha
     validate_entries(entries)
 }
 
-fn drop_directory(reply: &Value) -> io::Result<&str> {
+fn drop_destination(
+    reply: &Value,
+    stream: uuid::Uuid,
+    x: i32,
+    y: i32,
+) -> io::Result<(String, Option<DesktopDrop>)> {
     let path = reply["directory"]
         .as_str()
         .filter(|v| Path::new(v).is_absolute())
         .ok_or_else(|| invalid("Invalid drop destination."))?;
     path_check(path, true)?;
-    Ok(path)
+    let position = (reply["desktop"] == true).then(|| DesktopDrop {
+        stream,
+        directory: path.to_owned(),
+        x,
+        y,
+    });
+    Ok((path.to_owned(), position))
 }
 
 /// Relative names are shared by the standalone controller and the Explorer
@@ -823,6 +878,30 @@ mod tests {
     }
 
     #[test]
+    fn viewer_drop_keeps_the_desktop_point_and_only_top_level_names() {
+        let stream = uuid::Uuid::new_v4();
+        let mut reply = json!({"directory":r"C:\Test","desktop":true});
+        let (_, placement) = drop_destination(&reply, stream, -70, 18).unwrap();
+        let placement = placement.unwrap();
+        let roots = [
+            PathBuf::from(r"D:\local\first.txt"),
+            PathBuf::from(r"D:\local\folder"),
+        ];
+        assert_eq!(
+            placement.request(stream, &roots).unwrap(),
+            json!({"directory":r"C:\Test","names":["first.txt","folder"],"x":-70,"y":18})
+        );
+        assert!(placement.request(uuid::Uuid::new_v4(), &roots).is_err());
+        assert!(
+            placement
+                .request(stream, &[PathBuf::from(r"D:\local\NUL")])
+                .is_err()
+        );
+        reply["desktop"] = false.into();
+        assert!(drop_destination(&reply, stream, 0, 0).unwrap().1.is_none());
+    }
+
+    #[test]
     fn path_boundaries_and_upload_policy_are_preserved() {
         assert!(valid_transfer_name(r"folder\café.txt"));
         for invalid in [
@@ -835,12 +914,12 @@ mod tests {
         ] {
             assert!(!valid_transfer_name(invalid));
         }
-        assert_eq!(
-            drop_directory(&json!({"directory":r"C:\Test"})).unwrap(),
-            r"C:\Test"
-        );
-        assert!(drop_directory(&json!({"directory":r"folder\other"})).is_err());
-        assert!(drop_directory(&json!({"directory":r"C:\folder\..\other"})).is_err());
+        let dest = |reply: Value| drop_destination(&reply, uuid::Uuid::new_v4(), 0, 0);
+        let (path, position) = dest(json!({"directory":r"C:\Test"})).unwrap();
+        assert_eq!(path, r"C:\Test");
+        assert!(position.is_none());
+        assert!(dest(json!({"directory":r"folder\other"})).is_err());
+        assert!(dest(json!({"directory":r"C:\folder\..\other"})).is_err());
         for value in [
             "",
             r"..\other",

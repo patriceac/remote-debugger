@@ -71,12 +71,14 @@ pub struct FileResult {
 }
 enum Reply {
     Listed(String, Vec<Entry>),
-    DropList(String, Vec<String>),
+    DropResolved(String, Option<rd_controller::DesktopDrop>),
+    DropList(Vec<String>),
     DropItem(usize, bool),
     DragReady(Vec<String>, std::sync::mpsc::Sender<()>),
     DragEnd(Vec<usize>),
     Progress(String, TransferProgress),
-    Verified(bool),
+    Uploaded(Option<io::Error>),
+    Downloaded,
     Dismissed,
 }
 impl Task {
@@ -1555,6 +1557,7 @@ impl App {
         let loading = f.loading;
         let dropped = !loading && f.drops.busy();
         let dismissed = matches!(reply.result, Ok(Reply::Dismissed));
+        let placement_warning = matches!(reply.result, Ok(Reply::Uploaded(Some(_))));
         if !loading
             && f.transfer.journal_copy
             && !f
@@ -1566,8 +1569,11 @@ impl App {
                 Ok(Reply::DragEnd(skipped)) if !skipped.is_empty() => {
                     self.report_event("file_copy_finished_with_skips", None);
                 }
-                Ok(Reply::DragEnd(_) | Reply::Verified(_)) => {
+                Ok(Reply::DragEnd(_) | Reply::Uploaded(_)) => {
                     self.report_event("file_copy_verified", None);
+                    if let Ok(Reply::Uploaded(Some(error))) = &reply.result {
+                        self.report_event("desktop_position_failed", Some(error));
+                    }
                 }
                 Err(error) => self.report_event("file_transfer_failed", Some(error)),
                 _ => {}
@@ -1591,8 +1597,12 @@ impl App {
                 };
                 false
             }
-            Ok(Reply::DropList(directory, names)) => {
-                f.drops.listed(directory, names);
+            Ok(Reply::DropResolved(directory, position)) => {
+                f.drops.resolved(directory, position);
+                return;
+            }
+            Ok(Reply::DropList(names)) => {
+                f.drops.listed(names);
                 return;
             }
             Ok(Reply::DropItem(i, verified)) => {
@@ -1624,20 +1634,19 @@ impl App {
                 f.transfer = Transfer::default();
                 false
             }
-            Ok(Reply::Verified(download)) => {
+            Ok(verified @ (Reply::Downloaded | Reply::Uploaded(_))) => {
                 let t = &mut f.transfer;
                 t.meter = None;
                 t.started = None;
                 t.verified = true;
-                t.details = self
-                    .view
-                    .language
-                    .text(if download {
-                        "DownloadVerified"
-                    } else {
-                        "UploadVerified"
-                    })
-                    .into();
+                let language = self.view.language;
+                t.details = match verified {
+                    Reply::Downloaded => language.text("DownloadVerified").into(),
+                    Reply::Uploaded(Some(error)) => {
+                        format!("{} — {error}", language.text("UploadVerified"))
+                    }
+                    _ => language.text("UploadVerified").into(),
+                };
                 true
             }
             Err(error) if loading => {
@@ -1671,7 +1680,9 @@ impl App {
         };
         f.loading = false;
         f.cancel = None;
-        if dropped {
+        if placement_warning {
+            f.drops.placement_warning(&f.transfer.details);
+        } else if dropped {
             f.drops.finish(
                 refresh || dismissed || f.transfer.verified,
                 &f.transfer.details,
@@ -1876,7 +1887,7 @@ impl Worker {
                 };
                 self.check()?;
                 self.upload(paths, &remote, false)?;
-                Ok(Reply::Verified(false))
+                Ok(Reply::Uploaded(None))
             }
             Task::Download(rows) => {
                 if let [file] = rows.as_slice()
@@ -1917,7 +1928,7 @@ impl Worker {
                     self.check()?;
                     self.download(&rows, &directory)?;
                 }
-                Ok(Reply::Verified(true))
+                Ok(Reply::Downloaded)
             }
             Task::List(_) => unreachable!(),
         }
@@ -2194,7 +2205,7 @@ impl Worker {
                 .filter(|e| e["directory"] == false)
                 .filter_map(|e| e["relativePath"].as_str().map(str::to_owned))
                 .collect();
-            self.send(Ok(Reply::DropList(target.to_owned(), names)));
+            self.send(Ok(Reply::DropList(names)));
         }
         let conflicts: Vec<String> =
             serde_json::from_value(self.session.file_conflicts(target, &entries)?)?;
