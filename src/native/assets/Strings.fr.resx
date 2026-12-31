@@ -851,11 +851,8 @@
   <data name="PowerCountdownNotice" xml:space="preserve"><value>Compte à rebours de 10 secondes · Annulable à tout moment</value></data>
   <data name="PowerUnsavedNotice" xml:space="preserve"><value>Les applications contenant du travail non enregistré ne seront pas forcées à se fermer.</value></data>
   <data name="PowerManualReturn" xml:space="preserve"><value>L’assistance reprend après la connexion Windows.</value></data>
-  <data name="PowerAutomaticReturn" xml:space="preserve"><value>L’assistance reprend après la connexion automatique à Windows.</value></data>
   <data name="PowerSessionEnds" xml:space="preserve"><value>La session d’assistance va se terminer.</value></data>
   <data name="PowerReconnectStops" xml:space="preserve"><value>La reconnexion automatique s’arrêtera.</value></data>
-  <data name="PowerSignInOnce" xml:space="preserve"><value>Se connecter automatiquement une seule fois</value></data>
-  <data name="PowerSignInHint" xml:space="preserve"><value>Facultatif · Nécessite le mot de passe du compte Windows.</value></data>
   <data name="ShutdownRemotePc" xml:space="preserve"><value>Éteindre l’appareil</value></data>
   <data name="ShutdownAccepted" xml:space="preserve"><value>Windows a accepté la demande d’arrêt.</value></data>
   <data name="PowerOffNotConfirmed" xml:space="preserve"><value>Déconnecté. L’extinction physique de l’appareil n’a pas été confirmée.</value></data>
@@ -874,8 +871,6 @@
   <data name="PowerCountdownCancelled" xml:space="preserve"><value>Demande d’arrêt ou de redémarrage annulée</value></data>
   <data name="RestartWaitStopped" xml:space="preserve"><value>Attente de reconnexion arrêtée</value></data>
   <data name="IssuedRestartCannotBeUndone" xml:space="preserve"><value>L’arrêt de l’attente n’annule pas un redémarrage déjà en cours.</value></data>
-  <data name="WindowsPasswordForOneRestart" xml:space="preserve"><value>Mot de passe Windows (pas le code PIN). Utilisé uniquement pour ce redémarrage, puis supprimé.</value></data>
-  <data name="OneTimeLoginUnavailable" xml:space="preserve"><value>La connexion automatique unique n’est pas disponible avec cette configuration Windows.</value></data>
   <data name="CancelReconnectWait" xml:space="preserve"><value>Arrêter l’attente</value></data>
   <data name="PowerElapsed" xml:space="preserve"><value>Écoulé : {0:hh\:mm\:ss}</value></data>
   <data name="PowerCountdownRemaining" xml:space="preserve"><value>Début dans {0:mm\:ss}</value></data>
@@ -986,26 +981,6 @@ Laissez vide pour le choix automatique de la route. Port par défaut 45832.</val
   <data name="CursorNicknameSaved" xml:space="preserve"><value>Surnom du curseur enregistré.</value></data>
   <data name="InvalidCursorNickname" xml:space="preserve"><value>Choisir un surnom de 28 caractères maximum sur une seule ligne.</value></data>
   <data name="AttendedRestartTitle" xml:space="preserve"><value>Redémarrer {0}</value></data>
-  <data name="AttendedMethod" xml:space="preserve"><value>Méthode de connexion</value></data>
-  <data name="AttendedPin" xml:space="preserve"><value>Code PIN</value></data>
-  <data name="AttendedPassword" xml:space="preserve"><value>Mot de passe</value></data>
-  <data name="AttendedPinLabel" xml:space="preserve"><value>Code PIN Windows</value></data>
-  <data name="AttendedPasswordLabel" xml:space="preserve"><value>Mot de passe Windows</value></data>
-  <data name="AttendedSavedPin" xml:space="preserve"><value>Code PIN Windows enregistré sur {0}</value></data>
-  <data name="AttendedSavedPassword" xml:space="preserve"><value>Mot de passe Windows enregistré sur {0}</value></data>
-  <data name="AttendedNoSavedSignIn" xml:space="preserve"><value>Aucun identifiant Windows enregistré sur {0}</value></data>
-  <data name="AttendedAfterRestart" xml:space="preserve"><value>Après le redémarrage</value></data>
-  <data name="AttendedPreviouslyUnlocked" xml:space="preserve"><value>Déverrouillé avant le redémarrage</value></data>
-  <data name="AttendedPreviouslyLocked" xml:space="preserve"><value>Verrouillé avant le redémarrage</value></data>
-  <data name="AttendedAutomaticResult" xml:space="preserve"><value>Se reconnecte automatiquement</value></data>
-  <data name="AttendedLockedResult" xml:space="preserve"><value>Reste à l’écran de connexion Windows</value></data>
-  <data name="AttendedChangeSavedSignIn" xml:space="preserve"><value>Modifier les identifiants enregistrés</value></data>
-  <data name="AttendedAddSavedSignIn" xml:space="preserve"><value>Ajouter des identifiants Windows</value></data>
-  <data name="AttendedNewPinLabel" xml:space="preserve"><value>Nouveau code PIN Windows</value></data>
-  <data name="AttendedNewPasswordLabel" xml:space="preserve"><value>Nouveau mot de passe Windows</value></data>
-  <data name="AttendedKeepPin" xml:space="preserve"><value>Laisse le champ vide pour garder le code PIN enregistré.</value></data>
-  <data name="AttendedKeepPassword" xml:space="preserve"><value>Laisse le champ vide pour garder le mot de passe enregistré.</value></data>
-  <data name="AttendedWithoutCredential" xml:space="preserve"><value>Laisse le champ vide pour attendre à l’écran de connexion Windows.</value></data>
   <data name="AttendedScreenReady" xml:space="preserve"><value>L’écran de connexion Windows est prêt.</value></data>
   <data name="AttendedWaiting" xml:space="preserve"><value>En attente de la connexion à Windows</value></data>
   <data name="RestartSignInManually" xml:space="preserve"><value>Connecte-toi sur l’appareil distant avec le compte Windows d’origine.</value></data>

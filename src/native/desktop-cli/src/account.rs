@@ -1,4 +1,4 @@
-//! Known folders and unelevated account checks shared by the software worker and its broker.
+//! Known folders and account checks shared by the Windows client and support service.
 use std::{
     ffi::OsString,
     io,

@@ -295,6 +295,7 @@ fn report_failure(
         let _ = sender.try_send((label, kind));
     }
 }
+
 // A selected loopback address is local, but cannot be a discovery candidate.
 fn direct_label(host: &str, adapters: &[if_addrs::Ifv4Addr]) -> &'static str {
     if host
