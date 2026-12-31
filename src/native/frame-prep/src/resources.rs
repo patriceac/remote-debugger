@@ -138,8 +138,13 @@ fn process_name(pid: u32, exe: &[u16]) -> Vec<u16> {
     name.to_vec()
 }
 
-fn snapshot() -> Result<Vec<Row>, u32> {
+pub(super) fn main_window_handles() -> HashMap<u32, HWND> {
     let mut windows = HashMap::<u32, HWND>::new();
+    unsafe { EnumWindows(Some(main_windows), ptr::from_mut(&mut windows) as LPARAM) };
+    windows
+}
+
+fn snapshot() -> Result<Vec<Row>, u32> {
     let mut rows = Vec::new();
     unsafe {
         let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -147,7 +152,7 @@ fn snapshot() -> Result<Vec<Row>, u32> {
             return Err(GetLastError());
         }
         let handle = Handle(handle);
-        EnumWindows(Some(main_windows), ptr::from_mut(&mut windows) as LPARAM);
+        let windows = main_window_handles();
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()

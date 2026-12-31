@@ -75,6 +75,21 @@ pub(super) fn screenshot(
     let image = session.screenshot(&target, monitor, 3840, 85)?;
     let bytes = jpeg_bytes(&image)?;
     session.check_attachment(&target)?;
+    write_screenshot(&image, &bytes, file, start).map(|result| (result, 0))
+}
+
+/// Scoped clients authenticate through their own pinned transport. Share
+/// the same frame validation, file write and metadata across both paths.
+pub fn save_screenshot(image: &Value, file: &str, start: std::time::Instant) -> io::Result<Value> {
+    write_screenshot(image, &jpeg_bytes(image)?, file, start)
+}
+
+fn write_screenshot(
+    image: &Value,
+    bytes: &[u8],
+    file: &str,
+    start: std::time::Instant,
+) -> io::Result<Value> {
     std::fs::write(file, bytes)?;
     let mut result =
         json!({"ok":true,"file":file,"roundTripMs":start.elapsed().as_secs_f64()*1000.});
@@ -89,7 +104,7 @@ pub(super) fn screenshot(
     ] {
         result[key] = image[key].clone();
     }
-    Ok((result, 0))
+    Ok(result)
 }
 
 fn invalid(message: &'static str) -> io::Error {

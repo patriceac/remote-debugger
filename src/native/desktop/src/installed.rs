@@ -2,37 +2,16 @@
 //! pinned product build may handle provisioning or platform-specific commands.
 //! Never resolve it from PATH, the working directory, or a request parameter.
 use std::{
-    ffi::OsString,
     fs::File,
     io,
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::ffi::OsStrExt,
     path::PathBuf,
 };
-use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+pub use rd_local_api::{product, user_root};
+use windows_sys::Win32::UI::Shell::*;
 pub struct Installed {
     pub path: PathBuf,
     _image: File,
-}
-pub fn product() -> io::Result<PathBuf> {
-    folder(&FOLDERID_ProgramFiles)
-}
-pub fn user_root() -> io::Result<PathBuf> {
-    folder(&FOLDERID_LocalAppData)
-}
-fn folder(id: &windows_sys::core::GUID) -> io::Result<PathBuf> {
-    let mut raw = std::ptr::null_mut();
-    unsafe {
-        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) < 0 || raw.is_null() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        let mut len = 0;
-        while *raw.add(len) != 0 {
-            len += 1
-        }
-        let folder = OsString::from_wide(std::slice::from_raw_parts(raw, len));
-        CoTaskMemFree(raw.cast());
-        Ok(PathBuf::from(folder).join("RemoteDebugger"))
-    }
 }
 impl Installed {
     pub fn open() -> io::Result<Self> {

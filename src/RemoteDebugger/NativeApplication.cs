@@ -6,24 +6,22 @@ using Forms = System.Windows.Forms;
 
 namespace RemoteDebugger;
 
-// The verified Rust host runs on the entry STA. These bindings keep WinForms,
-// console handles and authenticated service objects on their owning side.
+// The signed single-file container lends the entry STA and the remaining
+// WinForms, deployment and legacy transport objects to the Rust host.
 internal sealed class NativeApplication(string[] args) : IDisposable
 {
     private delegate int Reply(nint slot, byte[] bytes, nuint length);
     private delegate int Invoke(nint text, nuint length, nint slot, Reply reply);
     private delegate int Cancelled();
-    private delegate int Emit(nint text, nuint length);
-    private delegate int Entry(byte[] input, nuint length, Invoke invoke, Cancelled cancelled, Emit emit);
+    private delegate int Entry(byte[] input, nuint length, Invoke invoke, Cancelled cancelled);
 
     private readonly CancellationTokenSource ct = new();
     private readonly NativeCliRemote remote = new();
-    private readonly NativeCliPlatform platform = new();
     private NativeStartup.Job? job;
     private NativeStartup plan = null!;
-    private SingleInstance? instance;
     private bool console;
-    private JsonElement? bootstrap;
+    private delegate int Accept(nint text, nuint length);
+    private delegate int Bootstrap(byte[] input, nuint length, Accept accept);
     private string Root => plan.DataRoot ?? Vault.DefaultRoot;
 
     internal static int Run(string[] args)
@@ -36,35 +34,37 @@ internal sealed class NativeApplication(string[] args) : IDisposable
                 first.StartsWith("--support-", StringComparison.Ordinal) ||
                 first is "--restore-standby" or "--check-standby" or "--recover-update"))
             {
-                using var setup = new NativeApplication(args);
-                int status = SupportInstaller.UpdateGuard.ReadBootstrap<Entry>(entry => setup.Enter(entry, bootstrapOnly: true));
-                return status == 0 && setup.bootstrap is { } action ? setup.RunInstaller(action) : 2;
+                var input = JsonSerializer.SerializeToUtf8Bytes(args);
+                JsonElement action = default;
+                int AcceptPlan(nint text, nuint length)
+                {
+                    try
+                    {
+                        action = JsonSerializer.Deserialize<JsonElement>(Marshal.PtrToStringUTF8(text, checked((int)length)));
+                        return 0;
+                    }
+                    catch { return 2; }
+                }
+                int status = SupportInstaller.UpdateGuard.WithInstallModule<Bootstrap, int>(
+                    "rd_application_bootstrap", read => read(input, (nuint)input.Length, AcceptPlan));
+                // The verified bootstrap image must be unloaded before setup can replace it.
+                return status == 0 ? RunInstaller(args, action) : 2;
             }
             using var staged = SupportInstaller.UpdateGuard.StageApplication();
             using var host = new NativeApplication(args);
-            return host.Enter(NativeFrames.Export<Entry>("rd_application_run"), bootstrapOnly: false);
+            return host.Enter();
         }
         catch (Exception ex) { System.Diagnostics.Trace.WriteLine(ex.GetType().Name); return 2; }
     }
 
-    private int Enter(Entry entry, bool bootstrapOnly)
+    private int Enter()
     {
+        var entry = NativeFrames.Export<Entry>("rd_application_run_v2");
         var input = JsonSerializer.SerializeToUtf8Bytes(new { args, root = Vault.DefaultRoot, installed = NativeStandby.Installed });
-        return entry(input, (nuint)input.Length, bootstrapOnly ? Defer : Call, () => ct.IsCancellationRequested ? 1 : 0, Write);
+        return entry(input, (nuint)input.Length, Call, () => ct.IsCancellationRequested ? 1 : 0);
     }
 
-    private int Defer(nint text, nuint length, nint slot, Reply reply)
-    {
-        try
-        {
-            if (bootstrap != null) return -1;
-            bootstrap = JsonSerializer.Deserialize<JsonElement>(Marshal.PtrToStringUTF8(text, checked((int)length)));
-            return reply(slot, [(byte)'0'], 1) == 1 ? 0 : -1;
-        }
-        catch { return -1; }
-    }
-
-    private int RunInstaller(JsonElement action) => action.Str("action") switch
+    private static int RunInstaller(string[] args, JsonElement action) => action.Str("route") switch
     {
         "Restore" => SupportInstaller.UpdateGuard.RestoreStandby(),
         "Preflight" => SupportInstaller.UpdateGuard.Preflight(),
@@ -84,12 +84,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
         "UnattendedAgent" => UnattendedSupport.RunAsync().GetAwaiter().GetResult(),
         _ => 2
     };
-
-    private static int Write(nint text, nuint length)
-    {
-        try { Console.Write(Marshal.PtrToStringUTF8(text, checked((int)length))); return 1; }
-        catch { return 0; }
-    }
 
     private int Call(nint text, nuint length, nint slot, Reply reply)
     {
@@ -120,27 +114,47 @@ internal sealed class NativeApplication(string[] args) : IDisposable
         switch (request.Str("action"))
         {
             case "Cli":
-                Native.AttachConsole(uint.MaxValue);
                 console = true;
                 Console.CancelKeyPress += Cancel;
                 return null;
             case "Remote":
-            case "Platform":
                 job ??= request.GetProperty("job").Deserialize<NativeStartup.Job>(Json.Options)
                     ?? throw new InvalidDataException("Missing CLI operation.");
-                var call = request.GetProperty("request");
-                return request.Str("action") == "Remote" ? remote.Invoke(job, call, ct) : platform.Invoke(job, call, ct);
+                return remote.Invoke(job, request.GetProperty("request"), ct);
+            case "CliPlatformStatus": return SupportPlatform.GetStatusAsync(ct.Token).GetAwaiter().GetResult();
+            case "CliProvision": return SupportPlatform.ProvisionAsync(ct.Token).GetAwaiter().GetResult();
+            case "CliCheckNow":
+                var local = new Peer(Environment.MachineName, "127.0.0.1", 45832, request.Str("fingerprint"));
+                return RemoteClient.ForDiscoveredPeer(local, Vault.DefaultRoot, directOnly: true)
+                    .AdminRequestAsync("admin.checkNow", ct.Token, new { updater = request.Str("updater") }).GetAwaiter().GetResult();
+            case "CliApprove":
+                var device = request.GetProperty("device").Deserialize<ControllerRoster.Row>(Json.Options)
+                    ?? throw new InvalidDataException("Missing device.");
+                ControllerRoster.ApproveAsync(request.Str("root"), device, ct.Token).GetAwaiter().GetResult();
+                return null;
+            case "CliPair":
+                var peer = request.GetProperty("peer").Deserialize<Peer>(Json.Options)
+                    ?? throw new InvalidDataException("Missing pairing target.");
+                return RemoteClient.PairFromConsoleAsync(request.Str("root"), peer, request.Str("pin"),
+                    request.Str("connection"), ct.Token).GetAwaiter().GetResult();
+            case "CliReactivate":
+                if (InternetSettings.Load(request.Str("root")) is { } profile)
+                    PrivateAccess.Reactivate(request.Str("root"), profile);
+                return null;
+            case "CliImportNetwork":
+                var imported = request.GetProperty("profile").Deserialize<NetworkProfile>(Json.Options)
+                    ?? throw new InvalidDataException("Missing network profile.");
+                imported.Import(request.Str("root"));
+                return null;
             case "SyncPreference": return UnattendedSupport.SyncPreference();
-            case "Workspace": return SupportInstaller.UpdateGuard.TryOpenTrialDesktop(request.GetProperty("controllerOnly").GetBoolean());
-            case "Tray": return NativeStandby.StartTray();
+            case "DesktopBinding": return SupportInstaller.UpdateGuard.LaunchBinding(false);
+            case "TrayBinding": return SupportInstaller.UpdateGuard.LaunchBinding(true);
+            case "TrialReady": return SupportInstaller.UpdateGuard.CanOpenTrial();
             case "UserSoftware": return (int)UserSoftware.RunAsync(args[1]).GetAwaiter().GetResult();
             case "WindowsSharing": return WindowsSharing.Confirm(args[1], args[2], args[3]);
             case "PresenceTray": return ConsoleShare.Run(args[1], presenceTray: true);
             case "ShareDesktop": return ConsoleShare.Run(args[1]);
             case "UnattendedAgent": return UnattendedSupport.RunAsync().GetAwaiter().GetResult();
-            case "UiJob":
-                Forms.Application.SetHighDpiMode(Forms.HighDpiMode.PerMonitorV2);
-                return UiAutomationJob.Execute(args[1]);
             case "Initialize":
                 plan = request.GetProperty("plan").Deserialize<NativeStartup>(Json.Options)
                     ?? throw new InvalidDataException("Missing startup plan.");
@@ -152,27 +166,21 @@ internal sealed class NativeApplication(string[] args) : IDisposable
                 using (var attended = new MainForm(startAgent: false) { AttendedRestartTarget = plan.RestartTarget })
                     Forms.Application.Run(attended);
                 return 0;
-            case "PendingAdmin": return File.Exists(new UpdateAdminStore(Root).PendingPath);
-            case "IsAdmin": return new UpdateAdminStore(Root).IsAdmin;
             case "SetupAdmin":
                 using (var setup = new AdminSetupForm(Root)) return setup.ShowDialog() == Forms.DialogResult.OK;
             case "Relaunch": return SupportPlatform.TryRelaunchManagedAgentAsync(args).GetAwaiter().GetResult();
             case "MachineReceiver": return UnattendedSupport.UsesMachineReceiver(Root);
-            case "Acquire":
-                instance ??= SingleInstance.ForCurrentSession(plan.LoopbackOnly, plan.DataRoot);
-                return instance.TryAcquire();
             case "Registered": return ConsoleShare.RegisteredLaunch(args, Vault.DefaultRoot);
             case "Receiver": return ConsoleShare.RunRegisteredReceiver();
-            case "Activate": return instance!.ActivateExistingAsync().GetAwaiter().GetResult();
             case "PrepareUpdate":
                 SupportPlatform.PrepareUpdateTrialAsync(plan.Transaction!).GetAwaiter().GetResult();
                 return null;
-            case "ApplicationPath":
-                return string.Equals(Environment.ProcessPath, SupportPlatformPaths.ApplicationExecutable, StringComparison.OrdinalIgnoreCase);
             case "ReplacementPending": return SupportPlatform.ReplacementPendingAsync().GetAwaiter().GetResult();
             case "FinalizeProfile": UpdateTrial.FinalizeProfile(Root); return null;
             case "Claim": UnattendedSupport.ClaimDesktopAsync(Root).GetAwaiter().GetResult(); return null;
-            case "ShowWindow": return Program.ShowWindow(plan, instance!, request.GetProperty("warning").GetString());
+            case "ShowWindow":
+                using (var instance = SingleInstance.TakePrimary())
+                    return Program.ShowWindow(plan, instance, request.GetProperty("warning").GetString());
             default: throw new InvalidDataException("Unknown application operation.");
         }
     }
@@ -182,7 +190,6 @@ internal sealed class NativeApplication(string[] args) : IDisposable
     public void Dispose()
     {
         if (console) Console.CancelKeyPress -= Cancel;
-        instance?.Dispose();
         remote.Dispose();
         ct.Dispose();
     }

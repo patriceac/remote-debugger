@@ -10,6 +10,7 @@ internal sealed record NetworkProfile(string Format, string RelayUrl, string Sec
     internal const string Kind = "RemoteDebugger.Network.v1";
     private const string Operation = "setup.network";
 
+#if !RD_NATIVE_DESKTOP
     internal static NetworkProfile Create(string root)
     {
         var settings = InternetSettings.Load(root) ?? throw new InvalidDataException("A private profile is required.");
@@ -18,6 +19,7 @@ internal sealed record NetworkProfile(string Format, string RelayUrl, string Sec
             Operation, Safety.Hash(settings.RelayUrl));
         return new(Kind, settings.RelayUrl, settings.SecurityId, settings.GroupId, proof);
     }
+#endif
 
     private InternetSettings Verify(string root, string authority, out bool enrolled)
     {

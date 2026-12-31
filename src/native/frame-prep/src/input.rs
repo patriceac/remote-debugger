@@ -1,6 +1,6 @@
 //! Receiver dispatch after the host verifies authorization, focus and layout.
 //! No input structures or Windows handles cross the managed boundary.
-mod focus;
+pub(super) mod focus;
 mod shared;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -13,7 +13,7 @@ const TAG: usize = 0x5244_4247;
 const MOVE: i32 = 0;
 const DOWN: i32 = 1;
 const UP: i32 = 2;
-const CLICK: i32 = 3;
+pub(super) const CLICK: i32 = 3;
 const WHEEL: i32 = 4;
 
 fn key(vk: u16, scan: u16, flags: u32) -> INPUT {

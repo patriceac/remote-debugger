@@ -1,4 +1,8 @@
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+#else
 using System.Diagnostics;
+#endif
 using System.Text.Json;
 using RemoteDebugger.Core;
 
@@ -7,6 +11,28 @@ namespace RemoteDebugger;
 // An unresponsive accessibility provider must not pin an agent thread indefinitely.
 public static class UiAutomationJob
 {
+#if RD_NATIVE_DESKTOP
+    private delegate int Cancelled();
+    private delegate int Emit(nint data, nuint length);
+    private delegate int Run(byte[] input, nuint length, Cancelled cancelled, Emit emit);
+    private static readonly Run Launch = NativeFrames.Export<Run>("rd_ui_job");
+
+    public static Task<object> RunAsync(string operation, JsonElement args, string root, CancellationToken ct) =>
+        Task.Run<object>(() =>
+        {
+            byte[] request = JsonSerializer.SerializeToUtf8Bytes(new { operation, args, root }, Json.Options);
+            string? reply = null;
+            int Copy(nint data, nuint length)
+            {
+                try { reply = Marshal.PtrToStringUTF8(data, checked((int)length)); return 1; }
+                catch { return 0; }
+            }
+            int result = Launch(request, (nuint)request.Length, () => ct.IsCancellationRequested ? 1 : 0, Copy);
+            ct.ThrowIfCancellationRequested();
+            if (result != 1 || reply == null) throw new IOException("UI Automation helper exited without a result.");
+            return RemoteClient.Require(JsonSerializer.Deserialize<Reply>(reply, Json.Options) ?? throw new InvalidDataException());
+        }, ct);
+#else
     private sealed record Job(string Operation, JsonElement Args, DateTimeOffset Expires);
     public static async Task<object> RunAsync(string operation, JsonElement args, string root, CancellationToken ct)
     {
@@ -41,4 +67,5 @@ public static class UiAutomationJob
         catch (Exception ex) { result = Reply.Failure("ui", "ui_automation_failed", ex.Message); }
         Vault.Save(path + ".result", JsonSerializer.SerializeToUtf8Bytes(result, Json.Options)); return result.Ok ? 0 : 1;
     }
+#endif
 }

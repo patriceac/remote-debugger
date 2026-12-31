@@ -257,24 +257,24 @@ impl Controller {
             }
             Ok(())
         };
-        self.send_wake(shown, same).map(|_| ())
+        Self::send_wake(&self.runtime, shown, same).map(|_| ())
     }
 
     /// The CLI takes an explicit MAC, never a saved grant or a remote helper.
-    pub fn send_cli_wake(&self, settings: WakeSettings) -> io::Result<Value> {
+    pub(super) fn send_cli_wake(&self, settings: WakeSettings) -> io::Result<Value> {
         if !settings.helper_fingerprint.is_empty() {
             return Err(denied());
         }
-        self.send_wake(&settings.validated()?, || self.check_role())
+        Self::send_wake(&self.runtime, &settings.validated()?, || self.check_role())
     }
 
-    fn send_wake(
-        &self,
+    pub(super) fn send_wake(
+        runtime: &tokio::runtime::Runtime,
         shown: &WakeSettings,
         authorize: impl Fn() -> io::Result<()>,
     ) -> io::Result<Value> {
         authorize()?;
-        self.runtime.block_on(async {
+        runtime.block_on(async {
             timeout(Duration::from_secs(20), shown.transmit(authorize))
                 .await
                 .map_err(expired)?

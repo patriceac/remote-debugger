@@ -1,0 +1,158 @@
+//! Controller-scoped CLI operations. A missing profile permits LAN mode only
+//! while an enrolled authority is present. A broken or revoked profile fails closed.
+use super::*;
+use crate::{Controller, discovery::QUERY};
+use serde_json::{Value, json};
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+fn profile(root: &Path) -> io::Result<Option<Internet>> {
+    if !root.is_absolute() {
+        return Err(denied());
+    }
+    let path = root.join("internet.dpapi");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let profile: Internet = serde_json::from_slice(&read(&path)?)?;
+    profile.origin()?;
+    Ok(Some(profile))
+}
+
+fn enrolled(report: &Value, fingerprint: &str, updater: &str) -> bool {
+    report.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|r| r["fingerprint"] == fingerprint && r["updater"] == updater)
+    })
+}
+
+fn authority(root: &Path) -> io::Result<SigningKey> {
+    if !root.is_absolute() || root.join("internet.dpapi").try_exists()? {
+        return Err(denied());
+    }
+    Ok(SigningKey::from(controller_key(root)?))
+}
+
+impl Controller {
+    pub fn wake_from_profile(root: &Path, settings: crate::WakeSettings) -> io::Result<Value> {
+        if !settings.helper_fingerprint.is_empty() {
+            return Err(denied());
+        }
+        if root.join("internet.dpapi").try_exists()? {
+            return Self::open(root)?.send_cli_wake(settings);
+        }
+        authority(root)?;
+        let settings =
+            crate::WakeSettings::new(&settings.mac_address, &settings.destination, settings.port)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Self::send_wake(&runtime, &settings, || authority(root).map(drop))
+    }
+
+    pub fn matches_active_profile(root: &Path, id: &str) -> io::Result<bool> {
+        let Some(current) = profile(root)? else {
+            return Ok(false);
+        };
+        Ok(current.security_id == id && !current.marker(root).try_exists()?)
+    }
+
+    /// The public installer profile contains no private keys or bearer data.
+    pub fn signed_network_profile(root: &Path) -> io::Result<Value> {
+        let p = profile(root)?.ok_or_else(|| invalid("A private profile is required."))?;
+        if p.marker(root).try_exists()? {
+            return Err(denied());
+        }
+        let message = admin_message(
+            &digest(&p.security_id),
+            &p.group_id,
+            "setup.network",
+            &digest(&p.relay_url),
+        )?;
+        let proof: Signature = SigningKey::from(controller_key(root)?).sign(message.as_bytes());
+        Ok(
+            json!({"format":"RemoteDebugger.Network.v1","relayUrl":p.relay_url,
+            "securityId":p.security_id,"groupId":p.group_id,"signature":STANDARD.encode(proof.to_bytes())}),
+        )
+    }
+
+    /// Check the local updater in the unfiltered status response. The normal
+    /// fleet list intentionally excludes the controller's own identity.
+    pub fn local_update_target(&self, updater: &str) -> io::Result<String> {
+        self.check_role()?;
+        let fingerprint = self.network.profile.identity.fingerprint();
+        if !is_hex(updater, 64) {
+            return Err(invalid("Invalid local updater."));
+        }
+        let report = self.runtime.block_on(self.network.update_reports())?;
+        self.check_role()?;
+        if !enrolled(&report, fingerprint, updater) {
+            return Err(io::Error::other("No matching local updater."));
+        }
+        Ok(fingerprint.to_owned())
+    }
+
+    /// Pairing and LAN-only discovery use the same authenticated nonce
+    /// exchange as the interactive client. Do not retry on a private failure.
+    pub fn nearby(
+        root: &Path,
+        window: Duration,
+        cancelled: &dyn Fn() -> bool,
+        accept: impl FnMut(&Value, Ipv4Addr),
+    ) -> io::Result<bool> {
+        let controller = if root.join("internet.dpapi").try_exists()? {
+            Some(Self::open(root)?)
+        } else {
+            authority(root)?;
+            None
+        };
+        let ticket = controller
+            .as_ref()
+            .map(|c| c.runtime.block_on(c.network.ticket(None)))
+            .transpose()?;
+        let image = binary()?;
+        let identity = digest(QUERY);
+        crate::probe_lan(
+            window,
+            cancelled,
+            |nonce| {
+                let proof = if let Some(c) = &controller {
+                    c.network
+                        .profile
+                        .sign(nonce, &identity, "support.discover", image)?
+                } else {
+                    let message = admin_message(nonce, &identity, "support.discover", image)?;
+                    let proof: Signature = authority(root)?.sign(message.as_bytes());
+                    STANDARD.encode(proof.to_bytes())
+                };
+                Ok(serde_json::to_vec(
+                    &json!({"nonce":nonce,"binary":image,"proof":proof,
+                "mobile":null,"discovery":ticket.as_deref()}),
+                )?)
+            },
+            accept,
+        )?;
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if let Some(c) = &controller {
+            c.check_role()?
+        } else {
+            authority(root)?;
+        }
+        Ok(controller.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_check_requires_a_single_matching_enrollment() {
+        let report = json!([{"fingerprint":"device","updater":"other"},
+            {"fingerprint":"other","updater":"local"}]);
+        assert!(!enrolled(&report, "device", "local"));
+        assert!(enrolled(&report, "device", "other"));
+    }
+}

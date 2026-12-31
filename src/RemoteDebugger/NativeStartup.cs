@@ -9,8 +9,8 @@ internal sealed record NativeStartup(
 {
 #if RD_NATIVE_DESKTOP
     internal sealed record Job(
-        string? Root, string? Connection, bool Loopback, string File, string Path, string Request,
-        string Mac, string Address, int Port, int Monitor, int Seconds, int Fps, int Delay, string LastFrame);
+        string? Root, string? Connection, bool Loopback, string File, string Path,
+        int Monitor, int Seconds, int Fps);
 #else
     // The standard Windows build ships without the Rust desktop payload.
     internal static NativeStartup Parse(string[] args)

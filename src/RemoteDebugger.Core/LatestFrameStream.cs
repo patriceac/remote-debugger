@@ -8,6 +8,12 @@ public static class LatestFrameStream
     public static async Task RunAsync<T>(Func<Action<T>, CancellationToken, Task> receive,
         Func<T, Task> present, CancellationToken ct = default)
     {
+        await foreach (var frame in ReadAsync(receive, ct)) await present(frame);
+    }
+
+    public static async IAsyncEnumerable<T> ReadAsync<T>(Func<Action<T>, CancellationToken, Task> receive,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var frames = Channel.CreateBounded<T>(new BoundedChannelOptions(1)
         {
@@ -37,7 +43,7 @@ public static class LatestFrameStream
                 ct.ThrowIfCancellationRequested();
                 // Resume on the presenter's context BEFORE taking the frame.
                 // A blocked UI must not hold an old frame in a posted callback.
-                if (frames.Reader.TryRead(out var frame)) await present(frame);
+                if (frames.Reader.TryRead(out var frame)) yield return frame;
             }
         }
         finally

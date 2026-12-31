@@ -49,6 +49,13 @@ pub struct Controller {
 }
 
 impl Controller {
+    /// The installed Take Control shortcut requires the enrolled Windows
+    /// profile. LAN-only controllers still use the signed fallback workspace.
+    pub fn trial_profile(root: &Path) -> bool {
+        enrollment::Enrollment::open(root)
+            .is_ok_and(|p| p.relay_url.trim_end_matches('/') == relay::WINDOWS_ORIGIN)
+    }
+
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
         let network = Network::new(enrollment::Enrollment::open(root.as_ref())?)?;
         let runtime = Builder::new_multi_thread()

@@ -1,7 +1,16 @@
 //! CLI statistics count presented JPEG frames, including a delayed presenter.
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    io, thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::FILETIME,
+    System::Threading::{GetCurrentProcess, GetProcessTimes},
+};
 
 #[derive(Deserialize)]
 struct Sample {
@@ -28,8 +37,89 @@ struct Run {
     encoded_height: u32,
 }
 
-pub(super) fn report(input: Value) -> Option<Value> {
-    let run: Run = serde_json::from_value(input).ok()?;
+fn cpu_ticks() -> io::Result<u64> {
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    if unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut start,
+            &mut end,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Ok(ticks(kernel) + ticks(user))
+}
+
+pub(super) fn collect(
+    job: &Value,
+    invoke: &dyn Fn(&Value) -> io::Result<Value>,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid stream frame.");
+    let number = |v: &Value| {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(invalid)
+    };
+    let delay = number(&job["delay"])?;
+    let fps = number(&job["fps"])?;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(u64::from(number(&job["seconds"])?));
+    let cpu = cpu_ticks()?;
+    let mut samples = Vec::new();
+    let mut last = None;
+    while Instant::now() < end && !cancelled() {
+        let frame = invoke(&json!({"action":"nextFrame"}))?;
+        if frame.is_null() {
+            break;
+        }
+        let arrival = start.elapsed().as_secs_f64() * 1000.;
+        let data = frame["data"].as_str().ok_or_else(invalid)?;
+        samples.push(Sample {
+            sequence: frame["sequence"].as_i64().ok_or_else(invalid)?,
+            arrival,
+            capture: frame["captureEncodeMs"].as_f64().ok_or_else(invalid)?,
+            copy: frame["copyMs"].as_f64().unwrap_or_default(),
+            jpeg: frame["jpegMs"].as_f64().unwrap_or_default(),
+            length: u32::try_from(data.len()).map_err(|_| invalid())?,
+            hash: format!("{:X}", Sha256::digest(data.as_bytes())),
+        });
+        last = Some(frame);
+        let resume = (Instant::now() + Duration::from_millis(u64::from(delay))).min(end);
+        while let Some(left) = resume.checked_duration_since(Instant::now()) {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            thread::sleep(left.min(Duration::from_millis(25)));
+        }
+    }
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let frame = last.ok_or_else(|| io::Error::other("No stream frame received."))?;
+    if let Some(path) = job["lastFrame"].as_str().filter(|s| !s.is_empty()) {
+        rd_desktop_cli::save_screenshot(&frame, path, start)?;
+    }
+    let run = Run {
+        samples,
+        seconds: start.elapsed().as_secs_f64(),
+        cpu: cpu_ticks()?.saturating_sub(cpu) as f64 / 1e7,
+        cores: thread::available_parallelism().map_or(1, |n| n.get() as u32),
+        fps,
+        delay,
+        geometry: frame["geometry"].clone(),
+        encoded_width: number(&frame["encodedWidth"])?,
+        encoded_height: number(&frame["encodedHeight"])?,
+    };
+    report(run).ok_or_else(invalid)
+}
+
+fn report(run: Run) -> Option<Value> {
     let samples = &run.samples;
     let last = samples.last()?;
     if run.seconds <= 0.0 || run.cores == 0 {
@@ -69,6 +159,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collection_stops_on_stream_end_or_cancellation() {
+        let job = json!({"fps":30,"seconds":5,"delay":0});
+        let i = std::cell::Cell::new(0);
+        let next = |request: &Value| {
+            assert_eq!(request["action"], "nextFrame");
+            let sequence = i.get();
+            i.set(sequence + 1);
+            if sequence > 1 {
+                return Ok(Value::Null);
+            }
+            Ok(
+                json!({"sequence":sequence, "data":"frame", "captureEncodeMs":1,
+                      "encodedWidth":20, "encodedHeight":10, "geometry":{}}),
+            )
+        };
+        let report = collect(&job, &next, &|| false).unwrap();
+        assert_eq!(report["presentedSequences"], json!([0, 1]));
+        assert_eq!(report["distinctFrames"], 1);
+        assert_eq!(
+            collect(&job, &next, &|| true).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(i.get(), 3);
+    }
+
+    #[test]
     fn skips_duplicates_and_gaps_are_measured_on_presentation() {
         let frame = |sequence, arrival, hash: &str| {
             json!({
@@ -80,7 +196,7 @@ mod tests {
             "fps":30, "delay":10, "seconds":2, "cpu":1, "cores":4,
             "geometry":{"x":-10}, "encodedWidth":10, "encodedHeight":5
         });
-        let result = report(input).unwrap();
+        let result = report(serde_json::from_value(input).unwrap()).unwrap();
         assert_eq!(result["presentedSequences"], json!([0, 3, 4]));
         assert_eq!(result["framesSkipped"], 2);
         assert_eq!(result["distinctFrames"], 2);

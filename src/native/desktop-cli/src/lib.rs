@@ -17,10 +17,12 @@ mod reports;
 mod user_context;
 mod wake;
 mod worker;
+pub use attached::save_screenshot;
+pub use call::diagnostic;
 pub use reports::recent_errors;
-pub use worker::run_worker;
+pub use worker::{WORKER_LINE_BYTES, parse_worker_line, run_worker, run_worker_with};
 
-fn request_id() -> io::Result<String> {
+pub fn request_id() -> io::Result<String> {
     let id = rd_local_api::identifier()?;
     Ok(format!(
         "{}-{}-{}-{}-{}",
@@ -122,6 +124,19 @@ fn snapshot_options(args: &[String]) -> Option<(&str, i32)> {
     (!path.starts_with("--") && !path.is_empty() && monitor >= -1).then_some((path, monitor))
 }
 
+/// Only an unscoped diagnostic request can borrow a native grant.
+pub fn diagnostic_path(args: &[String]) -> Option<&str> {
+    if let [cli, verb, flag, path] = args
+        && cli == "cli"
+        && verb == "call"
+        && flag == "--request"
+        && !path.starts_with("--")
+    {
+        return Some(path);
+    }
+    None
+}
+
 /// Execute without touching stdout when embedded by the signed Windows host.
 /// None is only returned before consuming stdin or starting an operation.
 pub fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
@@ -147,11 +162,7 @@ pub fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
             Err(error) => Err(error),
         }));
     }
-    if let [_, _, flag, path] = args
-        && verb == "call"
-        && flag == "--request"
-        && !path.starts_with("--")
-    {
+    if let Some(path) = diagnostic_path(args) {
         let response = match Controller::native_connection_id(root) {
             Ok(None) => return None,
             Ok(Some(id)) => call::run(root, path, &id),

@@ -21,15 +21,16 @@ internal sealed partial class SingleInstance
     private delegate void Close(nint host);
     private delegate int Signal();
     private delegate int Emit(nint json, nuint length);
-    private delegate int Send(byte[] json, nuint length, Signal cancel, Signal wake, Emit emit);
+    private delegate int Send(byte[] json, nuint length, Signal cancel, Emit emit);
 
     private static readonly Open Create = NativeFrames.Export<Open>("rd_instance_open");
     private static readonly ActionCall Acquire = NativeFrames.Export<ActionCall>("rd_instance_acquire");
-    private static readonly ActionCall Activate = NativeFrames.Export<ActionCall>("rd_instance_activate");
+    private delegate nint Take();
+    private static readonly Take Primary = NativeFrames.Export<Take>("rd_instance_take_primary");
     private static readonly Listen Start = NativeFrames.Export<Listen>("rd_instance_listen");
     private static readonly Reply Complete = NativeFrames.Export<Reply>("rd_instance_reply");
     private static readonly Close Release = NativeFrames.Export<Close>("rd_instance_close");
-    private static readonly Send Dispatch = NativeFrames.Export<Send>("rd_instance_send");
+    private static readonly Send Dispatch = NativeFrames.Export<Send>("rd_instance_send_v2");
     private readonly CancellationTokenSource lifetime = new();
     // The single native listener is the only writer. Release joins it before
     // Dispose waits for any outstanding reply to leave the staged module.
@@ -59,7 +60,12 @@ internal sealed partial class SingleInstance
         };
     }
 
-    public Task<bool> ActivateExistingAsync() => Task.FromResult(Activate(host) == 1);
+    internal static SingleInstance TakePrimary()
+    {
+        var instance = new SingleInstance(null) { host = Primary() };
+        if (instance.host == 0) throw new IOException("Missing primary workspace claim.");
+        return instance;
+    }
 
     public void StartListening(Action activate, Func<LocalCommand, CancellationToken, Task<ConnectedReply>> local)
     {
@@ -100,19 +106,14 @@ internal sealed partial class SingleInstance
 
     internal Task<ConnectedReply> SendLocalAsync(LocalCommand request, CancellationToken ct) => Task.Run(() =>
     {
-        byte[] input = JsonSerializer.SerializeToUtf8Bytes(new { root, command = request }, Json.Options);
+        byte[] input = JsonSerializer.SerializeToUtf8Bytes(new { root, command = request, interactive = Environment.UserInteractive }, Json.Options);
         string? output = null;
-        int Wake()
-        {
-            try { return NativeStandby.WakeForLocalStatus() ? 1 : 0; }
-            catch { return 0; }
-        }
         int Copy(nint json, nuint length)
         {
             try { output = Marshal.PtrToStringUTF8(json, checked((int)length)); return 1; }
             catch { return 0; }
         }
-        return Dispatch(input, (nuint)input.Length, () => ct.IsCancellationRequested ? 1 : 0, Wake, Copy) switch
+        return Dispatch(input, (nuint)input.Length, () => ct.IsCancellationRequested ? 1 : 0, Copy) switch
         {
             1 when output != null => JsonSerializer.Deserialize<ConnectedReply>(output, Json.Options) ?? throw new InvalidDataException(),
             -1 => throw new UnauthorizedAccessException("Cannot verify the local desktop."),

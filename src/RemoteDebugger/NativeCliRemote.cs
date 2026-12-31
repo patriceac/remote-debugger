@@ -4,8 +4,8 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-// One instance per CLI invocation. Only the authenticated client, console and
-// active asynchronous request cross the Rust command's individual steps.
+// The signed managed client owns explicit connection files and legacy grants.
+// The native viewer's encrypted lease must never be replayed by this adapter.
 internal sealed class NativeCliRemote : IDisposable
 {
     private RemoteClient? remote;
@@ -13,7 +13,9 @@ internal sealed class NativeCliRemote : IDisposable
     private Connection? saved;
     private ConnectedRemote? cached;
     private CancellationTokenSource? active;
-    private Task pending = Task.CompletedTask;
+    private Task<ConnectedReply>? pending;
+    private CancellationTokenSource? stream;
+    private IAsyncEnumerator<ScreenFrame>? frames;
 
     internal object? Invoke(NativeStartup.Job job, JsonElement request, CancellationTokenSource ct) =>
         InvokeAsync(job, request, ct).GetAwaiter().GetResult();
@@ -40,52 +42,42 @@ internal sealed class NativeCliRemote : IDisposable
             case "download":
                 await Client.DownloadAsync(job.Path, job.File, token);
                 return null;
-            case "screenshot":
-                var data = RemoteClient.Require(await Client.CallAsync("screenshot", new { monitor = job.Monitor }, token));
-                var frame = data.Deserialize<ScreenFrame>(Json.Options) ?? throw new InvalidDataException("Missing screenshot.");
-                await File.WriteAllBytesAsync(job.File, Convert.FromBase64String(frame.Data), token);
-                return new { frame.CapturedUtc, frame.Geometry, frame.EncodedWidth, frame.EncodedHeight, frame.CaptureEncodeMs, frame.CopyMs, frame.JpegMs };
-            case "stream": return await NativeCliStream.CollectAsync(Client, job, token);
-            case "newId": return Guid.NewGuid().ToString();
+            case "screenshot": return RemoteClient.Require(await Client.CallAsync("screenshot", new { monitor = job.Monitor }, token));
+            case "nextFrame":
+                if (frames == null)
+                {
+                    stream = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    stream.CancelAfter(TimeSpan.FromSeconds(job.Seconds));
+                    frames = LatestFrameStream.ReadAsync<ScreenFrame>((publish, ct) =>
+                        Client.ReceiveFramesAsync(publish, job.Fps, job.Monitor, job.Seconds + 2, ct),
+                        stream.Token).GetAsyncEnumerator();
+                }
+                try { return await frames.MoveNextAsync() ? frames.Current : null; }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && stream!.IsCancellationRequested)
+                { return null; }
             case "call":
                 var args = Input().TryGetProperty("args", out var value) ? value : Json.Element(new { });
                 return await Client.CallAsync(request.Str("operation"), args, token, request.Str("id"), request.Int("seconds"));
             case "cancelCall":
                 await Client.CallAsync("cancel", new { id = request.Str("id") }, seconds: 5);
                 return null;
-            case "file": return await File.ReadAllTextAsync(job.Request, token);
-            case "line": return await Console.In.ReadLineAsync(token);
-            case "stdin": return await Console.In.ReadToEndAsync(token);
-            case "watch":
-                _ = Task.Run(async () =>
-                {
-                    try { await Console.In.ReadToEndAsync(token); ct.Cancel(); }
-                    catch (OperationCanceledException) { }
-                    catch (ObjectDisposedException) { }
-                });
-                return null;
             case "connected":
-                return await ConnectedCli.ExecuteAsync(Input(), () => new ConnectedRemote(RemoteClient.Load(config)),
-                    token, Reports, localScope);
             case "startWorker":
                 var input = Input();
+                bool worker = request.Str("action") == "startWorker";
                 active = CancellationTokenSource.CreateLinkedTokenSource(token);
-                var workerToken = active.Token;
-                pending = Task.Run(async () =>
-                {
-                    var reply = await ConnectedCli.ExecuteAsync(input, () => LoadWorker(config, job.Root),
-                        workerToken, Reports, localScope);
-                    await Console.Out.WriteLineAsync(Json.Text(reply));
-                    await Console.Out.FlushAsync();
-                });
+                var lifetime = active.Token;
+                pending = Task.Run(() => ConnectedCli.ExecuteAsync(input,
+                    () => worker ? LoadWorker(config, job.Root) : new ConnectedRemote(RemoteClient.Load(config)),
+                    lifetime, Reports, localScope));
                 return null;
+            case "complete": return pending!.IsCompleted;
             case "cancelWorker":
                 active?.Cancel();
                 return null;
             case "drain":
-                try { await pending; }
-                finally { active?.Dispose(); active = null; }
-                return null;
+                try { return await pending!; }
+                finally { active?.Dispose(); active = null; pending = null; }
             default: throw new InvalidDataException("Unknown remote transport request.");
         }
     }
@@ -108,8 +100,10 @@ internal sealed class NativeCliRemote : IDisposable
     public void Dispose()
     {
         // Interrupted input or malformed JSON can end the reader before drain.
+        try { frames?.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+        finally { stream?.Dispose(); }
         if (active == null) return;
-        try { active.Cancel(); pending.GetAwaiter().GetResult(); }
+        try { active.Cancel(); pending?.GetAwaiter().GetResult(); }
         finally { active.Dispose(); }
     }
 }

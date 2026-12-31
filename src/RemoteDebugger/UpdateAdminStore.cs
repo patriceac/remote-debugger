@@ -269,6 +269,7 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         if (completedSetup) File.Delete(pendingSetup);
     }
 
+#if !RD_NATIVE_DESKTOP
     public void Import(string path)
     {
         if (IsAdmin) return; // Reinstallation keeps the existing authority.
@@ -286,4 +287,5 @@ internal sealed class UpdateAdminStore(string root, string trustedPublicKey = Up
         File.Delete(PendingPath);
         return changed;
     }
+#endif
 }

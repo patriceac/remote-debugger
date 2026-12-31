@@ -14,9 +14,9 @@ use windows::{
 type Report = extern "system" fn(*const u16, i32, i32) -> i32;
 type Cancelled = extern "system" fn() -> i32;
 
-struct Apartment;
+pub(super) struct Apartment;
 impl Apartment {
-    fn open() -> Result<Self> {
+    pub(super) fn open() -> Result<Self> {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         Ok(Self)
     }

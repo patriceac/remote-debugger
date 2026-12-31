@@ -44,6 +44,7 @@ internal static class NativeStandby
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.GetType().Name); }
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static bool StartTray()
     {
         if (!Installed || !File.Exists(TrayPath)) return false;
@@ -67,6 +68,8 @@ internal static class NativeStandby
         using (var desktop = Process.Start(new ProcessStartInfo(SupportPlatformPaths.ApplicationExecutable,
             "--machine-startup --local-request") { UseShellExecute = false })) return desktop != null;
     }
+
+#endif
 
     internal static bool Busy
     {

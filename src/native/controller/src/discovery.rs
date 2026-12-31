@@ -25,7 +25,7 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-const QUERY: &[u8] = b"REMOTEDEBUGGER_DISCOVER_V2";
+pub(super) const QUERY: &[u8] = b"REMOTEDEBUGGER_DISCOVER_V2";
 const DISCOVERY_PORT: u16 = 45833;
 const DEADLINE: Duration = Duration::from_secs(3);
 

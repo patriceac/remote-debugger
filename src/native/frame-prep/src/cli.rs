@@ -19,6 +19,7 @@ pub(super) fn run(
     cancelled: &dyn Fn() -> bool,
     invoke: &dyn Fn(&Value) -> io::Result<Value>,
 ) -> Response {
+    let default_root = request.root.clone();
     dispatch(request, cancelled, &|job| {
         let remote = matches!(
             job["operation"].as_str(),
@@ -33,15 +34,12 @@ pub(super) fn run(
                     | "Call"
             )
         );
-        let call = |request: &Value| {
-            invoke(&json!({
-                "action":if remote {"Remote"} else {"Platform"}, "job":job, "request":request
-            }))
-        };
         if remote {
-            cli_remote::run(job, &call, cancelled)
+            let call =
+                |request: &Value| invoke(&json!({"action":"Remote", "job":job, "request":request}));
+            cli_remote::run(job, &call, cancelled, &default_root)
         } else {
-            cli_platform::run(job, &call, cancelled)
+            cli_platform::run(job, invoke, cancelled, &default_root)
         }
     })
 }
@@ -66,11 +64,7 @@ fn dispatch(
     cancelled: &dyn Fn() -> bool,
     execute: &dyn Fn(&Value) -> io::Result<Response>,
 ) -> Response {
-    let Request {
-        args,
-        root,
-        installed,
-    } = request;
+    let Request { args, root, .. } = request;
     if !root.is_absolute() || args.first().is_none_or(|a| a != "cli") {
         return failure(io::ErrorKind::InvalidInput.into());
     }
@@ -99,7 +93,7 @@ fn dispatch(
         },
         None => root.clone(),
     };
-    // LAN-only discovery uses the host's LAN implementation. Never fall back
+    // LAN-only discovery uses the Rust LAN probe. Never fall back
     // to it when the private profile exists but cannot be opened.
     let lan =
         verb == "discover" && matches!(profile.join("internet.dpapi").try_exists(), Ok(false));
@@ -124,10 +118,9 @@ fn dispatch(
         }
         _ => args.clone(),
     };
-    // A native diagnostic call can leave a cancelled stdin reader alive until
-    // process exit. Only the installed host keeps the module loaded that long.
+    // The DLL uses the host cancellation token for diagnostic calls.
     if !lan
-        && (installed || verb != "call")
+        && verb != "call"
         && let Some(result) = rd_desktop_cli::execute(&native, &profile)
     {
         return result;
@@ -139,7 +132,6 @@ fn dispatch(
         "maintenance-check-local" => "CheckLocal",
         "device-id" if has("--new") => "Reactivate",
         "approve-device" => "Approve",
-        "wake" => "Wake",
         "admin-import" => "AdminImport",
         "admin-disable" => "AdminDisable",
         "network-profile" => "NetworkProfile",
@@ -190,10 +182,8 @@ fn dispatch(
                     job["port"] = json!(number("--port", 45832)?);
                 }
             }
-            "Wake" => {
-                job["mac"] = json!(value("--mac"));
-                job["address"] = json!(value("--address"));
-                job["port"] = json!(number("--port", 9)?);
+            "Call" => {
+                job["nativeCall"] = json!(rd_desktop_cli::diagnostic_path(&args).is_some());
             }
             "Screenshot" | "Stream" => {
                 job["monitor"] = json!(number("--monitor", 0)?);
@@ -236,7 +226,18 @@ mod tests {
         assert_eq!(job["operation"], "Connected");
         assert_eq!(job["connection"], "first");
         assert_eq!(job["monitorInput"], true);
-        assert_eq!(run("cli call --request -").0, 0);
+        for (command, native) in [
+            ("cli call --request -", true),
+            ("cli call --request - --connection saved", false),
+            ("cli call --request --invalid", false),
+        ] {
+            let (code, data) = run(command);
+            assert_eq!(code, 0);
+            assert_eq!(
+                serde_json::from_str::<Value>(&data).unwrap()["nativeCall"],
+                native
+            );
+        }
         let (_, stream) =
             run("cli stream --fps 90 --seconds -1 --present-delay-ms 6000 --monitor -1");
         let stream: Value = serde_json::from_str(&stream).unwrap();

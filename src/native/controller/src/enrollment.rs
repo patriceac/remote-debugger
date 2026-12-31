@@ -24,6 +24,8 @@ use windows_sys::Win32::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod platform;
+
 /// Public key from MaintenanceAuthority; no enrollment credentials ship here.
 const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
 
@@ -180,6 +182,13 @@ struct Internet {
 }
 
 impl Internet {
+    fn marker(&self, root: &Path) -> PathBuf {
+        root.join(format!(
+            "removed-{}.dpapi",
+            self.security_id.to_ascii_lowercase()
+        ))
+    }
+
     fn origin(&self) -> io::Result<Uri> {
         let url: Uri = self
             .relay_url
@@ -272,10 +281,7 @@ impl Enrollment {
         let config: Internet = serde_json::from_slice(&settings)
             .map_err(|_| invalid("Invalid private relay settings."))?;
         let origin = config.origin()?;
-        let marker = root.join(format!(
-            "removed-{}.dpapi",
-            config.security_id.to_ascii_lowercase()
-        ));
+        let marker = config.marker(root);
         if marker.try_exists()? {
             return Err(denied());
         }

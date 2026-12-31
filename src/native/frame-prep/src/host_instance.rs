@@ -64,15 +64,32 @@ pub unsafe extern "system" fn rd_instance_acquire(host: *mut Host) -> i32 {
     }
 }
 
-/// # Safety
-/// The UI thread lends its not-yet-started instance.
+// The fallback form runs on the entry STA. Hand it the already-held claim
+// exactly once, without serializing an address or reacquiring the mutex.
+thread_local! {
+    static PRIMARY: std::cell::Cell<Option<Claim>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn show_primary(
+    claim: Claim,
+    show: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Value> {
+    PRIMARY.with(|slot| {
+        let previous = slot.replace(Some(claim));
+        let result = show();
+        slot.set(previous);
+        result
+    })
+}
+
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_instance_activate(host: *const Host) -> i32 {
-    i32::from(
-        unsafe { host.as_ref() }
-            .and_then(|host| host.claim.as_ref())
-            .is_some_and(|c| c.activate(true).is_ok()),
-    )
+pub extern "system" fn rd_instance_take_primary() -> *mut Host {
+    PRIMARY.take().map_or(ptr::null_mut(), |claim| {
+        Box::into_raw(Box::new(Host {
+            claim: Some(claim),
+            listener: None,
+        }))
+    })
 }
 
 fn dispatch(event: Event, post: Post) -> bool {
@@ -165,37 +182,44 @@ pub unsafe extern "system" fn rd_instance_close(host: *mut Host) {
 struct Local {
     root: Option<PathBuf>,
     command: Command,
+    interactive: bool,
 }
 
 /// # Safety
-/// Input and all three callbacks are lent until return. No UI lock is taken.
+/// Input and both callbacks are lent until return. No UI lock is taken.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_instance_send(
+pub unsafe extern "system" fn rd_instance_send_v2(
     input: *const u8,
     len: usize,
     cancel: Option<Signal>,
-    wake: Option<Signal>,
     emit: Option<Emit>,
 ) -> i32 {
-    let (Some(cancel), Some(wake), Some(emit)) = (cancel, wake, emit) else {
+    let (Some(cancel), Some(emit)) = (cancel, emit) else {
         return 0;
     };
-    let Some(Local { root, command }) =
-        unsafe { bytes(input, len) }.and_then(|b| serde_json::from_slice(b).ok())
+    let Some(Local {
+        root,
+        command,
+        interactive,
+    }) = unsafe { bytes(input, len) }.and_then(|b| serde_json::from_slice(b).ok())
     else {
         return 0;
     };
-    let reply =
-        match rd_local_api::send(&command, root.as_deref(), || cancel() != 0, || wake() != 0) {
-            Ok(value) => value,
-            Err(e) => {
-                return match e.kind() {
-                    io::ErrorKind::PermissionDenied => -1,
-                    io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => -2,
-                    _ => 0,
-                };
-            }
-        };
+    let reply = match rd_local_api::send(
+        &command,
+        root.as_deref(),
+        || cancel() != 0,
+        || interactive && rd_local_api::wake_self(),
+    ) {
+        Ok(value) => value,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::PermissionDenied => -1,
+                io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => -2,
+                _ => 0,
+            };
+        }
+    };
     if reply["id"] != command.id
         || reply["ok"] == true
             && !command.target_id.is_empty()
@@ -263,16 +287,24 @@ mod tests {
         }
         // Never open the real workspace or start a desktop from this test.
         let scope = std::env::temp_dir().join(rd_local_api::identifier().unwrap());
-        let scope = scope.to_str().unwrap();
-        let host = unsafe { rd_instance_open(scope.as_ptr(), scope.len()) };
-        assert_eq!(unsafe { rd_instance_acquire(host) }, 1);
+        let mut claim = Claim::open(Some(&scope)).unwrap();
+        assert!(claim.acquire().unwrap());
+        let mut host = ptr::null_mut();
+        show_primary(claim, || {
+            host = rd_instance_take_primary();
+            assert!(!host.is_null());
+            assert!(rd_instance_take_primary().is_null());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        assert!(rd_instance_take_primary().is_null());
         assert_eq!(
             unsafe { rd_instance_listen(host, TARGET.as_ptr(), TARGET.len(), Some(post)) },
             1
         );
         std::thread::scope(|s| {
             s.spawn(|| {
-                let scope = Some(Path::new(scope));
+                let scope = Some(scope.as_path());
                 let mut other = Claim::open(scope).unwrap();
                 assert!(!other.acquire().unwrap());
                 other.activate(true).unwrap();

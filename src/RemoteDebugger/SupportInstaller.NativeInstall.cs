@@ -15,14 +15,6 @@ internal static partial class SupportInstaller
         internal static IDisposable? StageApplication() =>
             NativeStandby.Installed ? null : new NativeInstall(preflight: true, application: true);
 
-        // Unload the embedded routing image before setup or recovery can
-        // replace files or start its own guarded installation transaction.
-        internal static int ReadBootstrap<T>(Func<T, int> read) where T : Delegate
-        {
-            using var image = new NativeInstall(preflight: !Native.IsElevated(), bootstrap: true);
-            return read(NativeInstall.Export<T>("rd_application_run"));
-        }
-
         // The installer can run before the first desktop slot exists. Keep the
         // verified image alive only for the duration of a synchronous call.
         internal static TResult WithInstallModule<T, TResult>(string name, Func<T, TResult> call) where T : Delegate

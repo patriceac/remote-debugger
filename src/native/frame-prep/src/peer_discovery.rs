@@ -216,6 +216,33 @@ type Emit = extern "system" fn(*const u8, usize) -> i32;
 type Sign = extern "system" fn(*const u8, *mut u8, usize) -> i32;
 type Cancel = extern "system" fn() -> i32;
 
+pub(super) fn nearby(
+    root: &std::path::Path,
+    milliseconds: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<(bool, Value)> {
+    let mut peers: Vec<Peer> = Vec::new();
+    let private = rd_controller::Controller::nearby(
+        root,
+        Duration::from_millis(milliseconds),
+        cancelled,
+        |row, addr| {
+            collect(&mut peers, row, addr);
+        },
+    )?;
+    Ok((private, json!(distinct(peers))))
+}
+
+fn collect(peers: &mut Vec<Peer>, row: &Value, addr: Ipv4Addr) {
+    if let Some(peer) = Peer::lan(row, addr) {
+        if let Some(previous) = peers.iter_mut().find(|p| p.host == peer.host) {
+            *previous = peer;
+        } else {
+            peers.push(peer);
+        }
+    }
+}
+
 fn send(value: impl Serialize, emit: Emit) -> i32 {
     let Ok(data) = serde_json::to_vec(&value) else {
         return 0;
@@ -265,15 +292,7 @@ pub extern "system" fn rd_peer_probe(
             buf.truncate(n);
             Ok(buf)
         },
-        |row, addr| {
-            if let Some(peer) = Peer::lan(row, addr) {
-                if let Some(previous) = peers.iter_mut().find(|p| p.host == peer.host) {
-                    *previous = peer;
-                } else {
-                    peers.push(peer);
-                }
-            }
-        },
+        |row, addr| collect(&mut peers, row, addr),
     );
     match run {
         Ok(()) => send(distinct(peers), emit),

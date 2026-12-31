@@ -523,28 +523,20 @@ internal static partial class SupportInstaller
         }
 
 #if RD_NATIVE_DESKTOP
-        internal static bool TryOpenTrialDesktop(bool controllerOnly)
+        // Only this signed container can read its authenticated embedded
+        // resources and the guarded deployment record. No path is supplied.
+        internal static object? LaunchBinding(bool tray)
         {
-            if (!NativeStandby.Trial || !NativeStandby.Installed ||
-                !string.Equals(Environment.ProcessPath, ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return false;
-            try
+            if (!NativeStandby.Trial || !NativeStandby.Installed) return null;
+            if (tray)
             {
-                if (!CanOpenTrial() || !SupportServiceRegistration.HasStandby || DesktopBinding() is not { } binding) return false;
-                // The native desktop opens Take control by default for enrolled controllers.
-                // Keep the LAN-only controller in the host when no such profile exists.
-                if (controllerOnly && (!new UpdateAdminStore(Vault.DefaultRoot).CanControl ||
-                    InternetSettings.Load(Vault.DefaultRoot) is not { IsProtected: true } profile ||
-                    profile.RelayUrl.TrimEnd('/') != WindowsFeed.Origin)) return false;
-                string desktop = DesktopPath(DesktopName);
-                using var locked = File.OpenRead(desktop);
-                Verify(desktop, binding.Image, binding.Publisher);
-                using var standby = new ServiceController(NativeStandby.ServiceName);
-                if (!CanOpenTrial() || standby.Status != ServiceControllerStatus.Running) return false;
-                using var child = Process.Start(new ProcessStartInfo(desktop)
-                    { UseShellExecute = false, WorkingDirectory = ProductDirectory });
-                return child != null;
+                var manifest = DesktopManifest();
+                return new { image = manifest.GetProperty("files").Str("RemoteDebugger.Tray.exe"),
+                    publisher = manifest.Str("publisher") };
             }
-            catch (Exception ex) { Trace.WriteLine("Desktop activation unavailable: " + ex.GetType().Name); return false; }
+            if (!CanOpenTrial() || !SupportServiceRegistration.HasStandby || DesktopBinding() is not { } binding)
+                return null;
+            return new { binding.Image, binding.Publisher };
         }
 #endif
     }

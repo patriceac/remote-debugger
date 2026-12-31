@@ -500,6 +500,7 @@ public static class Program
         Forms.Application.Run(form); return 0;
     }
 
+#if !RD_NATIVE_DESKTOP
     internal static Task<PeerDiscoveryResult> DiscoverPeersAsync(
         InternetSettings? settings,
         Func<CancellationToken, Task<List<Peer>>> lanDiscovery,
@@ -511,7 +512,6 @@ public static class Program
             token => relayDiscovery(settings!, token),
             ct);
 
-#if !RD_NATIVE_DESKTOP
     internal static bool RequiresReadySession(string operation) => operation is not
         ("status" or "maintenance.status" or "session.heartbeat" or "session.end" or "revoke" or "session.disconnect" or "cancel" or "update.cancel" or "update.resume" or "update.status");
 

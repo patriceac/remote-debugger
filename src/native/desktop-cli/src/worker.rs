@@ -15,6 +15,8 @@ use std::{
 
 type Cancel = Arc<AtomicBool>;
 const LINE_LIMIT: usize = 2 * 1024 * 1024;
+// At most three UTF-8 bytes per UTF-16 unit, plus BOM, CRLF and overflow.
+pub const WORKER_LINE_BYTES: usize = LINE_LIMIT * 3 + 6;
 const INVALID: &str = "Invalid worker request JSON.";
 
 fn invalid(message: &'static str) -> io::Error {
@@ -22,36 +24,29 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
-    // ConnectedWorker measures UTF-16 code units. A unit takes at most three
-    // UTF-8 bytes. Bound the reader even if a writer never sends a delimiter.
     let mut bytes = Vec::new();
     if input
-        .take((LINE_LIMIT * 3 + 6) as u64)
+        .take(WORKER_LINE_BYTES as u64)
         .read_until(b'\n', &mut bytes)?
         == 0
     {
         return Ok(None);
     }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    let line = str::from_utf8(bytes).map_err(|_| invalid(INVALID))?;
+    parse_worker_line(str::from_utf8(&bytes).map_err(|_| invalid(INVALID))?).map(Some)
+}
+
+pub fn parse_worker_line(line: &str) -> io::Result<Value> {
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
     if line.encode_utf16().count() > LINE_LIMIT {
         return Err(invalid("Worker request exceeds 2 MiB."));
     }
-    let mut request: Value = serde_json::from_str(line).map_err(|_| invalid(INVALID))?;
+    let request: Value = serde_json::from_str(line).map_err(|_| invalid(INVALID))?;
     if !request.is_object() {
         return Err(invalid(INVALID));
     }
-    if request.get("cancel").is_none() {
-        if request.get("id").is_none() {
-            request["id"] = crate::request_id()?.into();
-        }
-        if request.get("timeoutSeconds").is_none() {
-            request["timeoutSeconds"] = 60.into();
-        }
-    }
-    Ok(Some(request))
+    Ok(request)
 }
 
 fn dispatch(root: &Path, request: &Value, cancel: Cancel) -> Value {
@@ -76,7 +71,7 @@ fn write(output: &mut impl Write, reply: &Value) -> io::Result<()> {
 }
 
 fn serve(
-    mut input: impl BufRead,
+    mut next: impl FnMut() -> io::Result<Option<Value>>,
     output: &mut (impl Write + Send),
     handle: impl Fn(&Value, Cancel) -> Value + Send,
 ) -> io::Result<()> {
@@ -93,7 +88,7 @@ fn serve(
                     Ok::<_, io::Error>(())
                 })?;
         let input_result = (|| {
-            while let Some(request) = read(&mut input)? {
+            while let Some(mut request) = next()? {
                 if let Some(cancelled) = request.get("cancel") {
                     let id = cancelled.as_str().ok_or_else(|| invalid(INVALID))?;
                     if let Some((active, signal)) = &pending
@@ -102,6 +97,12 @@ fn serve(
                         signal.store(true, Ordering::Release);
                     }
                     continue;
+                }
+                if request.get("id").is_none() {
+                    request["id"] = crate::request_id()?.into();
+                }
+                if request.get("timeoutSeconds").is_none() {
+                    request["timeoutSeconds"] = 60.into();
                 }
                 let id = request["id"].as_str().unwrap_or_default().to_owned();
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -127,8 +128,13 @@ fn serve(
 
 /// Only for the unscoped, native cli connected --worker invocation.
 pub fn run_worker(root: &Path) -> i32 {
+    let mut input = io::stdin().lock();
+    run_worker_with(root, || read(&mut input))
+}
+
+pub fn run_worker_with(root: &Path, next: impl FnMut() -> io::Result<Option<Value>>) -> i32 {
     let mut output = io::stdout();
-    match serve(io::stdin().lock(), &mut output, |request, cancel| {
+    match serve(next, &mut output, |request, cancel| {
         dispatch(root, request, cancel)
     }) {
         Ok(()) => 0,
@@ -152,19 +158,24 @@ mod tests {
         let first = json!({"id":ID,"operation":"reports"});
         let input = format!("{first}\r\n{{\"cancel\":\"{ID}\"}}\n{{\"operation\":\"reports\"}}\n");
         let mut output = Vec::new();
-        serve(input.as_bytes(), &mut output, |request, signal| {
-            assert_eq!(request["timeoutSeconds"], 60);
-            if request["id"] == ID {
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                while !signal.load(Ordering::Acquire) {
-                    assert!(std::time::Instant::now() < until);
-                    thread::yield_now();
+        let mut reader = input.as_bytes();
+        serve(
+            || read(&mut reader),
+            &mut output,
+            |request, signal| {
+                assert_eq!(request["timeoutSeconds"], 60);
+                if request["id"] == ID {
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while !signal.load(Ordering::Acquire) {
+                        assert!(std::time::Instant::now() < until);
+                        thread::yield_now();
+                    }
+                    attached::failure(request, io::ErrorKind::Interrupted.into(), &signal)
+                } else {
+                    json!({"id":request["id"], "ok":true})
                 }
-                attached::failure(request, io::ErrorKind::Interrupted.into(), &signal)
-            } else {
-                json!({"id":request["id"], "ok":true})
-            }
-        })?;
+            },
+        )?;
         let replies: Vec<Value> = output
             .as_slice()
             .lines()

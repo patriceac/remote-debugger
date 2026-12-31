@@ -14,7 +14,9 @@ internal sealed class InputBlockedException(string message) : UnauthorizedAccess
 
 public static partial class Native
 {
+#if !RD_NATIVE_DESKTOP
     [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint processId);
+#endif
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
     internal static async Task<bool> TryLockScreenAsync(CancellationToken ct)
     {
@@ -153,7 +155,6 @@ public static partial class Native
 #if !RD_NATIVE_DESKTOP
     private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
-#endif
     public static object Inspect(int pid)
     {
         using var process = Process.GetProcessById(pid); var root = AutomationElement.FromHandle(process.MainWindowHandle);
@@ -169,6 +170,7 @@ public static partial class Native
         if (element.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke)) ((InvokePattern)invoke).Invoke();
         else { element.SetFocus(); var point = element.GetClickablePoint(); Mouse(pid, (int)point.X, (int)point.Y); }
     }
+#endif
     public static void TypeText(int pid, string text)
     {
         if (text.Length > 8192) throw new ArgumentException("Text exceeds 8192 characters."); Focus(pid);

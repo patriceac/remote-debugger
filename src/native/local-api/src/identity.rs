@@ -25,7 +25,7 @@ use windows_sys::{
             Com::CoTaskMemFree, Pipes::*, RemoteDesktop::ProcessIdToSessionId, Threading::*,
             WindowsProgramming::GetComputerNameW,
         },
-        UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+        UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath},
     },
     core::w,
 };
@@ -187,7 +187,7 @@ impl Identity {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let panel = product_path(&FOLDERID_ProgramFiles)?.join("RemoteDebugger.exe");
+        let panel = product()?.join("RemoteDebugger.exe");
         let path: Vec<u16> = panel.as_os_str().encode_wide().collect();
         self.verify_peer(pipe, Some(pid), Some(&path)).map(drop)
     }
@@ -340,11 +340,19 @@ fn product_path(folder: &windows_sys::core::GUID) -> io::Result<PathBuf> {
     }
 }
 
+pub fn product() -> io::Result<PathBuf> {
+    product_path(&FOLDERID_ProgramFiles)
+}
+
+pub fn user_root() -> io::Result<PathBuf> {
+    product_path(&FOLDERID_LocalAppData)
+}
+
 /// Program Files and ProgramData subdirectories used by the support broker.
 /// File presence alone never establishes service identity or availability.
 pub fn support_paths() -> io::Result<(PathBuf, PathBuf)> {
     Ok((
-        product_path(&FOLDERID_ProgramFiles)?.join("Support"),
+        product()?.join("Support"),
         product_path(&FOLDERID_ProgramData)?.join("Support"),
     ))
 }
@@ -354,7 +362,7 @@ fn installed_desktop() -> io::Result<PathBuf> {
     if this.elevated {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let folder = product_path(&FOLDERID_ProgramFiles)?;
+    let folder = product()?;
     for name in ["RemoteDebugger.exe", "RemoteDebugger.Desktop.exe"] {
         let path = folder.join(name);
         if same_path(
@@ -367,19 +375,23 @@ fn installed_desktop() -> io::Result<PathBuf> {
     Err(io::ErrorKind::PermissionDenied.into())
 }
 
+pub fn tray_event() -> io::Result<OwnedHandle> {
+    owned(unsafe {
+        OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            0,
+            w!("Local\\RemoteDebugger.NativeTray.Quit"),
+        )
+    })
+}
+
 /// Cold local status is the only command allowed to wake an installed GUI.
 /// The UI must not inherit the MCP client's stdin/stdout/stderr pipes.
 pub fn wake_self() -> bool {
     let Ok(path) = installed_desktop() else {
         return false;
     };
-    let Ok(_tray) = owned(unsafe {
-        OpenEventW(
-            SYNCHRONIZATION_SYNCHRONIZE,
-            0,
-            w!("Local\\RemoteDebugger.NativeTray.Quit"),
-        )
-    }) else {
+    let Ok(_tray) = tray_event() else {
         return false;
     };
     Command::new(path)

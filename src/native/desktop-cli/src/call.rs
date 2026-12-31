@@ -137,18 +137,15 @@ fn execute(
     }
 }
 
-fn check(root: &Path, expected: &str) -> io::Result<()> {
-    if CANCELLED.load(Ordering::Acquire)
-        || Controller::native_connection_id(root)?.as_deref() != Some(expected)
-    {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
-fn dispatch(root: &Path, path: &str, expected: &str) -> io::Result<Reply> {
+fn dispatch(
+    root: &Path,
+    path: &str,
+    expected: &str,
+    stdin: impl FnOnce() -> io::Result<Request>,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Reply> {
     let request = if path == "-" {
-        read(io::stdin().lock())?
+        stdin()?
     } else {
         if path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/']) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -159,10 +156,16 @@ fn dispatch(root: &Path, path: &str, expected: &str) -> io::Result<Reply> {
         }
         read(file)?
     };
+    let check = || -> io::Result<()> {
+        if cancelled() || Controller::native_connection_id(root)?.as_deref() != Some(expected) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    };
     execute(request, expected, |query, target, budget| {
-        check(root, expected)?;
+        check()?;
         let owner = Controller::open(root)?;
-        check(root, expected)?;
+        check()?;
         let session = owner.attach_native_diagnostic(expected, target, budget)?;
         if session.is_android() {
             return Err(io::Error::new(
@@ -171,7 +174,7 @@ fn dispatch(root: &Path, path: &str, expected: &str) -> io::Result<Reply> {
             ));
         }
         let generation = session.target_id()?;
-        check(root, expected)?;
+        check()?;
         // These Session methods recheck the grant and use the generation
         // validated by the authenticated heartbeat when sending each RPC.
         let result = match query {
@@ -181,11 +184,33 @@ fn dispatch(root: &Path, path: &str, expected: &str) -> io::Result<Reply> {
             Query::Processes => session.processes(),
             Query::ProcessInfo(pid) => session.process_info(pid),
         };
-        check(root, expected)?;
+        check()?;
         if session.target_id()? != generation {
             return Err(io::ErrorKind::Interrupted.into());
         }
         result
+    })
+}
+
+/// A library host owns its input, Ctrl+C and module lifetime. Pin the grant
+/// before touching stdin. Never install a second handler or detach a reader.
+pub fn diagnostic(
+    root: &Path,
+    path: &str,
+    stdin: impl FnOnce() -> io::Result<String>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<(i32, String)> {
+    let result = match Controller::native_connection_id(root) {
+        Ok(None) => return None,
+        Ok(Some(id)) => dispatch(root, path, &id, || read(stdin()?.as_bytes()), cancelled),
+        Err(error) => Err(error),
+    };
+    Some(crate::output(result))
+}
+
+fn standalone(root: &Path, path: &str, expected: &str) -> io::Result<Reply> {
+    dispatch(root, path, expected, || read(io::stdin().lock()), &|| {
+        CANCELLED.load(Ordering::Acquire)
     })
 }
 
@@ -202,13 +227,13 @@ pub(super) fn run(root: &Path, path: &str, expected: &str) -> io::Result<Reply> 
     // read or socket, without closing the viewer's session or replaying a call.
     // SAFETY: the handler accesses only a process-lifetime atomic flag.
     if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
-        return dispatch(root, path, expected);
+        return standalone(root, path, expected);
     }
     let (root, path, expected) = (root.to_owned(), path.to_owned(), expected.to_owned());
     let result = (|| {
         let worker = thread::Builder::new()
             .name("rd-diagnostic".into())
-            .spawn(move || dispatch(&root, &path, &expected))?;
+            .spawn(move || standalone(&root, &path, &expected))?;
         while !worker.is_finished() && !CANCELLED.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(20));
         }

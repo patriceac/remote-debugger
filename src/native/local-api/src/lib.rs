@@ -3,10 +3,11 @@
 mod cli;
 mod identity;
 pub mod incoming;
+pub mod trial;
 mod protocol;
 
 pub use cli::{run_connected, run_connected_with_fallback, worker_local_read};
-pub use identity::{machine_name, support_paths, wake_self};
+pub use identity::{machine_name, product, support_paths, tray_event, user_root, wake_self};
 pub use protocol::{Command, controller_id, device_id, identifier, remote_id, uuid};
 
 use identity::{Identity, Workspace};

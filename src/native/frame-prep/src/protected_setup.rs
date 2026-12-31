@@ -139,6 +139,36 @@ fn decode(value: &str, max: usize) -> Option<Vec<u8>> {
         .filter(|v| !v.is_empty() && v.len() <= max)
 }
 
+struct Validated {
+    profile_id: String,
+    salt: Vec<u8>,
+    nonce: Vec<u8>,
+    body: Vec<u8>,
+    tag: Vec<u8>,
+}
+
+fn validate(document: &[u8]) -> Option<Validated> {
+    if document.len() > 16384 {
+        return None;
+    }
+    let env: Envelope = serde_json::from_slice(document).ok()?;
+    if env.format != FORMAT || !profile(&env.profile_id) {
+        return None;
+    }
+    let exact = |value: &str, n| decode(value, n).filter(|bytes| bytes.len() == n);
+    Some(Validated {
+        profile_id: env.profile_id,
+        salt: exact(&env.salt, 16)?,
+        nonce: exact(&env.nonce, 12)?,
+        body: decode(&env.ciphertext, 8192)?,
+        tag: exact(&env.tag, 16)?,
+    })
+}
+
+pub(super) fn validated_profile(document: &[u8]) -> Option<String> {
+    Some(validate(document)?.profile_id)
+}
+
 fn handle(op: i32, document: &[u8], input: &[u8], password: &[u8], emit: Emit) -> Option<i32> {
     let chars = std::str::from_utf8(password).ok()?.encode_utf16().count();
     if op == 3 {
@@ -155,23 +185,16 @@ fn handle(op: i32, document: &[u8], input: &[u8], password: &[u8], emit: Emit) -
         let data = serde_json::to_vec(&seal(input, password, id)?).ok()?;
         return Some(emit(data.as_ptr(), data.len()));
     }
-    let Ok(env) = serde_json::from_slice::<Envelope>(document) else {
+    let Some(Validated {
+        profile_id,
+        salt,
+        nonce,
+        mut body,
+        tag,
+    }) = validate(document)
+    else {
         return Some(-2);
     };
-    if env.format != FORMAT || !profile(&env.profile_id) {
-        return Some(-2);
-    }
-    let (Some(salt), Some(nonce), Some(mut body), Some(tag)) = (
-        decode(&env.salt, 16),
-        decode(&env.nonce, 12),
-        decode(&env.ciphertext, 8192),
-        decode(&env.tag, 16),
-    ) else {
-        return Some(-2);
-    };
-    if salt.len() != 16 || nonce.len() != 12 || tag.len() != 16 {
-        return Some(-2);
-    }
     if op == 2 {
         return Some(emit(body.as_ptr(), 0));
     }
@@ -183,7 +206,7 @@ fn handle(op: i32, document: &[u8], input: &[u8], password: &[u8], emit: Emit) -
     let plain = key(password, &salt)?
         .open_in_place(
             Nonce::try_assume_unique_for_key(&nonce).ok()?,
-            Aad::from(format!("{FORMAT}|{}", env.profile_id).as_bytes()),
+            Aad::from(format!("{FORMAT}|{profile_id}").as_bytes()),
             &mut body,
         )
         .ok()?;

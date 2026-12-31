@@ -99,6 +99,7 @@ public sealed record InternetSettings(string RelayUrl,
         if (!IsProtected || AccessKey != null || PairingKey != null) throw new ArgumentException(UiText.InternetSetupRequired);
     }
 
+#if !RD_NATIVE_DESKTOP
     public static void Import(string file, string root)
     {
         if (new FileInfo(file).Length > ProtectedSetup.MaximumBytes) throw new IOException("Internet setup file is too large.");
@@ -120,6 +121,7 @@ public sealed record InternetSettings(string RelayUrl,
         }
         throw new ArgumentException("Use an encrypted private setup file.");
     }
+#endif
 
     public void Save(string root)
     {

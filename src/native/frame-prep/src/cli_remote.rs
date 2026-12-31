@@ -1,7 +1,11 @@
-//! Remote CLI policy. The signed host retains the authenticated transport,
-//! console handles and one asynchronous connected-session request.
+//! The calling thread owns CLI input, cancellation, dispatch and output. Only
+//! the signed client can open a scoped or managed transport.
 use serde_json::{Value, json};
-use std::{io, time::Instant};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 type Invoke<'a> = dyn Fn(&Value) -> io::Result<Value> + 'a;
 type Output = io::Result<(i32, String)>;
@@ -70,7 +74,7 @@ fn call(line: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Outp
         return Err(invalid("Use the dedicated pair or stream CLI verb."));
     }
     let id = match &request["id"] {
-        Value::Null => invoke(&json!({"action":"newId"}))?,
+        Value::Null => rd_desktop_cli::request_id()?.into(),
         Value::String(value) => json!(value),
         _ => return Err(invalid("Expected a request id.")),
     };
@@ -96,34 +100,201 @@ fn call(line: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Outp
     output(result?)
 }
 
-fn worker(invoke: &Invoke<'_>) -> Output {
-    let mut active: Option<String> = None;
-    let result = read_worker(invoke, &mut active);
-    // Flush the outstanding reply before the CLI emits any reader error.
-    if active.is_some() {
-        let cancel = invoke(&json!({"action":"cancelWorker"}));
-        invoke(&json!({"action":"drain"}))?;
-        cancel?;
+// Read redirected workers on the host thread. Peek only the borrowed input
+// pipe so a completed reply can be emitted even when the next line is partial.
+// No detached reader may outlive a temporarily staged application DLL.
+struct Input {
+    pipe: Option<std::fs::File>,
+    buffered: Vec<u8>,
+}
+impl Input {
+    fn open() -> io::Result<Self> {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+        let stdin = io::stdin();
+        let pipe = if unsafe { GetFileType(stdin.as_raw_handle()) } == FILE_TYPE_PIPE {
+            Some(std::fs::File::from(stdin.as_handle().try_clone_to_owned()?))
+        } else {
+            None
+        };
+        Ok(Self {
+            pipe,
+            buffered: Vec::new(),
+        })
     }
+    fn available(&self) -> io::Result<Option<u32>> {
+        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+        use windows_sys::Win32::{
+            Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED},
+            System::Pipes::PeekNamedPipe,
+        };
+        let Some(pipe) = &self.pipe else {
+            return Ok(Some(0));
+        };
+        let mut bytes = 0;
+        if unsafe {
+            PeekNamedPipe(
+                pipe.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut bytes,
+                null_mut(),
+            )
+        } == 0
+        {
+            let error = io::Error::last_os_error();
+            if matches!(
+                error.raw_os_error().map(|n| n as u32),
+                Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
+            ) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Ok(Some(bytes))
+    }
+    fn read(
+        &mut self,
+        line: bool,
+        limit: usize,
+        mut idle: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<Option<String>> {
+        use std::io::{BufRead, Read};
+        if self.pipe.is_none() {
+            idle()?;
+            let mut reader = io::stdin().lock().take((limit + 1) as u64);
+            if line {
+                reader.read_until(b'\n', &mut self.buffered)?;
+            } else {
+                reader.read_to_end(&mut self.buffered)?;
+            }
+        }
+        let mut checked = 0;
+        loop {
+            let delimiter = if line {
+                self.buffered[checked..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map(|i| i + checked + 1)
+            } else {
+                None
+            };
+            if delimiter.unwrap_or(self.buffered.len()) > limit {
+                return Err(invalid("CLI request exceeds the input limit."));
+            }
+            if let Some(end) = delimiter {
+                let remainder = self.buffered.split_off(end);
+                return decode(std::mem::replace(&mut self.buffered, remainder)).map(Some);
+            }
+            if self.pipe.is_none() {
+                break;
+            }
+            checked = self.buffered.len();
+            idle()?;
+            match self.available()? {
+                None => break,
+                Some(0) => std::thread::sleep(Duration::from_millis(12)),
+                Some(available) => {
+                    let mut buf = [0; 8192];
+                    let count = buf.len().min(available as usize);
+                    let n = self.pipe.as_mut().unwrap().read(&mut buf[..count])?;
+                    if n == 0 {
+                        break;
+                    }
+                    self.buffered.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+        if self.buffered.is_empty() {
+            Ok(None)
+        } else {
+            decode(std::mem::take(&mut self.buffered)).map(Some)
+        }
+    }
+}
+
+fn decode(bytes: Vec<u8>) -> io::Result<String> {
+    if let Some(data) = bytes
+        .strip_prefix(&[0xff, 0xfe])
+        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]))
+    {
+        let little = bytes[0] == 0xff;
+        let (words, rest) = data.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(invalid("Incomplete UTF-16 input."));
+        }
+        let iter = words.iter().copied().map(|pair| {
+            if little {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            }
+        });
+        return char::decode_utf16(iter)
+            .collect::<Result<_, _>>()
+            .map_err(|_| invalid("Invalid UTF-16 input."));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| invalid("Invalid UTF-8 input."))?;
+    Ok(text
+        .strip_prefix('\u{feff}')
+        .map(str::to_owned)
+        .unwrap_or(text))
+}
+
+fn check(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+    if cancelled() {
+        Err(io::ErrorKind::Interrupted.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn finish(invoke: &Invoke<'_>, cancel: bool) -> io::Result<Value> {
+    let signal = if cancel {
+        invoke(&json!({"action":"cancelWorker"}))
+    } else {
+        Ok(Value::Null)
+    };
+    let reply = invoke(&json!({"action":"drain"}))?;
+    signal?;
+    Ok(reply)
+}
+
+fn flush(invoke: &Invoke<'_>, active: &mut Option<String>, cancel: bool) -> io::Result<()> {
+    if active.take().is_some() {
+        let reply = finish(invoke, cancel)?;
+        if !crate::host_console::write(&format!("{reply}\r\n")) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+    }
+    Ok(())
+}
+
+fn worker(invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Output {
+    let mut input = Input::open()?;
+    let pipe = input.pipe.is_some();
+    let mut active = None;
+    let result = read_worker(invoke, &mut active, |pending| {
+        input.read(true, rd_desktop_cli::WORKER_LINE_BYTES, || {
+            check(cancelled)?;
+            if pending.is_some() && (!pipe || invoke(&json!({"action":"complete"}))? == true) {
+                flush(invoke, pending, false)?;
+            }
+            Ok(())
+        })
+    });
+    flush(invoke, &mut active, true)?;
     result
 }
 
-fn read_worker(invoke: &Invoke<'_>, active: &mut Option<String>) -> Output {
-    loop {
-        let line = invoke(&json!({"action":"line"}))?;
-        if line.is_null() {
-            return Ok((0, String::new()));
-        }
-        let text = line
-            .as_str()
-            .ok_or_else(|| invalid("Invalid worker input."))?;
-        if text.encode_utf16().count() > 2 * 1024 * 1024 {
-            return Err(invalid("Worker request exceeds 2 MiB."));
-        }
-        let request = parse(&line)?;
-        if !request.is_object() {
-            return Err(invalid("Expected a worker request object."));
-        }
+fn read_worker(
+    invoke: &Invoke<'_>,
+    active: &mut Option<String>,
+    mut next: impl FnMut(&mut Option<String>) -> io::Result<Option<String>>,
+) -> Output {
+    while let Some(text) = next(active)? {
+        let request = rd_desktop_cli::parse_worker_line(&text)?;
         if let Some(cancel) = request.get("cancel") {
             if !cancel.is_null() && !cancel.is_string() {
                 return Err(invalid("Expected a cancellation id."));
@@ -133,25 +304,124 @@ fn read_worker(invoke: &Invoke<'_>, active: &mut Option<String>) -> Output {
             }
             continue;
         }
-        if active.take().is_some() {
-            invoke(&json!({"action":"drain"}))?;
-        }
+        flush(invoke, active, false)?;
         let id = match &request["id"] {
             Value::Null => String::new(),
             Value::String(id) => id.clone(),
             _ => return Err(invalid("Expected a request id.")),
         };
-        invoke(&json!({"action":"startWorker","line":line}))?;
+        invoke(&json!({"action":"startWorker","line":text}))?;
         *active = Some(id);
     }
+    Ok((0, String::new()))
 }
 
-pub(super) fn run(job: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool) -> Output {
+fn unscoped(job: &Value) -> bool {
+    job["root"].is_null() && job["connection"].is_null() && job["loopback"] != true
+}
+
+fn native_owner(job: &Value) -> bool {
+    unscoped(job) && !rd_local_api::installed_panel_running(env!("CARGO_PKG_VERSION"))
+}
+
+fn connected(
+    job: &Value,
+    root: &Path,
+    line: Value,
+    input: Option<Input>,
+    invoke: &Invoke<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Output {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut request = parse(&line)?;
+    if !request.is_object() {
+        return Err(invalid("Expected a request object."));
+    }
+    let interrupted = || -> io::Result<bool> {
+        Ok(cancelled()
+            || match &input {
+                Some(source) => source.available()?.is_none(),
+                None => false,
+            })
+    };
+    let operation = request["operation"].as_str().unwrap_or_default();
+    if native_owner(job)
+        && !operation.starts_with("local.")
+        && (operation == "reports" || rd_controller::Controller::native_grant(root)?)
+    {
+        if request.get("id").is_none() {
+            request["id"] = rd_desktop_cli::request_id()?.into();
+        }
+        let cancel = AtomicBool::new(interrupted()?);
+        let reply = std::thread::scope(|scope| -> io::Result<Value> {
+            let handle = scope.spawn(|| rd_desktop_cli::connected(&request, root, &cancel));
+            while !handle.is_finished() {
+                if interrupted()? {
+                    cancel.store(true, Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            handle
+                .join()
+                .map_err(|_| io::Error::other("Connected request stopped."))?
+                .unwrap_or_else(|| {
+                    Err(invalid(
+                        "This operation is unavailable on the native trial session.",
+                    ))
+                })
+        })?;
+        return output(reply);
+    }
+    invoke(&json!({"action":"connected","line":line}))?;
+    let result = (|| -> io::Result<bool> {
+        while input.is_some() && invoke(&json!({"action":"complete"}))? != true {
+            if interrupted()? {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        Ok(false)
+    })();
+    let reply = finish(invoke, !matches!(result, Ok(false)))?;
+    result?;
+    output(reply)
+}
+
+pub(super) fn run(
+    job: &Value,
+    invoke: &Invoke<'_>,
+    cancelled: &dyn Fn() -> bool,
+    root: &Path,
+) -> Output {
     let op = job["operation"]
         .as_str()
         .ok_or_else(|| invalid("Missing CLI operation."))?;
     if op == "Worker" {
-        return worker(invoke);
+        if native_owner(job) && rd_controller::Controller::native_grant(root)? {
+            let mut input = Input::open()?;
+            let status = rd_desktop_cli::run_worker_with(root, || {
+                input
+                    .read(true, rd_desktop_cli::WORKER_LINE_BYTES, || check(cancelled))?
+                    .as_deref()
+                    .map(rd_desktop_cli::parse_worker_line)
+                    .transpose()
+            });
+            return Ok((status, String::new()));
+        }
+        return worker(invoke, cancelled);
+    }
+    if op == "Call" && job["nativeCall"] == true && unscoped(job) {
+        let path = job["request"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing CLI request."))?;
+        let stdin = || {
+            Input::open()?
+                .read(false, 8 * 1024 * 1024, || check(cancelled))?
+                .ok_or_else(|| invalid("Missing CLI request."))
+        };
+        if let Some(response) = rd_desktop_cli::diagnostic(root, path, stdin, cancelled) {
+            return Ok(response);
+        }
     }
     if op != "Connected" {
         // Snapshot once before a blocking read so that a later desktop switch
@@ -159,23 +429,29 @@ pub(super) fn run(job: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool
         invoke(&json!({"action":"load"}))?;
     }
     if matches!(op, "Call" | "Connected") {
-        let monitor = op == "Connected" && job["monitorInput"] == true && job["request"] == "-";
-        let action = if job["request"] != "-" {
-            "file"
-        } else if monitor {
-            "line"
+        let path = job["request"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing CLI request."))?;
+        let monitor = op == "Connected" && job["monitorInput"] == true && path == "-";
+        let mut input = None;
+        let line = if path == "-" {
+            let mut reader = Input::open()?;
+            let text = reader
+                .read(monitor, 8 * 1024 * 1024, || check(cancelled))?
+                .ok_or_else(|| invalid("Missing CLI request."))?;
+            if monitor {
+                input = Some(reader)
+            }
+            json!(text)
         } else {
-            "stdin"
+            decode(std::fs::read(path)?)?.into()
         };
-        let line = invoke(&json!({"action":action}))?;
-        if op == "Call" {
-            return call(&line, invoke, cancelled);
-        }
-        parse(&line)?;
-        if monitor {
-            invoke(&json!({"action":"watch"}))?;
-        }
-        return output(invoke(&json!({"action":"connected","line":line}))?);
+        check(cancelled)?;
+        return if op == "Call" {
+            call(&line, invoke, cancelled)
+        } else {
+            connected(job, root, line, input, invoke, cancelled)
+        };
     }
     if op == "Sync" {
         let result = invoke(&json!({"action":"sync"}))?;
@@ -184,28 +460,21 @@ pub(super) fn run(job: &Value, invoke: &Invoke<'_>, cancelled: &dyn Fn() -> bool
     ready(invoke)?;
     match op {
         "Stream" => {
-            let samples = invoke(&json!({"action":"stream"}))?;
-            let report = crate::cli_stream::report(samples)
-                .ok_or_else(|| invalid("Invalid stream report."))?
-                .to_string();
+            let report = crate::cli_stream::collect(job, invoke, cancelled)?.to_string();
             if let Some(path) = job["report"].as_str().filter(|s| !s.is_empty()) {
-                if cancelled() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
+                check(cancelled)?;
                 std::fs::write(path, &report)?;
             }
             Ok((0, format!("{report}\r\n")))
         }
         "Screenshot" => {
             let start = Instant::now();
-            let mut frame = invoke(&json!({"action":"screenshot"}))?;
-            if !frame.is_object() {
-                return Err(invalid("Missing screenshot metadata."));
-            }
-            frame["ok"] = json!(true);
-            frame["file"] = job["file"].clone();
-            frame["roundTripMs"] = json!(start.elapsed().as_secs_f64() * 1000.);
-            output(frame)
+            let frame = invoke(&json!({"action":"screenshot"}))?;
+            check(cancelled)?;
+            let path = job["file"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing screenshot file."))?;
+            output(rd_desktop_cli::save_screenshot(&frame, path, start)?)
         }
         "Upload" => {
             let data = invoke(&json!({"action":"upload"}))?;
@@ -238,6 +507,7 @@ mod tests {
                     Ok(json!({"android":android,"legacy":true,"compatible":false}))
                 },
                 &|| false,
+                &std::env::temp_dir(),
             );
             if android {
                 assert!(result.is_err());
@@ -251,35 +521,40 @@ mod tests {
 
     #[test]
     fn worker_cancels_only_its_active_id_and_drains_before_next_job() {
-        let lines = RefCell::new(VecDeque::from([
-            json!(r#"{"id":"a"}"#),
-            json!(r#"{"cancel":"b"}"#),
-            json!(r#"{"cancel":"a"}"#),
-            json!(r#"{"id":"b"}"#),
-            Value::Null,
-        ]));
+        let mut lines = VecDeque::from([r#"{"id":"a"}"#, r#"{"cancel":"b"}"#, r#"{"cancel":"a"}"#]);
         let actions = RefCell::new(Vec::new());
-        let result = worker(&|q| {
-            let action = q["action"].as_str().unwrap();
-            if action == "line" {
-                return Ok(lines.borrow_mut().pop_front().unwrap());
-            }
-            actions.borrow_mut().push(action.to_owned());
+        let invoke = |q: &Value| {
+            actions
+                .borrow_mut()
+                .push(q["action"].as_str().unwrap().to_owned());
             Ok(Value::Null)
+        };
+        let mut active = None;
+        let result = read_worker(&invoke, &mut active, |_| {
+            Ok(lines.pop_front().map(str::to_owned))
         })
         .unwrap();
         assert_eq!(result, (0, String::new()));
+        assert_eq!(active.as_deref(), Some("a"));
+        finish(&invoke, true).unwrap();
         assert_eq!(
             actions.take(),
-            [
-                "startWorker",
-                "cancelWorker",
-                "drain",
-                "startWorker",
-                "cancelWorker",
-                "drain"
-            ]
+            ["startWorker", "cancelWorker", "cancelWorker", "drain"]
         );
+    }
+
+    #[test]
+    fn only_ordinary_profile_commands_can_borrow_a_viewer() {
+        assert!(unscoped(&json!({})));
+        for scoped in [
+            json!({"loopback":true}),
+            json!({"root":"other"}),
+            json!({"connection":"file"}),
+        ] {
+            assert!(!unscoped(&scoped))
+        }
+        assert_eq!(decode(vec![0xff, 0xfe, b'{', 0, b'}', 0]).unwrap(), "{}");
+        assert!(decode(vec![0xff, 0xfe, 1]).is_err());
     }
 
     #[test]
