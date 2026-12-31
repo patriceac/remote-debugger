@@ -25,8 +25,6 @@ internal sealed partial class PowerProgressForm
     private Forms.Label[] restartSteps = [];
     private string restartExpectation = "";
     private Size roundedRestartSize;
-    private int restartStage;
-    private float restartProgress;
 
     private void InitializeRestartLayout(string expectation)
     {
@@ -101,7 +99,7 @@ internal sealed partial class PowerProgressForm
         void RoundWindow() => ControlRegions.ApplyRounded(this, ref roundedRestartSize, Px(9));
         Resize += (_, _) => RoundWindow();
         HandleCreated += (_, _) => RoundWindow();
-        RenderRestartStage(0, UiText.PreparingPowerOperation);
+        RenderRestartStage(UiText.PreparingPowerOperation);
         ResumeLayout(true);
     }
 
@@ -124,31 +122,29 @@ internal sealed partial class PowerProgressForm
         cancel.SetBounds(ClientSize.Width - Px(CardInset) - width, cancel.Top, width, cancel.Height);
     }
 
-    private void RenderRestartStage(int stage, string message)
+    private void RenderRestartStage(string message)
     {
-        restartStage = stage;
-        clockHeading.Text = stage switch
+        clockHeading.Text = progress.Heading switch
         {
-            0 => UiText.PreparingPowerOperation,
-            1 => UiText.Get("RestartingIn"),
-            6 => UiText.Get("RestartDesktopReady"),
+            Heading.Preparing => UiText.PreparingPowerOperation,
+            Heading.Restarting => UiText.Get("RestartingIn"),
+            Heading.Ready => UiText.Get("RestartDesktopReady"),
             _ => UiText.Get("RestartReconnectClock")
         };
-        status.Text = stage < 3 ? restartExpectation : stage == 3 ? message : "";
+        status.Text = progress.Note switch { Note.Expectation => restartExpectation, Note.SignIn => message, _ => "" };
         for (int i = 0; i < restartSteps.Length; i++)
         {
-            restartSteps[i].Font = i == stage ? RestartBold : Font;
-            restartSteps[i].ForeColor = i <= stage ? RestartInk : RestartMuted;
+            restartSteps[i].Font = i == progress.Stage ? RestartBold : Font;
+            restartSteps[i].ForeColor = i <= progress.Stage ? RestartInk : RestartMuted;
         }
-        if (Finished) restartProgress = 1;
         Invalidate();
     }
 
     private void RenderRestartClock(TimeSpan remaining)
     {
-        countdown.Text = deadline == null ? "" : TimeSpan.FromSeconds(Math.Ceiling(remaining.TotalSeconds))
-            .ToString(powerCountdown ? @"mm\:ss" : @"hh\:mm\:ss");
-        restartProgress = deadlineDuration > TimeSpan.Zero ? (float)Math.Clamp(remaining / deadlineDuration, 0, 1) : 0;
+        countdown.Text = progress.Clock is ClockMode.Elapsed or ClockMode.Finished ? "" :
+            TimeSpan.FromSeconds(Math.Ceiling(remaining.TotalSeconds))
+                .ToString(progress.Clock == ClockMode.Countdown ? @"mm\:ss" : @"hh\:mm\:ss");
         Invalidate(new Rectangle(Px(TrackInset - 2), Px(78), ClientSize.Width - Px((TrackInset - 2) * 2), Px(11)));
     }
 
@@ -178,8 +174,9 @@ internal sealed partial class PowerProgressForm
         Round(graphics, new(CardInset + .5f, 42, width - 2 * CardInset - 1, 55), 7, RestartCard, Color.FromArgb(96, 113, 131));
         var track = new RectangleF(TrackInset, 79.5f, width - 2 * TrackInset, 7);
         Round(graphics, track, 3.5f, Color.FromArgb(43, 71, 98));
-        if (restartProgress > 0) Round(graphics, track with { Width = track.Width * restartProgress }, 3.5f, RestartBlue);
+        if (progress.Fraction > 0) Round(graphics, track with { Width = track.Width * progress.Fraction }, 3.5f, RestartBlue);
 
+        int restartStage = progress.Stage;
         if (restartStage < restartSteps.Length)
             Round(graphics, new(CardInset, StepCenters[restartStage] - 14.5f, width - 2 * CardInset, 29), 5, RestartActive);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;

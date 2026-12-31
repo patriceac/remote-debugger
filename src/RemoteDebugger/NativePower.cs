@@ -16,6 +16,22 @@ internal static class NativePower
     private static readonly Decide Next = NativeFrames.Export<Decide>("rd_power_plan");
     private delegate int Check(byte[] input, nuint length);
     private static readonly Check Verify = NativeFrames.Export<Check>("rd_restart_authorized");
+    private static readonly Check CheckDesktop = NativeFrames.Export<Check>("rd_attended_restart");
+    private static readonly Check CheckReturn = NativeFrames.Export<Check>("rd_restart_return");
+
+    internal enum Reply { Deny, Complete, Resume, Pending, Acknowledge }
+
+    internal static Reply Returning(object request)
+    {
+        var metadata = JsonSerializer.SerializeToUtf8Bytes(request, Json.Options);
+        return (Reply)CheckReturn(metadata, (nuint)metadata.Length);
+    }
+
+    internal static MainForm.RestartSignInCheck Attended(object observation)
+    {
+        var metadata = JsonSerializer.SerializeToUtf8Bytes(observation, Json.Options);
+        return (MainForm.RestartSignInCheck)CheckDesktop(metadata, (nuint)metadata.Length);
+    }
 
     // Pass only the journal's hashes and identifiers. The broker owns the raw
     // request, including the password used by an optional Windows prompt.

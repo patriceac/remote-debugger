@@ -7,7 +7,7 @@ namespace RemoteDebugger;
 
 public sealed partial class MainForm
 {
-    internal enum RestartSignInCheck { Waiting, ManualSignIn, Ready }
+    internal enum RestartSignInCheck { Waiting = 0, ManualSignIn = 1, Ready = 2 }
 
     internal string? AttendedRestartTarget { get; init; }
     private Func<string>? restartSignInInstruction;
@@ -51,12 +51,16 @@ public sealed partial class MainForm
 
     internal static RestartSignInCheck CheckRestartSignIn(PowerPreflight before, PowerPreflight? now, bool sameFingerprint)
     {
+#if RD_NATIVE_DESKTOP
+        return NativePower.Attended(new { check = "returned", before, now, matched = sameFingerprint });
+#else
         if (!sameFingerprint) return RestartSignInCheck.ManualSignIn;
         if (now == null || !now.SignInScreenAvailable || string.IsNullOrWhiteSpace(now.BootId) || now.BootId == before.BootId ||
             string.IsNullOrWhiteSpace(now.AccountSid) || string.IsNullOrWhiteSpace(now.Machine)) return RestartSignInCheck.Waiting;
         return string.Equals(now.AccountSid, before.AccountSid, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(now.Machine, before.Machine, StringComparison.OrdinalIgnoreCase)
             ? RestartSignInCheck.Ready : RestartSignInCheck.ManualSignIn;
+#endif
     }
 
     private async Task AttendSignInAsync(RemoteClient login, PowerPreflight before, RestartCredential credential, CancellationToken ct)

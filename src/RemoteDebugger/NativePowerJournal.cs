@@ -1,6 +1,7 @@
 #if RD_NATIVE_DESKTOP
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using Microsoft.Win32;
 using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
@@ -10,13 +11,14 @@ internal static class NativePowerJournal
     private delegate int Accept(nint bytes, int length);
     private delegate int Read(Accept accept);
     private delegate int Write(byte[] data, int length);
-    internal enum Cleanup { Disable = 1, ClearSecret, Restore, ReleaseOwner }
+    private enum Mode { JournalOnly, Temporary, Orphan }
+    private enum Cleanup { ClearSecret = 1, Restore }
     private delegate int Apply(Cleanup step);
-    private delegate int Finish(int once, Apply apply);
+    private delegate int Finish(Mode mode, nint key, Apply apply);
     private static readonly Read ReadRecord = NativeSupportBroker.Export<Read>("rd_power_journal_load");
     private static readonly Read ReadSnapshot = NativeSupportBroker.Export<Read>("rd_logon_snapshot");
     private static readonly Write WriteRecord = NativeSupportBroker.Export<Write>("rd_power_journal_save");
-    private static readonly Finish FinishRecord = NativeSupportBroker.Export<Finish>("rd_power_journal_finish");
+    private static readonly Finish FinishRecord = NativeSupportBroker.Export<Finish>("rd_power_journal_finish_v2");
 
     // Bind exactly the same camel-case fields that Rust validates before
     // offering a candidate. Reject malformed nested records and try the backup.
@@ -64,14 +66,26 @@ internal static class NativePowerJournal
         Check(WriteRecord(data, data.Length));
     }
 
-    internal static void Complete(bool once, Action<Cleanup> perform)
+    internal static void DisableOrphan(RegistryKey key) => Complete(Mode.Orphan, key, null);
+    internal static void Complete(RegistryKey? key, Action restore) =>
+        Complete(key == null ? Mode.JournalOnly : Mode.Temporary, key, restore);
+
+    private static void Complete(Mode mode, RegistryKey? key, Action? restore)
     {
         ExceptionDispatchInfo? failure = null;
-        int error = FinishRecord(once ? 1 : 0, step =>
+        var handle = key?.Handle;
+        int error = FinishRecord(mode, handle?.DangerousGetHandle() ?? 0, step =>
         {
-            try { perform(step); return 1; }
+            try
+            {
+                if (step == Cleanup.ClearSecret) LogonSecret.Store(null);
+                else if (step == Cleanup.Restore && restore != null) restore();
+                else return 0;
+                return 1;
+            }
             catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); return 0; }
         });
+        GC.KeepAlive(handle);
         failure?.Throw();
         Check(error);
     }

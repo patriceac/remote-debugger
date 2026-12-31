@@ -9,9 +9,14 @@ use std::{
     path::{Path, PathBuf},
     ptr::null_mut,
 };
-use windows_sys::Win32::{
-    Foundation::ERROR_INVALID_DATA,
-    UI::Shell::{CSIDL_COMMON_APPDATA, SHGetFolderPathW},
+use windows_sys::{
+    Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_MORE_DATA},
+        System::Registry::*,
+        UI::Shell::{CSIDL_COMMON_APPDATA, SHGetFolderPathW},
+    },
+    core::PCWSTR,
+    w,
 };
 
 const LIMIT: usize = 1024 * 1024;
@@ -171,53 +176,133 @@ unsafe extern "system" fn rd_power_journal_save(data: *const u8, len: i32) -> i3
         .map_or_else(error, |_| 0)
 }
 
+const OWNER: PCWSTR = w!("RemoteDebuggerOneTimeSignIn");
+
+// Only the fixed-width marker written by this broker authorizes orphan cleanup.
+fn owned(marker: &[u16]) -> bool {
+    let id = marker.strip_suffix(&[0]).unwrap_or(marker);
+    id.len() == 32 && id.iter().all(|&c| c < 128 && (c as u8).is_ascii_hexdigit())
+}
+
+fn check_owner(key: HKEY) -> Result<bool, u32> {
+    let mut marker = [0u16; 33];
+    let mut bytes = size_of_val(&marker) as u32;
+    let mut kind = 0;
+    match unsafe {
+        RegQueryValueExW(
+            key,
+            OWNER,
+            std::ptr::null(),
+            &mut kind,
+            marker.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    } {
+        0 => Ok(kind == REG_SZ && bytes.is_multiple_of(2) && owned(&marker[..bytes as usize / 2])),
+        ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA => Ok(false),
+        code => Err(code),
+    }
+}
+
+fn disable(key: HKEY) -> u32 {
+    let off = [b'0' as u16, 0];
+    unsafe {
+        let code = RegSetValueExW(
+            key,
+            w!("AutoAdminLogon"),
+            0,
+            REG_SZ,
+            off.as_ptr().cast(),
+            size_of_val(&off) as u32,
+        );
+        if code != 0 {
+            return code;
+        }
+        RegFlushKey(key)
+    }
+}
+
+fn remove_value(key: HKEY, name: PCWSTR) -> u32 {
+    match unsafe { RegDeleteValueW(key, name) } {
+        ERROR_FILE_NOT_FOUND => 0,
+        code => code,
+    }
+}
+
 // Keep both journal records until every Windows cleanup action succeeds.
-// The signed host retains the registry handle and the LSA secret boundary.
+// The signed host lends the open key and retains the LSA secret boundary.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(i32)]
 enum Cleanup {
-    Disable = 1,
-    ClearSecret,
+    ClearSecret = 1,
     Restore,
+    Disable,
+    RemoveCount,
     ReleaseOwner,
+    Recover,
+    RemoveJournal,
 }
 
 fn finish(
-    once: bool,
-    mut apply: impl FnMut(Cleanup) -> bool,
-    recover: impl FnOnce() -> u32,
-    remove: impl FnOnce() -> io::Result<()>,
+    mode: i32,
+    owner: impl FnOnce() -> Result<bool, u32>,
+    mut apply: impl FnMut(Cleanup) -> u32,
 ) -> i32 {
-    if once {
-        for step in [Cleanup::Disable, Cleanup::ClearSecret, Cleanup::Restore] {
-            if !apply(step) {
-                return ERROR_INVALID_DATA as i32;
-            }
-        }
-        let error = recover();
-        if error != 0 {
-            return error as i32;
-        }
-        if !apply(Cleanup::ReleaseOwner) {
-            return ERROR_INVALID_DATA as i32;
+    use Cleanup::*;
+    let plan: &[Cleanup] = match mode {
+        0 => &[RemoveJournal],
+        1 => &[
+            Disable,
+            ClearSecret,
+            Restore,
+            Recover,
+            ReleaseOwner,
+            RemoveJournal,
+        ],
+        2 => match owner() {
+            Ok(true) => &[Disable, ClearSecret, RemoveCount, ReleaseOwner, Recover],
+            Ok(false) => return 0,
+            Err(code) => return code as i32,
+        },
+        _ => return ERROR_INVALID_DATA as i32,
+    };
+    for &step in plan {
+        let code = apply(step);
+        if code != 0 {
+            return code as i32;
         }
     }
-    remove().map_or_else(error, |_| 0)
+    0
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn rd_power_journal_finish(
-    once: i32,
+extern "system" fn rd_power_journal_finish_v2(
+    mode: i32,
+    key: HKEY,
     apply: extern "system" fn(Cleanup) -> i32,
 ) -> i32 {
-    if !matches!(once, 0 | 1) {
+    if key.is_null() != (mode == 0) {
         return ERROR_INVALID_DATA as i32;
     }
     finish(
-        once == 1,
-        |step| apply(step) == 1,
-        crate::power_execution::ensure_recovery,
-        || path().and_then(|p| delete(&p)),
+        mode,
+        || check_owner(key),
+        |step| match step {
+            Cleanup::Disable => disable(key),
+            Cleanup::ClearSecret | Cleanup::Restore => {
+                if apply(step) == 1 {
+                    0
+                } else {
+                    ERROR_INVALID_DATA
+                }
+            }
+            Cleanup::RemoveCount => remove_value(key, w!("AutoLogonCount")),
+            Cleanup::ReleaseOwner => remove_value(key, OWNER),
+            Cleanup::Recover => crate::power_execution::ensure_recovery(),
+            Cleanup::RemoveJournal => path()
+                .and_then(|p| delete(&p))
+                .map_or_else(|e| error(e) as u32, |_| 0),
+        },
     )
 }
 
@@ -228,19 +313,53 @@ mod tests {
 
     #[test]
     fn interrupted_cleanup_never_discards_recovery() {
-        for failure in [
-            Cleanup::Disable,
-            Cleanup::ClearSecret,
-            Cleanup::Restore,
-            Cleanup::ReleaseOwner,
+        use Cleanup::*;
+        for (mode, expected) in [
+            (0, &[RemoveJournal][..]),
+            (
+                1,
+                &[
+                    Disable,
+                    ClearSecret,
+                    Restore,
+                    Recover,
+                    ReleaseOwner,
+                    RemoveJournal,
+                ],
+            ),
+            (
+                2,
+                &[Disable, ClearSecret, RemoveCount, ReleaseOwner, Recover],
+            ),
         ] {
-            assert_ne!(finish(true, |s| s != failure, || 0, || unreachable!()), 0);
+            for end in 0..=expected.len() {
+                let mut seen = Vec::new();
+                let code = finish(
+                    mode,
+                    || Ok(true),
+                    |step| {
+                        seen.push(step);
+                        if seen.len() == end + 1 { 5 } else { 0 }
+                    },
+                );
+                assert_eq!(seen, expected[..(end + 1).min(expected.len())]);
+                assert_eq!(code, if end == expected.len() { 0 } else { 5 });
+            }
         }
-        assert_eq!(finish(true, |_| true, || 5, || unreachable!()), 5);
-        assert_eq!(
-            finish(false, |_| unreachable!(), || unreachable!(), || Ok(())),
-            0
-        );
+    }
+
+    #[test]
+    fn orphan_cleanup_requires_a_valid_owner() {
+        let mut id: Vec<_> = "0123456789abcdef0123456789ABCDEF".encode_utf16().collect();
+        assert!(owned(&id));
+        id.push(0);
+        assert!(owned(&id));
+        id[0] = 0x0130;
+        assert!(!owned(&id));
+        assert!(!owned(&id[1..]));
+        assert_eq!(finish(2, || Ok(false), |_| unreachable!()), 0);
+        assert_eq!(finish(2, || Err(5), |_| unreachable!()), 5);
+        assert_ne!(finish(3, || unreachable!(), |_| unreachable!()), 0);
     }
 
     #[test]

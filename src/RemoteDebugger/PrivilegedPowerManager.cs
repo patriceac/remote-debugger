@@ -166,8 +166,9 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             try { journal = NativePowerJournal.Load(); }
             catch (InvalidDataException)
             {
-                DisableOwnedOrphanLogin();
-                Trace.WriteLine("Power recovery journal unavailable; temporary automatic sign-in disabled.");
+                using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true);
+                if (key != null) NativePowerJournal.DisableOrphan(key);
+                Trace.WriteLine("Power recovery journal unavailable; checked for abandoned temporary sign-in.");
             }
 #else
             if (File.Exists(JournalPath) || File.Exists(JournalPath + ".recovery"))
@@ -470,11 +471,6 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             ? Registry.LocalMachine.OpenSubKey(WinlogonPath, true) ?? throw new InvalidOperationException("Cannot clean up temporary Windows sign-in.")
             : null;
 
-        void Disable()
-        {
-            key!.SetValue("AutoAdminLogon", "0", RegistryValueKind.String);
-            key.Flush();
-        }
         void Restore()
         {
             foreach (var saved in journal.Values)
@@ -485,21 +481,12 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             key!.Flush();
         }
 #if RD_NATIVE_DESKTOP
-        NativePowerJournal.Complete(journal.OneTimeLogin, step =>
-        {
-            switch (step)
-            {
-                case NativePowerJournal.Cleanup.Disable: Disable(); break;
-                case NativePowerJournal.Cleanup.ClearSecret: LogonSecret.Store(null); break;
-                case NativePowerJournal.Cleanup.Restore: Restore(); break;
-                case NativePowerJournal.Cleanup.ReleaseOwner: key!.DeleteValue(OwnedLogonMarker, false); break;
-                default: throw new InvalidDataException("Unexpected recovery transition.");
-            }
-        });
+        NativePowerJournal.Complete(key, Restore);
 #else
         if (journal.OneTimeLogin)
         {
-            Disable();
+            key!.SetValue("AutoAdminLogon", "0", RegistryValueKind.String);
+            key.Flush();
             LogonSecret.Store(null);
             Restore();
             EnsureRecoveryStart();
@@ -524,7 +511,6 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
             throw new InvalidDataException("Invalid power recovery journal.");
         return saved;
     }
-#endif
     private static void DisableOwnedOrphanLogin()
     {
         using var key = Registry.LocalMachine.OpenSubKey(WinlogonPath, true);
@@ -533,6 +519,7 @@ internal sealed class PrivilegedPowerManager(SupportConfiguration configuration,
         LogonSecret.Store(null); key.DeleteValue("AutoLogonCount", false); key.DeleteValue(OwnedLogonMarker, false);
         EnsureRecoveryStart();
     }
+#endif
 
     private void Save()
     {

@@ -37,6 +37,7 @@ public sealed partial class MainForm
         if (powerBusy || !(restart ? restartRemote : shutdownRemote).Enabled || client is not { } target) return;
         powerBusy = true; RefreshControllerControls();
         using var lifetime = new CancellationTokenSource(); powerLifetime = lifetime;
+        string originalFingerprint = target.Connection.Fingerprint;
         var priorLan = RemoteClient.IsLanAddress(target.Connection.DirectHost)
             ? new DirectEndpoint(target.Connection.DirectHost, target.Connection.DirectPort) : null;
         string id = Guid.NewGuid().ToString("N"), password = "";
@@ -48,9 +49,13 @@ public sealed partial class MainForm
                 .Deserialize<PowerPreflight>(Json.Options) ?? throw new InvalidDataException("Missing restart preflight.");
             automatic = preflight.ExpectedReturn == "existing_automatic_desktop";
             string expectation;
+#if RD_NATIVE_DESKTOP
+            bool supportsSavedSignIn = NativePower.Attended(new { check = "offer", restart, before = preflight }) == RestartSignInCheck.Ready;
+#else
             bool supportsSavedSignIn = restart && preflight.SignInScreenAvailable && !string.IsNullOrEmpty(preflight.BootId) &&
                 !string.IsNullOrEmpty(preflight.AccountSid);
-            RestartCredential? credential = supportsSavedSignIn ? new(root, target.Connection.Fingerprint, preflight.AccountSid) : null;
+#endif
+            RestartCredential? credential = supportsSavedSignIn ? new(root, originalFingerprint, preflight.AccountSid) : null;
             if (credential != null)
             {
                 using var entry = new RestartSignInForm(preflight.Machine, credential.SavedPin);
@@ -119,7 +124,7 @@ public sealed partial class MainForm
                         continuing = true;
                         bool restoreUnlocked = ShouldRestoreUnlocked(resumed);
                         if (!restoreUnlocked) diagnostics.Record("restart_sign_in_skipped", DiagnosticContext(), "previous_session_locked_or_unknown");
-                        await CompleteRestartInViewerAsync(target, priorLan, preflight, restoreUnlocked ? credential : null, progress, lifetime);
+                        await CompleteRestartInViewerAsync(target, priorLan, preflight, originalFingerprint, restoreUnlocked ? credential : null, progress, lifetime);
                         restored = true;
                         return;
                     }
@@ -197,10 +202,15 @@ public sealed partial class MainForm
     }
 
     internal static bool ShouldRestoreUnlocked(JsonElement resumed) =>
+#if RD_NATIVE_DESKTOP
+        resumed.ValueKind == JsonValueKind.Object && resumed.TryGetProperty("restoreUnlocked", out var unlocked) &&
+        NativePower.Attended(new { check = "restore", unlocked }) == RestartSignInCheck.Ready;
+#else
         resumed.ValueKind == JsonValueKind.Object && resumed.TryGetProperty("restoreUnlocked", out var restore) && restore.ValueKind == JsonValueKind.True;
+#endif
 
     private async Task CompleteRestartInViewerAsync(RemoteClient target, DirectEndpoint? priorLan, PowerPreflight before,
-        RestartCredential? credential, PowerProgressForm progress, CancellationTokenSource lifetime)
+        string originalFingerprint, RestartCredential? credential, PowerProgressForm progress, CancellationTokenSource lifetime)
     {
         var ct = lifetime.Token;
         if (priorLan == null || !await target.TryPreferDirectAsync([priorLan], ct, retryFailedRoutes: true))
@@ -224,7 +234,9 @@ public sealed partial class MainForm
                 try
                 {
                     var current = RemoteClient.Require(await target.CallAsync("power.preflight", ct: ct, seconds: 8)).Deserialize<PowerPreflight>(Json.Options);
-                    if (CheckRestartSignIn(before, current, true) == RestartSignInCheck.Ready)
+                    bool sameDevice = ReferenceEquals(client, target) &&
+                        string.Equals(target.Connection.Fingerprint, originalFingerprint, StringComparison.OrdinalIgnoreCase);
+                    if (CheckRestartSignIn(before, current, sameDevice) == RestartSignInCheck.Ready)
                         await AttendSignInAsync(target, before, credential, ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && IsOptionalRestartSignInFailure(ex)) { }
@@ -451,13 +463,9 @@ internal sealed partial class PowerProgressForm : Forms.Form
     private readonly Forms.ProgressBar? activity;
     private readonly Forms.Button cancel = new() { Name = "cancelPowerWait", AutoSize = true };
     private readonly Forms.Timer timer = new() { Interval = 250 };
-    private readonly DateTimeOffset started = DateTimeOffset.UtcNow;
     private readonly Action cancelOperation;
     private readonly bool restart;
-    private DateTimeOffset? deadline;
-    private TimeSpan deadlineDuration;
-    private bool closingAllowed, powerCountdown;
-    public bool Finished { get; private set; }
+    private bool closingAllowed;
     internal PowerProgressForm(bool restart, string expectation, Action cancelOperation)
     {
         this.restart = restart; this.cancelOperation = cancelOperation;
@@ -486,35 +494,43 @@ internal sealed partial class PowerProgressForm : Forms.Form
     }
     private void CancelOrClose()
     {
-        if (Finished) CloseAfterOperation();
-        else if (cancel.Enabled) { cancel.Enabled = false; cancelOperation(); }
+        switch (UpdateProgress(ProgressEvent.Cancel))
+        {
+            case ProgressAction.Close: CloseAfterOperation(); break;
+            case ProgressAction.Cancel: cancel.Enabled = false; cancelOperation(); break;
+        }
     }
     internal void SetDeadline(DateTimeOffset value, bool countdown)
     {
-        deadline = value; deadlineDuration = value - DateTimeOffset.UtcNow; powerCountdown = countdown;
-        cancel.Text = countdown ? UiText.Cancel : UiText.CancelReconnectWait;
+        UpdateProgress(countdown ? ProgressEvent.Countdown : ProgressEvent.Reconnect, value.UtcTicks);
+        cancel.Text = progress.Clock == ClockMode.Countdown ? UiText.Cancel : UiText.CancelReconnectWait;
         if (restart) FitRestartButton();
         RenderCountdown();
     }
     internal void SetStage(int stage, string message)
     {
-        if (restart) { RenderRestartStage(stage, message); return; }
+        UpdateProgress(ProgressEvent.Stage, stage);
+        if (restart) { RenderRestartStage(message); return; }
         string[] steps = [UiText.PreparingPowerOperation, UiText.ShutdownCountdown];
         stages!.Text = string.Join("\n", steps.Select((label, index) => (index < stage ? "✓  " : index == stage ? "›  " : "    ") + label));
         status.Text = message;
     }
     private void RenderCountdown()
     {
-        var remaining = deadline is { } value ? value - DateTimeOffset.UtcNow : TimeSpan.Zero;
-        if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+        UpdateProgress(ProgressEvent.Tick);
+        var remaining = TimeSpan.FromTicks(progress.Ticks);
         if (restart) { RenderRestartClock(remaining); return; }
-        countdown.Text = deadline == null ? UiText.Format(UiText.PowerElapsed, DateTimeOffset.UtcNow - started) :
-            UiText.Format(powerCountdown ? UiText.PowerCountdownRemaining : UiText.ReconnectTimeRemaining, remaining);
+        countdown.Text = UiText.Format(progress.Clock switch
+        {
+            ClockMode.Elapsed => UiText.PowerElapsed,
+            ClockMode.Countdown => UiText.PowerCountdownRemaining,
+            _ => UiText.ReconnectTimeRemaining
+        }, remaining);
     }
     internal void Complete(string message)
     {
-        Finished = true; timer.Stop();
-        if (restart) SetStage(6, message);
+        UpdateProgress(ProgressEvent.Finish); timer.Stop();
+        if (restart) RenderRestartStage(message);
         else { activity!.Style = Forms.ProgressBarStyle.Continuous; activity.Value = 100; status.Text = message; }
         countdown.Text = ""; cancel.Text = UiText.Close; cancel.Enabled = true;
         if (restart) FitRestartButton();

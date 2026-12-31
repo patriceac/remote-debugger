@@ -20,10 +20,22 @@ public sealed partial class AgentServer
         {
             if (request.Operation == "power.resume")
             {
+#if RD_NATIVE_DESKTOP
+                var decision = NativePower.Returning(new
+                {
+                    step = "resume", presented = Safety.Hash(request.Args.Str("ticket")),
+                    completed = completedRestartTicketHash, expected = restartAuthorization?.TicketHash,
+                    remaining = (restartAuthorization?.ExpiresUtc - DateTimeOffset.UtcNow)?.Ticks ?? 0
+                });
+                if (decision == NativePower.Reply.Complete)
+                    return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched, ready = true });
+                if (decision != NativePower.Reply.Resume || restartAuthorization == null)
+#else
                 if (completedRestartTicketHash != null && Safety.Equal(completedRestartTicketHash, Safety.Hash(request.Args.Str("ticket"))))
                     return Reply.Success(request.Id, new { resumed = true, binaryMatched = Session.BinaryMatched, ready = true });
                 if (restartAuthorization == null || restartAuthorization.ExpiresUtc <= DateTimeOffset.UtcNow ||
                     !Safety.Equal(restartAuthorization.TicketHash, Safety.Hash(request.Args.Str("ticket"))))
+#endif
                     return Reply.Failure(request.Id, "resume_denied", "Restart reconnect authorization is invalid or expired.");
                 // The ticket remains usable until the controller acknowledges a fresh, controllable desktop.
                 resumeAccepted = true; session.Observe();
@@ -33,9 +45,23 @@ public sealed partial class AgentServer
             }
             if (request.Operation == "power.ready")
             {
+#if RD_NATIVE_DESKTOP
+                bool worker = UnattendedSupport.IsWorker;
+                var decision = NativePower.Returning(new
+                {
+                    step = "ready", completed = completedRestartTicketHash != null, granted = restartAuthorization != null,
+                    accepted = resumeAccepted, worker,
+                    desktop = !worker && restartAuthorization != null && resumeAccepted && DesktopCapture.UserDesktopIsActive
+                });
+                if (decision == NativePower.Reply.Complete) return Reply.Success(request.Id, new { ready = true });
+                if (restartAuthorization == null || decision is not (NativePower.Reply.Pending or NativePower.Reply.Acknowledge))
+                    throw new InvalidOperationException("No resumed restart session.");
+                if (decision == NativePower.Reply.Pending)
+#else
                 if (completedRestartTicketHash != null) return Reply.Success(request.Id, new { ready = true });
                 if (restartAuthorization == null || !resumeAccepted) throw new InvalidOperationException("No resumed restart session.");
                 if (UnattendedSupport.IsWorker || !DesktopCapture.UserDesktopIsActive)
+#endif
                     return Reply.Failure(request.Id, "sign_in_pending", "Waiting for the unlocked Windows desktop.");
                 _ = await SupportPlatform.BrokerCallAsync("power.returned", new { }, ct);
                 completedRestartTicketHash = restartAuthorization.TicketHash;

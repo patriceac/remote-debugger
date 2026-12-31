@@ -1,4 +1,7 @@
 using System.Drawing.Drawing2D;
+#if RD_NATIVE_DESKTOP
+using System.Runtime.InteropServices;
+#endif
 using RemoteDebugger.Core;
 using Forms = System.Windows.Forms;
 
@@ -40,6 +43,14 @@ internal sealed class RestartSignInForm : Forms.Form
     internal RestartSignInForm(string machine, bool? savedPin)
     {
         this.savedPin = savedPin;
+#if RD_NATIVE_DESKTOP
+        Advance(DialogEvent.Open);
+        string statusKey = Key(view.Status), hintKey = Key(view.Hint), changeKey = Key(view.Change);
+#else
+        string statusKey = savedPin switch { true => "SavedPin", false => "SavedPassword", _ => "NoSavedSignIn" };
+        string hintKey = savedPin switch { true => "KeepPin", false => "KeepPassword", _ => "WithoutCredential" };
+        string changeKey = savedPin.HasValue ? "ChangeSavedSignIn" : "AddSavedSignIn";
+#endif
         Text = "Remote Debugger";
         Name = "prepareWindowsSignIn";
         StartPosition = Forms.FormStartPosition.CenterParent;
@@ -54,13 +65,13 @@ internal sealed class RestartSignInForm : Forms.Form
         ClientSize = new(DialogWidth, 342);
 
         title.Text = UiText.Format(T("RestartTitle"), machine);
-        saved.Text = UiText.Format(T(savedPin switch { true => "SavedPin", false => "SavedPassword", _ => "NoSavedSignIn" }), Environment.MachineName);
+        saved.Text = UiText.Format(T(statusKey), Environment.MachineName);
         after.Text = T("AfterRestart");
         unlocked.Text = T("PreviouslyUnlocked");
         locked.Text = T("PreviouslyLocked");
         lockedResult.Text = T("LockedResult");
         method.Text = T("Method");
-        hint.Text = T(savedPin switch { true => "KeepPin", false => "KeepPassword", _ => "WithoutCredential" });
+        hint.Text = T(hintKey);
         hint.ForeColor = Color.FromArgb(98, 108, 119);
         pin.Text = T("Pin");
         password.Text = T("Password");
@@ -74,7 +85,7 @@ internal sealed class RestartSignInForm : Forms.Form
         field.TabIndex = 2;
         editor.Controls.AddRange([method, pin, password, entryLabel, field, hint]);
 
-        change = Button("changeSavedSignIn", T(savedPin.HasValue ? "ChangeSavedSignIn" : "AddSavedSignIn"), LightCanvas, ForeColor);
+        change = Button("changeSavedSignIn", T(changeKey), LightCanvas, ForeColor);
         change.TextAlign = ContentAlignment.MiddleLeft;
         change.TabIndex = 0;
         change.Paint += (_, e) =>
@@ -87,7 +98,12 @@ internal sealed class RestartSignInForm : Forms.Form
         };
         change.Click += (_, _) =>
         {
+#if RD_NATIVE_DESKTOP
+            Advance(DialogEvent.Toggle);
+            SetExpanded(view.Expanded != 0);
+#else
             SetExpanded(!expanded);
+#endif
             if (expanded) secret.Focus(); else change.Focus();
         };
 
@@ -120,7 +136,11 @@ internal sealed class RestartSignInForm : Forms.Form
         ActiveControl = cancel;
         ready = true;
         AppTheme.Apply(this);
+#if RD_NATIVE_DESKTOP
+        SetExpanded(view.Expanded != 0);
+#else
         SetExpanded(!savedPin.HasValue);
+#endif
         Shown += (_, _) =>
         {
             PerformLayout();
@@ -144,10 +164,31 @@ internal sealed class RestartSignInForm : Forms.Form
         new() { Name = name, Text = text, BackColor = background, ForeColor = ink, DialogResult = result, Cursor = Forms.Cursors.Hand,
             UseMnemonic = false, UseVisualStyleBackColor = false, FlatStyle = Forms.FlatStyle.Flat, FlatAppearance = { BorderSize = 0 } };
 
+#if RD_NATIVE_DESKTOP
+    private enum DialogEvent { Open, Toggle, Refresh }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct View
+    {
+        internal int Expanded, Pin;
+        internal nint Status, Hint, Change, Label, Outcome;
+    }
+
+    private delegate void Step(ref View state, int saved, DialogEvent action, int pin, int filled);
+    private static readonly Step Next = NativeFrames.Export<Step>("rd_restart_dialog");
+    private View view;
+    private static string Key(nint key) => Marshal.PtrToStringUTF8(key) ?? throw new InvalidDataException();
+    private void Advance(DialogEvent action) =>
+        Next(ref view, savedPin switch { true => 2, false => 1, _ => 0 }, action, pin.Checked ? 1 : 0, secret.TextLength != 0 ? 1 : 0);
+    private void ResetMethod()
+    {
+        if (view.Pin != 0) pin.Checked = true; else password.Checked = true;
+    }
+#else
     private void ResetMethod()
     {
         if (savedPin == true) pin.Checked = true; else password.Checked = true;
     }
+#endif
 
     private void SetExpanded(bool value)
     {
@@ -159,6 +200,19 @@ internal sealed class RestartSignInForm : Forms.Form
         Invalidate();
     }
 
+#if RD_NATIVE_DESKTOP
+    private void UpdateEditor()
+    {
+        UpdateOutcome();
+        entryLabel.Text = secret.AccessibleName = T(Key(view.Label));
+    }
+
+    private void UpdateOutcome()
+    {
+        Advance(DialogEvent.Refresh);
+        unlockedResult.Text = T(Key(view.Outcome));
+    }
+#else
     private void UpdateEditor()
     {
         entryLabel.Text = secret.AccessibleName = T(pin.Checked
@@ -168,6 +222,7 @@ internal sealed class RestartSignInForm : Forms.Form
     }
 
     private void UpdateOutcome() => unlockedResult.Text = T(savedPin.HasValue || Replacement != null ? "AutomaticResult" : "LockedResult");
+#endif
 
     private int HeightFor(WorkspaceLabel label, int width, int minimum) =>
         Math.Max(Px(minimum), label.GetPreferredSize(new(Math.Max(1, width), 0)).Height);
