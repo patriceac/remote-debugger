@@ -1,16 +1,23 @@
 # Release acceptance matrix
 
-This matrix defines what a Release acceptance run must prove. A broker success
+This matrix describes the historical Windows guest interoperability suite.
+The current Rust build and unit tests run independently with
+`./scripts/Build.ps1 -RunTests`. The optional Lab compiles against archived
+0.12.6 assemblies and checks the guest executable you explicitly supply.
+Its WinForms checks apply to that historical UI. A broker success
 is evidence that the isolated guest was launched and cleaned up; it is not an
 application pass. The Lab writes one `lab-result.json` per guest. Each check
 has a `status` of `pass`, `fail`, or `blocked`, and records the evidence that
 supports that status. A blocked check is never represented as a passing check.
 
-The normal network run is two concurrent Release requests in the same
-`IsolatedTestNet` cohort:
+The network run uses two concurrent requests in the same `IsolatedTestNet`
+cohort. Set `$referenceDirectory` to the archived 0.12.6 Release assembly
+directory with dependencies. Set `$guestApplication` to the intended guest
+executable. The Lab builder creates a fresh payload under
+`artifacts/compatibility` and selects it for subsequent guest tests.
 
 ```powershell
-./scripts/Build.ps1 -IncludeLab -Sign
+./scripts/Build-CompatibilityLab.ps1 -PreviousClient $referenceDirectory -Application $guestApplication
 ./scripts/Test-HyperV.ps1 -Role Both -Scope Runtime -Cohort remote-debugger-acceptance
 ```
 
@@ -66,11 +73,13 @@ are explicitly blocked if the guest cannot run `powercfg /requests` with
 the required Windows privileges. The normal Loopback run also leaves viewing
 running for more than five minutes to check automatic stream renewal.
 
-The signed update fixtures are built separately and are used only by the
-provisioned update runs:
+The provisioned update runs use archived, signed acceptance images. Set
+`$fixtureArchive` to the folder containing `older`, `newer` and `same-version`.
+For `SameVersion`, supply a different 0.2.0 build as `$guestApplication`
+when building the Lab. Import the fixtures after selecting the Lab payload.
 
 ```powershell
-./scripts/Build-UpdateFixtures.ps1
+./scripts/Build-UpdateFixtures.ps1 -Archive $fixtureArchive
 ./scripts/Test-HyperV.ps1 -Role Both -Scope Provisioned -UpdateVariant Upgrade -Cohort remote-debugger-acceptance
 ./scripts/Test-HyperV.ps1 -Role Both -Scope Provisioned -UpdateVariant Downgrade -Cohort remote-debugger-acceptance
 ./scripts/Test-HyperV.ps1 -Role Both -Scope Provisioned -UpdateVariant SameVersion -Cohort remote-debugger-acceptance
@@ -84,8 +93,9 @@ pair; `SameVersion` uses the signed same-version/different-build fixture; and
 candidate process before its startup health acknowledgement, then checks the
 authenticated rollback snapshot. The fixture manifest records every hash.
 
-Only `Build-UpdateFixtures.ps1` enables `REMOTEDEBUGGER_UPDATE_ACCEPTANCE`.
-Those binaries trust the disposable public test authority; the Lab enrolls
+The import checks exact executable hashes and publisher fingerprints against
+`tests/RemoteDebugger.Lab/update-fixtures.json`. It never builds or signs a
+client. The archived images trust the disposable test authority. The Lab enrolls
 its matching public test credential in the guest controller's temporary data
 root for Upgrade/Rollback. Normal releases reject that credential. No real
 administrator key is exported, and these fixtures must not be distributed as releases.

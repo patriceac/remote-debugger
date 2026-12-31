@@ -2,10 +2,9 @@
 use crate::startup::{ENROLLED, FEED, Probe, READY, TRIAL};
 use rd_update_job::file_version;
 use std::{
-    ffi::{CStr, OsStr, OsString, c_char},
+    ffi::{CStr, OsStr, OsString},
     os::windows::ffi::OsStrExt,
     path::Path,
-    ptr,
 };
 use windows_service::{
     service::{ServiceAccess, ServiceState, UserEventCode},
@@ -76,30 +75,24 @@ pub(super) fn check_now(read: Probe) -> Check {
     Ok(())
 }
 
-// The host copies this static error text. Null means the SCM accepted the request.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_update_check_now(read: Probe) -> *const c_char {
-    check_now(read).err().map_or(ptr::null(), CStr::as_ptr)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn only_a_committed_enrolled_host_and_exact_registration_are_eligible() {
-        extern "system" fn committed(fact: i32) -> i32 {
+        fn committed(fact: i32) -> i32 {
             i32::from(matches!(fact, READY | ENROLLED))
         }
-        extern "system" fn pending(fact: i32) -> i32 {
+        fn pending(fact: i32) -> i32 {
             i32::from(fact == FEED || committed(fact) == 1)
         }
-        extern "system" fn missing(_: i32) -> i32 {
+        fn missing(_: i32) -> i32 {
             -1
         }
-        assert!(ready(committed).is_ok());
-        assert!(ready(pending).is_err());
-        assert!(ready(missing).is_err());
+        assert!(ready(&committed).is_ok());
+        assert!(ready(&pending).is_err());
+        assert!(ready(&missing).is_err());
         let exe = Path::new(r"C:\Program Files\RemoteDebugger\Updater\RemoteDebugger.Updater.exe");
         let command = format!("\"{}\"", exe.display());
         assert!(registered(OsStr::new(&command.to_lowercase()), exe));

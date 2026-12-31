@@ -1,6 +1,5 @@
 //! Run the existing UI Automation operations out of process. A stalled provider
 //! cannot block the receiver, and no UIA object crosses the helper boundary.
-use crate::identity::Emit;
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -26,7 +25,6 @@ use windows_sys::Win32::{
 };
 
 mod automation;
-type Cancelled = extern "system" fn() -> i32;
 const MAX_JOB: usize = 8 * 1024 * 1024;
 
 fn read(path: &Path) -> io::Result<Value> {
@@ -59,7 +57,7 @@ fn reply(result: io::Result<Value>) -> Value {
     }
 }
 
-fn launch(request: &Value, cancel: Cancelled) -> io::Result<Value> {
+fn launch(request: &Value, current: &dyn Fn() -> bool) -> io::Result<Value> {
     let root = request["root"]
         .as_str()
         .ok_or(io::ErrorKind::InvalidInput)?;
@@ -78,7 +76,7 @@ fn launch(request: &Value, cancel: Cancelled) -> io::Result<Value> {
     )?;
     let path = file.into_temp_path();
     let result = TempPath::try_from_path(path.with_extension("result"))?;
-    if cancel() != 0 {
+    if !current() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     // Cancel the helper and its descendants together, as Process.Kill(true)
@@ -104,7 +102,7 @@ fn launch(request: &Value, cancel: Cancelled) -> io::Result<Value> {
         if wait == WAIT_OBJECT_0 {
             break;
         }
-        if wait != WAIT_TIMEOUT || cancel() != 0 {
+        if wait != WAIT_TIMEOUT || !current() {
             if unsafe { TerminateJobObject(group.as_raw_handle(), 1) } == 0 {
                 let _ = child.kill();
             }
@@ -120,27 +118,36 @@ fn launch(request: &Value, cancel: Cancelled) -> io::Result<Value> {
     Ok(answer)
 }
 
-/// # Safety
-/// The caller lends a readable UTF-8 request and synchronous callbacks for
-/// this call only. The reply is copied before the output callback returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_ui_job(
-    data: *const u8,
-    len: usize,
-    cancel: Cancelled,
-    emit: Emit,
-) -> i32 {
-    if data.is_null() || !(1..=MAX_JOB).contains(&len) || cancel() != 0 {
-        return 0;
+/// Keep UI automation providers inside the existing cancellable helper.
+pub(crate) fn run(
+    root: &Path,
+    operation: &str,
+    args: &Value,
+    current: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    if !matches!(operation, "ui.inspect" | "ui.click") || !root.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    let Ok(request) =
-        serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, len) })
-    else {
-        return 0;
-    };
-    let answer = launch(&request, cancel).unwrap_or_else(|e| reply(Err(e)));
-    let out = answer.to_string();
-    emit(out.as_ptr(), out.len())
+    if !current() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let request = json!({"root":root,"operation":operation,"args":args});
+    if serde_json::to_vec(&request)?.len() > MAX_JOB {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut answer = launch(&request, current)?;
+    if !current() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if answer["ok"] != true {
+        return Err(io::Error::other(
+            answer["message"]
+                .as_str()
+                .unwrap_or("UI automation failed.")
+                .to_owned(),
+        ));
+    }
+    Ok(answer["data"].take())
 }
 
 fn validate(job: &Value, now: OffsetDateTime) -> io::Result<&str> {

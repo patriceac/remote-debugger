@@ -271,10 +271,9 @@ pub fn verify_credential(credential: &Value, authority: &str, at: i64) -> io::Re
 mod tests {
     use super::*;
     use crate::PhoneQr;
-    use std::process::Stdio;
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-        process::Command,
+    use x509_parser::{
+        der_parser::der::parse_der_octetstring,
+        prelude::{FromDer, X509Certificate},
     };
 
     fn public(key: &SecretKey) -> String {
@@ -354,30 +353,111 @@ mod tests {
         assert!(PhoneQr::parse(&data, None).is_err());
     }
 
-    #[tokio::test]
-    #[ignore = "requires local RemoteDebugger.Core release assembly and PowerShell 7"]
-    async fn envelope_is_accepted_by_the_shipped_managed_verifier() {
-        tokio::time::timeout(std::time::Duration::from_secs(20),async{
-            let mut child=Command::new("pwsh")
-                .args(["-NoProfile","-NonInteractive","-File","tests/phone-peer.ps1"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-            let text=BufReader::new(child.stdout.take().unwrap()).lines().next_line().await.unwrap().unwrap();
-            let keys:Value=serde_json::from_str(&text).unwrap();
-            let now=super::super::now();
-            let mut request=matched();
-            request["publicKey"]=keys["publicKey"].clone();
-            request["encryptionKey"]=keys["encryptionKey"].clone();
-            request["controllerPairing"]=json!(true);
-            let phone=Candidate::parse(request).unwrap().unwrap();
-            let authority=ephemeral();
-            let envelope=|control,list|seal(&authority,&phone,"https://example.test",&"A".repeat(64),now,control,list).unwrap();
-            let test=json!({"authority":public(&authority),"expires":now+LIFETIME,"receiver":envelope(false,None),
-                "controller":envelope(true,Some(vec![json!({"name":"Test PC"})])),
-                "large":envelope(true,Some(vec![json!({"name":"Test PC".repeat(1200)})]))});
-            let mut stdin=child.stdin.take().unwrap();
-            stdin.write_all(format!("{test}\n").as_bytes()).await.unwrap();
-            drop(stdin);
-            assert!(child.wait().await.unwrap().success());
-        }).await.unwrap()
+    #[test]
+    fn phone_opens_signed_envelopes_with_only_the_requested_role() {
+        let authority = ephemeral();
+        let signing = public(&ephemeral());
+        let exchange = ephemeral();
+        let encryption = public(&exchange);
+        let group = "A".repeat(64);
+        let now = super::super::now();
+        let expires = now + LIFETIME;
+        let mut request = matched();
+        request["publicKey"] = json!(signing);
+        request["encryptionKey"] = json!(encryption);
+        request["controllerPairing"] = json!(true);
+        let phone = Candidate::parse(request).unwrap().unwrap();
+        let context = format!("RemoteDebugger.MobileEnrollment.v1|{signing}|{encryption}");
+        for (control, roster) in [
+            (false, None),
+            (true, Some("Test PC".to_owned())),
+            (true, Some("Test PC".repeat(1200))),
+        ] {
+            let computers = roster.as_ref().map(|name| vec![json!({"name":name})]);
+            let envelope = seal(
+                &authority,
+                &phone,
+                "https://example.test",
+                &group,
+                now,
+                control,
+                computers,
+            )
+            .unwrap();
+            let field = |key: &str| envelope[key].as_str().unwrap();
+            assert_eq!(field("format"), "RemoteDebugger.MobileEnrollment.v1");
+            assert!(serde_json::to_vec(&envelope).unwrap().len() <= 8192);
+            let signed = ["format", "ephemeralKey", "nonce", "ciphertext"]
+                .map(field)
+                .join("|");
+            let signature =
+                Signature::from_slice(&STANDARD.decode(field("signature")).unwrap()).unwrap();
+            VerifyingKey::from(authority.public_key())
+                .verify(signed.as_bytes(), &signature)
+                .unwrap();
+            let sender = public_key(field("ephemeralKey")).unwrap();
+            let shared = diffie_hellman(exchange.to_nonzero_scalar(), sender.as_affine());
+            let key = Zeroizing::new(<[u8; 32]>::from(
+                Sha256::new()
+                    .chain_update(shared.raw_secret_bytes())
+                    .chain_update(context.as_bytes())
+                    .finalize(),
+            ));
+            let aes = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &*key).unwrap());
+            let nonce = Nonce::try_assume_unique_for_key(&STANDARD.decode(field("nonce")).unwrap())
+                .unwrap();
+            let mut ciphertext = Zeroizing::new(STANDARD.decode(field("ciphertext")).unwrap());
+            let payload = aes
+                .open_in_place(nonce, Aad::from(context.as_bytes()), &mut ciphertext)
+                .unwrap();
+            let access: Value = serde_json::from_slice(payload).unwrap();
+            assert_eq!(
+                access["internet"],
+                json!({"groupId":group,"relayUrl":"https://example.test"})
+            );
+            if !control {
+                assert_eq!(access["role"], "receiver");
+                assert_eq!(access["relayBinding"], group);
+                assert_eq!(access["expiresUnix"], expires);
+                for name in ["certificate", "credential", "computers"] {
+                    assert!(access.get(name).is_none());
+                }
+                continue;
+            }
+            assert_eq!(access["role"], "controller");
+            if roster.as_deref() == Some("Test PC") {
+                assert_eq!(access["computers"], json!([{"name":"Test PC"}]));
+            } else {
+                assert!(access["computers"].is_null());
+            }
+            let der = STANDARD
+                .decode(access["certificate"].as_str().unwrap())
+                .unwrap();
+            let (remaining, leaf) = X509Certificate::from_der(&der).unwrap();
+            assert!(remaining.is_empty());
+            assert_eq!(STANDARD.encode(leaf.public_key().raw), signing);
+            assert_eq!(leaf.validity().not_after.timestamp(), expires);
+            assert!(!leaf.basic_constraints().unwrap().unwrap().value.ca);
+            let usage = leaf.extended_key_usage().unwrap().unwrap();
+            assert!(
+                usage.critical
+                    && usage.value.client_auth
+                    && !usage.value.server_auth
+                    && !usage.value.any
+            );
+            let ext = leaf
+                .extensions()
+                .iter()
+                .find(|e| e.oid.to_id_string() == "1.3.6.1.4.1.57264.45832.1")
+                .unwrap();
+            let (rest, encoded) = parse_der_octetstring(ext.value).unwrap();
+            assert!(rest.is_empty());
+            let member: Value = serde_json::from_slice(encoded.as_slice().unwrap()).unwrap();
+            assert_eq!(member, access["credential"]);
+            assert_eq!(member["publicKey"], signing);
+            assert_eq!(member["expiresUnix"], expires);
+            assert_eq!(member["relayBinding"], group);
+            verify_credential(&member, &public(&authority), now).unwrap();
+        }
     }
 }

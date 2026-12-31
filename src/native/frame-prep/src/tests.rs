@@ -19,7 +19,7 @@ fn row(y: usize, h: usize, stride: i32) -> usize {
 }
 
 #[test]
-fn half_matches_the_managed_round_once_rule_in_both_orientations() {
+fn half_rounds_once_in_both_orientations() {
     for w in [1, 3, 7, 8, 9, 15, 16, 19, 23, 31, 32, 33, 65, 1919] {
         for (src_sign, dst_sign) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
             let h = 3;
@@ -62,8 +62,7 @@ fn half_matches_the_managed_round_once_rule_in_both_orientations() {
 }
 
 #[test]
-fn scans_and_copies_ignore_padding_but_distinguish_alpha_from_visible_rgb() {
-    assert_eq!(has_visible_pixels(&[1, 2, 3]), None);
+fn scans_and_copies_ignore_padding_and_count_alpha() {
     for w in [1, 7, 8, 9, 31, 32, 33, 163] {
         for padding in [0, 5] {
             let pitch = w * 4 + padding;
@@ -81,26 +80,21 @@ fn scans_and_copies_ignore_padding_but_distinguish_alpha_from_visible_rgb() {
                 assert_eq!(frame_empty(src, s, width, 3), 1);
                 *src.add(3) = 255;
                 assert_eq!(frame_empty(src, s, width, 3), 0);
-                assert_eq!(rd_frame_visible(src, s, width, 3), 0);
+                *src.add(3) = 0;
                 for x in 0..w {
-                    *src.add(x * 4) = if x % 16 == 0 { 1 } else { 16 };
+                    let tail = src.add(pitch * 2 + x * 4);
+                    *tail = 1;
+                    assert_eq!(frame_empty(src, s, width, 3), 0);
+                    *tail = 0;
                 }
-                assert_eq!(rd_frame_visible(src, s, width, 3), 0);
-                for channel in 0..3 {
-                    for x in 0..w {
-                        let tail = src.add(pitch * 2 + x * 4 + channel);
-                        *tail = 17;
-                        assert_eq!(rd_frame_visible(src, s, width, 3), 1);
-                        *tail = 0;
-                    }
-                }
+                *src.add(3) = 255;
                 assert_eq!(rd_frame_copy(src, s, dst, -s, width, 3), 1);
                 for y in 0..3 {
                     let from = 1 + y * pitch;
                     let to = 1 + (2 - y) * pitch;
                     assert_eq!(&a[from..from + w * 4], &b[to..to + w * 4]);
                 }
-                assert_eq!(rd_frame_visible(dst, -s, width, 3), 0);
+                assert_eq!(frame_empty(dst, -s, width, 3), 0);
                 if padding != 0 {
                     assert_eq!(*dst.add(4 * w), 0x55);
                 }
@@ -215,50 +209,41 @@ fn jpeg_preserves_rgbx_crop_negative_pitch_and_bilinear_scaling() {
     let frame = rd_video::Frame::from_bgra(w as u32, h as u32, packed).unwrap();
     for (tw, th, quality) in [(643, 365, 101), (320, 182, -1)] {
         let expected = frame.jpeg(tw as u32, quality.clamp(30, 95) as u32).unwrap();
-        let (mut packet, mut elapsed) = (ptr::null_mut(), 0.0);
-        unsafe {
-            let len = jpeg::rd_frame_jpeg_encode(
+        let (packet, elapsed) = unsafe {
+            rd_video::encode_bitmap_jpeg(
                 bottom_up.as_ptr().add((h - 1) * pitch + 12),
                 -(pitch as i32),
-                w as i32,
-                h as i32,
-                0,
-                tw,
-                th,
+                [w as i32, h as i32],
+                false,
+                [tw, th],
                 quality,
-                &mut packet,
-                &mut elapsed,
-            );
-            assert_eq!(len as usize, expected.len());
-            assert_eq!(slice::from_raw_parts(packet, len as usize), expected);
-            assert!(elapsed.is_finite() && elapsed >= 0.0);
-            jpeg::rd_frame_jpeg_free(packet, len);
+            )
         }
+        .unwrap();
+        assert_eq!(packet, expected);
+        assert!(elapsed.is_finite() && elapsed >= 0.0);
     }
 }
 
 #[test]
-fn jpeg_refuses_truncated_rows_and_oversize_packets_without_returning_a_pointer() {
+fn jpeg_refuses_truncated_rows_and_oversize_packets() {
     let noisy = data(2048 * 2048 * 4);
-    for (stride, expected) in [(8191, -1), (8192, -2)] {
-        let (mut packet, mut elapsed) = (ptr::dangling_mut(), -1.0);
-        let result = unsafe {
-            jpeg::rd_frame_jpeg_encode(
+    for stride in [8191, 8192] {
+        let error = unsafe {
+            rd_video::encode_bitmap_jpeg(
                 noisy.as_ptr(),
                 stride,
-                2048,
-                2048,
-                0,
-                2048,
-                2048,
+                [2048, 2048],
+                false,
+                [2048, 2048],
                 95,
-                &mut packet,
-                &mut elapsed,
             )
-        };
-        assert_eq!(result, expected);
-        assert!(packet.is_null());
-        assert_eq!(elapsed, 0.0);
+        }
+        .unwrap_err();
+        assert_eq!(
+            error.kind() == std::io::ErrorKind::FileTooLarge,
+            stride == 8192
+        );
     }
 }
 
@@ -271,7 +256,7 @@ fn invalid_layouts_are_rejected_before_writing() {
         assert_eq!(rd_frame_copy_half(p, 16, p.add(32), 8, i32::MAX, 1), -1);
         assert_eq!(rd_frame_copy(p, 7, p.add(32), 8, 2, 1), -1);
         assert_eq!(frame_empty(p, i32::MIN, 1, 1), -1);
-        assert_eq!(rd_frame_visible(p, 4, 1, 0), -1);
+        assert_eq!(frame_empty(p, 4, 1, 0), -1);
     }
     assert_eq!(bytes, [42; 64]);
 }
@@ -300,7 +285,7 @@ fn benchmark() {
             black_box(equal(black_box(&input), &copy));
         });
         let scan = median(|| {
-            black_box(has_visible_pixels(black_box(&dark)));
+            black_box(any(black_box(&dark)));
         });
         let half = median(|| unsafe {
             black_box(rd_frame_copy_half(

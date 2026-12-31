@@ -1,5 +1,4 @@
-//! Typed operations of the desktop CLI. Unknown verbs are left to the
-//! existing signed client before reading input or contacting a device.
+//! Shared CLI operations for the desktop launcher and Windows host.
 use rd_controller::{Controller, Peer};
 use serde_json::{Value, json};
 use std::{io, path::Path, sync::atomic::AtomicBool};
@@ -16,6 +15,7 @@ mod wake;
 mod worker;
 pub use attached::{SavedScope, save_screenshot};
 pub use call::diagnostic;
+pub use platform::preflight as platform_preflight;
 pub use reports::recent_errors;
 pub use worker::{
     WORKER_LINE_BYTES, parse_worker_line, run_worker, run_worker_dispatch, run_worker_with,
@@ -38,8 +38,7 @@ pub fn connected(request: &Value, root: &Path, cancel: &AtomicBool) -> Option<io
 }
 
 fn discovery(mut peers: Vec<Peer>, fallback: bool) -> Value {
-    // PeerDiscovery.FindAsync lists LAN replies before relay-only invitations.
-    // The controller has already reconciled identities in roster order.
+    // Keep LAN replies first, preserving the reconciled roster order.
     peers.sort_by_key(|peer| peer.host.eq_ignore_ascii_case(&peer.support_id));
     let rows = peers
         .into_iter()
@@ -75,7 +74,12 @@ fn query(verb: &str, root: &Path, option: Option<&str>) -> io::Result<(Value, i3
         }
         "auto-wan" => {
             let enabled = preferences::auto_wan(root, option)?;
-            Ok((json!({"ok":true,"enabled":enabled}), 0))
+            Ok((
+                json!({"ok":true,"enabled":enabled,"preferenceOnly":true,
+                "routerMappingAvailable":false,
+                "message":"This setting is local. This Windows receiver does not map router ports."}),
+                0,
+            ))
         }
         "discover" => {
             let (peers, fallback) = Controller::open(root)?.discover_presence_with_fallback()?;
@@ -170,12 +174,10 @@ pub fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     let plain = args.iter().skip(2).all(|s| !s.starts_with("--"));
     match (verb, args.len()) {
         ("help", _) if plain => {
-            // Windows Console.WriteLine ends each command with CRLF. Embedded
-            // linefeeds in the two longer help messages are literal LF.
             let help = include_str!("help.txt")
-                .trim_end()
-                .replace("\r\n", "\n")
-                .replace("\nRemoteDebugger cli ", "\r\nRemoteDebugger cli ");
+                .lines()
+                .collect::<Vec<_>>()
+                .join("\r\n");
             return Some((0, format!("{help}\r\n")));
         }
         ("check-video", _) if plain => {
@@ -251,8 +253,10 @@ mod tests {
         let (exit, help) = run("cli");
         assert_eq!(exit, 0);
         assert_eq!(run("cli help discover").1, help);
-        assert_eq!(help.matches("\r\n").count(), 3);
-        assert_eq!(help.lines().count(), 5);
+        assert_eq!(help.matches("\r\n").count(), help.lines().count());
+        assert!(
+            help.contains("local preference only") && help.contains("cannot update another PC")
+        );
         for line in [
             "cli auto-wan",
             "cli auto-wan STATUS",
@@ -342,7 +346,11 @@ mod tests {
         assert_eq!(run("status").1["enabled"], true);
         assert!(!root.exists());
         for arg in ["off", "off", "on", "on"] {
-            assert_eq!(run(arg), (0, json!({"ok":true,"enabled":arg == "on"})));
+            let (code, response) = run(arg);
+            assert_eq!(code, 0);
+            assert_eq!(response["enabled"], arg == "on");
+            assert_eq!(response["preferenceOnly"], true);
+            assert_eq!(response["routerMappingAvailable"], false);
             assert_eq!(run("status").1["enabled"], arg == "on");
         }
         let marker = root.join("automatic-wan.disabled");

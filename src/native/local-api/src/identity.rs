@@ -74,6 +74,16 @@ pub fn machine_name() -> io::Result<String> {
     Ok(String::from_utf16_lossy(&name[..len as usize]))
 }
 
+/// The workspace keeps its writing end open until sync exits. Require the
+/// pipe server to be the OS-reported parent in this same Windows logon.
+/// The caller separately holds both images of the committed release.
+pub fn desktop_parent(parent: u32) -> io::Result<OwnedHandle> {
+    let (process, owner) =
+        Identity::current()?.verify_peer(&std::io::stdin(), Some(parent), None)?;
+    installed_workspace(&owner, &product()?)?;
+    Ok(process)
+}
+
 pub struct Identity {
     sid: String,
     pub session: u32,
@@ -169,6 +179,7 @@ impl Identity {
 
     pub fn verify(&self, pipe: &impl AsRawHandle, hello: Option<u32>) -> io::Result<OwnedHandle> {
         self.verify_peer(pipe, hello, Some(&self.image))
+            .map(|(process, _)| process)
     }
 
     // Legacy workspace shortcuts can restore a panel across installation
@@ -179,6 +190,7 @@ impl Identity {
         hello: Option<u32>,
     ) -> io::Result<OwnedHandle> {
         self.verify_peer(pipe, hello, None)
+            .map(|(process, _)| process)
     }
 
     // The standalone and in-process workspaces use the same Rust window
@@ -212,7 +224,7 @@ impl Identity {
         pipe: &impl AsRawHandle,
         hello: Option<u32>,
         expected_image: Option<&[u16]>,
-    ) -> io::Result<OwnedHandle> {
+    ) -> io::Result<(OwnedHandle, Self)> {
         let mut pid = 0;
         let mut session = 0;
         // SAFETY: the connected pipe remains open through both kernel queries.
@@ -254,7 +266,7 @@ impl Identity {
                     "Use the same Remote Debugger installation and Windows session as the desktop.",
                 ));
             }
-            Ok(process)
+            Ok((process, other))
         }
     }
 
@@ -373,11 +385,13 @@ pub fn support_paths() -> io::Result<(PathBuf, PathBuf)> {
 }
 
 fn installed_desktop() -> io::Result<PathBuf> {
-    let this = Identity::current()?;
+    installed_workspace(&Identity::current()?, &product()?)
+}
+
+fn installed_workspace(this: &Identity, folder: &Path) -> io::Result<PathBuf> {
     if this.elevated {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let folder = product()?;
     for name in ["RemoteDebugger.exe", "RemoteDebugger.Desktop.exe"] {
         let path = folder.join(name);
         if same_path(
@@ -431,9 +445,64 @@ pub fn wake_self() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_uses_the_inherited_pipe_and_rejects_an_unrelated_pid() -> io::Result<()> {
+        const PARENT: &str = "RD_TEST_SYNC_PARENT";
+        if let Ok(value) = std::env::var(PARENT) {
+            let pid = value.parse::<u32>().unwrap();
+            let me = Identity::current()?;
+            let input = std::io::stdin();
+            assert!(me.verify(&input, Some(pid.wrapping_add(1))).is_err());
+            let _held = me.verify(&input, Some(pid))?;
+            // This test executable is not an installed workspace.
+            assert!(desktop_parent(pid).is_err());
+            return Ok(());
+        }
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "identity::tests::sync_uses_the_inherited_pipe_and_rejects_an_unrelated_pid",
+            ])
+            .env(PARENT, std::process::id().to_string())
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let _channel = child.stdin.take();
+        assert!(child.wait()?.success());
+        Ok(())
+    }
+
+    #[test]
+    fn support_sync_accepts_only_the_two_installed_standard_user_workspaces() {
+        let folder = Path::new(r"C:\Program Files\RemoteDebugger");
+        let mut owner = Identity {
+            sid: "S-1-5-21-555".into(),
+            session: 42,
+            elevated: false,
+            image: vec![],
+        };
+        for name in ["RemoteDebugger.exe", "RemoteDebugger.Desktop.exe"] {
+            let path = folder.join(name);
+            owner.image = path.as_os_str().encode_wide().collect();
+            assert_eq!(installed_workspace(&owner, folder).unwrap(), path);
+            owner.elevated = true;
+            assert!(installed_workspace(&owner, folder).is_err());
+            owner.elevated = false;
+        }
+        for path in [
+            folder.join("RemoteDebugger.Tray.exe"),
+            folder.join("RemoteDebugger.exe.old"),
+            PathBuf::from(r"C:\Other\RemoteDebugger.Desktop.exe"),
+            PathBuf::from(r"C:\Other\RemoteDebugger.exe"),
+        ] {
+            owner.image = path.as_os_str().encode_wide().collect();
+            assert!(installed_workspace(&owner, folder).is_err());
+        }
+    }
+
     #[test]
     fn tray_and_windows_workspace_agree_on_the_user_and_session() {
-        let identity = Identity {
+        let mut identity = Identity {
             sid: "S-1-5-21-555".into(),
             session: 42,
             elevated: false,
@@ -443,5 +512,23 @@ mod tests {
             identity.name(None).unwrap(),
             "RemoteDebugger.Gui.3DC70C1D964CF2D58603B812CBE2459B295DE72B58FF12AB59DBCF02DF6FADB2"
         );
+        let normal = identity.name(None).unwrap();
+        let lab = identity.name(Some(Path::new(r"C:\lab\agent"))).unwrap();
+        assert_ne!(lab, normal);
+        assert_eq!(
+            lab,
+            identity.name(Some(Path::new(r"c:\LAB\agent\"))).unwrap()
+        );
+        assert_ne!(
+            lab,
+            identity
+                .name(Some(Path::new(r"C:\lab\controller")))
+                .unwrap()
+        );
+        identity.session += 1;
+        assert_ne!(normal, identity.name(None).unwrap());
+        identity.session -= 1;
+        identity.sid.push('6');
+        assert_ne!(normal, identity.name(None).unwrap());
     }
 }

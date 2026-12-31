@@ -1,10 +1,16 @@
 //! Controller-scoped CLI operations. A missing profile permits LAN mode only
 //! while an enrolled authority is present. A broken or revoked profile fails closed.
 use super::*;
-use crate::{Controller, discovery::QUERY};
+use crate::{Controller, discovery::QUERY, transport::client_config, wire};
 use serde_json::{Value, json};
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::{
+    net::TcpStream,
+    time::{sleep, timeout},
+};
+use tokio_rustls::{TlsConnector, rustls::pki_types::ServerName};
 
 fn profile(root: &Path) -> io::Result<Option<Internet>> {
     if !root.is_absolute() {
@@ -114,18 +120,71 @@ impl Controller {
 
     /// Check the local updater in the unfiltered status response. The normal
     /// fleet list intentionally excludes the controller's own identity.
-    pub fn local_update_target(&self, updater: &str) -> io::Result<String> {
+    pub fn check_local_update(
+        &self,
+        updater: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Value> {
         self.check_role()?;
         let fingerprint = self.network.profile.fingerprint();
         if !is_hex(updater, 64) {
             return Err(invalid("Invalid local updater."));
         }
-        let report = self.runtime.block_on(self.network.update_reports())?;
-        self.check_role()?;
-        if !enrolled(&report, fingerprint, updater) {
-            return Err(io::Error::other("No matching local updater."));
-        }
-        Ok(fingerprint.to_owned())
+        let run = async {
+            let report = self.network.update_reports().await?;
+            self.check_role()?;
+            if !enrolled(&report, fingerprint, updater) {
+                return Err(io::Error::other("No matching local updater."));
+            }
+            // A self-check has no remote peer or alternate route. Pin this
+            // machine's enrolled leaf and perform both challenges on one socket.
+            let profile = &self.network.profile;
+            let config = client_config(profile.key()?, fingerprint)?;
+            let name = ServerName::try_from("RemoteDebugger").map_err(|_| denied())?;
+            let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, 45832)).await?;
+            let mut channel = TlsConnector::from(Arc::new(config))
+                .connect(name, tcp)
+                .await?;
+            let image = binary()?;
+            let sign = |nonce, target, operation| -> io::Result<String> {
+                let message = admin_message(nonce, target, operation, image)?;
+                let signature: Signature =
+                    SigningKey::from(profile.key()?).sign(message.as_bytes());
+                Ok(STANDARD.encode(signature.to_bytes()))
+            };
+            let request =
+                wire::Request::new("admin.checkNow", "", image, json!({"checkProof":true}), 30);
+            wire::send(&mut channel, &request).await?;
+            let challenge = wire::reply(&mut channel, &request.id).await?;
+            let nonce = challenge["nonce"].as_str().ok_or_else(denied)?;
+            let ticket = self.network.ticket(Some(fingerprint)).await?;
+            let authorization = sign(nonce, fingerprint, "admin.checkNow")?;
+            wire::send(
+                &mut channel,
+                &json!({"authorization":authorization,"ticket":&*ticket}),
+            )
+            .await?;
+            let reply = wire::reply(&mut channel, &request.id).await?;
+            if let Some(nonce) = reply.get("checkNonce") {
+                let proof = sign(
+                    nonce.as_str().ok_or_else(denied)?,
+                    updater,
+                    "updater.checkNow",
+                )?;
+                wire::send(&mut channel, &proof).await?;
+                return wire::reply(&mut channel, &request.id).await;
+            }
+            Ok(reply)
+        };
+        self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = async { while !cancelled() { sleep(Duration::from_millis(20)).await; } } =>
+                    Err(io::ErrorKind::Interrupted.into()),
+                result = timeout(Duration::from_secs(30), run) =>
+                    result.map_err(crate::relay::expired)?,
+            }
+        })
     }
 
     /// Pairing and LAN-only discovery use the same authenticated nonce

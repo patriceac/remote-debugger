@@ -1,7 +1,8 @@
+#Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot
 $executable = Join-Path $projectRoot 'artifacts\release\RemoteDebugger.exe'
-if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'Build the Release first.' }
+& "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 $distribution = Join-Path $projectRoot 'dist'
 New-Item -ItemType Directory -Path $distribution -Force | Out-Null
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($executable).FileVersion

@@ -1,5 +1,11 @@
 mod accessibility;
+#[cfg(feature = "native-host")]
+mod active_tray;
 mod activity;
+#[cfg(feature = "native-host")]
+pub use active_tray::{ActiveTray, TrayAction};
+#[cfg(feature = "native-host")]
+pub use activity::Activity;
 mod charts;
 mod chat;
 #[path = "../../mcp/src/client.rs"]
@@ -8,22 +14,38 @@ mod clipboard;
 mod connection;
 mod devices;
 mod diagnostics;
+pub mod dialog;
 pub mod draw;
 mod file_browser;
 mod give;
 mod icons;
 mod input;
 mod installed;
+#[cfg(feature = "native-host")]
+pub use installed::{busy as support_active, check_workspace};
 mod local;
 mod maintenance;
 mod model;
 mod phone;
 mod playback;
+mod power;
+pub use power::restart_connected;
+mod power_progress;
 pub mod preferences;
 mod presence;
+mod restart_dialog;
+pub use presence::{receiver_enabled, support_preference};
+#[cfg(feature = "native-host")]
+mod primary;
 mod role;
+#[cfg(feature = "native-host")]
+pub use primary::{Primary, run_presence, run_primary};
 mod scroller;
 mod settings;
+#[cfg(feature = "native-host")]
+mod shutdown;
+#[cfg(feature = "native-host")]
+pub use shutdown::{on_windows_ending, windows_ending};
 mod support;
 mod tray;
 mod update_display;
@@ -80,6 +102,7 @@ struct App {
     sharing: clipboard::Sharing,
     view: View,
     maintenance: Option<installed::Maintenance>,
+    pending_power: Option<bool>,
     installed_busy: bool,
     hwnd: HWND,
     controller: Option<Controller>,
@@ -105,6 +128,16 @@ struct App {
 }
 impl App {
     fn new(root: PathBuf, args: &[String]) -> Self {
+        Self::with_profile(root, args, false, false, false)
+    }
+
+    fn with_profile(
+        root: PathBuf,
+        args: &[String],
+        separate: bool,
+        loopback: bool,
+        presence: bool,
+    ) -> Self {
         let view_only = args.iter().any(|a| a == "--view-only");
         let isolated = cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview");
         let (tx, rx) = mpsc::channel();
@@ -120,13 +153,19 @@ impl App {
         } else {
             placement
         };
-        let mut view = View::new(root);
-        let controller = Controller::open_desktop(&view.root).ok();
+        let mut view = View::new(root, separate);
+        let controller = (!presence)
+            .then(|| Controller::open_desktop(&view.root).ok())
+            .flatten()
+            .filter(|client| !loopback || client.lan_only());
+        view.allow_power = !presence && !separate && !loopback && !view_only && !isolated;
         view.can_control = controller.is_some();
         view.lan_only = controller.as_ref().is_some_and(Controller::lan_only);
         let mut peers = vec![];
         if let Some(client) = &controller {
-            peers = client.cached().unwrap_or_default();
+            if !loopback {
+                peers = client.cached().unwrap_or_default();
+            }
             peers.sort_by_cached_key(|p| p.name.to_uppercase());
             view.roster.replace(
                 peers.iter().map(Device::from).collect(),
@@ -186,9 +225,10 @@ impl App {
             drag_scroll: None,
             view_only,
             maintenance: None,
+            pending_power: None,
             installed_busy: false,
             selection_writer: Default::default(),
-            local: local::Local::default(),
+            local: local::Local::new(separate, loopback),
             tray: tray::Tray::default(),
             full: viewer::Full::default(),
             input: Default::default(),
@@ -216,7 +256,8 @@ impl App {
         }
     }
     fn list_visible(&self) -> bool {
-        !self.minimized
+        !self.local.loopback
+            && !self.minimized
             && !self.installed_busy
             && !self.view.modal
             && !self.closing
@@ -243,6 +284,7 @@ impl App {
 
     fn refresh(&mut self) {
         if self.isolated
+            || self.local.loopback
             || self.installed_busy
             || self.view.status.refreshing
             || self.view.status.connecting
@@ -428,7 +470,7 @@ impl App {
                 });
             }
         }
-        if Instant::now() >= self.next_presence {
+        if !self.local.separate && !self.local.receiver && Instant::now() >= self.next_presence {
             let mut presence = Presence::for_user(&self.view.root);
             presence.busy |= self.installed_busy;
             if presence != self.view.presence {
@@ -530,6 +572,19 @@ impl App {
         self.dirty = true
     }
     fn action(&mut self, action: Action) {
+        if self.local.loopback
+            && matches!(
+                action,
+                Action::AddPhone
+                    | Action::Phone(_)
+                    | Action::Wake
+                    | Action::WakeSettings
+                    | Action::Chat
+                    | Action::ChatPanel(_)
+            )
+        {
+            return;
+        }
         if action == Action::End && !self.view.showing_controller_session() {
             return;
         }
@@ -599,9 +654,11 @@ impl App {
             }
             Action::Retry => self.start_video(),
             Action::Page(Page::Give) => self.view.show_give(&self.cancel_connect),
+            Action::Page(Page::Files) if !self.view.viewer.files_allowed() => return,
             Action::Page(p) => self.view.set_page(p),
             Action::Take => self.view.set_page(self.view.take_page()),
             Action::Advanced => self.view.advanced = !self.view.advanced,
+            Action::Power(restart) => self.pending_power = Some(restart),
             Action::Row(i) => {
                 if self.view.status.can_choose_device() {
                     self.view.roster.select(i);
@@ -647,6 +704,18 @@ impl App {
             PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
         }
     }
+
+    fn request_exit(&mut self) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        if self.playback.is_some() || self.view.status.connecting {
+            self.end_session()
+        } else {
+            self.finish_close()
+        }
+    }
     fn scroll(&mut self, delta: i32, x: i32, y: i32) {
         if self.view.modal || self.view.device_modal() || self.view.phone_modal() {
             return;
@@ -683,8 +752,7 @@ pub fn run_recovery(root: &std::path::Path, controller_only: bool, silent: bool)
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
     };
     installed::check_workspace(root)?;
-    // The host may not have initialized WinForms. Keep DPI awareness scoped
-    // to the entry STA and restore its previous context on every exit.
+    // Keep DPI awareness scoped to the entry STA on every exit.
     let previous =
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     if previous.is_null() {
@@ -700,7 +768,10 @@ fn show_workspace(mut app: App, controller_only: bool, silent: bool) -> io::Resu
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if app.claim(silent)? {
-        window::run(app)?;
+        if !controller_only {
+            app.restore_support();
+        }
+        window::run(app, |_| {})?;
     }
     Ok(())
 }
@@ -716,10 +787,17 @@ pub fn run_standalone() {
     }) {
         std::process::exit(2);
     }
-    let Some(appdata) = std::env::var_os("LOCALAPPDATA") else {
-        std::process::exit(1)
+    let root = if cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview") {
+        let Some(appdata) = std::env::var_os("LOCALAPPDATA") else {
+            std::process::exit(1)
+        };
+        PathBuf::from(appdata).join("RemoteDebugger")
+    } else {
+        let Ok(profile) = installed::user_root() else {
+            std::process::exit(1)
+        };
+        profile
     };
-    let root = PathBuf::from(appdata).join("RemoteDebugger");
     if !cfg!(feature = "lab") && args.iter().any(|a| a == "--offline-preview") {
         std::process::exit(2)
     }
@@ -806,7 +884,8 @@ pub fn run_standalone() {
             std::process::exit(2)
         }
     }
-    if args.is_empty() && rd_local_api::installed_panel_running(VERSION) {
+    let controller_only = args == ["--controller"];
+    if (args.is_empty() || controller_only) && rd_local_api::installed_panel_running(VERSION) {
         let activation = installed::Installed::open().and_then(|image| {
             std::process::Command::new(&image.path)
                 .arg("--local-request")
@@ -817,7 +896,7 @@ pub fn run_standalone() {
         }
         return;
     }
-    if let Err(e) = show_workspace(App::new(root, &args), false, silent) {
+    if let Err(e) = show_workspace(App::new(root, &args), controller_only, silent) {
         eprintln!("{e}");
         std::process::exit(1);
     }

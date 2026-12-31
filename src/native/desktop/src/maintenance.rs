@@ -48,7 +48,7 @@ impl Drop for Module {
 }
 
 impl Module {
-    #[cfg(feature = "embedded")]
+    #[cfg(all(feature = "embedded", not(feature = "native-host")))]
     fn host_module(dir: &Path) -> io::Result<Self> {
         use windows_sys::Win32::System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
@@ -133,13 +133,13 @@ impl Api {
             "RemoteDebugger.Notice.dll",
             option_env!("RD_NOTICE_SHA256"),
         )?;
-        #[cfg(not(feature = "embedded"))]
+        #[cfg(any(not(feature = "embedded"), feature = "native-host"))]
         let frame = Module::load(
             dir,
             "RemoteDebugger.FramePrep.dll",
             option_env!("RD_FRAME_PREP_SHA256"),
         )?;
-        #[cfg(feature = "embedded")]
+        #[cfg(all(feature = "embedded", not(feature = "native-host")))]
         let frame = Module::host_module(dir)?;
         // SAFETY: the desktop embeds both signed file hashes and binds only the
         // matching maintenance exports from these exact modules.
@@ -156,7 +156,7 @@ impl Api {
     }
 }
 
-#[cfg(feature = "embedded")]
+#[cfg(all(feature = "embedded", not(feature = "native-host")))]
 pub(super) fn verify_host_module(host: &Path) -> io::Result<()> {
     Module::host_module(host.parent().ok_or(io::ErrorKind::InvalidInput)?).map(drop)
 }

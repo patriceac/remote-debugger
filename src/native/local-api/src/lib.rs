@@ -6,9 +6,12 @@ pub mod incoming;
 mod protocol;
 pub mod trial;
 
-pub use cli::{local_request, run_connected, run_connected_with_fallback, worker_local_read};
+pub use cli::{
+    local_request, run_connected, run_connected_with_fallback, worker_local_read, workspace_scope,
+};
 pub use identity::{
-    desktop_mutex, machine_name, product, support_paths, tray_event, user_root, wake_self,
+    desktop_mutex, desktop_parent, machine_name, product, support_paths, tray_event, user_root,
+    wake_self,
 };
 pub use protocol::{Command, controller_id, device_id, identifier, remote_id, uuid};
 

@@ -94,19 +94,44 @@ impl ServerCertVerifier for Pin {
 // Match the existing Schannel endpoint's TLS 1.2/1.3 suite profile. rustls
 // deprecates this provider for users who require hybrid post-quantum suites.
 #[allow(deprecated)]
-pub(super) fn provider() -> crypto::CryptoProvider {
+pub fn provider() -> crypto::CryptoProvider {
     crypto::ring::default_provider()
 }
 
-fn client_config(key: SecretKey, fingerprint: &str) -> io::Result<ClientConfig> {
+fn pinned_peer(fingerprint: &str) -> io::Result<Arc<Pin>> {
     if !is_hex(fingerprint, 64) {
         return Err(denied());
     }
-    let pin = Pin {
+    Ok(Arc::new(Pin {
         fingerprint: fingerprint.to_ascii_uppercase(),
         algorithms: provider().signature_verification_algorithms,
-    };
-    tls_config(key, Arc::new(pin))
+    }))
+}
+
+pub(super) fn client_config(key: SecretKey, fingerprint: &str) -> io::Result<ClientConfig> {
+    tls_config(key, pinned_peer(fingerprint)?)
+}
+
+/// Read a one-time TLS self-test challenge on an already-connected loopback
+/// socket. The installer cannot issue a command or establish a support grant.
+pub async fn receive_local_probe(socket: TcpStream, fingerprint: &str) -> io::Result<[u8; 16]> {
+    use tokio::io::AsyncReadExt;
+    if !socket.local_addr()?.ip().is_loopback() || !socket.peer_addr()?.ip().is_loopback() {
+        return Err(denied());
+    }
+    let config = ClientConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .dangerous()
+        .with_custom_certificate_verifier(pinned_peer(fingerprint)?)
+        .with_no_client_auth();
+    let name = ServerName::try_from("RemoteDebugger").map_err(|_| denied())?;
+    let mut tls = TlsConnector::from(Arc::new(config))
+        .connect(name, socket)
+        .await?;
+    let mut challenge = [0; 16];
+    tls.read_exact(&mut challenge).await?;
+    Ok(challenge)
 }
 
 pub(super) fn tls_config(

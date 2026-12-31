@@ -72,8 +72,6 @@ struct Files {
     notice: String,
     #[serde(rename = "RemoteDebugger.FramePrep.dll")]
     frame_prep: String,
-    #[serde(rename = "RemoteDebugger.Service.dll")]
-    service: String,
     #[serde(rename = "RemoteDebugger.Tray.exe")]
     tray: String,
     #[serde(rename = r"codecs\avcodec-63.dll")]
@@ -125,10 +123,7 @@ impl Build {
         )
     }
 
-    pub fn candidate<'a>(
-        &self,
-        native: &'a Native,
-    ) -> io::Result<(&'a str, &'a str, &'a str, &'a str)> {
+    pub fn candidate<'a>(&self, native: &'a Native) -> io::Result<(&'a str, &'a str, &'a str)> {
         self.validate()?;
         check(
             native.computer == "PC-PATRICE"
@@ -143,9 +138,8 @@ impl Build {
             self.desktop_sha256.as_ref() == Some(&files.desktop)
                 && self.payload_sha256.tray == files.tray
                 && digest_id(&files.notice)
-                && digest_id(&files.frame_prep)
-                && digest_id(&files.service),
-            "The desktop, tray, support notice, frame preparation or service pin is incorrect",
+                && digest_id(&files.frame_prep),
+            "The desktop, tray, support notice or frame preparation pin is incorrect",
         )?;
         for ((name, hash), actual) in CODECS.into_iter().zip([
             &files.codec,
@@ -156,11 +150,6 @@ impl Build {
         ]) {
             check(actual == hash, &format!("Unexpected FFmpeg pin for {name}"))?;
         }
-        Ok((
-            &files.desktop,
-            &files.notice,
-            &files.frame_prep,
-            &files.service,
-        ))
+        Ok((&files.desktop, &files.notice, &files.frame_prep))
     }
 }

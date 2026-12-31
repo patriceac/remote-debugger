@@ -1,5 +1,4 @@
-//! Read-only Windows diagnostics on a borrowed native viewer lease. The
-//! general-purpose managed CLI never sees a request or result from this path.
+//! Read-only Windows diagnostics on a borrowed viewer lease.
 use rd_controller::Controller;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,7 +109,7 @@ fn execute(
         _ => {
             return failure(
                 "unsupported",
-                "This operation is unavailable on the native trial session.",
+                "This operation is unavailable on a borrowed viewer session.",
             );
         }
     };

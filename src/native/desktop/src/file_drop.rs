@@ -216,7 +216,10 @@ impl App {
                         || IsWindowVisible(self.hwnd) == 0
                         || IsWindowEnabled(self.hwnd) == 0
                 },
-            connected: v.status.connected && !v.status.ending && !v.viewer.retry && v.viewer.tools,
+            connected: v.status.connected
+                && !v.status.ending
+                && !v.viewer.retry
+                && v.viewer.files_allowed(),
             desktop: v.viewer.desktop,
             authorized: session.desktop_generation().ok(),
         }
@@ -383,7 +386,7 @@ impl App {
             && (!v.status.connected
                 || v.status.ending
                 || self.playback.is_none()
-                || !v.viewer.tools
+                || !v.viewer.files_allowed()
                 || scope.desktop_generation().ok() != Some(v.viewer.desktop)
                 || (v.files.drops.busy()
                     && (self.view_only || v.viewer.view_only || v.viewer.phone)))

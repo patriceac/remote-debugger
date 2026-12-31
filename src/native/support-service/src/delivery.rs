@@ -171,7 +171,7 @@ fn poll(product: &Path, stop: HANDLE, pin: &str, read: Probe, execute: Effect) -
     let mut session = 0;
     let mut console = [0; 256];
     // SAFETY: the session and full SID buffers remain writable throughout the query.
-    if unsafe { rd_console_identity(&mut session, &mut console) } != 0
+    if rd_console_identity(&mut session, &mut console) != 0
         || session <= 0
         || console[0] == 0
         || rd_console_locked(session) != 0

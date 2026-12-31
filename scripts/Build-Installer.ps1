@@ -42,9 +42,9 @@ if ([string]::IsNullOrWhiteSpace($CompilerPath) -or !(Test-Path -LiteralPath $Co
     throw 'Inno Setup compiler not found. Install Inno Setup or pass -CompilerPath.'
 }
 
-[xml]$buildProperties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
-$version = [string]$buildProperties.Project.PropertyGroup.Version
-if ([string]::IsNullOrWhiteSpace($version)) { throw 'Directory.Build.props does not define Version.' }
+. "$PSScriptRoot\WindowsRust.ps1"
+$version = Get-WindowsClientVersion
+Assert-WindowsNativeImage $releaseExecutable
 & "$PSScriptRoot\Assert-ReleaseVersion.ps1"
 
 $compilerArguments = @('/DAppVersion=' + $version)

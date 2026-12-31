@@ -254,7 +254,8 @@ impl Controller {
                         "connection.candidates",
                         &token,
                         binary,
-                        json!({"automaticWan":!android}),
+                        // A saved CLI grant only retains a verified LAN endpoint.
+                        json!({"automaticWan":false}),
                         10,
                     );
                     if let Ok(Ok(data)) =

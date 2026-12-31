@@ -2,8 +2,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, GdiFlush, GetDC, GetObjectType, HDC, OBJ_DC, OBJ_MEMDC, ReleaseDC, SRCCOPY,
 };
 
-/// Copy the requested region to the origin of a caller-owned bitmap, matching
-/// Graphics.CopyFromScreen's default raster operation. No layered-window flag.
+/// Include layered user windows when copying the requested region into a DIB.
 /// Returns 1 on success, 0 on GDI failure and -1 for invalid arguments.
 ///
 /// # Safety
@@ -25,7 +24,20 @@ unsafe fn copy_dc(dst: HDC, src: HDC, x: i32, y: i32, width: i32, height: i32) -
     // Virtual-screen origins can be negative. The caller selected the monitor
     // and set thread DPI awareness before lending us its DCs.
     unsafe {
-        i32::from(BitBlt(dst, 0, 0, width, height, src, x, y, SRCCOPY) != 0 && GdiFlush() != 0)
+        i32::from(
+            BitBlt(
+                dst,
+                0,
+                0,
+                width,
+                height,
+                src,
+                x,
+                y,
+                SRCCOPY | windows_sys::Win32::Graphics::Gdi::CAPTUREBLT,
+            ) != 0
+                && GdiFlush() != 0,
+        )
     }
 }
 
@@ -121,55 +133,26 @@ impl Drop for Screen {
     }
 }
 
-/// # Safety
-/// Caller lends the selected target DC on the authorized capture thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_gdi(
-    dst: HDC,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-) -> i32 {
-    let Some(screen) = Screen::open() else {
-        return 0;
-    };
-    unsafe { copy_dc(dst, screen.0, x, y, width, height) }
-}
-
 pub struct DesktopSurface(Surface, Screen);
 
-/// # Safety
-/// The output pointer is writable. Close the returned surface on its creating
-/// thread once all borrowed views of its pixels have been disposed.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_open(
-    width: i32,
-    height: i32,
-    bits: *mut *mut u32,
-) -> *mut DesktopSurface {
-    let Some(bits) = (unsafe { bits.as_mut() }) else {
-        return null_mut();
-    };
-    *bits = null_mut();
-    let Some(screen) = Screen::open() else {
-        return null_mut();
-    };
-    let Some(surface) = Surface::new(screen.0, width, height) else {
-        return null_mut();
-    };
-    *bits = surface.pixels;
-    Box::into_raw(Box::new(DesktopSurface(surface, screen)))
-}
+impl DesktopSurface {
+    pub(crate) fn new(width: i32, height: i32) -> Option<Self> {
+        let screen = Screen::open()?;
+        Some(Self(Surface::new(screen.0, width, height)?, screen))
+    }
 
-/// # Safety
-/// The caller owns the live surface on its creating thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_read(surface: *mut DesktopSurface, x: i32, y: i32) -> i32 {
-    let Some(s) = (unsafe { surface.as_mut() }) else {
-        return 0;
-    };
-    unsafe { copy_surface(&mut s.0, s.1.0, x, y) }
+    pub(crate) fn pixels(&mut self, x: i32, y: i32) -> Option<&[u8]> {
+        let s = &mut self.0;
+        // The DIB and DC belong to this capture thread. Invalidate retained
+        // pixels first, including any gaps in the virtual monitor rectangle.
+        unsafe {
+            let count = (s.width * s.height) as usize;
+            if copy_surface(s, self.1.0, x, y) != 1 {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(s.pixels.cast(), count * 4))
+        }
+    }
 }
 
 /// # Safety
@@ -178,36 +161,9 @@ pub unsafe extern "system" fn rd_surface_read(surface: *mut DesktopSurface, x: i
 unsafe fn copy_surface(s: &mut Surface, src: HDC, x: i32, y: i32) -> i32 {
     unsafe {
         s.pixels.write_bytes(0, (s.width * s.height) as usize);
-        i32::from(
-            !src.is_null()
-                && x.checked_add(s.width).is_some()
-                && y.checked_add(s.height).is_some()
-                && BitBlt(
-                    s.dc,
-                    0,
-                    0,
-                    s.width,
-                    s.height,
-                    src,
-                    x,
-                    y,
-                    SRCCOPY | windows_sys::Win32::Graphics::Gdi::CAPTUREBLT,
-                ) != 0
-                && GdiFlush() != 0,
-        )
+        i32::from(copy_dc(s.dc, src, x, y, s.width, s.height) == 1)
     }
 }
-/// # Safety
-/// Close once on the creating thread after releasing all borrowed views.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_surface_close(surface: *mut DesktopSurface) {
-    if !surface.is_null() {
-        unsafe {
-            drop(Box::from_raw(surface));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

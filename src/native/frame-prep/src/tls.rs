@@ -1,133 +1,128 @@
-//! Inner, mutually authenticated TLS over either a direct socket or an opaque
-//! relay. Each connection has its own verifier and no resumable grant. Windows
-//! signs with the existing key container; the key never crosses this boundary.
+//! Mutual TLS for direct and relayed receiver connections. The controller must
+//! prove possession of a currently trusted key before pairing is even offered.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rd_controller::{AUTHORITY, phone};
+use rd_device_proof::Identity;
 use rustls::{
-    CertificateError, ClientConfig, ClientConnection, Connection, DigitallySignedStruct,
-    DistinguishedName, Error, ServerConfig, ServerConnection, SignatureAlgorithm, SignatureScheme,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    CertificateError, DigitallySignedStruct, DistinguishedName, Error, ServerConfig,
+    SignatureAlgorithm, SignatureScheme,
+    client::danger::HandshakeSignatureValid,
     crypto::{self, WebPkiSupportedAlgorithms},
-    pki_types::{CertificateDer, ServerName, UnixTime},
+    pki_types::{CertificateDer, UnixTime},
     server::danger::{ClientCertVerified, ClientCertVerifier},
     sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey},
 };
-use std::{
-    io::{self, Read, Write},
-    ptr,
-    sync::{Arc, Mutex},
+use serde_json::Value;
+use std::{fmt, io, sync::Arc};
+use tokio_rustls::TlsAcceptor;
+use x509_parser::{
+    der_parser::der::parse_der_octetstring,
+    prelude::{FromDer, X509Certificate},
 };
 
-type Verify = extern "system" fn(*const u8, usize) -> i32;
-type Sign = extern "system" fn(u16, *const u8, usize, *mut u8, usize) -> i32;
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Controller {
+    Windows,
+    Mobile { key: String, expires: i64 },
+}
 
-#[derive(Debug)]
-struct Identity(bool, Sign);
-#[derive(Debug)]
-struct Signature(SignatureScheme, Sign);
-
-impl SigningKey for Identity {
-    fn algorithm(&self) -> SignatureAlgorithm {
-        if self.0 {
-            SignatureAlgorithm::RSA
-        } else {
-            SignatureAlgorithm::ECDSA
+impl Controller {
+    pub fn mobile(&self) -> Option<&str> {
+        match self {
+            Self::Mobile { key, .. } => Some(key),
+            Self::Windows => None,
         }
     }
 
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        use SignatureScheme::*;
-        let schemes: &[SignatureScheme] = if self.0 {
-            &[
-                RSA_PSS_SHA256,
-                RSA_PSS_SHA384,
-                RSA_PSS_SHA512,
-                RSA_PKCS1_SHA256,
-                RSA_PKCS1_SHA384,
-                RSA_PKCS1_SHA512,
-            ]
-        } else {
-            &[ECDSA_NISTP256_SHA256]
+    pub fn from_leaf(der: &[u8], group: Option<&str>) -> Option<Self> {
+        if crate::identity::authorized_cert(der, AUTHORITY) {
+            return Some(Self::Windows);
+        }
+        let group = group?;
+        let ([], cert) = X509Certificate::from_der(der).ok()? else {
+            return None;
         };
-        let scheme = schemes.iter().find(|s| offered.contains(s))?;
-        Some(Box::new(Signature(*scheme, self.1)))
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        if now < cert.validity().not_before.timestamp()
+            || now >= cert.validity().not_after.timestamp()
+        {
+            return None;
+        }
+        let mut credentials = cert
+            .extensions()
+            .iter()
+            .filter(|e| e.oid.to_id_string() == "1.3.6.1.4.1.57264.45832.1");
+        let extension = credentials.next()?;
+        if credentials.next().is_some() || !(1..=1024).contains(&extension.value.len()) {
+            return None;
+        }
+        let ([], encoded) = parse_der_octetstring(extension.value).ok()? else {
+            return None;
+        };
+        let member: Value = serde_json::from_slice(encoded.as_slice().ok()?).ok()?;
+        let key = STANDARD.encode(cert.public_key().raw);
+        if member["publicKey"] != key || member["relayBinding"] != group {
+            return None;
+        }
+        phone::verify_credential(&member, AUTHORITY, now).ok()?;
+        Some(Self::Mobile {
+            key,
+            expires: member["expiresUnix"]
+                .as_i64()?
+                .min(cert.validity().not_after.timestamp()),
+        })
+    }
+
+    pub fn allows(&self, op: &str) -> bool {
+        match self {
+            Self::Windows => true,
+            Self::Mobile { expires, .. } => {
+                *expires > time::OffsetDateTime::now_utc().unix_timestamp()
+                    && crate::mobile_identity::allows(op)
+            }
+        }
     }
 }
 
+struct Device(Arc<Identity>);
+struct Signature(Arc<Identity>, SignatureScheme);
+impl fmt::Debug for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Device")
+    }
+}
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.1.fmt(f)
+    }
+}
+impl SigningKey for Device {
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::RSA
+    }
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let scheme = [
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::RSA_PKCS1_SHA256,
+        ]
+        .into_iter()
+        .find(|s| offered.contains(s))?;
+        Some(Box::new(Signature(self.0.clone(), scheme)))
+    }
+}
 impl Signer for Signature {
     fn scheme(&self) -> SignatureScheme {
-        self.0
+        self.1
     }
-
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        let mut signature = vec![0; 1024];
-        let n = (self.1)(
-            self.0.into(),
-            message.as_ptr(),
-            message.len(),
-            signature.as_mut_ptr(),
-            signature.len(),
-        );
-        if n <= 0 || n as usize > signature.len() {
-            return Err(Error::General("Windows certificate signing failed.".into()));
-        }
-        signature.truncate(n as usize);
-        Ok(signature)
+        self.0
+            .sign_tls_sha256(message, self.1 == SignatureScheme::RSA_PSS_SHA256)
+            .map_err(|_| Error::General("Windows certificate signing failed.".into()))
     }
 }
 
 #[derive(Debug)]
-struct Peer(Verify, WebPkiSupportedAlgorithms);
-
-impl Peer {
-    fn authorize(&self, leaf: &CertificateDer<'_>) -> Result<(), Error> {
-        if (self.0)(leaf.as_ref().as_ptr(), leaf.len()) != 1 {
-            return Err(Error::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure,
-            ));
-        }
-        Ok(())
-    }
-}
-
-// The application checks certificate identity and grant scope. rustls still
-// verifies possession of the private key in both directions and TLS versions.
-macro_rules! verify_signatures {
-    () => {
-        fn verify_tls12_signature(
-            &self,
-            msg: &[u8],
-            cert: &CertificateDer<'_>,
-            sig: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            crypto::verify_tls12_signature(msg, cert, sig, &self.1)
-        }
-        fn verify_tls13_signature(
-            &self,
-            msg: &[u8],
-            cert: &CertificateDer<'_>,
-            sig: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            crypto::verify_tls13_signature(msg, cert, sig, &self.1)
-        }
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            self.1.supported_schemes()
-        }
-    };
-}
-
-impl ServerCertVerifier for Peer {
-    fn verify_server_cert(
-        &self,
-        leaf: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, Error> {
-        self.authorize(leaf)?;
-        Ok(ServerCertVerified::assertion())
-    }
-    verify_signatures!();
-}
+struct Peer(Option<String>, WebPkiSupportedAlgorithms);
 impl ClientCertVerifier for Peer {
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
@@ -141,116 +136,69 @@ impl ClientCertVerifier for Peer {
         _: &[CertificateDer<'_>],
         _: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
-        self.authorize(leaf)?;
-        Ok(ClientCertVerified::assertion())
+        Controller::from_leaf(leaf.as_ref(), self.0.as_deref())
+            .map(|_| ClientCertVerified::assertion())
+            .ok_or(Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ))
     }
-    verify_signatures!();
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        crypto::verify_tls12_signature(msg, cert, sig, &self.1)
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        crypto::verify_tls13_signature(msg, cert, sig, &self.1)
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.1.supported_schemes()
+    }
 }
 
-pub struct Tls(Mutex<Connection>);
-
-#[allow(deprecated)]
-fn connect(server: bool, der: &[u8], sign: Sign, verify: Verify) -> Result<Connection, Error> {
-    let provider = Arc::new(crypto::ring::default_provider());
-    let verifier = Arc::new(Peer(verify, provider.signature_verification_algorithms));
+pub(crate) fn receiver(identity: Arc<Identity>, group: Option<String>) -> io::Result<TlsAcceptor> {
+    let provider = Arc::new(rd_controller::tls_provider());
+    let verifier = Arc::new(Peer(group, provider.signature_verification_algorithms));
     let identity = CertifiedKey::new(
-        vec![CertificateDer::from(der.to_vec())],
-        Arc::new(Identity(server, sign)),
+        vec![CertificateDer::from(identity.certificate_der()?)],
+        Arc::new(Device(identity)),
     );
-    let cert = Arc::new(SingleCertAndKey::from(identity));
-    if server {
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(cert);
-        config.send_tls13_tickets = 0;
-        Ok(ServerConnection::new(Arc::new(config))?.into())
-    } else {
-        let mut config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_cert_resolver(cert);
-        config.resumption = rustls::client::Resumption::disabled();
-        let name = ServerName::try_from("RemoteDebugger")
-            .map_err(|_| Error::General("Invalid TLS name.".into()))?;
-        Ok(ClientConnection::new(Arc::new(config), name)?.into())
-    }
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_client_cert_verifier(verifier)
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(identity)));
+    config.send_tls13_tickets = 0;
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// # Safety
-/// DER is borrowed for this call. Both callbacks must live through close.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_tls_open(
-    server: i32,
-    der: *const u8,
-    len: usize,
-    sign: Option<Sign>,
-    verify: Option<Verify>,
-) -> *mut Tls {
-    let (Some(sign), Some(verify)) = (sign, verify) else {
-        return ptr::null_mut();
-    };
-    if der.is_null() || !(1..=1024 * 1024).contains(&len) {
-        return ptr::null_mut();
-    }
-    let cert = unsafe { std::slice::from_raw_parts(der, len) };
-    match connect(server != 0, cert, sign, verify) {
-        Ok(tls) => Box::into_raw(Box::new(Tls(Mutex::new(tls)))),
-        Err(_) => ptr::null_mut(),
-    }
-}
-
-/// # Safety
-/// The handle stays alive for the call. Input buffers for feed and write are
-/// readable, drain and read require writable buffers. No blocking IO under lock.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_tls_step(
-    handle: *const Tls,
-    op: i32,
-    data: *mut u8,
-    len: i32,
-) -> i32 {
-    let Some(tls) = (unsafe { handle.as_ref() }) else {
-        return -1;
-    };
-    let Ok(mut tls) = tls.0.lock() else { return -1 };
-    if op == 0 {
-        return i32::from(tls.is_handshaking()) | (i32::from(tls.wants_write()) << 1);
-    }
-    if data.is_null() || len <= 0 {
-        return -1;
-    }
-    let input = || unsafe { std::slice::from_raw_parts(data, len as usize) };
-    let output = || unsafe { std::slice::from_raw_parts_mut(data, len as usize) };
-    let result = match op {
-        1 => {
-            let Ok(n) = tls.read_tls(&mut input()) else {
-                return -1;
-            };
-            return if tls.process_new_packets().is_ok() {
-                n as i32
-            } else {
-                -1
-            };
-        }
-        2 => tls.write_tls(&mut output()),
-        3 => tls.reader().read(output()),
-        4 => tls.writer().write(input()),
-        _ => return -1,
-    };
-    match result {
-        Ok(n) => n as i32,
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => -2,
-        Err(_) => -1,
-    }
-}
-
-/// # Safety
-/// Called exactly once after the last operation on the handle.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_tls_close(handle: *mut Tls) {
-    if !handle.is_null() {
-        unsafe { drop(Box::from_raw(handle)) }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_credentials_are_never_controller_certificates() {
+        let bytes = rd_update_job::identity::receiver().unwrap();
+        let device = Identity::from_pfx(&bytes).unwrap();
+        let cert = device.certificate_der().unwrap();
+        assert!(Controller::from_leaf(&cert, None).is_none());
+        assert!(Controller::from_leaf(&cert, Some(&"A".repeat(64))).is_none());
+        let signed = device
+            .sign_tls_sha256(b"local handshake test", true)
+            .unwrap();
+        let (_, parsed) = X509Certificate::from_der(&cert).unwrap();
+        ring::signature::UnparsedPublicKey::new(
+            &ring::signature::RSA_PSS_2048_8192_SHA256,
+            parsed.public_key().subject_public_key.data.as_ref(),
+        )
+        .verify(b"local handshake test", &signed)
+        .unwrap();
     }
 }

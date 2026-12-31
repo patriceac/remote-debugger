@@ -22,7 +22,7 @@ pub(crate) fn candidate(args: &[String], root: &Path) -> bool {
             .eq_ignore_ascii_case(std::ffi::OsStr::new(requested))
 }
 
-fn parent() -> io::Result<i32> {
+pub(crate) fn parent() -> io::Result<i32> {
     // PROCESS_BASIC_INFORMATION contains six native-width fields, including
     // UniqueProcessId and InheritedFromUniqueProcessId as its final two.
     #[link(name = "ntdll")]
@@ -89,8 +89,7 @@ pub(crate) fn registered(installed: bool, invoke: &Invoke<'_>) -> io::Result<i32
 
 // Only a broker-owned pipe for this exact user process can host the
 // registered receiver. Reject handoffs and any other transport capabilities.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_registered_transport(session: i32, network_pid: i32, facts: u32) -> i32 {
+pub(crate) fn rd_registered_transport(session: i32, network_pid: i32, facts: u32) -> i32 {
     const OWNED: u32 = 1;
     const MATCHING_PROCESS: u32 = 2;
     const USER: u32 = 4;
@@ -98,9 +97,6 @@ pub extern "system" fn rd_registered_transport(session: i32, network_pid: i32, f
 }
 
 pub(crate) fn unattended(args: &[&str], installed: bool, invoke: &Invoke<'_>) -> io::Result<i32> {
-    if args.contains(&"--update-transaction") {
-        return Ok(2);
-    }
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } == 0
         || session > i32::MAX as u32
@@ -156,8 +152,7 @@ fn supervise(presence: bool, installed: bool, invoke: &Invoke<'_>) -> io::Result
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_handoff_plan(facts: u32) -> i32 {
+pub(crate) fn rd_handoff_plan(facts: u32) -> i32 {
     let presence = facts & 1 != 0;
     let ready = presence && facts & 14 == 6;
     let watch = facts & 16 != 0;
@@ -171,27 +166,24 @@ pub extern "system" fn rd_handoff_plan(facts: u32) -> i32 {
     (delay << 2) | i32::from(ready) | (i32::from(presence && watch && facts & 128 != 0) << 1)
 }
 
-#[repr(C)]
 #[derive(Default)]
-pub struct Notice {
+pub(super) struct Notice {
     idle: i64,
     next_check: i64,
     notified: i64,
 }
 
-const QUIT: i32 = 1;
-const CLEAR: i32 = 2;
-const SHOW: i32 = 4;
-const CHECK: i32 = 8;
+pub(super) const QUIT: i32 = 1;
+pub(super) const CLEAR: i32 = 2;
+pub(super) const SHOW: i32 = 4;
+pub(super) const CHECK: i32 = 8;
 
-/// # Safety
-/// The UI thread owns state and lends it exclusively for a single timer tick.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_receiver_notice(
+pub(super) fn receiver_notice(
     state: &mut Notice,
     now: i64,
     started: i64,
     facts: u32,
+    quit_when_idle: bool,
 ) -> i32 {
     const CURRENT: u32 = 1;
     const PAIRED: u32 = 2;
@@ -204,7 +196,7 @@ pub unsafe extern "system" fn rd_receiver_notice(
     if facts & CURRENT == 0 {
         return QUIT;
     }
-    if facts & (PAIRED | BUSY) != 0 {
+    if !quit_when_idle || facts & (PAIRED | BUSY) != 0 {
         state.idle = 0;
     } else if state.idle == 0 {
         state.idle = now;
@@ -234,13 +226,7 @@ pub unsafe extern "system" fn rd_receiver_notice(
 // Called only after bootstrap server verification. The broker must have
 // selected this exact interactive user and process. A machine-approved share
 // still checks consent again immediately before releasing the data pipe.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_attended_request(
-    session: i32,
-    expected_session: i32,
-    pid: i32,
-    facts: u32,
-) -> i32 {
+pub(super) fn attended_request(session: i32, expected_session: i32, pid: i32, facts: u32) -> i32 {
     const SAME_USER: u32 = 1;
     const LOCAL_USER: u32 = 2;
     const MACHINE: u32 = 4;
@@ -260,21 +246,18 @@ pub extern "system" fn rd_attended_request(
     if facts & APPROVED == 0 { 1 } else { 2 }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_attended_wait(machine: i32, current: extern "system" fn() -> i32) -> i64 {
+pub(super) fn attended_wait(machine: bool, mut current: impl FnMut() -> i32) {
     use std::time::{Duration, Instant};
     let start = Instant::now();
-    let limit = Duration::from_secs(if machine == 1 { 15 } else { 4 });
+    let limit = Duration::from_secs(if machine { 15 } else { 4 });
     while start.elapsed() < limit && current() == 0 {
         std::thread::sleep(Duration::from_millis(10));
     }
-    start.elapsed().as_millis() as i64
 }
 
 // A visible share may pause over a local Windows prompt, but no request is
 // authorized there. Loss of the verified pipe or active user always ends it.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_attended_state(facts: u32) -> i32 {
+pub(super) fn attended_state(facts: u32) -> i32 {
     const UNLOCKED: u32 = 1;
     const DEFAULT: u32 = 2;
     const CONSENT: u32 = 4;
@@ -311,8 +294,7 @@ mod tests {
     #[test]
     fn receiver_shows_once_per_session_and_health_checks_do_not_reset_idle() {
         let mut state = Notice::default();
-        let mut tick =
-            |now, start, flags| unsafe { rd_receiver_notice(&mut state, now, start, flags) };
+        let mut tick = |now, start, flags| receiver_notice(&mut state, now, start, flags, true);
         assert_eq!(tick(1, 17, 115), CLEAR | CHECK);
         assert_eq!(tick(2, 17, 51), CLEAR | SHOW);
         assert_eq!(tick(3, 17, 51), 0);
@@ -324,9 +306,9 @@ mod tests {
     #[test]
     fn attended_share_pauses_over_prompts_and_stops_on_lock_or_revocation() {
         let pid = std::process::id() as i32;
-        assert_eq!(rd_attended_request(2, 2, pid, 3), 1);
-        assert_eq!(rd_attended_request(2, 2, pid, 19), 2);
-        assert_eq!(rd_attended_request(2, 2, pid, 15), 3);
+        assert_eq!(attended_request(2, 2, pid, 3), 1);
+        assert_eq!(attended_request(2, 2, pid, 19), 2);
+        assert_eq!(attended_request(2, 2, pid, 15), 3);
         for (session, process, facts) in [
             (0, pid, 3),
             (1, pid, 3),
@@ -335,15 +317,15 @@ mod tests {
             (2, pid, 1),
             (2, pid, 2),
         ] {
-            assert_eq!(rd_attended_request(2, session, process, facts), 0);
+            assert_eq!(attended_request(2, session, process, facts), 0);
         }
-        assert_eq!(rd_attended_state(7), 3);
-        assert_eq!(rd_attended_state(5), 0);
-        assert_eq!(rd_attended_state(13), 2);
-        assert_eq!(rd_attended_state(15), 3);
-        assert_eq!(rd_attended_state(11), 1);
-        assert_eq!(rd_attended_state(14), 0);
-        assert_eq!(rd_attended_state(31), 0);
+        assert_eq!(attended_state(7), 3);
+        assert_eq!(attended_state(5), 0);
+        assert_eq!(attended_state(13), 2);
+        assert_eq!(attended_state(15), 3);
+        assert_eq!(attended_state(11), 1);
+        assert_eq!(attended_state(14), 0);
+        assert_eq!(attended_state(31), 0);
     }
     #[test]
     fn broker_owns_presence_wait_and_worker_never_restarts_a_stopped_listener() {

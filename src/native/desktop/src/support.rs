@@ -1,6 +1,11 @@
 //! Give control writes the existing per-user opt-in. The registered broker
 //! client only synchronizes that saved choice with the Windows service.
-use crate::{installed::Installed, preferences::write_file, presence};
+use crate::{
+    App, Event,
+    installed::{self, Installed, Transition},
+    preferences::write_file,
+    presence,
+};
 use rd_controller::Controller;
 use std::{
     io::{self, Read},
@@ -16,23 +21,51 @@ pub fn change(
 ) -> io::Result<()> {
     // checked_install already verified the profile root and user session.
     controller.check_role()?;
-    apply(root, previous, || {
-        let mut child = Command::new(&image.path)
-            .arg("--sync-support-preference")
-            .current_dir(image.path.parent().ok_or(io::ErrorKind::InvalidInput)?)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        // Keep the pipe open for the host to verify our Windows process ID.
-        // No setting, path or credentials are sent through it.
-        let _channel = child.stdin.take();
-        if child.wait()?.success() {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::PermissionDenied.into())
+    apply(root, previous, || sync(image))
+}
+
+fn sync(image: &Installed) -> io::Result<()> {
+    let mut child = Command::new(&image.path)
+        .arg("--sync-support-preference")
+        .current_dir(image.path.parent().ok_or(io::ErrorKind::InvalidInput)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Keep the pipe open for the host to verify our Windows process ID.
+    // No setting, path or credentials are sent through it.
+    let _channel = child.stdin.take();
+    if child.wait()?.success() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+impl App {
+    /// The standalone desktop has no receiver runtime. On an enrolled login
+    /// ask the installed host to replay only the already saved choice.
+    pub(super) fn restore_support(&mut self) {
+        if self.isolated
+            || self.local.separate
+            || self.local.presence_only
+            || self.view_only
+            || self.installed_busy
+            || !self.view.root.join("internet.dpapi").is_file()
+            || !presence::ready_for_trial()
+            || installed::busy()
+        {
+            return;
         }
-    })
+        let root = self.view.root.clone();
+        let tx = self.tx.clone();
+        self.installed_busy = true;
+        self.view.presence.busy = true;
+        std::thread::spawn(move || {
+            let result = installed::check_workspace(&root).and_then(|image| sync(&image));
+            let _ = tx.send(Event::Installed(Transition::Restored(result)));
+        });
+    }
 }
 
 fn apply(root: &Path, previous: bool, sync: impl Fn() -> io::Result<()>) -> io::Result<()> {

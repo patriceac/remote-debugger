@@ -24,12 +24,13 @@ use windows_sys::Win32::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod network_profile;
 mod platform;
 
 /// Public key from MaintenanceAuthority; no enrollment credentials ship here.
-const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
+pub use rd_update_job::AUTHORITY;
 
-pub(super) fn binary() -> io::Result<&'static str> {
+pub fn binary() -> io::Result<&'static str> {
     use sha2::{Digest, Sha256};
     static IMAGE: OnceLock<String> = OnceLock::new();
     if let Some(value) = IMAGE.get() {

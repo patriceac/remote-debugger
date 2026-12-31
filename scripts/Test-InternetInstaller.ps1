@@ -3,10 +3,13 @@ $ErrorActionPreference = 'Stop'
 if ($LeaveRunning -and -not $Demo) { throw 'LeaveRunning requires Demo.' }
 if ($Handoff -and ($Demo -or $LeaveRunning)) { throw 'Handoff cannot be combined with Demo or LeaveRunning.' }
 if ($LockedSetup -and ($Demo -or $LeaveRunning -or $Handoff)) { throw 'LockedSetup is a disconnected first-launch check.' }
-$projectRoot = Split-Path $PSScriptRoot
+. "$PSScriptRoot\CompatibilityLab.ps1"
+$artifact = Get-CompatibilityLabPath -LabOnly
 if ([string]::IsNullOrWhiteSpace($InstallerPath)) {
-    [xml]$properties = Get-Content -LiteralPath (Join-Path $projectRoot 'Directory.Build.props') -Raw
-    $InstallerPath = Join-Path $projectRoot ('artifacts\installer\RemoteDebugger-' + $properties.Project.PropertyGroup.Version + '-Private-Setup.exe')
+    $InstallerPath = Join-Path $artifact 'installer\RemoteDebugger-Setup.exe'
+    if (!(Test-Path -LiteralPath $InstallerPath -PathType Leaf)) {
+        throw 'Supply the guest installer with -InstallerPath in scripts/Build-CompatibilityLab.ps1.'
+    }
 }
 $resolvedInstaller = (Resolve-Path -LiteralPath $InstallerPath).Path
 $runner = Join-Path $env:USERPROFILE '.agents\skills\hyperv-test-executables\scripts\Invoke-HyperVExecutableTest.ps1'
@@ -16,7 +19,7 @@ $actions = @(
 )
 if ($LeaveRunning -or $Handoff) { $actions += @{ type = 'wait_process_exit'; timeoutMs = 7200000; expectedExitCode = 0 } }
 $request = @{
-    ArtifactPath = Join-Path $projectRoot 'artifacts\lab'
+    ArtifactPath = Join-Path $artifact 'lab'
     ExecutableRelativePath = 'RemoteDebugger.Lab.exe'
     Arguments = 'internetinstaller "{OUTDIR}" ' + $(if ($Handoff) { 'handoff' } elseif ($LeaveRunning) { 'demo-hold' } elseif ($Demo) { 'demo' } else { 'runtime' }) + ' none "{HOSTINPUT:installer}"'
     ReadOnlyHostInput = @(@{ Name = 'installer'; Path = $resolvedInstaller; Mode = 'Vhdx' })
@@ -32,9 +35,8 @@ $request = @{
 if ($LockedSetup) {
     # The signed, standalone installer runs through the broker's bounded elevated
     # setup phase; the first-launch assertions still run as the desktop user.
-    $artifact = Join-Path $projectRoot 'artifacts'
     $relative = [IO.Path]::GetRelativePath($artifact, $resolvedInstaller)
-    if ($relative.StartsWith('..') -or [IO.Path]::IsPathRooted($relative)) { throw 'LockedSetup requires the canonical installer under artifacts.' }
+    if ($relative -ine 'installer\RemoteDebugger-Setup.exe') { throw 'LockedSetup requires an installer staged by scripts/Build-CompatibilityLab.ps1 -InstallerPath.' }
     $request.ArtifactPath = $artifact
     $request.ExecutableRelativePath = 'lab\RemoteDebugger.Lab.exe'
     $request.Arguments = 'internetinstaller "{OUTDIR}" installed none "{PAYLOAD}\' + $relative + '"'

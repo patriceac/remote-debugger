@@ -1,13 +1,11 @@
 //! Paths are derived from Windows known folders. Neither the relay nor a
 //! journal can select a destination, command path, backup root or filename.
-use crate::require;
-pub use rd_update_job::durable::{
-    create, decode, read, remove, replace, safe, save, suffix, write,
-};
-use rd_update_job::{digest, digest_id, pin_file, version};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub use crate::durable::{create, decode, read, remove, replace, safe, save, suffix, write};
 #[cfg(test)]
-use std::fs;
+pub(crate) use crate::fixture::Fixture;
+use crate::require;
+use crate::{digest, digest_id, pin_file, version};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     ffi::OsString,
     fs::File,
@@ -30,7 +28,7 @@ pub struct Paths {
     pub targets: [PathBuf; 4],
 }
 
-fn folder(id: u32) -> io::Result<PathBuf> {
+pub(crate) fn folder(id: u32) -> io::Result<PathBuf> {
     let mut buffer = [0; 260];
     let result =
         unsafe { SHGetFolderPathW(null_mut(), id as i32, null_mut(), 0, buffer.as_mut_ptr()) };
@@ -45,8 +43,16 @@ fn folder(id: u32) -> io::Result<PathBuf> {
 }
 
 impl Paths {
+    /// Resolve the standard installation independently of the caller's image.
+    /// Each entry point must check its own executable identity before mutation.
+    pub fn system() -> io::Result<Self> {
+        Ok(Self::new(
+            folder(CSIDL_PROGRAM_FILES)?,
+            folder(CSIDL_COMMON_APPDATA)?,
+        ))
+    }
     pub fn installed() -> io::Result<Self> {
-        let paths = Self::new(folder(CSIDL_PROGRAM_FILES)?, folder(CSIDL_COMMON_APPDATA)?);
+        let paths = Self::system()?;
         require(
             std::env::current_exe()?.as_os_str().eq_ignore_ascii_case(
                 paths
@@ -58,7 +64,7 @@ impl Paths {
         paths.validate()?;
         Ok(paths)
     }
-    fn new(program: PathBuf, machine: PathBuf) -> Self {
+    pub fn new(program: PathBuf, machine: PathBuf) -> Self {
         let product = program.join("RemoteDebugger");
         let install = product.join("Updater");
         let data = install.join("Private");
@@ -104,7 +110,7 @@ impl Paths {
     }
     pub fn lock(&self) -> io::Result<File> {
         self.validate()?;
-        rd_update_job::durable::update_lock(&self.product)
+        crate::durable::update_lock(&self.product)
     }
     pub fn enrolled(&self) -> io::Result<String> {
         let bytes = read(&self.install.join("enrolled.txt"), 64)?;
@@ -250,48 +256,5 @@ impl Cache {
         );
         // Missing the performance cache is safe. A later check re-hashes.
         let _ = save(&paths.cache(), data.as_bytes());
-    }
-}
-
-#[cfg(test)]
-pub struct Fixture {
-    root: PathBuf,
-    pub paths: Paths,
-}
-#[cfg(test)]
-impl Fixture {
-    pub fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let root = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("update-job-test-{}-{id}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let paths = Paths::new(root.join("Program"), root.join("Data"));
-        for dir in [&paths.data, &paths.support, &paths.state] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        Self { root, paths }
-    }
-}
-#[cfg(test)]
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        if self.root.parent()
-            == std::env::current_exe()
-                .ok()
-                .as_deref()
-                .and_then(Path::parent)
-            && self
-                .root
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("update-job-test-")
-        {
-            let _ = fs::remove_dir_all(&self.root);
-        }
     }
 }

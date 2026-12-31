@@ -1,5 +1,5 @@
-//! Windows CLI workflows. Only provisioning and live host services need
-//! callbacks. Pairing secrets and grants stay within the native controller.
+//! Windows CLI workflows. The registered host authenticates the local broker
+//! and the controller retains ownership of private profiles and grants.
 use rd_controller::Controller;
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +8,47 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Invoke<'a> = dyn Fn(&Value) -> io::Result<Value> + 'a;
+mod broker;
+mod installer;
+mod provision;
+mod update;
+mod upgrade;
+pub(crate) use broker::status;
+pub(crate) use broker::{
+    broker_call, broker_query, live_status, update_check_pipe, verify_service_pipe,
+};
+pub(crate) use installer::{installer_request, protected_server};
+pub(crate) use update::{replacement_pending, update_pending};
+pub(crate) use upgrade::check_upgrade;
+
+pub(crate) fn ensure_identity(root: &Path) -> io::Result<String> {
+    Controller::ensure_identity(root)
+}
+
+/// Both sides of the signed-image comparison use the same pinned snapshot.
+pub(crate) fn running_image() -> io::Result<Value> {
+    let path = std::env::current_exe()?;
+    rd_update_job::durable::safe(&path)?;
+    let image = rd_update_job::pin_file(&path)?;
+    let size = image.metadata()?.len();
+    let publisher = crate::installer::DEBUGGER;
+    let version = rd_update_job::Product::inspect(&path, publisher)?.version;
+    let hash = rd_update_job::digest(&image)?;
+    if !(1..=1_073_741_824).contains(&size) || hash != rd_controller::executable_hash()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(json!({"path":path,"size":size,"sha256":hash,
+        "fileVersion":version,"signerThumbprint":publisher}))
+}
+
+pub(crate) fn validate_network(root: &Path, profile: &Value) -> io::Result<()> {
+    Controller::installer_profile(root, profile, false)
+}
+
+pub(crate) fn import_network(root: &Path, profile: &Value) -> io::Result<()> {
+    Controller::installer_profile(root, profile, true)?;
+    ensure_identity(root).map(drop)
+}
 
 fn text<'a>(v: &'a Value, key: &str) -> io::Result<&'a str> {
     v[key]
@@ -16,7 +56,7 @@ fn text<'a>(v: &'a Value, key: &str) -> io::Result<&'a str> {
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-fn check_local(root: &Path, invoke: &Invoke<'_>) -> io::Result<Value> {
+fn check_local(root: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<Value> {
     // Never use a caller-provided identity, updater, destination or data root.
     let controller = Controller::open(root)?;
     let (install, _) = rd_local_api::support_paths()?;
@@ -24,11 +64,12 @@ fn check_local(root: &Path, invoke: &Invoke<'_>) -> io::Result<Value> {
         .parent()
         .ok_or(io::ErrorKind::InvalidData)?
         .join("Updater/enrolled.txt");
-    let enrolled = fs::read_to_string(path)?;
+    let mut enrolled = String::new();
+    rd_update_job::pin_file(&path)?
+        .take(68)
+        .read_to_string(&mut enrolled)?;
     let updater = enrolled.strip_prefix('\u{feff}').unwrap_or(&enrolled);
-    let fingerprint = controller.local_update_target(updater)?;
-    let data =
-        invoke(&json!({"action":"CliCheckNow","fingerprint":fingerprint,"updater":updater}))?;
+    let data = controller.check_local_update(updater, cancelled)?;
     Ok(json!({"ok":true,"data":data}))
 }
 
@@ -137,7 +178,6 @@ fn pairing_code(cancelled: &dyn Fn() -> bool) -> io::Result<zeroize::Zeroizing<S
 
 pub(super) fn run(
     job: &Value,
-    invoke: &Invoke<'_>,
     cancelled: &dyn Fn() -> bool,
     default_root: &Path,
 ) -> io::Result<(i32, String)> {
@@ -147,10 +187,6 @@ pub(super) fn run(
         }
         Ok(())
     };
-    let call = |request: &Value| {
-        check()?;
-        invoke(request)
-    };
     check()?;
     if !default_root.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -159,7 +195,7 @@ pub(super) fn run(
     let scoped = job["root"].as_str().map(std::path::absolute).transpose()?;
     let root = scoped.as_deref().unwrap_or(default_root);
     let reply = match operation {
-        "CheckLocal" => check_local(default_root, &call)?,
+        "CheckLocal" => check_local(default_root, cancelled)?,
         "Reactivate" => {
             Controller::reactivate(root, None, cancelled)?;
             let fingerprint = rd_controller::device_fingerprint(root).map_err(|_| {
@@ -206,7 +242,8 @@ pub(super) fn run(
             if profile["format"] == "RemoteDebugger.Network.v1" {
                 // Installer enrollment verifies the authority, checks any existing
                 // profile, and ensures the Windows certificate exists as one operation.
-                call(&json!({"action":"CliImportNetwork","root":root,"profile":profile}))?;
+                check()?;
+                import_network(root, &profile)?;
             } else {
                 let id = crate::protected_setup::validated_profile(&bytes)
                     .ok_or_else(|| io::Error::other("Use an encrypted private setup file."))?;
@@ -218,15 +255,13 @@ pub(super) fn run(
         }
         "PlatformStatus" | "Provision" => {
             let provision = operation == "Provision";
-            let status =
-                call(&json!({"action":if provision {"CliProvision"} else {"CliPlatformStatus"}}))?;
-            let ready = status["provisioned"]
-                .as_bool()
-                .ok_or(io::ErrorKind::InvalidData)?;
-            let receipt = rd_local_api::support_paths()?
-                .1
-                .join("provisioning-receipt.json");
-            json!({"ok":!provision || ready,"status":status,"receipt":receipt})
+            let current = status(cancelled)?;
+            let status = if provision && current["provisioned"] == false {
+                provision::apply(cancelled)?
+            } else {
+                current
+            };
+            broker::report(status, provision, &rd_local_api::support_paths()?.1)?
         }
         "LanDiscovery" => {
             let (private, peers) = crate::peer_discovery::nearby(root, 2500, cancelled)?;
@@ -295,15 +330,7 @@ mod tests {
         fs::write(&file, b"{}")?;
         for operation in ["AdminImport", "InternetImport"] {
             let job = json!({"operation":operation,"root":root,"file":file});
-            assert!(
-                run(
-                    &job,
-                    &|_| panic!("unexpected callback"),
-                    &|| false,
-                    dir.path()
-                )
-                .is_err()
-            );
+            assert!(run(&job, &|| false, dir.path()).is_err());
         }
         assert!(!root.exists());
         Ok(())
@@ -311,15 +338,10 @@ mod tests {
 
     #[test]
     fn provision_reports_missing_service_as_operation_failure_only_on_apply() {
-        for (operation, expected) in [("Provision", 1), ("PlatformStatus", 0)] {
-            let (exit, _) = run(
-                &json!({"operation":operation}),
-                &|_| Ok(json!({"provisioned":false})),
-                &|| false,
-                &std::env::temp_dir(),
-            )
-            .unwrap();
-            assert_eq!(exit, expected);
+        for provision in [true, false] {
+            let reply =
+                broker::report(json!({"provisioned":false}), provision, Path::new("root")).unwrap();
+            assert_eq!(reply["ok"], !provision);
         }
     }
 }

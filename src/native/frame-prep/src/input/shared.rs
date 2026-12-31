@@ -27,14 +27,31 @@ const WAKE: u32 = WM_APP + 1;
 const BUTTONS: [(i32, i32); 3] = [(1, 1), (2, 2), (3, 4)];
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 
-#[repr(C)]
 #[derive(Default)]
-pub struct Reply {
+struct Reply {
     x: i32,
     y: i32,
     activity: i64,
     click: i64,
     applied: i32,
+}
+
+pub(crate) fn apply(
+    kind: i32,
+    button: i32,
+    delta: i32,
+    point: [i32; 2],
+    label: &str,
+) -> std::io::Result<serde_json::Value> {
+    let reply = submit(kind, button, delta, point, label)
+        .map_err(|_| std::io::ErrorKind::PermissionDenied)?;
+    Ok(serde_json::json!({"sent":true,"applied":reply.applied!=0,
+        "cursor":{"x":reply.x,"y":reply.y,"activity":reply.activity,"click":reply.click,
+            "name":std::env::var("USERNAME").unwrap_or_default(),"visible":true}}))
+}
+
+pub(crate) fn finish() -> bool {
+    submit(END, 0, 0, [0, 0], "").is_ok()
 }
 
 struct Request {
@@ -110,43 +127,23 @@ impl Worker {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_shared_dragging() -> i32 {
-    i32::from(DRAGGING.load(Ordering::Acquire))
+pub(crate) fn dragging() -> bool {
+    DRAGGING.load(Ordering::Acquire)
 }
 
-/// # Safety
-/// The host lends the UTF-16 label and writable reply only for this call.
-/// Authorization, secure desktop routing and display validation precede it.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_shared_pointer(
-    kind: i32,
-    button: i32,
-    delta: i32,
-    x: i32,
-    y: i32,
-    label: *const u16,
-    length: i32,
-    out: &mut Reply,
-) -> i32 {
-    *out = Reply::default();
+fn submit(kind: i32, button: i32, delta: i32, point: [i32; 2], label: &str) -> Result<Reply, i32> {
     if !(MOVE..=END).contains(&kind)
         || (matches!(kind, DOWN | UP | CLICK) && !(1..=3).contains(&button))
-        || length < 0
-        || (length != 0 && label.is_null())
     {
-        return -1;
+        return Err(-1);
     }
     if kind == END && WORKER.get().is_none() {
-        return 1;
+        return Ok(Reply::default());
     }
-    let Some(worker) = WORKER.get_or_init(Worker::start) else {
-        return 0;
-    };
-    let label = (length > 0).then(|| {
-        let units = unsafe { std::slice::from_raw_parts(label, length as usize) };
-        char::decode_utf16(units.iter().copied())
-            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+    let worker = WORKER.get_or_init(Worker::start).as_ref().ok_or(0)?;
+    let label = (!label.is_empty()).then(|| {
+        label
+            .chars()
             .filter(|v| !v.is_control())
             .take(128)
             .collect()
@@ -156,24 +153,17 @@ pub unsafe extern "system" fn rd_shared_pointer(
         kind,
         button,
         delta,
-        point: [x, y],
+        point,
         label,
         response,
     }) {
-        return 0;
+        return Err(0);
     }
-    match rx.recv() {
-        Ok(Ok(reply)) => {
-            *out = reply;
-            1
-        }
-        Ok(Err(code)) => code,
-        Err(_) => 0,
-    }
+    rx.recv().map_err(|_| 0)?
 }
 
 pub(super) fn on_user_desktop() -> bool {
-    unsafe { crate::desktop_state::rd_capture_bound(windows_sys::core::w!("Default"), 7) == 1 }
+    crate::desktop_state::bound_to_default()
 }
 
 #[derive(Default, Clone, Copy)]
@@ -468,6 +458,11 @@ impl State {
     }
 
     fn end(&mut self) -> Result<(), i32> {
+        if !rd_local_api::trial::active_user() || !crate::sharing::local() {
+            update(|m| m.remote = 0);
+            self.stop();
+            return Ok(());
+        }
         // Keep refused releases in the ledger for the host watchdog to retry.
         let mouse = MOUSE.get();
         let mut result = Ok(());

@@ -36,13 +36,7 @@ fn available(input: &Name, thread: &Name) -> bool {
     input[0] != 0 && input == thread
 }
 
-/// # Safety
-/// Caller provides two disjoint, writable 256-unit UTF-16 buffers.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_desktop(input: *mut Name, thread: *mut Name) -> i32 {
-    if input.is_null() || thread.is_null() {
-        return 0;
-    }
+pub(crate) fn default_desktop() -> bool {
     let handle = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
     let active = name(handle).unwrap_or([0; 256]);
     if !handle.is_null() {
@@ -51,56 +45,29 @@ pub unsafe extern "system" fn rd_capture_desktop(input: *mut Name, thread: *mut 
         }
     }
     let bound = name(thread_desktop()).unwrap_or([0; 256]);
-    unsafe {
-        input.write(active);
-        thread.write(bound);
-    }
-    i32::from(available(&active, &bound))
+    available(&active, &bound) && active[..8].iter().copied().eq("Default\0".encode_utf16())
 }
 
-/// Query UOI_IO directly during desktop transitions. Opening another input
-/// desktop can stall while Windows switches to the welcome screen.
-/// # Safety
-/// Expected is readable for length UTF-16 units.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_bound(expected: *const u16, length: i32) -> i32 {
-    if expected.is_null() || !(1..256).contains(&length) {
-        return 0;
-    }
+/// UOI_IO avoids acquiring another desktop during a Windows transition.
+pub(crate) fn bound_to_default() -> bool {
     let handle = thread_desktop();
     let Some(actual) = name(handle) else {
-        return 0;
+        return false;
     };
-    let expected = unsafe { std::slice::from_raw_parts(expected, length as usize) };
-    let same = actual
-        .iter()
-        .copied()
-        .take_while(|&v| v != 0)
-        .map(fold)
-        .eq(expected.iter().copied().map(fold));
+    let same = actual[..8].iter().copied().eq("Default\0".encode_utf16());
     let mut active = 0i32;
     let mut used = 0;
-    i32::from(
-        same && unsafe {
-            GetUserObjectInformationW(
-                handle,
-                UOI_IO,
-                (&raw mut active).cast(),
-                size_of::<i32>() as u32,
-                &mut used,
-            )
-        } != 0
-            && active != 0,
-    )
-}
-
-// Default and Winlogon are the only desktop names used by the receiver.
-fn fold(unit: u16) -> u16 {
-    if unit <= 127 {
-        (unit as u8).to_ascii_lowercase() as u16
-    } else {
-        unit
-    }
+    same && unsafe {
+        GetUserObjectInformationW(
+            handle,
+            UOI_IO,
+            (&raw mut active).cast(),
+            size_of::<i32>() as u32,
+            &mut used,
+        )
+    } != 0
+        && active != 0
+        && used == size_of::<i32>() as u32
 }
 
 #[cfg(test)]

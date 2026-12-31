@@ -23,8 +23,8 @@ fn compile_tray_icon(original: &str, output: &std::path::Path) -> std::io::Resul
 }
 
 fn main() {
-    let icon = "../../RemoteDebugger/Assets/RemoteDebugger.ico";
-    let manifest = "../../RemoteDebugger/app.manifest";
+    let icon = "../assets/RemoteDebugger.ico";
+    let manifest = "../assets/app.manifest";
     println!("cargo:rerun-if-changed={icon}");
     println!("cargo:rerun-if-changed={manifest}");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -41,7 +41,7 @@ fn main() {
 
     // Keep the idle menu in sync with the existing desktop translations.
     let labels = ["", ".fr", ".es"].map(|suffix| {
-        let file = format!("../../RemoteDebugger.Core/Localization/Strings{suffix}.resx");
+        let file = format!("../assets/Strings{suffix}.resx");
         println!("cargo:rerun-if-changed={file}");
         let xml = fs::read_to_string(file).unwrap();
         ["Open", "EndSupport", "Quit"].map(|key| {

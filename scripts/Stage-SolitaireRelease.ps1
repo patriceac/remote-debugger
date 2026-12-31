@@ -8,43 +8,23 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$pin = '8B2FC588CD2677573D05D5DD59408D25DD1587232559FED51C5C1FFBB5557FB0'
+. "$PSScriptRoot\WindowsRust.ps1"
 $algorithm = [Security.Cryptography.HashAlgorithmName]::SHA256
 $AssetRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AssetRoot)
 $ReleaseFolder = (Get-Item -LiteralPath $ReleaseFolder).FullName
 if (!$Launcher) { $Launcher = Join-Path $ReleaseFolder '..\obj\SignedSetup\Launcher\SolitaireCollection.exe' }
 
+$verifier = Invoke-WindowsRust {
+    & cargo.exe build --manifest-path "$root\src\native\update-job\Cargo.toml" --example verify-solitaire --release --locked --offline
+    if ($LASTEXITCODE) { throw 'Could not build the offline package verifier.' }
+    (Get-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\examples\verify-solitaire.exe").FullName
+}
+
 function Read-SolitaireCatalog([byte[]]$Bytes) {
-    if ($Bytes.Length -gt 16384) { throw 'Oversized software catalog.' }
-    $json = [Text.Json.JsonDocument]::Parse([ReadOnlyMemory[byte]]$Bytes)
-    $m = @{}
-    try {
-        foreach ($field in $json.RootElement.EnumerateObject()) {
-            if ($field.Name -cnotin 'product','version','sha256','size','gameSha256','launcherSha256','certificate','signature' -or
-                $m.ContainsKey($field.Name)) { throw 'Unexpected or duplicate software catalog field.' }
-            $m[$field.Name] = if ($field.Name -ceq 'size') { $field.Value.GetInt64() } else { $field.Value.GetString() }
-        }
-    } finally { $json.Dispose() }
-    if ($m.Count -ne 8 -or $m.product -cne 'solitaire-collection' -or
-        $m.version -cnotmatch '\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z' -or
-        [version]$m.version -lt [version]'1.4.0' -or $m.size -lt 1 -or $m.size -gt 512MB) {
-        throw 'Invalid Solitaire Collection release metadata.'
-    }
-    foreach ($hash in $m.sha256,$m.gameSha256,$m.launcherSha256) {
-        if ($hash -cnotmatch '\A[A-F0-9]{64}\z') { throw 'Invalid software SHA-256.' }
-    }
-    $der = [Convert]::FromBase64String($m.certificate)
-    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($der)) -cne $pin) { throw 'Unexpected Solitaire publisher.' }
-    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
-    $key = $null
-    try {
-        $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
-        $canonical = 'RemoteDebugger.Software.v1', $m.product, $m.version, $m.sha256,
-            $m.size.ToString([Globalization.CultureInfo]::InvariantCulture), $m.gameSha256, $m.launcherSha256 -join '|'
-        if (!$key.VerifyData([Text.Encoding]::UTF8.GetBytes($canonical), [Convert]::FromBase64String($m.signature),
-            $algorithm, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) { throw 'Bad Solitaire catalog signature.' }
-    } finally { if ($key) { $key.Dispose() }; $cert.Dispose() }
-    return $m
+    if (!$Bytes.Length -or $Bytes.Length -gt 16384) { throw 'Invalid software catalog size.' }
+    $verified = & $verifier catalog ([Convert]::ToBase64String($Bytes))
+    if ($LASTEXITCODE) { throw 'Invalid signed Solitaire catalog.' }
+    $verified | ConvertFrom-Json
 }
 
 $catalog = [IO.File]::ReadAllBytes((Join-Path $ReleaseFolder 'solitaire-collection.json'))
@@ -52,33 +32,14 @@ $release = Read-SolitaireCatalog $catalog
 $version = $release.version
 $sha = $release.sha256
 
-# Use the same offline PE digest, CMS signature and trust checks as the receiving PC.
-if (!('SolitaireReleaseVerifier' -as [type])) {
-    $helpers = Join-Path ([IO.Path]::GetTempPath()) "solitaire-check-$([guid]::NewGuid().ToString('N')).cs"
-    try {
-        [IO.File]::WriteAllText($helpers, @"
-global using System;
-global using System.IO;
-global using System.Linq;
-global using System.Collections.Generic;
-public static class SolitaireReleaseVerifier {
-    public static void Check(string path, string pin) => RemoteDebugger.AuthenticodeVerifier.VerifyPinnedTrusted(path, pin);
-}
-"@)
-        $sources = $helpers, "$root\src\RemoteDebugger.Core\UpdatePolicy.cs", "$root\src\RemoteDebugger\AuthenticodeVerifier.cs"
-        $references = (Get-ChildItem -LiteralPath "$PSHOME\ref" -Filter '*.dll').FullName + "$PSHOME\System.Security.Cryptography.Pkcs.dll"
-        Add-Type -Path $sources -ReferencedAssemblies $references -CompilerOptions '/nullable:enable'
-    } finally { [IO.File]::Delete($helpers) }
-}
-
 function Assert-SolitaireImage([IO.FileInfo]$Image, [string]$Description, [string]$Expected) {
     $info = $Image.VersionInfo
     if ($info.ProductName.Trim() -cne 'Solitaire Collection' -or $info.FileDescription.Trim() -cne $Description -or
-        $info.ProductVersion.Trim() -cne $version -or $info.FileVersionRaw -ne [version]"$version.0" -or
-        (Get-FileHash -LiteralPath $Image.FullName -Algorithm SHA256).Hash -cne $Expected) {
+        $info.ProductVersion.Trim() -cne $version -or $info.FileVersionRaw -ne [version]"$version.0") {
         throw "Unexpected version, product or file hash for $Description."
     }
-    [SolitaireReleaseVerifier]::Check($Image.FullName, $pin)
+    & $verifier image $Image.FullName $Expected
+    if ($LASTEXITCODE) { throw "Invalid publisher or file hash for $Description." }
 }
 
 function Write-SolitaireAssets([IO.FileStream]$Setup) {

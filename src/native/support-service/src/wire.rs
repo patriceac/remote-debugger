@@ -1,49 +1,17 @@
-//! Local broker envelopes. Only handler arguments cross as JSON. They stay
-//! byte-for-byte intact, including property order, duplicate keys and numbers.
+//! Bounded local broker envelopes. Only a verified connection can acquire a
+//! lease and its next frame never returns to ordinary dispatch.
 use crate::{
-    dispatch::{Facts, authorize},
+    dispatch::{Access, Job, authorize},
     pipe_io::MAX_FRAME,
 };
 use serde::{
     Deserialize, Serialize,
     de::{self, MapAccess, Visitor},
 };
+use serde_json::Value;
 use serde_json::value::RawValue;
-use std::{fmt, ptr, slice};
+use std::{fmt, io};
 use windows_sys::{Win32::System::Com::CoCreateGuid, core::GUID};
-
-const KEEP: u32 = 1;
-const LEASE: u32 = 2;
-const ERROR: u32 = 4;
-const CLOSE: u32 = 8;
-
-#[repr(C)]
-pub(super) struct Text {
-    ptr: *const u8,
-    len: i32,
-}
-
-impl Text {
-    fn new(s: &str) -> Self {
-        Self {
-            ptr: s.as_ptr(),
-            len: s.len() as i32,
-        }
-    }
-}
-
-#[repr(C)]
-pub(super) struct Call {
-    pub id: Text,
-    pub operation: Text,
-    pub args: Text,
-    pub seconds: i32,
-    pub flags: u32,
-    pub slot: i32,
-    pub deadline: i32,
-}
-
-pub(super) type Exchange = extern "system" fn(&Call, &mut *const u8, &mut u32) -> i32;
 
 struct Request<'a> {
     id: String,
@@ -171,8 +139,8 @@ fn validate_refresh(req: &Request<'_>) -> Result<(), &'static str> {
     {
         return Err(BOUNDS);
     }
-    // At most three bounded arguments also satisfy the aggregate size limit.
-    if !(2..=3).contains(&args.arguments.len()) || args.arguments[0] != "--support-refresh-launch" {
+    // Local refresh only. This build cannot accept a remote transaction.
+    if args.arguments.len() != 2 || args.arguments[0] != "--support-refresh-launch" {
         return Err(PURPOSE);
     }
     Ok(())
@@ -196,20 +164,24 @@ impl Reply<'_> {
     }
 }
 
-fn malformed(length: usize) -> Option<Vec<u8>> {
+pub(super) fn uuid() -> Option<String> {
     let mut g = GUID::default();
     if unsafe { CoCreateGuid(&mut g) } < 0 {
         return None;
     }
     let tail = u64::from_be_bytes(g.data4);
-    let id = format!(
+    Some(format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
         g.data1,
         g.data2,
         g.data3,
         tail >> 48,
         tail & 0xffff_ffff_ffff
-    );
+    ))
+}
+
+fn malformed(length: usize) -> Option<Vec<u8>> {
+    let id = uuid()?;
     Reply {
         id: &id,
         ok: false,
@@ -225,97 +197,161 @@ fn malformed(length: usize) -> Option<Vec<u8>> {
     .encode()
 }
 
-/// # Safety
-/// The synchronous host lends a pinned result until the next call or pump
-/// exit. No callback may retain an input pointer. Zero means the host took
-/// over the pipe or closed it and there is no further response to write.
-pub(super) unsafe fn respond(
+fn valid_id(id: &str) -> bool {
+    rd_update_job::journal::guid(id)
+        || (id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            }))
+}
+
+pub(super) fn respond(
     bytes: &[u8],
     lease: &mut bool,
-    facts: Facts,
-    exchange: Exchange,
+    access: Access,
+    exchange: impl FnOnce(Job, &Value, u32) -> io::Result<Value>,
 ) -> Option<(Vec<u8>, bool)> {
     let Some(req) = decode(bytes) else {
         return Some((malformed(bytes.len())?, false));
     };
-    if *lease && let Err(message) = validate_refresh(&req) {
+    let reject = |error, message, more| {
         let reply = Reply {
             id: &req.id,
             ok: false,
             data: None,
-            error: Some("maintenance_invalid_request"),
+            error: Some(error),
             message: Some(message),
             keep_alive: false,
         };
-        return Some((reply.encode()?, true));
+        Some((reply.encode()?, more))
+    };
+    if !valid_id(&req.id) {
+        return reject(
+            if *lease {
+                "maintenance_invalid_request"
+            } else {
+                "broker_invalid_request"
+            },
+            "Broker request id must be a UUID.",
+            *lease,
+        );
     }
-    let (slot, deadline, keep) = if *lease {
-        (-1, req.seconds, false)
+    let (job, deadline, keep) = if *lease {
+        if access != Access::Desktop {
+            return reject(
+                "broker_identity_rejected",
+                "The registered desktop is required.",
+                false,
+            );
+        }
+        if let Err(message) = validate_refresh(&req) {
+            return reject("maintenance_invalid_request", message, true);
+        }
+        (Job::MaintenanceRefresh, req.seconds, false)
     } else {
-        match authorize(&req.operation, req.keep, facts) {
-            Ok(plan) => (plan.slot, plan.deadline, plan.keep),
-            Err((error, message)) => {
-                let reply = Reply {
-                    id: &req.id,
-                    ok: false,
-                    data: None,
-                    error: Some(error),
-                    message: Some(message),
-                    keep_alive: false,
-                };
-                return Some((reply.encode()?, false));
-            }
+        match authorize(&req.operation, req.keep, access) {
+            Ok(plan) => (plan.job, plan.deadline, plan.keep),
+            Err((error, message)) => return reject(error, message, false),
         }
     };
-    let call = Call {
-        id: Text::new(&req.id),
-        operation: Text::new(&req.operation),
-        args: Text::new(req.args.map_or("", RawValue::get)),
-        seconds: req.seconds,
-        flags: u32::from(keep) | if *lease { LEASE } else { 0 },
-        slot,
-        deadline,
+    let args = match req.args {
+        Some(raw) => serde_json::from_str(raw.get()).ok()?,
+        None => Value::Null,
     };
-    let mut result = ptr::null();
-    let mut flags = 0;
-    let size = exchange(&call, &mut result, &mut flags);
-    if result.is_null() || !(1..=MAX_FRAME as i32).contains(&size) || flags & !15 != 0 {
-        return None;
-    }
-    let payload = unsafe { slice::from_raw_parts(result, size as usize) };
-    let ok = flags & ERROR == 0;
-    // Only the verified host can grant a lease. An existing lease never
-    // goes back to normal dispatch, including after a rejected refresh.
-    if flags & LEASE != 0 {
-        if *lease || !ok || req.operation != "maintenance.open" {
-            return None;
+    let data = match exchange(job, &args, deadline as u32) {
+        Ok(value) => value,
+        Err(error) => {
+            let (code, message) = match (*lease, error.kind()) {
+                (true, io::ErrorKind::PermissionDenied) => (
+                    "administrator_required",
+                    "An active console administrator is required.",
+                ),
+                (true, io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData) => (
+                    "maintenance_invalid_request",
+                    "Only a Remote Debugger service refresh is allowed.",
+                ),
+                (true, io::ErrorKind::Interrupted | io::ErrorKind::TimedOut) => (
+                    "maintenance_cancelled",
+                    "The service refresh was cancelled or reached its deadline.",
+                ),
+                (true, _) => ("maintenance_failed", "The service refresh failed."),
+                (_, io::ErrorKind::PermissionDenied) => (
+                    "broker_identity_rejected",
+                    "The registered application is not authorized for this operation.",
+                ),
+                (_, io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput) => {
+                    ("broker_invalid_request", "Invalid broker request.")
+                }
+                (_, io::ErrorKind::Unsupported) => (
+                    "broker_invalid_request",
+                    "Unsupported privileged broker operation.",
+                ),
+                (_, io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => (
+                    "broker_cancelled",
+                    "The broker operation was cancelled or timed out.",
+                ),
+                _ => (
+                    "broker_failed",
+                    "The support service could not complete this request.",
+                ),
+            };
+            return reject(code, message, *lease);
         }
+    };
+    if job == Job::MaintenanceOpen {
         *lease = true;
     }
-    let keep = flags & KEEP != 0 && keep && !*lease;
-    let [error, message] = if ok {
-        [None, None]
-    } else {
-        serde_json::from_slice::<[Option<String>; 2]>(payload).ok()?
-    };
+    let keep = keep && !*lease;
+    let payload = serde_json::value::to_raw_value(&data).ok()?;
     let reply = Reply {
         id: &req.id,
-        ok,
-        data: if ok {
-            Some(serde_json::from_slice::<&RawValue>(payload).ok()?)
-        } else {
-            None
-        },
-        error: error.as_deref(),
-        message: message.as_deref(),
+        ok: true,
+        data: Some(&payload),
+        error: None,
+        message: None,
         keep_alive: keep,
     };
-    Some((reply.encode()?, flags & CLOSE == 0 && (*lease || keep)))
+    Some((reply.encode()?, *lease || keep))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_status_is_one_read_only_frame_and_does_not_open_a_lease() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/platform-status.json")).unwrap();
+        let request = serde_json::to_vec(&fixture["request"]).unwrap();
+        let mut lease = false;
+        let (reply, more) = respond(
+            &request,
+            &mut lease,
+            Access::Desktop,
+            |job, args, deadline| {
+                assert_eq!(job, Job::PlatformStatus);
+                assert_eq!(args, &serde_json::json!({}));
+                assert_eq!(deadline, 60);
+                Ok(fixture["reply"]["data"].clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply).unwrap(),
+            fixture["reply"]
+        );
+        assert!(!more && !lease);
+        let (denied, more) = respond(&request, &mut lease, Access::Rejected, |_, _, _| {
+            panic!("unregistered worker")
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&denied).unwrap()["error"],
+            "broker_identity_rejected"
+        );
+        assert!(!more && !lease);
+    }
 
     #[test]
     fn web_envelope_preserves_the_original_handler_arguments() {
@@ -345,50 +381,33 @@ mod tests {
 
     #[test]
     fn malformed_frames_close_and_rejected_refreshes_stay_restricted() {
-        extern "system" fn retired(_: i32) -> i32 {
-            64
-        }
-        extern "system" fn reject(_: &Call, out: &mut *const u8, flags: &mut u32) -> i32 {
-            let body = br#"["maintenance_invalid_request","unavailable"]"#;
-            *out = body.as_ptr();
-            *flags = ERROR;
-            body.len() as i32
-        }
+        const ID: &str = "0123456789abcdef0123456789abcdef";
         let mut lease = false;
-        let (body, more) = unsafe {
-            respond(
-                br#"{"id":"blocked","operation":"update.status"}"#,
-                &mut lease,
-                retired,
-                reject,
-            )
-        }
-        .unwrap();
-        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let send = |op: &str, lease: &mut bool| {
+            let frame = serde_json::json!({"id":ID,"operation":op}).to_string();
+            let access = if *lease {
+                Access::Desktop
+            } else {
+                Access::Rejected
+            };
+            let (body, more) =
+                respond(frame.as_bytes(), lease, access, |_, _, _| panic!()).unwrap();
+            (serde_json::from_slice::<Value>(&body).unwrap(), more)
+        };
+        let (reply, more) = send("update.status", &mut lease);
         assert_eq!(reply["error"], "broker_identity_rejected");
         assert!(!more && !lease);
         lease = true;
-        let (body, more) = unsafe {
-            respond(
-                br#"{"id":"original","operation":"other"}"#,
-                &mut lease,
-                retired,
-                reject,
-            )
-        }
-        .unwrap();
+        let (reply, more) = send("other", &mut lease);
         assert!(lease && more);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"id":"original","ok":false,"data":null,"error":"maintenance_invalid_request",
-                "message":"Only bounded explicit maintenance commands are accepted.","keepAlive":false})
-        );
+        assert_eq!(reply["error"], "maintenance_invalid_request");
+        assert_eq!(reply["id"], ID);
         for (arguments, timeout, allowed) in [
             (r#"["--support-refresh-launch","signal"]"#, 1, true),
             (
                 r#"["--support-refresh-launch","signal","transaction"]"#,
                 300,
-                true,
+                false,
             ),
             (r#"["--support-refresh-launch","signal"]"#, 301, false),
             (r#"["--support-refresh-launch"]"#, 30, false),
@@ -396,15 +415,23 @@ mod tests {
             (r#"["--support-refresh-launch","a","b","c"]"#, 30, false),
         ] {
             let frame = format!(
-                r#"{{"id":"id","operation":"maintenance.command","timeoutSeconds":{timeout},"args":{{"file":"app","arguments":{arguments}}}}}"#
+                r#"{{"id":"{ID}","operation":"maintenance.command","timeoutSeconds":{timeout},"args":{{"file":"app","arguments":{arguments}}}}}"#
             );
-            let (body, more) =
-                unsafe { respond(frame.as_bytes(), &mut lease, retired, reject) }.unwrap();
-            let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(reply["message"] == "unavailable", allowed);
+            let (body, more) = respond(
+                frame.as_bytes(),
+                &mut lease,
+                Access::Desktop,
+                |job, _, _| {
+                    assert_eq!(job, Job::MaintenanceRefresh);
+                    Ok(Value::Null)
+                },
+            )
+            .unwrap();
+            let reply: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(reply["ok"], allowed);
             assert!(more && lease);
         }
-        let (body, more) = unsafe { respond(&[], &mut lease, retired, reject) }.unwrap();
+        let (body, more) = respond(&[], &mut lease, Access::Desktop, |_, _, _| panic!()).unwrap();
         assert!(!more);
         let err: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(err["error"], "broker_invalid_request");

@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 fn main() {
-    let icon = "../../RemoteDebugger/Assets/RemoteDebugger.ico";
-    let manifest = "../../RemoteDebugger/app.manifest";
+    let icon = "../assets/RemoteDebugger.ico";
+    let manifest = "../assets/app.manifest";
     for file in [icon, manifest] {
         println!("cargo:rerun-if-changed={file}");
     }
-    // The host DLL supplies its own version resources.
+    // An embedded desktop uses the host executable's resources.
     if env::var_os("CARGO_FEATURE_EMBEDDED").is_none() {
         winresource::WindowsResource::new()
             .set_icon(icon)
@@ -22,7 +22,7 @@ fn main() {
     // parsed at build time only. The output is a static sorted table.
     let mut strings: BTreeMap<String, [String; 3]> = BTreeMap::new();
     for (column, suffix) in ["", ".fr", ".es"].into_iter().enumerate() {
-        let path = format!("../../RemoteDebugger.Core/Localization/Strings{suffix}.resx");
+        let path = format!("../assets/Strings{suffix}.resx");
         println!("cargo:rerun-if-changed={path}");
         let xml = fs::read_to_string(path).unwrap();
         let doc = roxmltree::Document::parse(&xml).unwrap();

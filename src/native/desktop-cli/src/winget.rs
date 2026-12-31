@@ -71,7 +71,7 @@ fn interrupted() -> io::Error {
 }
 
 // This call is the only pipe reader. Drain available bytes synchronously so
-// cancellation never leaves a reader thread executing in the host DLL.
+// cancellation never leaves a reader thread behind.
 fn collect(
     child: &mut Child,
     deadline: Instant,

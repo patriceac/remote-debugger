@@ -100,7 +100,7 @@ fn inspect(ui: &IUIAutomation, root: &IUIAutomationElement) -> io::Result<Value>
 }
 
 fn require_desktop() -> io::Result<()> {
-    if unsafe { desktop_state::rd_capture_bound(windows_sys::core::w!("Default"), 7) } != 1 {
+    if !desktop_state::bound_to_default() {
         return Err(io::Error::other(
             "Interactive desktop unavailable or secure desktop active; unlock or handle the Windows prompt locally.",
         ));
@@ -143,7 +143,7 @@ fn click(ui: &IUIAutomation, window: HWND, args: &Args) -> io::Result<Value> {
     let (property, value) = selector(args)?;
     require_desktop()?;
     let pid = owner(window);
-    if args.pid != 0 && input::focus::rd_input_focus(args.pid, window.0) != 1 {
+    if args.pid != 0 && !input::focus::activate(args.pid, window.0) {
         return Err(io::Error::other(
             "Windows refused foreground focus; no input was sent.",
         ));

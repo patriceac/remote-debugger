@@ -23,8 +23,8 @@ use windows_sys::{
         UI::{
             Accessibility::*,
             Controls::{
-                STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN, STATE_SYSTEM_PRESSED,
-                STATE_SYSTEM_UNAVAILABLE,
+                STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_OFFSCREEN,
+                STATE_SYSTEM_PRESSED, STATE_SYSTEM_UNAVAILABLE,
             },
             WindowsAndMessaging::*,
         },
@@ -57,7 +57,12 @@ struct Node {
 }
 impl Node {
     fn new(name: &str, role: u32, bounds: Rect) -> Self {
-        Self { name: name.to_string(), role, bounds, ..Default::default() }
+        Self {
+            name: name.to_string(),
+            role,
+            bounds,
+            ..Default::default()
+        }
     }
     fn selectable(&mut self, selected: bool) {
         self.state |= STATE_SYSTEM_SELECTABLE;
@@ -72,7 +77,11 @@ impl Node {
         }
     }
     fn expanded(&mut self, expanded: bool) {
-        self.state |= if expanded { STATE_SYSTEM_EXPANDED } else { STATE_SYSTEM_COLLAPSED };
+        self.state |= if expanded {
+            STATE_SYSTEM_EXPANDED
+        } else {
+            STATE_SYSTEM_COLLAPSED
+        };
     }
 }
 
@@ -87,7 +96,11 @@ struct Tree {
 impl Tree {
     fn initial() -> Self {
         Self {
-            nodes: vec![Node::new("Remote Debugger", ROLE_SYSTEM_CLIENT, Rect::default())],
+            nodes: vec![Node::new(
+                "Remote Debugger",
+                ROLE_SYSTEM_CLIENT,
+                Rect::default(),
+            )],
             dpi: 96,
             ..Default::default()
         }
@@ -121,14 +134,19 @@ impl Tree {
             NAVDIR_FIRSTCHILD | NAVDIR_LASTCHILD => return Ok(None),
             NAVDIR_NEXT | NAVDIR_DOWN | NAVDIR_RIGHT if from > 0 => from.saturating_add(1),
             NAVDIR_PREVIOUS | NAVDIR_UP | NAVDIR_LEFT if from > 0 => from - 1,
-            NAVDIR_NEXT | NAVDIR_DOWN | NAVDIR_RIGHT | NAVDIR_PREVIOUS | NAVDIR_UP | NAVDIR_LEFT => return Ok(None),
+            NAVDIR_NEXT | NAVDIR_DOWN | NAVDIR_RIGHT | NAVDIR_PREVIOUS | NAVDIR_UP
+            | NAVDIR_LEFT => return Ok(None),
             _ => return Err(E_INVALIDARG),
         };
         Ok((1..=last).contains(&target).then_some(target))
     }
     fn changes(&self, old: &Self) -> Vec<(u32, i32)> {
         let reordered = self.nodes.len() != old.nodes.len()
-            || self.nodes.iter().zip(&old.nodes).any(|(a, b)| a.action != b.action || a.role != b.role);
+            || self
+                .nodes
+                .iter()
+                .zip(&old.nodes)
+                .any(|(a, b)| a.action != b.action || a.role != b.role);
         let mut result = Vec::new();
         if reordered {
             result.push((EVENT_OBJECT_REORDER, 0))
@@ -153,7 +171,8 @@ impl Tree {
         if self.selection != 0
             && (reordered
                 || self.selection != old.selection
-                || self.nodes.get(self.selection).map(|a| &a.name) != old.nodes.get(old.selection).map(|a| &a.name))
+                || self.nodes.get(self.selection).map(|a| &a.name)
+                    != old.nodes.get(old.selection).map(|a| &a.name))
         {
             result.push((EVENT_OBJECT_SELECTION, self.selection as i32));
         }
@@ -161,7 +180,8 @@ impl Tree {
             && (!old.focused
                 || reordered
                 || self.focus != old.focus
-                || self.nodes.get(self.focus).map(|a| a.action) != old.nodes.get(old.focus).map(|a| a.action))
+                || self.nodes.get(self.focus).map(|a| a.action)
+                    != old.nodes.get(old.focus).map(|a| a.action))
         {
             result.push((EVENT_OBJECT_FOCUS, self.focus as i32));
         }
@@ -183,7 +203,12 @@ pub fn disabled_checkpoint() -> impl FnOnce() {
     move || DISABLED.with(|v| v.borrow_mut().truncate(start))
 }
 fn current(hwnd: HWND) -> Option<Arc<Accessible>> {
-    CURRENT.with(|slot| slot.borrow().as_ref().filter(|x| x.hwnd == hwnd as isize).cloned())
+    CURRENT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|x| x.hwnd == hwnd as isize)
+            .cloned()
+    })
 }
 fn ensure(hwnd: HWND) -> Arc<Accessible> {
     if let Some(value) = current(hwnd) {
@@ -191,7 +216,11 @@ fn ensure(hwnd: HWND) -> Arc<Accessible> {
     }
     let mut tree = Tree::initial();
     tree.focused = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() == hwnd };
-    let value = Arc::new(Accessible { vtable: &TABLE, hwnd: hwnd as isize, tree: RwLock::new(Some(tree)) });
+    let value = Arc::new(Accessible {
+        vtable: &TABLE,
+        hwnd: hwnd as isize,
+        tree: RwLock::new(Some(tree)),
+    });
     CURRENT.with(|slot| slot.replace(Some(value.clone())));
     value
 }
@@ -215,7 +244,15 @@ pub fn focus(hwnd: HWND, focused: bool) {
         tree.focused = focused;
         tree.focus as i32
     };
-    notify(hwnd, if focused { EVENT_OBJECT_FOCUS } else { EVENT_OBJECT_STATECHANGE }, id);
+    notify(
+        hwnd,
+        if focused {
+            EVENT_OBJECT_FOCUS
+        } else {
+            EVENT_OBJECT_STATECHANGE
+        },
+        id,
+    );
 }
 fn notify(hwnd: HWND, event: u32, id: i32) {
     // NotifyWinEvent can reenter WM_GETOBJECT. Never call it with a borrow or
@@ -236,7 +273,9 @@ pub fn update(hwnd: HWND, dpi: u32, view: &View) {
     });
     let changes = {
         let mut guard = value.tree.write().unwrap_or_else(|e| e.into_inner());
-        let Some(previous) = guard.as_mut() else { return };
+        let Some(previous) = guard.as_mut() else {
+            return;
+        };
         next.focused = previous.focused;
         let events = next.changes(previous);
         *previous = next;
@@ -290,7 +329,11 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
     };
     let mut node = Node::new("", ROLE_SYSTEM_PUSHBUTTON, b);
     node.action = Some(a);
-    node.state = if enabled { STATE_SYSTEM_FOCUSABLE } else { STATE_SYSTEM_UNAVAILABLE };
+    node.state = if enabled {
+        STATE_SYSTEM_FOCUSABLE
+    } else {
+        STATE_SYSTEM_UNAVAILABLE
+    };
     if enabled && view.pressed == Some(a) {
         node.state |= STATE_SYSTEM_PRESSED
     }
@@ -309,6 +352,8 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             node.expanded(view.advanced);
             "AdvancedTools"
         }
+        Action::Power(true) => "RestartPcAction",
+        Action::Power(false) => "ShutdownPcAction",
         Action::Settings => "Settings",
         Action::Row(i) => {
             let item = view.roster.devices.get(i)?;
@@ -316,20 +361,37 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             node.selectable(view.roster.selected == i);
             node.name = item.name.clone();
             let status = if view.is_connected_device(item) {
-                if view.status.reconnecting { "Reconnecting" } else { "Connected" }
+                if view.status.reconnecting {
+                    "Reconnecting"
+                } else {
+                    "Connected"
+                }
             } else if item.state.is_empty() {
-                if item.online { "ConnectionOnline" } else { "ConnectionOffline" }
+                if item.online {
+                    "ConnectionOnline"
+                } else {
+                    "ConnectionOffline"
+                }
             } else {
                 item.state
             };
             let busy = view.updating(item);
-            node.value = view.update_announcement(item).unwrap_or_else(|| view.text(status).to_owned());
+            node.value = view
+                .update_announcement(item)
+                .unwrap_or_else(|| view.text(status).to_owned());
             if busy {
                 node.state |= STATE_SYSTEM_BUSY
             }
             if !item.version.is_empty() {
                 node.value.push_str(", ");
-                node.value.push_str(&item.version.split('.').take(3).collect::<Vec<_>>().join("."));
+                node.value.push_str(
+                    &item
+                        .version
+                        .split('.')
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                );
             }
             node.description = format!("{} / {}", i + 1, view.roster.devices.len());
             if !item.fleet_state.is_empty() {
@@ -416,14 +478,23 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
         Action::Monitor => {
             node.role = ROLE_SYSTEM_COMBOBOX;
             node.expanded(view.dropdown == Some(a));
-            let current =
-                view.viewer.monitors.iter().position(|&(id, _)| id == view.viewer.monitor).unwrap_or_default();
+            let current = view
+                .viewer
+                .monitors
+                .iter()
+                .position(|&(id, _)| id == view.viewer.monitor)
+                .unwrap_or_default();
             node.value = view.monitor_label(current);
             "Monitor"
         }
         Action::MonitorAt(i) => {
             node.role = ROLE_SYSTEM_LISTITEM;
-            node.selectable(view.viewer.monitors.get(i).map_or(i == 0, |&(id, _)| id == view.viewer.monitor));
+            node.selectable(
+                view.viewer
+                    .monitors
+                    .get(i)
+                    .map_or(i == 0, |&(id, _)| id == view.viewer.monitor),
+            );
             node.name = view.monitor_label(i);
             ""
         }
@@ -452,7 +523,11 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
         }
         Action::FullScreen => {
             node.shortcut = "Ctrl+Alt+F12";
-            if view.full { "ExitFullScreen" } else { "FullScreen" }
+            if view.full {
+                "ExitFullScreen"
+            } else {
+                "FullScreen"
+            }
         }
         Action::Retry => "ConnectionRetryStream",
         Action::Phone(p) => match p {
@@ -548,13 +623,23 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
             T::Select(pid) => {
                 node.role = ROLE_SYSTEM_ROW;
                 node.selectable(view.diagnostics.selected_process() == Some(pid));
-                (node.name, node.description) = view.diagnostics.visible_process(pid, view.language)
+                (node.name, node.description) = view
+                    .diagnostics
+                    .visible_process(pid, view.language)
                     .unwrap_or_else(|| (format!("PID {pid}"), String::new()));
                 ""
             }
             T::Sort(i) => {
                 node.role = ROLE_SYSTEM_COLUMNHEADER;
-                *["PID", "Application", "CPU %", "RamMib", "Responding", "Window"].get(i)?
+                *[
+                    "PID",
+                    "Application",
+                    "CPU %",
+                    "RamMib",
+                    "Responding",
+                    "Window",
+                ]
+                .get(i)?
             }
             T::Operations => {
                 let (index, open) = view.diagnostics.operation();
@@ -645,7 +730,8 @@ impl Tree {
     fn from_view(view: &View, bounds: Rect, dpi: u32, disabled: &[(Rect, Action)]) -> Self {
         let has = |test: fn(Action) -> bool| view.areas.iter().any(|&(_, a)| test(a));
         let phone = has(|a| matches!(a, Action::Phone(_)));
-        let overlay = view.modal || phone || (!view.full && !has(|a| a == Action::Page(Page::Give)));
+        let overlay =
+            view.modal || phone || (!view.full && !has(|a| a == Action::Page(Page::Give)));
         let title = if view.modal {
             "Settings"
         } else if phone {
@@ -653,7 +739,10 @@ impl Tree {
         } else {
             tab(view.page)
         };
-        let mut tree = Self { dpi, ..Self::initial() };
+        let mut tree = Self {
+            dpi,
+            ..Self::initial()
+        };
         let root = &mut tree.nodes[0];
         root.name = format!("Remote Debugger — {}", view.text(title));
         root.bounds = bounds;
@@ -674,18 +763,37 @@ impl Tree {
                     state,
                     view.text("AuthenticatedControllerNote")
                 )
+            } else if view.presence.pairing_code.is_some() {
+                format!(
+                    "{} — {}. {}",
+                    view.machine,
+                    view.text("ShareCode"),
+                    view.text("EnterCodeOnController")
+                )
+            } else if let Some(warning) = &view.presence.warning {
+                format!(
+                    "{} — {}. {}",
+                    view.machine,
+                    view.text(view.readiness()),
+                    warning
+                )
             } else {
                 format!(
                     "{} — {}. {}. {}",
                     view.machine,
                     view.text(view.readiness()),
                     view.text("GiveInstructionOne"),
-                    view.text("GiveInstructionTwo").replace("{0}", &view.machine)
+                    view.text("GiveInstructionTwo")
+                        .replace("{0}", &view.machine)
                 )
             };
             root.value = format!(
                 "{} {}. {} {}.",
-                view.text(if view.can_control { "InternetLabel" } else { "PrivateNetwork" }),
+                view.text(if view.can_control {
+                    "InternetLabel"
+                } else {
+                    "PrivateNetwork"
+                }),
                 view.text(if view.support_disabled() {
                     "AdminMaintenanceDisabled"
                 } else if view.presence.relay {
@@ -709,9 +817,17 @@ impl Tree {
             root.description.push_str(view.text(key));
         }
         if !overlay && view.page == Page::Connection {
-            let mut list = Node::new(view.text("ConnectionComputers"), ROLE_SYSTEM_LIST, view.list_area);
+            let mut list = Node::new(
+                view.text("ConnectionComputers"),
+                ROLE_SYSTEM_LIST,
+                view.list_area,
+            );
             list.value = view.roster.devices.len().to_string();
-            list.description = format!("{}. {}", view.text("ConnectionInstructions"), view.update_summary());
+            list.description = format!(
+                "{}. {}",
+                view.text("ConnectionInstructions"),
+                view.update_summary()
+            );
             if view.status.refreshing {
                 list.state = STATE_SYSTEM_BUSY
             }
@@ -747,7 +863,9 @@ impl Tree {
         let target = if !overlay && view.dropdown == Some(Action::Monitor) {
             Some(Action::MonitorAt(view.viewer.monitor_focus))
         } else if !overlay && view.page == Page::Diagnostics && view.diagnostics.operation().1 {
-            Some(Action::Diagnostic(crate::diagnostics::ToolAction::Choose(view.diagnostics.operation().0)))
+            Some(Action::Diagnostic(crate::diagnostics::ToolAction::Choose(
+                view.diagnostics.operation().0,
+            )))
         } else {
             view.focus
         }
@@ -774,12 +892,18 @@ impl Tree {
                     | Action::Routing
                     | Action::Wake
                     | Action::WakeSettings
-            ) || !overlay && matches!(a, Action::Device(_) | Action::Connect | Action::DeviceMenu)
+            ) || !overlay
+                && matches!(a, Action::Device(_) | Action::Connect | Action::DeviceMenu)
             {
                 if view.pane.bounds.2 > 0 {
                     view.pane.bounds
                 } else {
-                    Rect(0, view.viewer.header, bounds.2, bounds.3 - view.viewer.header - 48)
+                    Rect(
+                        0,
+                        view.viewer.header,
+                        bounds.2,
+                        bounds.3 - view.viewer.header - 48,
+                    )
                 }
             } else {
                 bounds
@@ -790,7 +914,9 @@ impl Tree {
             b.1 = b.1.max(clip.1);
             b.2 = (right - b.0).max(0);
             b.3 = (bottom - b.1).max(0);
-            let Some(mut item) = describe(view, a, b, enabled) else { continue };
+            let Some(mut item) = describe(view, a, b, enabled) else {
+                continue;
+            };
             if b.2 == 0 || b.3 == 0 {
                 item.state |= STATE_SYSTEM_OFFSCREEN;
             }
@@ -915,10 +1041,9 @@ unsafe extern "system" fn query(ptr: Raw, iid: *const GUID, out: Object) -> HRES
         return E_POINTER;
     }
     let id = unsafe { *iid };
-    if ![IID_UNKNOWN, IID_DISPATCH, IID_ACCESSIBLE]
-        .iter()
-        .any(|g| g.data1 == id.data1 && g.data2 == id.data2 && g.data3 == id.data3 && g.data4 == id.data4)
-    {
+    if ![IID_UNKNOWN, IID_DISPATCH, IID_ACCESSIBLE].iter().any(|g| {
+        g.data1 == id.data1 && g.data2 == id.data2 && g.data3 == id.data3 && g.data4 == id.data4
+    }) {
         return E_NOINTERFACE;
     }
     unsafe {
@@ -949,7 +1074,14 @@ unsafe extern "system" fn type_info(_: Raw, _: u32, _: u32, out: Object) -> HRES
     }
     DISP_E_BADINDEX
 }
-unsafe extern "system" fn ids(_: Raw, _: *const GUID, _: *mut *mut u16, _: u32, _: u32, _: *mut i32) -> HRESULT {
+unsafe extern "system" fn ids(
+    _: Raw,
+    _: *const GUID,
+    _: *mut *mut u16,
+    _: u32,
+    _: u32,
+    _: *mut i32,
+) -> HRESULT {
     DISP_E_UNKNOWNNAME
 }
 unsafe extern "system" fn invoke(
@@ -1033,7 +1165,13 @@ unsafe extern "system" fn get_text<const FIELD: u8>(ptr: Raw, index: V, out: *mu
             3 => node.shortcut,
             _ => "",
         };
-        Ok(text.chars().filter(|c| !c.is_control()).take(2048).collect::<String>().encode_utf16().collect::<Vec<_>>())
+        Ok(text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(2048)
+            .collect::<String>()
+            .encode_utf16()
+            .collect::<Vec<_>>())
     });
     let text = match result {
         Ok(text) => text,
@@ -1049,7 +1187,11 @@ unsafe extern "system" fn get_text<const FIELD: u8>(ptr: Raw, index: V, out: *mu
     unsafe { *out = allocated }
     S_OK
 }
-unsafe extern "system" fn get_property<const STATE: bool>(ptr: Raw, index: V, out: *mut V) -> HRESULT {
+unsafe extern "system" fn get_property<const STATE: bool>(
+    ptr: Raw,
+    index: V,
+    out: *mut V,
+) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
@@ -1057,7 +1199,11 @@ unsafe extern "system" fn get_property<const STATE: bool>(ptr: Raw, index: V, ou
     let this = unsafe { &*ptr };
     let mut value = match this.read(|tree| {
         let i = number(index)?;
-        if STATE { tree.state(i) } else { Ok(tree.child(i)?.role) }
+        if STATE {
+            tree.state(i)
+        } else {
+            Ok(tree.child(i)?.role)
+        }
     }) {
         Ok(n) => n,
         Err(code) => return code,
@@ -1089,7 +1235,11 @@ unsafe extern "system" fn get_id<const SELECT: bool>(ptr: Raw, out: *mut V) -> H
     }
     unsafe { *out = V::default() }
     match unsafe { &*ptr }.read(|tree| {
-        Ok(if SELECT { (tree.selection != 0).then_some(tree.selection) } else { tree.focused.then_some(tree.focus) })
+        Ok(if SELECT {
+            (tree.selection != 0).then_some(tree.selection)
+        } else {
+            tree.focused.then_some(tree.focus)
+        })
     }) {
         Ok(Some(id)) => {
             unsafe { *out = integer(id as i32) };
@@ -1099,7 +1249,14 @@ unsafe extern "system" fn get_id<const SELECT: bool>(ptr: Raw, out: *mut V) -> H
         Err(code) => code,
     }
 }
-unsafe extern "system" fn location(ptr: Raw, x: *mut i32, y: *mut i32, w: *mut i32, h: *mut i32, index: V) -> HRESULT {
+unsafe extern "system" fn location(
+    ptr: Raw,
+    x: *mut i32,
+    y: *mut i32,
+    w: *mut i32,
+    h: *mut i32,
+    index: V,
+) -> HRESULT {
     if x.is_null() || y.is_null() || w.is_null() || h.is_null() {
         return E_POINTER;
     }
@@ -1114,7 +1271,10 @@ unsafe extern "system" fn location(ptr: Raw, x: *mut i32, y: *mut i32, w: *mut i
         Ok(b) => b,
         Err(code) => return code,
     };
-    let mut pos = POINT { x: rect.left, y: rect.top };
+    let mut pos = POINT {
+        x: rect.left,
+        y: rect.top,
+    };
     if this.hwnd != 0 && unsafe { ClientToScreen(this.hwnd as HWND, &mut pos) } == 0 {
         return E_FAIL;
     }
@@ -1183,6 +1343,7 @@ pub(super) mod tests {
             language: Language::French,
             page: Page::Connection,
             can_control: true,
+            allow_power: true,
             lan_only: false,
             root: Default::default(),
             prefs: Default::default(),
@@ -1274,15 +1435,27 @@ pub(super) mod tests {
     fn read_only_client_marshals_focus_selection_position_and_state() {
         let _apartment = start();
         let view = test_view();
-        let mut tree =
-            Tree::from_view(&view, Rect(0, 0, 1100, 780), 144, &[(Rect(600, 150, 124, 40), Action::UpdateAll)]);
+        let mut tree = Tree::from_view(
+            &view,
+            Rect(0, 0, 1100, 780),
+            144,
+            &[(Rect(600, 150, 124, 40), Action::UpdateAll)],
+        );
         tree.focused = true;
         let row = tree.focus as i32;
         assert_eq!(row as usize, tree.selection);
-        assert!(tree.nodes.iter().all(|n| !format!("{n:?}").contains("not displayed")));
+        assert!(
+            tree.nodes
+                .iter()
+                .all(|n| !format!("{n:?}").contains("not displayed"))
+        );
         assert_eq!(tree.child(row).unwrap().description, "2 / 2");
         assert!(tree.child(row + 1).unwrap().state & STATE_SYSTEM_UNAVAILABLE != 0);
-        let object = Arc::new(Accessible { vtable: &TABLE, hwnd: 0, tree: RwLock::new(Some(tree)) });
+        let object = Arc::new(Accessible {
+            vtable: &TABLE,
+            hwnd: 0,
+            tree: RwLock::new(Some(tree)),
+        });
         let raw = Arc::into_raw(object.clone());
         // Marshal an in-memory synthetic tree. No application HWND, remote
         // process, keyboard, screen capture, network or profile is required.
@@ -1291,7 +1464,10 @@ pub(super) mod tests {
             assert!(result > 0, "marshal returned {result:x}");
             drop(Arc::from_raw(raw));
             let mut reader = null_mut();
-            assert_eq!(ObjectFromLresult(result, &IID_ACCESSIBLE, 0, &mut reader), S_OK);
+            assert_eq!(
+                ObjectFromLresult(result, &IID_ACCESSIBLE, 0, &mut reader),
+                S_OK
+            );
             let ptr = reader as Raw;
             let v = (*ptr).vtable;
             let mut count = 0;
@@ -1299,9 +1475,16 @@ pub(super) mod tests {
             assert_eq!(count, row + 1);
             let mut ids = vec![V::default(); count as usize];
             let mut returned = 0;
-            assert_eq!(AccessibleChildren(reader, 0, count, ids.as_mut_ptr(), &mut returned), S_OK);
+            assert_eq!(
+                AccessibleChildren(reader, 0, count, ids.as_mut_ptr(), &mut returned),
+                S_OK
+            );
             assert_eq!(returned, count);
-            assert!(ids.into_iter().zip(1..=count).all(|(item, id)| number(item) == Ok(id)));
+            assert!(
+                ids.into_iter()
+                    .zip(1..=count)
+                    .all(|(item, id)| number(item) == Ok(id))
+            );
             let mut value = V::default();
             for prop in [v.focus, v.selection] {
                 assert_eq!(prop(ptr, &mut value), S_OK);
@@ -1315,14 +1498,26 @@ pub(super) mod tests {
             assert_ne!(state & STATE_SYSTEM_SELECTED, 0);
             let mut name: BSTR = null();
             assert_eq!((v.name)(ptr, integer(row), &mut name), S_OK);
-            assert_eq!(String::from_utf16_lossy(std::slice::from_raw_parts(name, SysStringLen(name) as usize)), "Beta");
+            assert_eq!(
+                String::from_utf16_lossy(std::slice::from_raw_parts(
+                    name,
+                    SysStringLen(name) as usize
+                )),
+                "Beta"
+            );
             SysFreeString(name);
             let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
-            assert_eq!((v.location)(ptr, &mut x, &mut y, &mut w, &mut h, integer(row)), S_OK);
+            assert_eq!(
+                (v.location)(ptr, &mut x, &mut y, &mut w, &mut h, integer(row)),
+                S_OK
+            );
             assert_eq!((x, y, w, h), (375, 402, 660, 72));
             assert_eq!((v.hit_test)(ptr, x + w - 1, y + h - 1, &mut value), S_OK);
             assert_eq!(number(value), Ok(row));
-            assert_eq!((v.navigate)(ptr, NAVDIR_PREVIOUS as i32, integer(row), &mut value), S_OK);
+            assert_eq!(
+                (v.navigate)(ptr, NAVDIR_PREVIOUS as i32, integer(row), &mut value),
+                S_OK
+            );
             assert_eq!(number(value), Ok(row - 1));
             assert_eq!((v.role)(ptr, integer(-1), &mut value), E_INVALIDARG);
             assert_eq!((v.do_action)(ptr, integer(row)), E_NOTIMPL);
@@ -1337,7 +1532,9 @@ pub(super) mod tests {
         let mut v = test_view();
         v.page = Page::Screen;
         v.viewer.chart_bounds = Rect(240, 96, 720, 66);
-        v.viewer.charts.accept(&serde_json::json!({"cpuPercentTotalMachine":42,"diskBusyPercent":0}));
+        v.viewer
+            .charts
+            .accept(&serde_json::json!({"cpuPercentTotalMachine":42,"diskBusyPercent":0}));
         v.viewer.monitors = vec![(0, true), (2, false)];
         v.viewer.monitor_focus = 1;
         v.dropdown = Some(Action::Monitor);
@@ -1348,7 +1545,11 @@ pub(super) mod tests {
             (Rect(300, 238, 139, 24), Action::MonitorAt(1)),
         ]);
         let tree = Tree::from_view(&v, Rect(0, 0, 1280, 860), 96, &[]);
-        let chart = tree.nodes.iter().find(|node| node.role == ROLE_SYSTEM_CHART).unwrap();
+        let chart = tree
+            .nodes
+            .iter()
+            .find(|node| node.role == ROLE_SYSTEM_CHART)
+            .unwrap();
         assert_eq!(chart.bounds, v.viewer.chart_bounds);
         assert_eq!(chart.name, "CPU 42%, RAM —, Disque 0%, GPU —");
         assert_eq!(tree.nodes[tree.focus].name, v.monitor_label(1));
@@ -1372,23 +1573,49 @@ pub(super) mod tests {
         view.modal = true;
         view.focus = Some(Action::Theme);
         view.dropdown = Some(Action::Theme);
-        view.areas = vec![(Rect(300, 170, 300, 30), Action::Theme), (Rect(300, 200, 300, 24), Action::SetChoice(0))];
+        view.areas = vec![
+            (Rect(300, 170, 300, 30), Action::Theme),
+            (Rect(300, 200, 300, 24), Action::SetChoice(0)),
+        ];
         let tree = Tree::from_view(&view, b, 96, &[(Rect(1, 2, 3, 4), Action::UpdateAll)]);
         assert_eq!(tree.nodes.len(), 3);
         assert_eq!(tree.nodes[0].role, ROLE_SYSTEM_DIALOG);
         assert_eq!(tree.nodes[1].value, view.text("SystemDefault"));
         assert_ne!(tree.nodes[1].state & STATE_SYSTEM_EXPANDED, 0);
         assert_eq!(tree.selection, 2);
-        let code = describe(&view, Action::Phone(crate::phone::PhoneAction::Code), b, true).unwrap();
+        let code = describe(
+            &view,
+            Action::Phone(crate::phone::PhoneAction::Code),
+            b,
+            true,
+        )
+        .unwrap();
         assert_ne!(code.state & STATE_SYSTEM_PROTECTED, 0);
         assert!(code.value.is_empty());
-        let operation =
-            describe(&view, Action::Diagnostic(crate::diagnostics::ToolAction::Operations), b, true).unwrap();
+        let operation = describe(
+            &view,
+            Action::Diagnostic(crate::diagnostics::ToolAction::Operations),
+            b,
+            true,
+        )
+        .unwrap();
         assert_eq!(operation.value, "status");
         assert_ne!(operation.state & STATE_SYSTEM_COLLAPSED, 0);
-        let refresh = describe(&view, Action::Diagnostic(crate::diagnostics::ToolAction::Refresh), b, true).unwrap();
+        let refresh = describe(
+            &view,
+            Action::Diagnostic(crate::diagnostics::ToolAction::Refresh),
+            b,
+            true,
+        )
+        .unwrap();
         assert_eq!(refresh.shortcut, "F5");
-        let transcript = describe(&view, Action::ChatPanel(crate::chat::PanelAction::Transcript), b, true).unwrap();
+        let transcript = describe(
+            &view,
+            Action::ChatPanel(crate::chat::PanelAction::Transcript),
+            b,
+            true,
+        )
+        .unwrap();
         assert_eq!(transcript.state, STATE_SYSTEM_READONLY);
         assert!(transcript.value.is_empty());
     }

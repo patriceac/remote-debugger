@@ -442,12 +442,7 @@ impl Network {
                 _ => return Err(invalid("Relay did not confirm the requested session.")),
             }
         }
-        let (socket, bridge) = tokio::io::duplex(128 * 1024);
-        tokio::spawn(async move {
-            let _ = pump(&mut ws, bridge).await;
-            let _ = timeout(Duration::from_secs(2), ws.close(None)).await;
-        });
-        Ok(socket)
+        Ok(relay_stream(ws))
     }
 }
 
@@ -462,6 +457,17 @@ fn catalog_posts_are_limited_to_actions_and_canonical_chunk_paths() {
         assert!(!catalog_post(&format!("/{hash}/{index}")));
     }
     assert!(!catalog_post(&format!("/{}/0", hash.to_lowercase())));
+}
+
+/// Convert an authenticated, already acknowledged relay channel to an
+/// ordered byte stream. Dropping the stream tears down the bridge.
+pub fn relay_stream(mut ws: Socket) -> DuplexStream {
+    let (socket, bridge) = tokio::io::duplex(128 * 1024);
+    tokio::spawn(async move {
+        let _ = pump(&mut ws, bridge).await;
+        let _ = timeout(Duration::from_secs(2), ws.close(None)).await;
+    });
+    socket
 }
 
 async fn pump(ws: &mut Socket, mut stream: DuplexStream) -> io::Result<()> {

@@ -20,26 +20,31 @@ mod saved;
 mod session;
 mod stream;
 mod transport;
-mod wire;
+pub mod wire;
 
 pub use discovery::{Peer, RosterChange, display_id, probe_lan, roster};
-pub use enrollment::{admin_message, checked_authority, device_fingerprint, is_admin, protect_data, read as read_protected};
+pub use enrollment::binary as executable_hash;
+pub use enrollment::{
+    AUTHORITY, admin_message, checked_authority, device_fingerprint, is_admin, protect_data,
+    read as read_protected,
+};
 pub use phone::{PhoneMatch, PhonePairing, PhoneQr};
 pub use preferences::{DeviceOptions, WakeSettings};
 use relay::Network;
-pub use relay::relay_websocket_config;
+pub use relay::{relay_stream, relay_websocket_config};
 pub use saved::{SavedClient, SavedFrames, inspect_heartbeat};
-pub use session::Session;
 pub use session::clipboard::Clipboard;
 pub use session::files::{
-    TransferProgress, VerifiedTransfer, transfer_descriptor, valid_transfer_name,
-    validate_entries as validate_transfer_entries,
+    TransferProgress, VerifiedTransfer, bulk as file_transfer, path_check as file_path_check,
+    transfer_descriptor, valid_transfer_name, validate_entries as validate_transfer_entries,
 };
 pub use session::input::{AssistedAction, InputEvent, InputTarget, MouseButton, PhoneAction};
+pub use session::power::{PowerOperation, PowerOutcome, PowerStage};
+pub use session::{Session, ToolAvailability};
 use std::{collections::HashMap, io, path::Path, sync::Arc};
 pub use stream::{Frame, Geometry, StreamOptions, WindowsProgress, recoverable_stream_error};
-pub use transport::controller_certificate;
 use tokio::runtime::{Builder, Runtime};
+pub use transport::{controller_certificate, provider as tls_provider, receive_local_probe};
 pub use wire::remote_error_code;
 
 /// Blocking entry points for a desktop worker. Constructing a controller reads
@@ -53,8 +58,9 @@ pub struct Controller {
 impl Controller {
     /// The installed Take Control shortcut uses this same role check as the GUI.
     pub fn trial_profile(root: &Path) -> bool {
-        enrollment::Enrollment::desktop(root)
-            .is_ok_and(|p| p.lan_only() || p.relay_url.trim_end_matches('/') == relay::WINDOWS_ORIGIN)
+        enrollment::Enrollment::desktop(root).is_ok_and(|p| {
+            p.lan_only() || p.relay_url.trim_end_matches('/') == relay::WINDOWS_ORIGIN
+        })
     }
 
     pub fn open_desktop(root: &Path) -> io::Result<Self> {

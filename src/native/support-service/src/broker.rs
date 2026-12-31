@@ -1,45 +1,33 @@
 //! Local-only support broker. The installed host supplies the provisioned DACL,
 //! and typed job handlers. Peer identity comes from the kernel, never the wire.
-use crate::dispatch::Facts;
 use crate::pipe_io::MAX_FRAME;
 pub(super) use crate::pipe_io::{exact, reply, stopped, transfer};
-use crate::wire::{Exchange, respond};
 use std::{
     io,
     mem::size_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{FromRawHandle, OwnedHandle},
     ptr, thread,
     time::{Duration, Instant},
 };
-use windows_sys::{
-    Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
-        Security::{IsValidSecurityDescriptor, SECURITY_ATTRIBUTES},
-        Storage::FileSystem::{
-            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
-        },
-        System::{
-            Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
-            Threading::{INFINITE, SetEvent, WaitForSingleObject},
-        },
+use windows_sys::Win32::{
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+    Security::{IsValidSecurityDescriptor, SECURITY_ATTRIBUTES},
+    Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile,
     },
-    core::w,
+    System::{
+        Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
+        Threading::{INFINITE, SetEvent, WaitForSingleObject},
+    },
 };
 
 const MAX_CLIENTS: usize = 16;
 const DEADLINE: Duration = Duration::from_secs(35);
-type Client = extern "system" fn(HANDLE, u32, i64, u32, *const u16, *const u16);
 
-/// # Safety
-/// Both handles are borrowed until return. Exchange handles a single bounded
-/// request, returning a pinned response until the next invocation or return.
-/// The host can promote an approved connection to refresh-only mode once.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_broker_serve_v2(
+pub(super) fn pump(
     pipe: HANDLE,
     stop: HANDLE,
-    facts: Facts,
-    exchange: Exchange,
+    mut respond: impl FnMut(&[u8], &mut bool) -> Option<(Vec<u8>, bool)>,
 ) {
     let mut data = Vec::new();
     let mut lease = false;
@@ -70,7 +58,7 @@ pub unsafe extern "system" fn rd_broker_serve_v2(
             break;
         }
         let body = if valid { &data[..] } else { &[] };
-        let Some((bytes, more)) = (unsafe { respond(body, &mut lease, facts, exchange) }) else {
+        let Some((bytes, more)) = respond(body, &mut lease) else {
             break;
         };
         if !reply(pipe, stop, &bytes, 35000) || !more {
@@ -136,12 +124,12 @@ pub(super) fn listen_single(
     0
 }
 
-fn listen(
+pub(super) fn listen(
     name: *const u16,
     sd: *mut std::ffi::c_void,
     stop: HANDLE,
     ready: HANDLE,
-    client: Client,
+    client: impl Fn(&OwnedHandle, &crate::peer::Peer) + Sync,
 ) -> io::Result<()> {
     let security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as _,
@@ -149,6 +137,7 @@ fn listen(
         bInheritHandle: 0,
     };
     thread::scope(|scope| {
+        let client = &client;
         let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
         let mut first = true;
         while !stopped(stop) {
@@ -162,7 +151,13 @@ fn listen(
             let raw = unsafe {
                 CreateNamedPipeW(
                     name,
-                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                    PIPE_ACCESS_DUPLEX
+                        | FILE_FLAG_OVERLAPPED
+                        | if first {
+                            FILE_FLAG_FIRST_PIPE_INSTANCE
+                        } else {
+                            0
+                        },
                     PIPE_REJECT_REMOTE_CLIENTS,
                     MAX_CLIENTS as u32,
                     0,
@@ -199,46 +194,12 @@ fn listen(
             workers.push(thread::Builder::new().spawn_scoped(scope, move || {
                 if let Some(peer) = crate::peer::Peer::verify(&pipe) {
                     // Retain the process handle for the entire connection.
-                    client(
-                        pipe.as_raw_handle(),
-                        peer.pid,
-                        peer.ticks,
-                        peer.session,
-                        peer.sid.as_ptr(),
-                        peer.image.as_ptr(),
-                    );
+                    client(&pipe, &peer);
                 }
             })?);
         }
         Ok(())
     })
-}
-
-/// # Safety
-/// Called only from the installed service. The host pins its self-relative
-/// descriptor, stop/ready events and client delegate for this blocking call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_broker_listen(
-    sd: *mut std::ffi::c_void,
-    stop: HANDLE,
-    ready: HANDLE,
-    client: Client,
-) -> i32 {
-    if sd.is_null()
-        || stop.is_null()
-        || ready.is_null()
-        || unsafe { IsValidSecurityDescriptor(sd) } == 0
-    {
-        return 87;
-    }
-    listen(
-        w!(r"\\.\pipe\RemoteDebugger.Support.v1"),
-        sd,
-        stop,
-        ready,
-        client,
-    )
-    .map_or_else(|e| e.raw_os_error().unwrap_or(1), |_| 0)
 }
 
 #[cfg(test)]
@@ -249,52 +210,16 @@ mod tests {
         use std::{
             fs::OpenOptions,
             io::{Read, Write},
-            sync::atomic::{AtomicUsize, Ordering},
+            os::windows::io::AsRawHandle,
         };
         use windows_sys::Win32::{
             Foundation::WAIT_OBJECT_0,
             Security::{InitializeSecurityDescriptor, SECURITY_DESCRIPTOR},
             System::Threading::CreateEventW,
         };
-        static STOP: AtomicUsize = AtomicUsize::new(0);
-        extern "system" fn interactive(_: i32) -> i32 {
-            0
-        }
-        extern "system" fn answer(
-            call: &crate::wire::Call,
-            reply: &mut *const u8,
-            flags: &mut u32,
-        ) -> i32 {
-            if call.flags == 0 {
-                *flags = 2;
-            }
-            *reply = b"{}".as_ptr();
-            2
-        }
-        extern "system" fn serve_client(
-            pipe: HANDLE,
-            pid: u32,
-            ticks: i64,
-            _: u32,
-            sid: *const u16,
-            image: *const u16,
-        ) {
-            if pid != std::process::id() || ticks <= 0 || sid.is_null() || image.is_null() {
-                return;
-            }
-            unsafe {
-                rd_broker_serve_v2(
-                    pipe,
-                    STOP.load(Ordering::Relaxed) as HANDLE,
-                    interactive,
-                    answer,
-                )
-            }
-        }
         unsafe {
             let stop = OwnedHandle::from_raw_handle(CreateEventW(ptr::null(), 1, 0, ptr::null()));
             let ready = OwnedHandle::from_raw_handle(CreateEventW(ptr::null(), 1, 0, ptr::null()));
-            STOP.store(stop.as_raw_handle() as usize, Ordering::Relaxed);
             let name = format!(
                 r"\\.\pipe\rd-unit-{}-{:p}",
                 std::process::id(),
@@ -313,7 +238,18 @@ mod tests {
                         addr as _,
                         s.as_raw_handle(),
                         r.as_raw_handle(),
-                        serve_client,
+                        |pipe, peer| {
+                            assert_eq!(peer.pid, std::process::id());
+                            assert!(peer.alive() && peer.ticks > 0 && peer.caller().is_some());
+                            pump(pipe.as_raw_handle(), s.as_raw_handle(), |bytes, lease| {
+                                crate::wire::respond(
+                                    bytes,
+                                    lease,
+                                    crate::dispatch::Access::Desktop,
+                                    |_, _, _| Ok(serde_json::json!({})),
+                                )
+                            });
+                        },
                     )
                 });
                 struct StopOnExit(HANDLE);
@@ -346,7 +282,7 @@ mod tests {
                     ),
                 ] {
                     let frame =
-                        serde_json::json!({"id":"test","operation":op,"args":args}).to_string();
+                        serde_json::json!({"id":"0123456789abcdef0123456789abcdef","operation":op,"args":args}).to_string();
                     file.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
                     file.write_all(frame.as_bytes()).unwrap();
                     let mut len = [0; 4];
@@ -361,7 +297,7 @@ mod tests {
                     }
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&out).unwrap(),
-                        serde_json::json!({"id":"test","ok":true,"data":{},"error":null,"message":null,"keepAlive":false})
+                        serde_json::json!({"id":"0123456789abcdef0123456789abcdef","ok":true,"data":{},"error":null,"message":null,"keepAlive":false})
                     );
                 }
                 file.write_all(&[0, 0]).unwrap();

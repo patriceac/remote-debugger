@@ -1097,7 +1097,12 @@ impl Diagnostic {
         self.preview.unwrap_or(self.operation)
     }
 
-    fn choice_key(&mut self, key: u16, alt: bool) -> bool {
+    fn choice_key(
+        &mut self,
+        key: u16,
+        alt: bool,
+        available: rd_controller::ToolAvailability,
+    ) -> bool {
         let current = self.highlighted();
         match key {
             VK_ESCAPE if self.preview.is_some() => self.preview = None,
@@ -1116,8 +1121,13 @@ impl Diagnostic {
                 let i = match key {
                     VK_HOME | VK_PRIOR => 0,
                     VK_END | VK_NEXT => OPERATIONS.len() - 1,
-                    VK_UP => current.saturating_sub(1),
-                    _ => (current + 1).min(OPERATIONS.len() - 1),
+                    VK_UP => (0..current)
+                        .rev()
+                        .find(|&i| available.diagnostic(OPERATIONS[i]))
+                        .unwrap_or(current),
+                    _ => (current + 1..OPERATIONS.len())
+                        .find(|&i| available.diagnostic(OPERATIONS[i]))
+                        .unwrap_or(current),
                 };
                 if self.preview.is_some() {
                     self.preview = Some(i)
@@ -1521,7 +1531,11 @@ impl View {
             "Execute",
             "",
             true,
-            enabled,
+            enabled
+                && self
+                    .viewer
+                    .available
+                    .diagnostic(OPERATIONS[self.diagnostics.editor.operation]),
         );
         self.button(
             c,
@@ -1652,6 +1666,10 @@ impl View {
             for (index, title) in OPERATIONS.iter().enumerate() {
                 let r = Rect(menu.0 + 1, top + 1 + index as i32 * 22, menu.2 - 2, 22);
                 let action = Action::Diagnostic(A::Choose(index));
+                if !self.viewer.available.diagnostic(title) {
+                    c.text(r.inset(5, 0), title, 14, false, p.muted, LEFT);
+                    continue;
+                }
                 let selected = self.pointer == Some(action) || ed.highlighted() == index;
                 if selected {
                     c.fill(r, if p.dark { 0x304554 } else { 0xcce8ff });
@@ -1775,6 +1793,14 @@ impl App {
     }
 
     fn run_tool(&mut self) {
+        if !self
+            .view
+            .viewer
+            .available
+            .diagnostic(OPERATIONS[self.view.diagnostics.editor.operation])
+        {
+            return;
+        }
         let Some((session, target)) = self.tool_session() else {
             return;
         };
@@ -2057,7 +2083,11 @@ impl App {
             }
             _ if editor.cancel.is_some() => return,
             A::Operations => editor.preview = (!open).then_some(editor.operation),
-            A::Choose(i) => {
+            A::Choose(i)
+                if OPERATIONS
+                    .get(i)
+                    .is_some_and(|op| self.view.viewer.available.diagnostic(op)) =>
+            {
                 editor.choose(i);
                 focus = Some(A::Operations);
             }
@@ -2156,7 +2186,7 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
         if editor.preview.is_some() || focus == Some(A::Operations) {
             let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
-            return editor.choice_key(key, alt);
+            return editor.choice_key(key, alt, self.view.viewer.available);
         }
         if key == VK_ESCAPE && editor.cancel.is_some() {
             self.tool_action(A::Cancel);
@@ -2354,21 +2384,34 @@ mod tests {
     }
 
     #[test]
+    fn disabled_file_and_maintenance_operations_are_skipped_in_both_directions() {
+        let available = rd_controller::ToolAvailability::from_heartbeat(&serde_json::json!({
+            "filesAvailable":false, "maintenanceAvailable":false
+        }));
+        let mut editor = Diagnostic::default();
+        editor.choose(7);
+        editor.choice_key(VK_DOWN, false, available);
+        assert_eq!(OPERATIONS[editor.operation], "history");
+        editor.choice_key(VK_UP, false, available);
+        assert_eq!(OPERATIONS[editor.operation], "windows");
+    }
+
+    #[test]
     fn dismissing_the_operation_list_preserves_the_edited_json_and_result() {
         let mut ed = Diagnostic::default();
         ed.choose(5);
         ed.arguments.set(r#"{"log":"System","count":1}"#.into());
         ed.output.set("result".into());
-        assert!(ed.choice_key(VK_F4, false));
-        assert!(ed.choice_key(VK_DOWN, false));
+        assert!(ed.choice_key(VK_F4, false, Default::default()));
+        assert!(ed.choice_key(VK_DOWN, false, Default::default()));
         assert_eq!(ed.highlighted(), 6);
-        assert!(ed.choice_key(VK_ESCAPE, false));
+        assert!(ed.choice_key(VK_ESCAPE, false, Default::default()));
         assert_eq!(ed.operation, 5);
         assert_eq!(ed.arguments.text, r#"{"log":"System","count":1}"#);
         assert_eq!(ed.output.text, "result");
-        ed.choice_key(VK_DOWN, true);
-        ed.choice_key(VK_END, false);
-        ed.choice_key(VK_RETURN, false);
+        ed.choice_key(VK_DOWN, true, Default::default());
+        ed.choice_key(VK_END, false, Default::default());
+        ed.choice_key(VK_RETURN, false, Default::default());
         assert_eq!(ed.operation, OPERATIONS.len() - 1);
         assert!(ed.output.text.is_empty() && ed.preview.is_none());
     }

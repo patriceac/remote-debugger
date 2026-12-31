@@ -17,6 +17,7 @@ pub enum Action {
     Page(Page),
     Take,
     Advanced,
+    Power(bool),
     Settings,
     Row(usize),
     Refresh,
@@ -212,6 +213,7 @@ pub struct View {
     pub chat: crate::chat::Chat,
     pub page: Page,
     pub can_control: bool,
+    pub allow_power: bool,
     pub lan_only: bool,
     pub presence: Presence,
     pub roster: Roster,
@@ -248,9 +250,13 @@ impl View {
             _ => "Connect",
         }
     }
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: PathBuf, separate: bool) -> Self {
         let prefs = Preferences::load(&root);
-        let presence = Presence::for_user(&root);
+        let presence = if separate {
+            Presence::default()
+        } else {
+            Presence::for_user(&root)
+        };
         Self {
             machine: std::env::var("COMPUTERNAME").unwrap_or_default(),
             root,
@@ -265,6 +271,7 @@ impl View {
             chat: Default::default(),
             page: Page::Give,
             can_control: false,
+            allow_power: false,
             lan_only: false,
             user_admin: crate::presence::is_admin_user(),
             presence,
@@ -361,11 +368,8 @@ impl View {
         }
         match self.status.last_take {
             Some(Page::Connection) => Page::Connection,
-            Some(page @ (Page::Files | Page::Processes | Page::Diagnostics))
-                if self.viewer.tools =>
-            {
-                page
-            }
+            Some(Page::Files) if self.viewer.files_allowed() => Page::Files,
+            Some(page @ (Page::Processes | Page::Diagnostics)) if self.viewer.tools => page,
             _ => Page::Screen,
         }
     }
@@ -453,6 +457,11 @@ mod tests {
         let cancel = AtomicBool::new(false);
         v.status.connected = true;
         v.viewer.tools = true;
+        v.status.last_take = Some(Page::Files);
+        v.viewer.available.files = false;
+        assert_eq!(v.take_page(), Page::Screen);
+        v.viewer.available.files = true;
+        assert_eq!(v.take_page(), Page::Files);
         for page in [
             Page::Connection,
             Page::Screen,

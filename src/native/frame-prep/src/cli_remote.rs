@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Invoke<'a> = dyn Fn(&Value) -> io::Result<Value> + 'a;
 type Output = io::Result<(i32, String)>;
 
 fn invalid(message: &'static str) -> io::Error {
@@ -57,7 +56,7 @@ fn needs_session(operation: &str) -> bool {
 
 fn call(
     request: &Value,
-    ready: impl FnOnce() -> io::Result<()>,
+    ready: impl FnOnce(&str) -> io::Result<()>,
     send: impl Fn(&str, Value, &str, i32) -> io::Result<Value>,
     cancelled: &dyn Fn() -> bool,
 ) -> Output {
@@ -81,8 +80,14 @@ fn call(
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(|| invalid("Invalid timeoutSeconds."))?,
     };
-    if needs_session(op) {
-        ready()?;
+    if needs_session(op)
+        && let Err(error) = ready(op)
+    {
+        if error.kind() == io::ErrorKind::Unsupported {
+            return output(json!({"ok":false,"id":id,"data":null,
+                "error":"unsupported","message":error.to_string()}));
+        }
+        return Err(error);
     }
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
     let result = send(op, args, &id, seconds);
@@ -98,7 +103,6 @@ fn call(
 
 // Read redirected workers on the host thread. Peek only the borrowed input
 // pipe so a completed reply can be emitted even when the next line is partial.
-// No detached reader may outlive a temporarily staged application DLL.
 struct Input {
     pipe: Option<std::fs::File>,
     buffered: Vec<u8>,
@@ -255,8 +259,7 @@ fn check(cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     }
 }
 
-// Poll the host only from the entry thread. Every blocking operation is
-// joined before the signed application can unload the module.
+// Only the entry thread polls the host. Join every blocking operation before returning.
 fn monitored<T: Send>(
     mut interrupted: impl FnMut() -> io::Result<bool>,
     work: impl FnOnce(Arc<AtomicBool>) -> io::Result<T> + Send,
@@ -296,7 +299,6 @@ fn native_owner(job: &Value) -> bool {
 
 pub(super) fn run(
     job: &Value,
-    deploy: &Invoke<'_>,
     cancelled: &dyn Fn() -> bool,
     root: &Path,
     interactive: bool,
@@ -387,9 +389,8 @@ pub(super) fn run(
         return output(monitored(interrupted, |cancel| {
             if viewer {
                 rd_desktop_cli::connected(&request, root, &cancel).unwrap_or_else(|| {
-                    Err(invalid(
-                        "This operation is unavailable on the native trial session.",
-                    ))
+                    Ok(json!({"id":request["id"],"targetId":request["targetId"],"ok":false,
+                        "error":"unsupported","message":"This operation is unavailable on a borrowed viewer session."}))
                 })
             } else {
                 Ok(scope.dispatch(&request, cancel))
@@ -397,17 +398,22 @@ pub(super) fn run(
         })?);
     }
 
-    // Snapshot once before reading stdin. Deployment rechecks the same grant
-    // and never receives a bearer, key or pairing code across the host ABI.
+    // Recheck the selected grant after reading redirected input and use the
+    // same pinned session for all operations in this synchronization.
     let client = Arc::new(SavedClient::load(&config, None)?);
     let interrupted = || Ok(cancelled());
     let sync = || {
-        deploy(
-            &json!({"action":"CliSynchronize","connection":config,"connectionId":client.connection_id()}),
-        )
+        let current = SavedClient::load(&config, None)?;
+        if current.connection_id() != client.connection_id() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The selected device changed. Reconnect before synchronizing.",
+            ));
+        }
+        monitored(interrupted, |cancel| synchronize(&current, &cancel))
     };
-    let ready = || {
-        let state = monitored(interrupted, |cancel| client.heartbeat(&cancel))?;
+    let ready = |operation: &str| {
+        let state = monitored(interrupted, |cancel| client.heartbeat(operation, &cancel))?;
         if needs_upgrade(&state)? {
             sync()?;
         }
@@ -432,7 +438,11 @@ pub(super) fn run(
     if op == "Sync" {
         return output(json!({"ok":true,"synchronization":sync()?}));
     }
-    ready()?;
+    ready(match op {
+        "Upload" => "upload",
+        "Download" => "download",
+        _ => op,
+    })?;
     let monitor = job["monitor"].as_i64().unwrap_or_default() as i32;
     let file = job["file"].as_str().unwrap_or_default();
     let remote = job["path"].as_str().unwrap_or_default();
@@ -477,9 +487,81 @@ pub(super) fn run(
     }
 }
 
+fn synchronize(client: &SavedClient, cancelled: &AtomicBool) -> io::Result<Value> {
+    let controller = crate::cli_platform::running_image()?;
+    let snapshot = client.invoke("update.snapshot", json!({}), 30, cancelled)?;
+    let agent = &snapshot["agent"];
+    exact_match(&controller, agent)?;
+    client.invoke(
+        "update.confirm",
+        json!({"sha256":controller["sha256"]}),
+        30,
+        cancelled,
+    )?;
+    client.invoke("platform.ensureCurrent", json!({}), 240, cancelled)?;
+    Ok(
+        json!({"alreadyMatched":true,"updated":false,"controller":controller,"agent":agent,
+        "plannedDisconnectDeadlineUtc":null,
+        "message":"Agent executable is current and protected support was verified on the same release."}),
+    )
+}
+
+fn exact_match(controller: &Value, agent: &Value) -> io::Result<()> {
+    for snapshot in [controller, agent] {
+        if !snapshot["path"]
+            .as_str()
+            .is_some_and(|p| Path::new(p).is_absolute())
+            || !matches!(snapshot["size"].as_u64(), Some(1..=1_073_741_824))
+            || !["sha256", "signerThumbprint"].iter().all(|field| {
+                snapshot[field]
+                    .as_str()
+                    .is_some_and(|v| rd_update_job::digest_id(&v.to_ascii_uppercase()))
+            })
+        {
+            return Err(invalid("Invalid executable snapshot."));
+        }
+    }
+    // Never enter a transfer or commit path in a private Windows trial.
+    if controller["size"] != agent["size"]
+        || !["sha256", "signerThumbprint"].iter().all(|field| {
+            controller[field]
+                .as_str()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(agent[field].as_str().unwrap_or_default())
+        })
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "This local trial cannot update other PCs. Both PCs need the same published version.",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trial_confirms_only_the_same_signed_bytes() {
+        let local = json!({"path":r"C:\Test\RemoteDebugger.exe", "size":17,
+            "sha256":"A3".repeat(32),"signerThumbprint":"FC".repeat(32)});
+        let mut remote = local.clone();
+        remote["path"] = json!(r"D:\Support\RemoteDebugger.Support.exe");
+        remote["sha256"] = json!("a3".repeat(32));
+        assert!(exact_match(&local, &remote).is_ok());
+        for (field, invalid) in [
+            ("size", json!(-1)),
+            ("size", json!(16)),
+            ("path", json!("relative.exe")),
+            ("sha256", json!("FF".repeat(32))),
+            ("signerThumbprint", Value::Null),
+        ] {
+            let mut changed = remote.clone();
+            changed[field] = invalid;
+            assert!(exact_match(&local, &changed).is_err());
+        }
+    }
     use std::cell::RefCell;
 
     #[test]
@@ -488,6 +570,20 @@ mod tests {
         assert!(needs_upgrade(&json!({"android":true,"legacy":true})).is_err());
         assert!(needs_upgrade(&json!({"legacy":true})).unwrap());
         assert!(needs_upgrade(&json!({"compatible":false})).is_err());
+        let (exit, body) = call(
+            &json!({"id":"fixture","operation":"command"}),
+            |op| {
+                rd_controller::ToolAvailability::from_heartbeat(&json!({"userCommands":false}))
+                    .require(op)
+            },
+            |_, _, _, _| panic!("A denied tool must not be sent"),
+            &|| false,
+        )
+        .unwrap();
+        let reply: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(exit, 1);
+        assert_eq!(reply["id"], "fixture");
+        assert_eq!(reply["error"], "unsupported");
     }
 
     #[test]
@@ -512,7 +608,7 @@ mod tests {
         .unwrap();
         call(
             &request,
-            || panic!(),
+            |_| panic!(),
             |_, args, _, _| {
                 assert_eq!(
                     args.to_string(),
@@ -530,7 +626,7 @@ mod tests {
         let actions = RefCell::new(Vec::new());
         let result = call(
             &json!({"id":"abc","operation":"status"}),
-            || panic!(),
+            |_| panic!(),
             |op, args, id, _| {
                 actions.borrow_mut().push(op.to_owned());
                 if op == "cancel" {
@@ -549,7 +645,7 @@ mod tests {
             assert!(
                 call(
                     &json!({"operation":op}),
-                    || panic!(),
+                    |_| panic!(),
                     |_, _, _, _| panic!(),
                     &|| false
                 )

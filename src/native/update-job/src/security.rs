@@ -17,14 +17,14 @@ use std::{
 use windows_sys::Win32::{
     Foundation::HANDLE,
     Security::{Authorization::*, *},
-    Storage::FileSystem::CreateDirectoryW,
+    Storage::FileSystem::{CreateDirectoryW, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
     System::{
         RemoteDesktop::ProcessIdToSessionId,
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
 };
 
-pub fn user(token: HANDLE) -> io::Result<String> {
+pub(crate) fn user(token: HANDLE) -> io::Result<String> {
     #[repr(C)]
     struct Identity {
         user: TOKEN_USER,
@@ -45,20 +45,26 @@ pub fn user(token: HANDLE) -> io::Result<String> {
 
 pub fn require_system() -> io::Result<()> {
     let mut session = u32::MAX;
-    let mut process_token = null_mut();
     unsafe {
         checked(ProcessIdToSessionId(std::process::id(), &mut session))?;
+    }
+    if session != 0 || current_user()? != "S-1-5-18" {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+pub fn current_user() -> io::Result<String> {
+    let mut value = null_mut();
+    unsafe {
         checked(OpenProcessToken(
             GetCurrentProcess(),
             TOKEN_QUERY,
-            &mut process_token,
+            &mut value,
         ))?;
-        let token = OwnedHandle::from_raw_handle(process_token);
-        if session != 0 || user(token.as_raw_handle())? != "S-1-5-18" {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let token = OwnedHandle::from_raw_handle(value);
+        user(token.as_raw_handle())
     }
-    Ok(())
 }
 
 pub struct Registration {
@@ -68,32 +74,55 @@ pub struct Registration {
 impl Registration {
     pub fn read(paths: &Paths, pin: &str) -> io::Result<Self> {
         for path in [paths.config(), &paths.data.join("platform.json")] {
-            let Ok(config) = storage::json::<Value>(path) else {
-                continue;
-            };
-            if !config["registeredApplicationPath"]
+            if let Ok(user) = Self::at(paths, pin, path) {
+                return Ok(user);
+            }
+        }
+        Err(io::ErrorKind::InvalidData.into())
+    }
+
+    /// During an installer transaction only the specified live or saved
+    /// configuration is authoritative. Never fall back to a repair copy.
+    pub fn at(paths: &Paths, pin: &str, path: &Path) -> io::Result<Self> {
+        let config: Value = storage::json(path)?;
+        require(
+            config["registeredApplicationPath"]
                 .as_str()
                 .is_some_and(|s| {
                     Path::new(s)
                         .as_os_str()
                         .eq_ignore_ascii_case(paths.app().as_os_str())
                 })
-                || config["publisherThumbprint"] != pin
-                || (config["protocolVersion"] != 1 && config["protocolVersion"] != "1")
-            {
-                continue;
-            }
-            if let Some(sid) = config["registeredUserSid"].as_str()
-                && valid_sid(sid).is_ok()
-            {
-                return Ok(Self {
-                    sid: sid.to_owned(),
-                    config,
-                });
-            }
-        }
-        Err(io::ErrorKind::InvalidData.into())
+                && config["publisherThumbprint"] == pin
+                && (config["protocolVersion"] == 1 || config["protocolVersion"] == "1"),
+        )?;
+        let sid = config["registeredUserSid"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        valid_sid(sid)?;
+        Ok(Self {
+            sid: sid.to_owned(),
+            config,
+        })
     }
+
+    /// Restore the registered user's read-only grant even if the damaged
+    /// configuration has been removed or its ACL has changed.
+    pub fn restore(&self, paths: &Paths) -> io::Result<()> {
+        let tmp = storage::suffix(paths.config(), ".restore");
+        storage::write(&tmp, &self.config)?;
+        acl::set_reader(&tmp, &self.sid)?;
+        storage::replace(&tmp, paths.config())
+    }
+}
+
+fn directory_acl(read_sid: Option<&str>) -> io::Result<Local> {
+    let mut sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)".to_owned();
+    if let Some(sid) = read_sid {
+        valid_sid(sid)?;
+        sddl.push_str(&format!("(A;OICI;FRFX;;;{sid})"));
+    }
+    descriptor(&sddl)
 }
 
 pub fn directory(path: &Path, read_sid: Option<&str>) -> io::Result<()> {
@@ -101,18 +130,68 @@ pub fn directory(path: &Path, read_sid: Option<&str>) -> io::Result<()> {
     if path.try_exists()? {
         return require(path.is_dir());
     }
-    let mut sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)".to_owned();
-    if let Some(sid) = read_sid {
-        valid_sid(sid)?;
-        sddl.push_str(&format!("(A;OICI;FRFX;;;{sid})"));
-    }
-    let security = descriptor(&sddl)?;
+    let security = directory_acl(read_sid)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: security.0,
         bInheritHandle: 0,
     };
     unsafe { checked(CreateDirectoryW(wide(path).as_ptr(), &attributes)) }
+}
+
+/// First enrollment also secures an existing installer-created directory.
+/// Ordinary updates use directory() to preserve established access grants.
+pub fn secure_directory(path: &Path, read_sid: Option<&str>) -> io::Result<()> {
+    directory(path, read_sid)?;
+    apply(path, &directory_acl(read_sid)?)
+}
+
+/// Add only the non-inheriting interactive desktop grant. Leave the existing
+/// owner, other accounts and all service and update subdirectories untouched.
+pub fn permit_interactive(path: &Path, execute: bool) -> io::Result<()> {
+    storage::safe(path)?;
+    let path = wide(path);
+    unsafe {
+        let (mut original, mut descriptor, mut sid) = (null_mut(), null_mut(), null_mut());
+        win32(GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut original,
+            null_mut(),
+            &mut descriptor,
+        ))?;
+        let _owned = Local(descriptor);
+        require(!original.is_null())?;
+        checked(ConvertStringSidToSidW(wide("S-1-5-4").as_ptr(), &mut sid))?;
+        let _sid = Local(sid);
+        let access = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_GENERIC_READ
+                | if execute { FILE_GENERIC_EXECUTE } else { 0 },
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: 0,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstrName: sid.cast(),
+                ..Default::default()
+            },
+        };
+        let mut acl = null_mut();
+        win32(SetEntriesInAclW(1, &access, original, &mut acl))?;
+        let _acl = Local(acl.cast());
+        win32(SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            acl,
+            null_mut(),
+        ))
+    }
 }
 
 fn dacl(path: &Path) -> io::Result<Option<Local>> {

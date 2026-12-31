@@ -1,12 +1,11 @@
 //! The installed setup prompt keeps the passphrase in a masked Win32 edit.
-//! Only the authenticated, DPAPI-protected recovery is returned to the host.
-use crate::{
-    identity::{Emit, bytes},
-    protected_setup::activate,
-};
-use serde::Deserialize;
+//! The worker authenticates and commits setup without returning key material.
+use crate::protected_setup::{Setup, activate, network_setup};
+use rd_desktop::preferences::{Language, Preferences};
 use std::{
     cell::Cell,
+    io,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::Arc,
     thread::JoinHandle,
@@ -34,21 +33,40 @@ const PASSWORD: i32 = 101;
 const ERROR_LABEL: i32 = 102;
 const MAX_CHARS: usize = 1024;
 
-#[derive(Deserialize)]
 struct Prompt {
-    root: String,
-    trusted: String,
-    title: String,
-    help: String,
-    label: String,
-    button: String,
-    rejected: String,
+    root: PathBuf,
+    setup: Setup,
+    title: &'static str,
+    help: &'static str,
+    label: &'static str,
+    button: &'static str,
+    rejected: &'static str,
     dark: bool,
+}
+
+impl Prompt {
+    fn new(root: &Path, setup: Setup, prefs: Preferences) -> Self {
+        let admin = setup == Setup::Administrator;
+        let text = |admin_key, network_key| {
+            prefs
+                .language
+                .text(if admin { admin_key } else { network_key })
+        };
+        Self {
+            root: root.into(),
+            setup,
+            title: text("AdminSetupTitle", "SecurityTitle"),
+            help: text("AdminSetupHelp", "SecurityUnlockHelp"),
+            label: prefs.language.text("SecurityPassphrase"),
+            button: text("ActivateAdmin", "SecurityUnlock"),
+            rejected: text("AdminCredentialRejected", "SecurityWrongPassphrase"),
+            dark: prefs.theme.dark(),
+        }
+    }
 }
 
 struct Dialog {
     prompt: Arc<Prompt>,
-    publish: Emit,
     worker: Cell<Option<JoinHandle<bool>>>,
     busy: Cell<bool>,
     verified: Cell<bool>,
@@ -132,9 +150,9 @@ impl Dialog {
                 );
                 area
             };
-            let help = measure(&p.help).bottom;
-            let button = (measure(&p.button).right + px(18)).max(px(150));
-            let error = measure(&p.rejected).bottom;
+            let help = measure(p.help).bottom;
+            let button = (measure(p.button).right + px(18)).max(px(150));
+            let error = measure(p.rejected).bottom;
             SelectObject(dc, old);
             ReleaseDC(hwnd, dc);
 
@@ -160,7 +178,7 @@ impl Dialog {
                 height,
                 SWP_NOZORDER,
             );
-            SetWindowTextW(hwnd, wide(&p.title).as_ptr());
+            SetWindowTextW(hwnd, wide(p.title).as_ptr());
             if p.dark {
                 let enabled: i32 = 1;
                 DwmSetWindowAttribute(
@@ -195,7 +213,7 @@ impl Dialog {
                 control
             };
             // Same top-down margins, edit width and minimum button size as the original dialog.
-            let explanation = child(w!("STATIC"), 103, &p.help, 0, px(24), px(24), px(470), help);
+            let explanation = child(w!("STATIC"), 103, p.help, 0, px(24), px(24), px(470), help);
             let edit = child(
                 w!("EDIT"),
                 PASSWORD,
@@ -209,7 +227,7 @@ impl Dialog {
             let ok = child(
                 w!("BUTTON"),
                 IDOK,
-                &p.button,
+                p.button,
                 WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
                 px(24),
                 px(89) + help,
@@ -229,7 +247,7 @@ impl Dialog {
             if [explanation, edit, ok, state].iter().any(|h| h.is_null()) {
                 return false;
             }
-            label(edit, &p.label);
+            label(edit, p.label);
             SendMessageW(edit, EM_SETLIMITTEXT, MAX_CHARS, 0);
             SendMessageW(hwnd, DM_SETDEFID, IDOK as usize, 0);
             SetFocus(edit);
@@ -251,7 +269,6 @@ impl Dialog {
             len as usize
         };
         let prompt = self.prompt.clone();
-        let publish = self.publish;
         if unsafe { SetTimer(hwnd, 1, 50, None) } != 0
             && let Ok(job) = std::thread::Builder::new().spawn(move || {
                 let mut secret = Zeroizing::new(String::with_capacity(3 * len));
@@ -262,12 +279,7 @@ impl Dialog {
                     secret.push(ch);
                 }
                 drop(input);
-                activate(
-                    prompt.root.as_bytes(),
-                    prompt.trusted.as_bytes(),
-                    secret.as_bytes(),
-                    publish,
-                ) == Some(1)
+                activate(&prompt.root, prompt.setup, secret.as_bytes()).is_ok()
             })
         {
             self.worker.set(Some(job));
@@ -283,7 +295,7 @@ impl Dialog {
                 self.verified.set(true);
                 EndDialog(hwnd, IDOK as isize);
             } else {
-                SetDlgItemTextW(hwnd, ERROR_LABEL, wide(&self.prompt.rejected).as_ptr());
+                SetDlgItemTextW(hwnd, ERROR_LABEL, wide(self.prompt.rejected).as_ptr());
                 self.busy.set(false);
                 EnableWindow(GetDlgItem(hwnd, IDOK), 1);
                 SetFocus(GetDlgItem(hwnd, PASSWORD));
@@ -342,26 +354,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     }
 }
 
-/// # Safety
-/// The signed host lends the UTF-8 prompt metadata and its publication
-/// callback until the modal loop and any outstanding worker have returned.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_admin_setup(input: *const u8, len: usize, publish: Emit) -> i32 {
-    if len == 0 || len > 65536 {
-        return 0;
-    }
-    let Some(prompt) =
-        unsafe { bytes(input, len) }.and_then(|b| serde_json::from_slice::<Prompt>(b).ok())
-    else {
-        return 0;
-    };
-    let template = crate::dialog::Template::new(
+fn show(prompt: Prompt) -> bool {
+    let template = rd_desktop::dialog::Template::new(
         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER as u32,
         0,
     );
     let dialog = Dialog {
         prompt: Arc::new(prompt),
-        publish,
         worker: Cell::new(None),
         busy: Cell::new(false),
         verified: Cell::new(false),
@@ -378,7 +377,7 @@ pub unsafe extern "system" fn rd_admin_setup(input: *const u8, len: usize, publi
             (&raw const dialog) as isize,
         )
     };
-    // Never allow a callback into an unloaded host, even on forced window destruction.
+    // Join through forced window destruction before releasing the prompt.
     if let Some(worker) = dialog.worker.take() {
         let _ = worker.join();
     }
@@ -386,34 +385,78 @@ pub unsafe extern "system" fn rd_admin_setup(input: *const u8, len: usize, publi
         DeleteObject(dialog.font.get());
         DeleteObject(dialog.brush);
     }
-    i32::from(result == IDOK as isize && dialog.verified.get())
+    result == IDOK as isize && dialog.verified.get()
+}
+
+fn preferences(root: &Path, language: Option<&str>) -> Preferences {
+    let mut prefs = Preferences::load(root);
+    if let Some(language) = language {
+        prefs.language = match Language::from_code(language) {
+            Language::System => Language::English,
+            other => other,
+        };
+    }
+    prefs
+}
+
+pub(super) fn activate_admin(root: &Path, language: Option<&str>) -> io::Result<bool> {
+    if !rd_local_api::trial::active_user() || !root.join("admin.pending.rdadmin").try_exists()? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(show(Prompt::new(
+        root,
+        Setup::Administrator,
+        preferences(root, language),
+    )))
+}
+
+pub(super) fn security(root: &Path, language: Option<&str>, separate: bool) -> io::Result<bool> {
+    if !rd_local_api::trial::active_user() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let prefs = preferences(root, language);
+    let status = if !separate && rd_desktop::support_active() {
+        "SecuritySessionActive"
+    } else if let Some(setup) = network_setup(root)? {
+        return Ok(show(Prompt::new(root, setup, prefs)));
+    } else if rd_controller::Controller::network_settings(root)?.is_some() {
+        "SecurityProtected"
+    } else {
+        "InternetSetupRequired"
+    };
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(prefs.language.text(status)).as_ptr(),
+            wide(prefs.language.text("SecurityTitle")).as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn setup_requires_dialog_metadata_and_rejects_old_password_entry() {
-        extern "system" fn reject(_: *const u8, _: usize) -> i32 {
-            -1
-        }
-        let input = b"{}";
-        unsafe {
-            assert_eq!(rd_admin_setup(input.as_ptr(), input.len(), reject), 0);
+    fn account_setup_and_profile_recovery_use_distinct_localized_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for locale in ["en", "es-MX", "fr-CA"] {
+            let prefs = preferences(root, Some(locale));
+            let admin = Prompt::new(root, Setup::Administrator, prefs);
+            let network = Prompt::new(root, Setup::Network, prefs);
+            assert_ne!(admin.title, network.title);
+            assert_eq!(admin.label, network.label);
             assert_eq!(
-                crate::protected_setup::rd_protected_setup(
-                    4,
-                    input.as_ptr(),
-                    input.len(),
-                    null(),
-                    0,
-                    null(),
-                    0,
-                    reject
-                ),
-                -3
+                admin.title,
+                prefs.language.lookup("AdminSetupTitle").unwrap()
+            );
+            assert_eq!(
+                network.help,
+                prefs.language.lookup("SecurityUnlockHelp").unwrap()
             );
         }
+        assert!(!root.join("language.json").exists());
     }
 }

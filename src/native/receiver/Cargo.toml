@@ -33,4 +33,5 @@ windows-sys = { version = "0.61", features = [
 zeroize = "1.8"
 
 [dev-dependencies]
+rd-update-job = { path = "../update-job" }
 tokio = { version = "1", features = ["test-util"] }

@@ -4,7 +4,7 @@ use crate::{
     gpu::{self, Op, Plane},
     wgc::Wgc,
 };
-use std::{ptr, slice, thread, time::Duration};
+use std::{thread, time::Duration};
 use windows::{
     Win32::{
         Foundation::E_FAIL,
@@ -116,50 +116,6 @@ fn open(name: &[u16], width: u32, height: u32, allow_wgc: bool) -> Result<Option
     Ok(None)
 }
 
-/// Returns 1 for DXGI, 2 for WGC, 0 for an unsuitable output, -1 on failure.
-/// # Safety
-/// The caller lends a UTF-16 device name of `len` units and a writable handle
-/// slot. Only the screen-sharing host can request WGC on an active user desktop.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_dxgi_open(
-    name: *const u16,
-    len: i32,
-    width: i32,
-    height: i32,
-    allow_wgc: i32,
-    handle: *mut *mut Capture,
-) -> i32 {
-    let Some(handle) = (unsafe { handle.as_mut() }) else {
-        return -1;
-    };
-    *handle = ptr::null_mut();
-    if name.is_null()
-        || !(1..=32).contains(&len)
-        || width <= 0
-        || height <= 0
-        || width.checked_mul(4).is_none()
-        || !matches!(allow_wgc, 0 | 1)
-    {
-        return -1;
-    }
-    let name = unsafe { slice::from_raw_parts(name, len as usize) };
-    match open(name, width as u32, height as u32, allow_wgc == 1) {
-        Ok(Some(capture)) => {
-            let method = if matches!(capture.source, Source::Graphics(_)) {
-                2
-            } else {
-                1
-            };
-            *handle = Box::into_raw(Box::new(capture));
-            method
-        }
-        Ok(None) => 0,
-        Err(_) => -1,
-    }
-}
-
-type BitmapStep = unsafe extern "system" fn(i32, u32, *mut *mut u8, *mut i32) -> i32;
-
 impl Capture {
     fn acquire(&self, wait: u32, resource: &mut Option<IDXGIResource>) -> Result<i32> {
         match &self.source {
@@ -198,7 +154,38 @@ impl Capture {
         Ok(())
     }
 
-    unsafe fn read(&mut self, step: BitmapStep, half: bool, wait_ms: u32) -> i32 {
+    pub(crate) fn for_monitor(name: &[u16], width: i32, height: i32) -> Option<Self> {
+        if name.is_empty() || width <= 0 || height <= 0 {
+            return None;
+        }
+        open(name, width as u32, height as u32, true).ok().flatten()
+    }
+
+    pub(crate) fn sample(&mut self, pixels: &mut [u8]) -> Option<bool> {
+        let stride = self.width.checked_mul(4)?;
+        let size = stride.checked_mul(self.height)? as usize;
+        if pixels.len() != size {
+            return None;
+        }
+        // The output vector is private to the capture thread. Never lend its
+        // address past this transaction or while a view is being encoded.
+        let mut result = self.read_into(pixels, stride);
+        if result == 0 && self.version == 0 {
+            // Some drivers report an empty first compositor surface.
+            thread::sleep(Duration::from_millis(20));
+            result = self.read_into(pixels, stride);
+        }
+        match result {
+            1 => {
+                self.version += 1;
+                Some(true)
+            }
+            0 if self.version > 0 => Some(false),
+            _ => None,
+        }
+    }
+
+    fn read_into(&mut self, pixels: &mut [u8], stride: i32) -> i32 {
         let mut resource = None;
         // gpu::read balances every successful Acquire and Map, including on
         // blank, mouse-only, invalid geometry and failed bitmap lock paths.
@@ -208,15 +195,15 @@ impl Capture {
                     match op {
                         Op::Acquire => return self.acquire(wait, &mut resource).unwrap_or(-1),
                         Op::Map => {
-                            if step(op as i32, 0, &mut plane.data, &mut plane.pitch) != 1
-                                || self.map(resource.as_ref(), plane).is_err()
-                            {
+                            if self.map(resource.as_ref(), plane).is_err() {
                                 return -1;
                             }
                         }
-                        Op::Lock | Op::Unlock => {
-                            return step(op as i32, 0, &mut plane.data, &mut plane.pitch);
+                        Op::Lock => {
+                            plane.data = pixels.as_mut_ptr();
+                            plane.pitch = stride;
                         }
+                        Op::Unlock => {}
                         Op::Unmap => self.context.Unmap(&self.staging, 0),
                         Op::Release => {
                             drop(resource.take());
@@ -233,54 +220,10 @@ impl Capture {
                 self.height,
                 matches!(self.source, Source::Graphics(_)),
                 self.version != 0,
-                half,
-                wait_ms,
+                false,
+                0,
             )
         }
-    }
-}
-
-/// # Safety
-/// The caller serializes access to its live handle. The synchronous callback
-/// does not unwind or re-enter. Lock lends a distinct bitmap of the negotiated
-/// dimensions (halved if requested) until Unlock.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_dxgi_read(
-    handle: *mut Capture,
-    step: Option<BitmapStep>,
-    half: i32,
-    wait_ms: u32,
-) -> i64 {
-    let (Some(capture), Some(step)) = (unsafe { handle.as_mut() }, step) else {
-        return -1;
-    };
-    if !matches!(half, 0 | 1)
-        || (half == 1 && (capture.width | capture.height) & 1 != 0)
-        || wait_ms > i32::MAX as u32
-    {
-        return -1;
-    }
-    let mut result = unsafe { capture.read(step, half == 1, wait_ms) };
-    if result == 0 && capture.version == 0 {
-        // A driver can initially supply a transparent surface. Release it and
-        // wait one compositor interval before making one fresh acquisition.
-        thread::sleep(Duration::from_millis(20));
-        result = unsafe { capture.read(step, half == 1, wait_ms) };
-    }
-    match result {
-        1 => capture.version += 1,
-        0 => (),
-        _ => return -1,
-    }
-    capture.version
-}
-
-/// # Safety
-/// Close the owned handle once, with no reads still active.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_dxgi_close(handle: *mut Capture) {
-    if !handle.is_null() {
-        unsafe { drop(Box::from_raw(handle)) };
     }
 }
 
@@ -362,11 +305,6 @@ mod tests {
         desc.DeviceName[..name.len()].copy_from_slice(&name);
         assert!(matches_output(&desc, &name));
         assert!(!matches_output(&desc, &name[..name.len() - 1]));
-        let mut handle = ptr::dangling_mut();
-        assert_eq!(
-            unsafe { rd_dxgi_open(name.as_ptr(), name.len() as i32, 0, 100, 1, &mut handle) },
-            -1
-        );
-        assert!(handle.is_null());
+        assert!(Capture::for_monitor(&name, 0, 100).is_none());
     }
 }

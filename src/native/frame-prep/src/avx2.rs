@@ -60,19 +60,10 @@ pub(super) unsafe fn half(top: &[u8], bottom: &[u8], out: *mut u8) -> usize {
     at
 }
 
-// Exactly scan all full blocks. Maxima preserve the unsigned threshold even
-// when different pixels have different low bits. Alpha never exceeds 255.
+// Scan full blocks for nonzero bytes. The caller handles the scalar tail.
 #[target_feature(enable = "avx2")]
-pub(super) unsafe fn any<const VISIBLE: bool>(bytes: &[u8]) -> bool {
-    let threshold = _mm256_set1_epi32(0xff10_1010u32 as i32);
-    let matches = |block| {
-        let bits = if VISIBLE {
-            _mm256_subs_epu8(block, threshold)
-        } else {
-            block
-        };
-        _mm256_testz_si256(bits, bits) == 0
-    };
+pub(super) unsafe fn any(bytes: &[u8]) -> bool {
+    let matches = |block| _mm256_testz_si256(block, block) == 0;
     let (groups, tail) = bytes.as_chunks::<128>();
     for group in groups {
         // SAFETY: the last load ends exactly at the group's 128-byte boundary.

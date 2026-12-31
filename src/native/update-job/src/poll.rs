@@ -191,7 +191,7 @@ pub fn check(feed: &Feed<'_>, installer: &Installer<'_>, recovered: bool) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::Fixture;
+    use crate::fixture::Fixture;
     #[test]
     fn first_enrollment_never_inherits_a_different_identity() {
         let fixture = Fixture::new();

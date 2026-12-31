@@ -187,36 +187,46 @@ fn snapshot<T>(read: impl FnOnce(&Snapshot, Monitor) -> T) -> Option<T> {
     Some(read(&cache, desktop))
 }
 
-/// # Safety
-/// Caller lends separate writable storage for a monitor and the 32-byte ID.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_target(
-    index: i32,
-    output: *mut Monitor,
-    digest: *mut [u8; 32],
-) -> i32 {
-    if output.is_null() || digest.is_null() {
-        return -1;
-    }
+pub(crate) fn list() -> std::io::Result<serde_json::Value> {
+    snapshot(|current, _| serde_json::from_slice(&current.description))
+        .ok_or(std::io::ErrorKind::NotFound)?
+        .map_err(Into::into)
+}
+
+fn layout_id(snapshot: &Snapshot) -> String {
+    snapshot.hash.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+pub(crate) fn display(index: i32) -> std::io::Result<(rd_controller::Geometry, Vec<u16>)> {
     snapshot(|current, desktop| {
-        let Some(screen) = current.target(index, desktop) else {
-            return 0;
-        };
-        unsafe {
-            output.write(screen);
-            digest.write(current.hash);
-        }
-        1
+        let screen = current.target(index, desktop)?;
+        let n = screen.device.iter().position(|v| *v == 0)?;
+        Some((
+            rd_controller::Geometry {
+                x: screen.x,
+                y: screen.y,
+                width: screen.width,
+                height: screen.height,
+                layout_id: layout_id(current),
+            },
+            screen.device[..n].to_vec(),
+        ))
     })
-    .unwrap_or(-1)
+    .flatten()
+    .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
+pub(crate) fn matches(id: &str, point: Option<[i32; 2]>) -> bool {
+    snapshot(|current, _| {
+        layout_id(current) == id && point.is_none_or(|[x, y]| current.contains(x, y))
+    }) == Some(true)
 }
 
 /// Validate against the same snapshot used for the layout ID. The virtual
 /// rectangle alone includes gaps between monitors.
 /// # Safety
 /// digest points to 32 writable bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_point(x: i32, y: i32, digest: *mut [u8; 32]) -> i32 {
+pub(crate) unsafe fn rd_capture_point(x: i32, y: i32, digest: *mut [u8; 32]) -> i32 {
     if digest.is_null() {
         return -1;
     }
@@ -225,21 +235,6 @@ pub unsafe extern "system" fn rd_capture_point(x: i32, y: i32, digest: *mut [u8;
             digest.write(current.hash);
         }
         i32::from(current.contains(x, y))
-    })
-    .unwrap_or(-1)
-}
-
-/// # Safety
-/// Output is writable for capacity bytes. A short buffer receives only the
-/// required length as the return value.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_capture_monitors(output: *mut u8, capacity: usize) -> i32 {
-    snapshot(|current, _| {
-        let bytes = &current.description;
-        if capacity >= bytes.len() && !output.is_null() {
-            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
-        }
-        i32::try_from(bytes.len()).unwrap_or(-1)
     })
     .unwrap_or(-1)
 }

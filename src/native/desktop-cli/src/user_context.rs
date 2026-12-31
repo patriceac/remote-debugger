@@ -1,7 +1,7 @@
 //! Use the actual process token even when a calling thread is impersonating.
 #[path = "account.rs"]
 mod account;
-pub(crate) use account::folder;
+pub(crate) use account::{folder, standard_token_sid};
 use std::{
     os::windows::io::{FromRawHandle, OwnedHandle},
     ptr::null_mut,
@@ -18,6 +18,6 @@ pub(crate) fn standard_sid() -> Option<String> {
             return None;
         }
         let token = OwnedHandle::from_raw_handle(raw);
-        account::standard_token_sid(&token)
+        standard_token_sid(&token)
     }
 }

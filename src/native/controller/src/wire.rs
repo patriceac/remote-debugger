@@ -7,7 +7,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-const MAX_FRAME: usize = 4 * 1024 * 1024;
+pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +173,8 @@ pub fn remote_error(reply: &Value) -> io::Error {
         "invalid_request",
         "invalid_id",
         "unsupported",
+        "binary_mismatch",
+        "protected_update_required",
         "clipboard_unavailable",
         "target_changed",
     ]
@@ -203,6 +205,12 @@ pub fn remote_error(reply: &Value) -> io::Error {
         "operation_failed" => (Other, "The remote operation failed."),
         "transfer_failed" => (InvalidData, "The transfer was not verified."),
         "stream_failed" => (Other, "The remote screen stream failed."),
+        "unsupported" => (
+            Unsupported,
+            "This operation is unavailable on the active receiver.",
+        ),
+        "binary_mismatch" => (InvalidData, "The signed Windows releases do not match."),
+        "protected_update_required" => (Unsupported, "The receiving PC requires a local update."),
         _ => (Other, "The device did not confirm the requested operation."),
     };
     io::Error::new(kind, RemoteFailure { code, message })

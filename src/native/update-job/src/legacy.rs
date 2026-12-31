@@ -6,7 +6,7 @@ use crate::{
     require,
     storage::{self, Paths},
 };
-use rd_update_job::{digest_id, version};
+use crate::{digest_id, version};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -52,7 +52,7 @@ pub fn active(paths: &Paths) -> io::Result<bool> {
     }
 }
 
-fn process_start(pid: u32) -> io::Result<Option<i64>> {
+pub fn process_start(pid: u32) -> io::Result<Option<i64>> {
     require(pid > 0)?;
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -189,8 +189,8 @@ fn superseded(
     }
     let old = candidate(path, record)?;
     let time = date(record, "updatedUtc")?;
-    let app = rd_update_job::pin_file(paths.app())?;
-    let digest = rd_update_job::digest(&app)?;
+    let app = crate::pin_file(paths.app())?;
+    let digest = crate::digest(&app)?;
     if old.sha256 == digest {
         return Ok(false);
     }
@@ -245,6 +245,30 @@ pub fn busy(paths: &Paths, retire: bool) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Interactive setup cannot trust an unreadable or incomplete record. A
+/// staged payload has not begun replacement. A stale health wait can only
+/// be retired under the machine lock with proof of a later committed image.
+pub fn require_installer_idle(paths: &Paths) -> io::Result<()> {
+    require(!paths.support.join("pending-update.json").try_exists()?)?;
+    require_refresh_idle(paths, true)
+}
+
+/// The service refresh inside an authenticated installer transaction has
+/// its own pending marker. It may not retire any other transaction.
+pub fn require_refresh_idle(paths: &Paths, retire: bool) -> io::Result<()> {
+    require(!paths.install.join("applying.json").try_exists()? && !active(paths)?)?;
+    let now = OffsetDateTime::now_utc();
+    for path in records(paths)? {
+        let record = storage::json::<Value>(&path)?;
+        match state(&record) {
+            Some(1 | 6..=9) => (),
+            Some(5) if retire && superseded(paths, &path, &record, true, now)? => (),
+            _ => return Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+    Ok(())
 }
 
 fn expired(path: &Path, pin: &str, now: OffsetDateTime) -> io::Result<bool> {

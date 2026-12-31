@@ -155,19 +155,22 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update_client;
     use p256::ecdsa::{SigningKey, signature::Signer};
     use std::{
-        os::windows::io::{FromRawHandle, OwnedHandle},
+        os::windows::{
+            fs::OpenOptionsExt,
+            io::{FromRawHandle, OwnedHandle},
+        },
         sync::atomic::{AtomicUsize, Ordering},
     };
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+            SECURITY_IDENTIFICATION,
         },
         System::{
-            Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS},
+            Pipes::{CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_REJECT_REMOTE_CLIENTS},
             Threading::CreateEventW,
         },
     };
@@ -217,7 +220,20 @@ mod tests {
             let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
             assert!(!event.is_null());
             let stop = unsafe { OwnedHandle::from_raw_handle(event) };
-            let client = update_client::connect(&name, stop.as_raw_handle()).unwrap();
+            // Independent, process-local fixture. Never connect to the installed service.
+            let client = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(&name)
+                .unwrap();
+            let mut pid = 0;
+            assert_ne!(
+                unsafe { GetNamedPipeServerProcessId(client.as_raw_handle(), &mut pid) },
+                0
+            );
+            assert_eq!(pid, std::process::id());
             std::thread::scope(|scope| {
                 let stop = &stop;
                 let task = scope.spawn(move || {
@@ -232,24 +248,27 @@ mod tests {
                     )
                 });
                 let binary = "C".repeat(64);
-                let mut nonce = String::new();
-                let result = update_client::exchange(
-                    &client,
-                    stop.as_raw_handle(),
-                    &binary,
-                    |pid| pid as u32 == std::process::id(),
-                    |challenge| {
-                        nonce = challenge.to_owned();
-                        let msg = format!(
-                            "RemoteDebugger.UpdateAdmin.v1|{nonce}|{}|updater.checkNow|{binary}",
-                            "B".repeat(64)
-                        );
-                        let signature: Signature = signer.sign(msg.as_bytes());
-                        Some(STANDARD.encode(signature.to_bytes()))
-                    },
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let read = || read_frame(client.as_raw_handle(), stop.as_raw_handle(), deadline);
+                let nonce: String = serde_json::from_slice(&read().unwrap()).unwrap();
+                assert!(rd_update_job::digest_id(&nonce));
+                let msg = format!(
+                    "RemoteDebugger.UpdateAdmin.v1|{nonce}|{}|updater.checkNow|{binary}",
+                    "B".repeat(64)
                 );
-                drop(client);
-                assert_eq!(result.is_ok(), current);
+                let signature: Signature = signer.sign(msg.as_bytes());
+                let proof = serde_json::to_vec(
+                    &json!({"proof":STANDARD.encode(signature.to_bytes()),"binary":binary}),
+                )
+                .unwrap();
+                assert!(reply(
+                    client.as_raw_handle(),
+                    stop.as_raw_handle(),
+                    &proof,
+                    3000
+                ));
+                let result = read();
+                assert_eq!(result.is_some(), current);
                 if current {
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&result.unwrap()).unwrap(),

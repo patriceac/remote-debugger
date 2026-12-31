@@ -3,8 +3,9 @@
 use super::broker::{exact, listen_single, stopped, transfer};
 use serde_json::Value;
 use std::{
+    io,
     os::windows::io::AsRawHandle,
-    ptr, slice,
+    ptr,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -59,65 +60,47 @@ impl Queue {
         self.status = Some(entry);
         if request { 2 } else { 1 }
     }
-    fn drain(&mut self, dst: &mut [u8]) -> i32 {
-        let Some(status) = self.status.as_ref() else {
-            return 0;
-        };
-        let items = if self.pending.is_empty() {
-            slice::from_ref(status)
+    fn drain(&mut self) -> Option<Value> {
+        let status = self.status.as_ref()?;
+        Some(Value::Array(if self.pending.is_empty() {
+            vec![status.clone()]
         } else {
-            self.pending.as_slice()
-        };
-        let Ok(bytes) = serde_json::to_vec(items) else {
-            return -1;
-        };
-        if bytes.len() > dst.len() {
-            return -1;
-        }
-        dst[..bytes.len()].copy_from_slice(&bytes);
-        self.pending.clear();
-        bytes.len() as i32
+            std::mem::take(&mut self.pending)
+        }))
     }
 }
 
-/// # Safety
-/// Caller holds the worker lock. Push borrows len initialized bytes and
-/// drain borrows one exclusive output buffer until this call returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_standby_queue(
-    action: i32,
-    worker: i32,
-    data: *mut u8,
-    len: i32,
-) -> i32 {
-    let Ok(mut queue) = QUEUE.lock() else {
-        return -2;
-    };
-    match action {
-        0 => {
-            *queue = Queue::default();
-            0
+pub fn pending_deliveries() -> i32 {
+    QUEUE.lock().map_or(-2, |queue| {
+        if queue.status.is_none() {
+            -1
+        } else {
+            queue.pending.len() as i32
         }
-        1 => {
-            if queue.status.is_none() {
-                -1
-            } else {
-                queue.pending.len() as i32
-            }
-        }
-        2 if !data.is_null() && (1..=MAX as i32).contains(&len) => {
-            queue.push(worker, unsafe { slice::from_raw_parts(data, len as usize) })
-        }
-        3 if !data.is_null() && (1..=65536).contains(&len) => {
-            queue.drain(unsafe { slice::from_raw_parts_mut(data, len as usize) })
-        }
-        _ => -2,
+    })
+}
+
+pub fn reset_deliveries() {
+    if let Ok(mut queue) = QUEUE.lock() {
+        *queue = Queue::default();
     }
 }
 
-type Target = extern "system" fn(u32) -> i32;
-type Deliver = extern "system" fn(i32, *const u8, i32) -> i32;
-fn handoff(pipe: HANDLE, stop: HANDLE, target: Target, deliver: Deliver) -> Option<()> {
+pub fn push_delivery(worker: u32, body: &[u8]) -> io::Result<bool> {
+    let mut queue = QUEUE.lock().map_err(|_| io::ErrorKind::Other)?;
+    match queue.push(worker as i32, body) {
+        1 => Ok(false),
+        2 => Ok(true),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+pub fn drain_deliveries() -> io::Result<Option<Value>> {
+    let mut queue = QUEUE.lock().map_err(|_| io::ErrorKind::Other)?;
+    Ok(queue.drain())
+}
+
+fn handoff(pipe: HANDLE, stop: HANDLE, host: &dyn crate::Host) -> Option<()> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let send = |data: &[u8]| {
         let left = deadline.checked_duration_since(Instant::now())?.as_millis() as u32;
@@ -133,10 +116,7 @@ fn handoff(pipe: HANDLE, stop: HANDLE, target: Target, deliver: Deliver) -> Opti
     {
         return None;
     }
-    let id = target(pid);
-    if id < 0 {
-        return None;
-    }
+    let id = i32::try_from(host.standby_target(pid).ok()?).ok()?;
     send(&id.to_le_bytes())?;
     if id == 0 {
         return Some(());
@@ -152,27 +132,20 @@ fn handoff(pipe: HANDLE, stop: HANDLE, target: Target, deliver: Deliver) -> Opti
     if stopped(stop) {
         return None;
     }
-    let accepted = deliver(id, packet.as_ptr(), len as i32) == 1;
+    let accepted = host
+        .standby_delivery(id as u32, &packet[..len])
+        .unwrap_or(false);
     send(&[u8::from(accepted)])
 }
 
-/// # Safety
-/// The service lends its original SYSTEM-only DACL, cancellation event and
-/// callbacks for this entire call. No thread or borrowed address escapes it.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_standby_listen(
-    sd: *mut std::ffi::c_void,
-    stop: HANDLE,
-    target: Target,
-    deliver: Deliver,
-) -> i32 {
+pub(super) fn listen(sd: *mut std::ffi::c_void, stop: HANDLE, host: &dyn crate::Host) -> i32 {
     listen_single(
         w!(r"\\.\pipe\RemoteDebugger.Standby.v1"),
         sd,
         stop,
         100,
         |pipe| {
-            handoff(pipe.as_raw_handle(), stop, target, deliver);
+            handoff(pipe.as_raw_handle(), stop, host);
             Some(())
         },
     )
@@ -190,15 +163,11 @@ mod tests {
             assert_eq!(q.push(72, data), 2);
         }
         assert_eq!(q.push(72, data), 0);
-        assert_eq!(q.drain(&mut [0; 16]), -1);
-        let mut out = [0; 65536];
-        let n = q.drain(&mut out);
-        let items: Vec<Value> = serde_json::from_slice(&out[..n as usize]).unwrap();
-        assert_eq!(items.len(), LIMIT);
+        let items = q.drain().unwrap();
+        assert_eq!(items.as_array().unwrap().len(), LIMIT);
         assert_eq!(items[0]["channel"], "a");
-        let n = q.drain(&mut out);
-        let next: Vec<Value> = serde_json::from_slice(&out[..n as usize]).unwrap();
-        assert_eq!(next.len(), 1);
+        let next = q.drain().unwrap();
+        assert_eq!(next.as_array().unwrap().len(), 1);
         assert!(next[0].get("channel").is_none() && next[0].get("controllerIp").is_none());
     }
 }

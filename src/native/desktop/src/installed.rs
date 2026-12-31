@@ -38,6 +38,7 @@ pub struct Maintenance {
 pub enum Transition {
     Maintenance(io::Result<Maintenance>),
     Support(io::Result<bool>),
+    Restored(io::Result<()>),
     Sharing(io::Result<()>),
 }
 
@@ -49,7 +50,7 @@ fn checked_install(root: &std::path::Path) -> io::Result<Installed> {
     Ok(image)
 }
 
-pub(super) fn check_workspace(root: &std::path::Path) -> io::Result<Installed> {
+pub fn check_workspace(root: &std::path::Path) -> io::Result<Installed> {
     if user_root()? != root {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -78,9 +79,11 @@ fn verify_host(image: &Installed) -> io::Result<()> {
     if cfg!(feature = "lab") || !exe.as_os_str().eq_ignore_ascii_case(image.path.as_os_str()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // The host already authenticated the exact embedded DLL before entry.
-    // A module extracted to a staging directory must never open a workspace.
-    crate::maintenance::verify_host_module(&image.path)
+    // The static host is the signed executable checked by Installed::open.
+    // The DLL-based trial must additionally verify the loaded module.
+    #[cfg(not(feature = "native-host"))]
+    crate::maintenance::verify_host_module(&image.path)?;
+    Ok(())
 }
 
 fn warning(owner: usize, message: &str) {
@@ -98,6 +101,7 @@ fn warning(owner: usize, message: &str) {
 impl App {
     fn panel_allowed(&self, page: Page) -> bool {
         !self.isolated
+            && !self.local.separate
             && !self.view_only
             && self.view.can_control
             && !self.view.status.connecting
@@ -196,9 +200,15 @@ impl App {
                 return;
             }
             Transition::Maintenance(Err(_)) => Some("MaintUnavailable"),
-            Transition::Support(Err(_)) => Some("AdminMaintenanceChangeFailedPrefix"),
+            Transition::Support(Err(_)) | Transition::Restored(Err(_)) => {
+                Some("AdminMaintenanceChangeFailedPrefix")
+            }
             Transition::Sharing(Err(_)) => Some("WindowsSharingFailed"),
             Transition::Support(Ok(enabled)) => {
+                #[cfg(feature = "native-host")]
+                {
+                    self.local.support_changed = true;
+                }
                 if self.view.page == Page::Give {
                     self.view.status.preference_notice = Some(if enabled {
                         "AdminMaintenanceEnabledMessage"
@@ -208,7 +218,7 @@ impl App {
                 }
                 None
             }
-            Transition::Sharing(Ok(())) => None,
+            Transition::Sharing(Ok(())) | Transition::Restored(Ok(())) => None,
         };
         self.finish_panel(error);
     }
@@ -232,6 +242,7 @@ impl App {
             || self.view.page != Page::Give
             || self.closing
             || self.isolated
+            || self.local.separate
             || self.view_only
             || self.view.status.connecting
             || self.playback.is_some()

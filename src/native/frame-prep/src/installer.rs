@@ -1,14 +1,14 @@
 //! Catalog review and installation use the same per-user profile checks.
+#[cfg(feature = "native-host")]
 mod command;
 mod inno;
 mod ms;
 
+use rd_update_job::{Publisher, catalog, digest, pin_file};
+#[cfg(feature = "native-host")]
 use rd_update_job::{
-    Publisher,
-    catalog::{self, Entry},
-    digest,
+    catalog::Entry,
     mailbox::SoftwareExit::{self, *},
-    pin_file,
 };
 use std::{
     fs::File,
@@ -20,7 +20,7 @@ use std::{
 use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::*};
 
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
-const DEBUGGER: &str = "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
+pub(super) use rd_update_job::DEBUGGER_PUBLISHER as DEBUGGER;
 
 struct Profile {
     kind: &'static str,
@@ -153,6 +153,7 @@ fn read(path: &Path, winget: bool) -> io::Result<Profile> {
 }
 
 // The caller keeps this handle open against writes and replacement through setup.
+#[cfg(feature = "native-host")]
 pub(super) fn verify(file: &File, path: &Path, entry: &Entry) -> io::Result<()> {
     if file.metadata()?.len() != u64::from(entry.size) || digest(file)? != entry.sha256 {
         return Err(INVALID.into());
@@ -168,6 +169,7 @@ pub(super) fn verify(file: &File, path: &Path, entry: &Entry) -> io::Result<()> 
     Ok(())
 }
 
+#[cfg(feature = "native-host")]
 pub(super) fn install(
     entry: &Entry,
     file: &Path,

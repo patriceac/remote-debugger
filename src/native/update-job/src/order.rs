@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use time::OffsetDateTime;
 
-// Public maintenance authority from RemoteDebugger.Core/MaintenanceOrder.cs.
-const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
+pub use rd_device_proof::AUTHORITY;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

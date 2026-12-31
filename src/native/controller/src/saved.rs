@@ -214,10 +214,13 @@ impl SavedClient {
         self.run(cancel, self.exchange(op, args, seconds))
     }
 
-    pub fn heartbeat(&self, cancel: &AtomicBool) -> io::Result<Value> {
+    pub fn heartbeat(&self, operation: &str, cancel: &AtomicBool) -> io::Result<Value> {
         let data = self.invoke("session.heartbeat", json!({}), 5, cancel)?;
         let flags = checked_report(&data)?;
         let android = self.is_android();
+        if !android {
+            crate::ToolAvailability::from_heartbeat(&data).require(operation)?;
+        }
         let compatible = flags & (if android { ANDROID } else { WINDOWS }) != 0;
         Ok(
             json!({"compatible":compatible,"android":android,"legacy":!android && flags & NEEDS_UPDATE != 0}),

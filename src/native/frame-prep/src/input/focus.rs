@@ -8,15 +8,14 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_focus(pid: u32, window: HWND) -> i32 {
+pub(crate) fn activate(pid: u32, window: HWND) -> bool {
     let owner = |h| unsafe {
         let mut id = 0;
         GetWindowThreadProcessId(h, &mut id);
         id
     };
     if pid == 0 || window.is_null() || owner(window) != pid {
-        return 0;
+        return false;
     }
     unsafe {
         ShowWindow(window, SW_RESTORE);
@@ -35,7 +34,7 @@ pub extern "system" fn rd_input_focus(pid: u32, window: HWND) -> i32 {
             }
         }
         std::thread::sleep(Duration::from_millis(120));
-        i32::from(owner(GetForegroundWindow()) == pid && owner(window) == pid)
+        owner(GetForegroundWindow()) == pid && owner(window) == pid
     }
 }
 
@@ -119,6 +118,6 @@ mod tests {
         assert!(!placeholder(r, [-5, 0]));
         assert!(!placeholder(RECT { bottom: 80, ..r }, [0, 0]));
         assert!(!placeholder(RECT::default(), [0, 0]));
-        assert_eq!(rd_input_focus(0, null_mut()), 0);
+        assert!(!activate(0, null_mut()));
     }
 }

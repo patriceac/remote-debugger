@@ -1,10 +1,10 @@
 //! Two-slot update decisions. A journal contains release metadata and hashes,
 //! never executable names, destinations or command-line arguments.
+use crate::{digest_id, version};
 use crate::{
     require, security,
     storage::{self, Paths, Release, hash, remove, replace, suffix},
 };
-use rd_update_job::{digest_id, version};
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
@@ -156,8 +156,8 @@ impl Journal<'_> {
             if let Some(value) = expected {
                 let path = self.backup(entry.slot, i);
                 storage::safe(&path)?;
-                let file = rd_update_job::pin_file(&path)?;
-                require(rd_update_job::digest(&file)? == *value)?;
+                let file = crate::pin_file(&path)?;
+                require(crate::digest(&file)? == *value)?;
                 backups.push(file);
             }
         }
@@ -285,6 +285,42 @@ mod tests {
             sha256: format!("{:X}", Sha256::digest(data)),
         }
     }
+
+    #[test]
+    fn supervised_rollback_binds_the_current_build_publisher_and_both_backups() -> io::Result<()> {
+        let fixture = Fixture::new();
+        let p = &fixture.paths;
+        std::fs::create_dir(p.transactions())?;
+        let journal = Journal(p);
+        let current = release("0.12.7", b"new");
+        let previous = release("0.12.6", b"prior");
+        let pin = "A".repeat(64);
+        let id = "b".repeat(32);
+        let app = p.transactions().join(format!("{id}.old-app"));
+        let service = p.transactions().join(format!("{id}.old-service"));
+        for path in [&app, &service] {
+            save(path, b"prior")?;
+        }
+        let record = |id: &str| {
+            storage::write(
+                &p.support.join("previous-update.json"),
+                &serde_json::json!({
+                    "id":id, "publisher":pin, "candidate":current.sha256, "application":previous.sha256, "service":previous.sha256
+                }),
+            )
+        };
+        record(&id)?;
+        assert_eq!(journal.rollback_pair(&current, &pin)?.2, previous.sha256);
+        assert!(journal.rollback_pair(&previous, &pin).is_err());
+        assert!(journal.rollback_pair(&current, &current.sha256).is_err());
+        record(&format!("../{id}"))?;
+        assert!(journal.rollback_pair(&current, &pin).is_err());
+        record(&id)?;
+        save(&service, b"unrelated")?;
+        assert!(journal.rollback_pair(&current, &pin).is_err());
+        Ok(())
+    }
+
     #[test]
     fn recovery_restores_all_targets_and_missing_broker_at_every_interruption_point() {
         for n in 0..=4 {

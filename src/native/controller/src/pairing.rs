@@ -20,7 +20,7 @@ use tc_jpake::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroizing;
 
-const PROTOCOL: &str = "RemoteDebugger.Pair.JPAKE.v2";
+pub const PROTOCOL: &str = "RemoteDebugger.Pair.JPAKE.v2";
 
 fn unsigned(bytes: &[u8]) -> String {
     let encoded = hex::encode(bytes);
@@ -354,51 +354,54 @@ mod tests {
         assert!(Credential::Ticket("012345").parts().is_err());
     }
     #[tokio::test]
-    #[ignore = "requires the original Windows Core release build as a reference"]
-    async fn pair_with_managed_receiver() {
-        use std::{process::Stdio, time::Duration};
-        let mut child = tokio::process::Command::new("pwsh")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-File",
-                "tests/pair-agent.ps1",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let (mut client, bridge) = tokio::io::duplex(16 * 1024);
-        let (mut from, mut to) = tokio::io::split(bridge);
-        let mut input = child.stdin.take().unwrap();
-        let mut output = child.stdout.take().unwrap();
-        let pump = async {
-            tokio::select! {
-                _ = tokio::io::copy(&mut from, &mut input) => (),
-                _ = tokio::io::copy(&mut output, &mut to) => (),
+    async fn private_pairing_uses_the_bound_ticket_and_verifies_both_wire_proofs() -> io::Result<()>
+    {
+        let (mut client, mut receiver) = tokio::io::duplex(16 * 1024);
+        let ticket = "B".repeat(64);
+        let pin = "C".repeat(64);
+        let binary = "D".repeat(64);
+        let token = "E".repeat(64);
+        let server = async {
+            let request = wire::read(&mut receiver).await?;
+            let args = &request["args"];
+            assert_eq!(request["operation"], "pair.v2");
+            assert_eq!(args["protocol"], "RemoteDebugger.Pair.JPAKE.v2");
+            assert_eq!(args["binarySha256"], binary);
+            assert_eq!(request["binarySha256"], binary);
+            assert_eq!(args["ticket"], ticket);
+            assert_eq!(request["token"], "");
+            let mut agent = Exchange::new(true, &ticket, &pin, &binary)?;
+            let reply = |data: Value| json!({"id":request["id"],"ok":true,"data":data});
+            let first = agent.round(1)?;
+            agent.receive(1, args["round"].clone())?;
+            wire::send(&mut receiver, &reply(first)).await?;
+            for round in [2, 3] {
+                let local = agent.round(round)?;
+                agent.receive(round, wire::read(&mut receiver).await?)?;
+                wire::send(&mut receiver, &local).await?;
             }
-            drop(to);
-            drop(from);
-        };
-        let check = async {
-            let result = pair(
-                &mut client,
-                Credential::Ticket(&"B".repeat(64)),
-                &"C".repeat(64),
-                &"D".repeat(64),
-                "TEST",
+            let proof = wire::read(&mut receiver).await?;
+            agent.verify(proof["proof"].as_str().ok_or_else(denied)?, "")?;
+            wire::send(
+                &mut receiver,
+                &reply(json!({"token":token,"proof":agent.proof(&token)?})),
             )
-            .await;
-            drop(client);
-            result
+            .await
         };
-        let (result, _) =
-            tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(check, pump) })
-                .await
-                .unwrap();
-        assert_eq!(*result.unwrap(), "E".repeat(64));
-        assert!(child.wait().await.unwrap().success());
+        let request = pair(
+            &mut client,
+            Credential::Ticket(&ticket),
+            &pin,
+            &binary,
+            "TEST",
+        );
+        let (grant, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::try_join!(request, server)
+        })
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)??;
+        assert_eq!(*grant, token);
+        Ok(())
     }
 
     #[test]

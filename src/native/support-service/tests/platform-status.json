@@ -1,0 +1,23 @@
+{
+  "request": {
+    "id": "01234567-89ab-cdef-0123-456789abcdef",
+    "operation": "platform.status",
+    "token": "",
+    "args": {},
+    "timeoutSeconds": 75
+  },
+  "reply": {
+    "id": "01234567-89ab-cdef-0123-456789abcdef",
+    "ok": true,
+    "data": {
+      "protocolVersion": 1,
+      "identityVerified": true,
+      "serviceVersion": "1.2.3.4",
+      "firewallReady": false,
+      "interactiveInput": false
+    },
+    "error": null,
+    "message": null,
+    "keepAlive": false
+  }
+}

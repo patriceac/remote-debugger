@@ -10,7 +10,13 @@ The command path is **Codex → local controller CLI → encrypted connection �
 
 Screen sharing uses DXGI capture on supported single displays and tries hardware H.264 encoding before software H.264/JPEG. Rotated, combined, or unsupported displays retain GDI capture. Unchanged desktops back off quickly and remote input wakes capture immediately. The viewer reuses frame buffers, updates statistics four times per second, and retains five-second resource refresh on direct connections. The first resource sample establishes a baseline; utilization appears with the next sample. MCP uses a persistent worker with fresh target/session checks for every operation.
 
-## Get started
+## Windows Rust trial (0.12.7)
+
+The Windows client builds from `src/native/windows-host`. Cargo links the application host, receiver and broker directly into `RemoteDebugger.exe`. The desktop, tray, standby service, updater and maintenance dialogs are also Rust. The package still uses the Windows APIs and pinned FFmpeg libraries. C# projects under `tests` are historical interoperability fixtures and never enter the client build.
+
+This branch stages a private PC-PATRICE trial. An authenticated receiver needs an unlocked, approved Windows desktop. It supports the viewer, clipboard, scoped files, diagnostics and signed update checks. The trial does not offer remote Windows sign-in, a restart with automatic return, elevated or arbitrary command execution, debugger jobs, automatic router mappings or remote replacement of the client. Keep an existing release installed where those features are needed. Older authenticated peers can still advertise their own capabilities.
+
+## Using released clients through Windows 0.12.6
 
 For private support, run `RemoteDebugger-<version>-Private-Setup.exe` in place on Windows and update the enrolled Android app without uninstalling it. Version 0.9.5 reuses the existing device certificates. See [device enrollment and migration](docs/SECURITY_SETUP.md). On your Windows controller, choose **Take control**, select the device and click **Connect**.
 
@@ -26,18 +32,11 @@ When another account is locked, an approved Windows controller can reach only th
 
 The updater checks the private feed every 12 hours, including before sign-in. The next check time survives restarts and early manual checks. Installation waits for active support sessions to end. Removing a PC from the roster revokes its feed access.
 
-After a clean signed Windows build, run `./scripts/Publish-WindowsRelease.ps1 -Deploy` to publish the release alongside the existing Android assets. Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
+Run `RemoteDebugger.exe cli updater-status` on an authorized Windows controller to check per-device versions, hashes, states and report times. Publish a higher version for a forward fix. Ordinary releases leave the updater itself unchanged.
 
 Windows 0.9.40 upgrades earlier 1.0.x updaters to 1.0.6 after the installer or automatic update commits. The updater runs in Windows background mode and waits at least ten minutes after service startup before automatic checks. Local recovery and manual checks can run immediately. Installation records both verified files after the swap. Connections and update checks reuse the protected record across restarts. A missing record or changed file triggers a fresh hash. Installation and rollback still verify the files directly.
 
-Build with .NET SDK 8 on Windows:
-
-```powershell
-./scripts/Initialize-Signing.ps1
-./scripts/Build.ps1 -Sign
-```
-
-For a normal desktop installation, run `artifacts/installer/RemoteDebugger-<version>-Setup.exe`. It requests administrator approval, installs the single application beneath `Program Files\RemoteDebugger`, creates a machine Start menu shortcut, and includes its own uninstaller. It removes any legacy per-user installation beneath `%LOCALAPPDATA%\Programs\Remote Debugger` during setup. The portable `artifacts/release/RemoteDebugger.exe` remains available when no installation is wanted. Both forms include the .NET runtime. See [the quick start](docs/GETTING_STARTED.md) for pairing and daily use, and [the CLI reference](docs/CLI.md) for Codex automation. The app and installer select French, English or Spanish from the Windows display language, with English as the fallback. Use **Language** at the bottom of the sidebar to choose **System default**, **English**, **Français** or **Español**. Changes apply immediately without interrupting support and are saved for future launches. Regional variants such as French Canadian and Mexican Spanish are supported. Numbers and dates keep the user’s Windows regional formats.
+See [the quick start](docs/GETTING_STARTED.md) for pairing and daily use, and [the CLI reference](docs/CLI.md) for Codex automation. The app and installer select French, English or Spanish from the Windows display language, with English as the fallback. Use **Language** at the bottom of the sidebar to choose **System default**, **English**, **Français** or **Español**. Changes apply immediately without interrupting support and are saved for future launches. Regional variants such as French Canadian and Mexican Spanish are supported. Numbers and dates keep the user’s Windows regional formats.
 
 Without a private internet profile, LAN mode uses a six-digit pairing code that rotates every five minutes. Both modes open the live desktop when the authenticated receiver is ready, even across different builds. Connection and live-frame indicators remain visible throughout support. See [the validation record](docs/VALIDATION.md) for completed test evidence; planned cases are listed separately in [the acceptance matrix](docs/ACCEPTANCE_MATRIX.md).
 
@@ -69,14 +68,21 @@ Codex can use [MCP tools](docs/MCP.md) to inspect the local RD client, switch vi
 The Rust stdio adapter invokes the signed CLI on demand with target binding, bounded requests,
 structured errors and image results. Build it with `./scripts/Build-Mcp.ps1`.
 
+Use PowerShell 7, Rust for x64 Windows MSVC and the Windows SDK. The offline build expects the locked Cargo dependencies in the project toolchain or the user's Cargo cache.
+
 ```powershell
-./scripts/Test-Unit.ps1
-./scripts/Build.ps1 -IncludeLab -Sign
-./scripts/Package.ps1
-./scripts/Build-Installer.ps1 -Sign
+./scripts/Build.ps1 -RunTests
 ```
 
-To build and install without setup prompts, use `./scripts/Build-Installer.ps1 -Sign -Install -Unattended`. Silent setup starts the installed program in the current user's system tray when it finishes. Without `-Unattended`, `-Install` opens the normal wizard; omitting `-Install` only builds the installer. Windows administrator elevation is still required. The packaged installer also accepts `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG`; see the [installer command-line options](https://jrsoftware.org/ishelp/topic_setupcmdline.htm).
+The unsigned release goes to `artifacts/rust/release/RemoteDebugger.exe`. The signed trial requires the enrolled test PC, its signing identity and the pinned codecs. For a fresh stage, run the following command and use the returned executable and revision to verify the candidate.
+
+```powershell
+./scripts/Build.ps1 -Sign
+```
+
+Signing stages the candidate under `artifacts/dogfood/0127` without changing the installed client or publishing to the feed. Public packaging and publication reject trial builds and stale outputs.
+
+For the optional compatibility lab, run `./scripts/Build-CompatibilityLab.ps1 -PreviousClient <archived-0.12.6-assemblies> -Application <guest-executable>`. Import signed historical update cases with `./scripts/Build-UpdateFixtures.ps1 -Archive <fixture-directory>`. Only these separate QA projects need the .NET SDK.
 
 See [architecture and security](docs/ARCHITECTURE.md), [interface languages](docs/LOCALIZATION.md), [CLI contract](docs/CLI.md), and [test evidence](docs/VALIDATION.md). Application binaries and integration test scripts must run through the configured Hyper-V SYSTEM broker, not on the physical development host. Unit tests exercise logic and isolated control bindings without launching the application.
 

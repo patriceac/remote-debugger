@@ -1,13 +1,18 @@
 #Requires -Version 7.0
 # Stages a signed PC-PATRICE-only trial. No feed, setup, recovery sync or install.
 [CmdletBinding()]
-param()
+param([ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$StageName)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ([Environment]::MachineName -cne 'PC-PATRICE') { throw 'This build is limited to PC-PATRICE.' }
 $root=Split-Path $PSScriptRoot
 $rust=Join-Path $root 'artifacts\rust'
-$trial=Join-Path $root 'artifacts\dogfood\0127\native-desktop'
+$stage=Join-Path $root 'artifacts\dogfood\0127'
+if ($StageName) { $stage=Join-Path $stage $StageName }
+$trial=Join-Path $stage 'native-desktop'
+foreach ($directory in $stage,$trial,(Join-Path $stage 'standby')) {
+    if ([IO.Directory]::CreateDirectory($directory).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected redirected stage.' }
+}
 $base=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RemoteDebugger'
 $paired=Join-Path $base 'RemoteDebugger.exe'
 $installed=Get-Content -Raw -LiteralPath (Join-Path $base 'build-info.json') | ConvertFrom-Json
@@ -22,7 +27,9 @@ if ($pin -cne $cert) { throw 'Installed publisher differs from the enrolled cert
 $native=Join-Path $trial 'RemoteDebugger.Desktop.exe'
 $notice=Join-Path $trial 'RemoteDebugger.Notice.dll'
 $framePrep=Join-Path $trial 'RemoteDebugger.FramePrep.dll'
-$service=Join-Path $trial 'RemoteDebugger.Service.dll'
+if (Test-Path -LiteralPath "$trial\RemoteDebugger.Service.dll") {
+    throw 'This stage contains a previous service DLL. Choose a new -StageName.'
+}
 $tray=Join-Path $trial 'RemoteDebugger.Tray.exe'
 $codecs=Join-Path $trial 'codecs'
 $ffmpeg=Join-Path $env:USERPROFILE '.nuget\packages\ffmpeg.gpl\20260918.1.0'
@@ -60,7 +67,7 @@ try {
     $hashes=[ordered]@{'RemoteDebugger.Desktop.exe'=$env:RD_DESKTOP_SHA256;'RemoteDebugger.Tray.exe'=$trayHash}
     $hashes['RemoteDebugger.Notice.dll']=$env:RD_NOTICE_SHA256
     $hashes['RemoteDebugger.FramePrep.dll']=$env:RD_FRAME_PREP_SHA256
-    $hashes['RemoteDebugger.Service.dll']=Build-TrialComponent 'support-service' $service
+    $standbyHash=Build-TrialComponent 'standby' "$stage\standby\RemoteDebugger.Standby.exe"
     foreach($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt'){
         $source=if ($name -eq 'LICENSE.txt') { "$ffmpeg\build\native\$name" } else { "$ffmpeg\runtimes\win-x64\native\$name" }
         $dest=Join-Path $codecs $name
@@ -73,10 +80,10 @@ try {
     # The release binary checks both Authenticode signatures and all four
     # built-in codec pins, then actually creates the H.264 decoder.
     $verify=Start-Process -FilePath $native -ArgumentList 'cli','verify-native-trial' -WindowStyle Hidden -Wait -PassThru
-    if ($verify.ExitCode -ne 0) { throw 'Desktop, tray, support image or codec verification failed.' }
+    if ($verify.ExitCode -ne 0) { throw 'Desktop, tray, dialog modules or codec verification failed.' }
     $proof=[ordered]@{computer=[Environment]::MachineName;version=$installed.version;localTrial=$true;publisher=$pin;pairedSha256=$pairedHash;files=$hashes}
     $proof | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$trial\trial.json" -Encoding utf8NoBOM
-    [pscustomobject]@{Directory=$trial;Version=$installed.version;NativeBytes=(Get-Item -LiteralPath $native).Length;TrayBytes=(Get-Item -LiteralPath $tray).Length;Verified=$true}
+    [pscustomobject]@{Directory=$trial;Version=$installed.version;NativeBytes=(Get-Item -LiteralPath $native).Length;TrayBytes=(Get-Item -LiteralPath $tray).Length;Standby=$standbyHash;Verified=$true}
 } finally {
     foreach ($key in $original.Keys) {[Environment]::SetEnvironmentVariable($key,$original[$key])}
 }

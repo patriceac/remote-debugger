@@ -1,6 +1,6 @@
 use super::{Enrollment, Event, profile::is_hex};
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header::HeaderName};
 use hyper_util::rt::TokioIo;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -26,7 +26,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-type Control = WebSocketStream<TlsStream<TcpStream>>;
+pub type Channel = WebSocketStream<TlsStream<TcpStream>>;
 const PULSE: Duration = Duration::from_secs(20);
 const TIMEOUT: Duration = Duration::from_secs(50);
 const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
@@ -59,7 +59,7 @@ pub(super) struct Network {
 
 // The signed service is installed in Support beside UpdateTrial.Marker.
 // An inaccessible marker is not evidence that the update committed.
-fn trial_pending(marker: &Path) -> bool {
+pub(super) fn trial_pending(marker: &Path) -> bool {
     !matches!(std::fs::symlink_metadata(marker), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
@@ -70,11 +70,15 @@ fn registration_path(session: &str, trial: bool) -> String {
 
 impl Network {
     pub fn new() -> io::Result<Self> {
+        Self::with_marker(std::env::current_exe()?.with_file_name("pending-update.json"))
+    }
+
+    pub fn with_marker(trial_marker: PathBuf) -> io::Result<Self> {
         Ok(Self {
             tls: native_tls::TlsConnector::new()
                 .map_err(io::Error::other)?
                 .into(),
-            trial_marker: std::env::current_exe()?.with_file_name("pending-update.json"),
+            trial_marker,
         })
     }
 
@@ -86,69 +90,112 @@ impl Network {
     }
 
     pub async fn allowed(&self, profile: &Enrollment, body: Vec<u8>) -> bool {
-        matches!(
-            timeout(Duration::from_secs(4), self.access(profile, body)).await,
-            Ok(Ok(true))
-        )
+        matches!(self.post(profile, "/v1/access", body).await, Ok((204, _)))
     }
 
-    // Only 204 from the configured TLS origin authorizes disclosure. No redirects,
-    // cookies, response bodies, or retry with a different device identity.
-    async fn access(&self, profile: &Enrollment, body: Vec<u8>) -> Result<bool> {
+    pub async fn post(
+        &self,
+        profile: &Enrollment,
+        path: &'static str,
+        body: Vec<u8>,
+    ) -> io::Result<(u16, Bytes)> {
+        timeout(Duration::from_secs(4), self.exchange(profile, path, body))
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?
+            .map_err(|_| io::ErrorKind::ConnectionAborted.into())
+    }
+
+    // The device signs exactly the bytes sent to the configured HTTPS origin.
+    // No redirects, cookies, or retry under a different device identity.
+    async fn exchange(
+        &self,
+        profile: &Enrollment,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Bytes)> {
         let tls = TokioIo::new(self.tls(profile).await?);
         let (mut client, connection) = http1::Builder::new()
             .max_buf_size(8192)
             .handshake(tls)
             .await?;
-        let mut request = Request::post("/v1/access")
+        let mut request = Request::post(path)
             .header(
                 "Host",
                 profile.origin.authority().ok_or("missing host")?.as_str(),
             )
             .header("Cache-Control", "no-store")
             .header("Content-Type", "application/json");
-        for (name, value) in profile
-            .identity
-            .headers("POST", "/v1/access", &body, None)?
-        {
+        for (name, value) in profile.identity.headers("POST", path, &body, None)? {
             request = request.header(name, value);
         }
-        let response = client.send_request(request.body(Full::new(Bytes::from(body)))?);
-        tokio::pin!(response);
-        let reply = tokio::select! {
-            result = &mut response => result?,
-            _ = connection => response.await?,
+        let response = async move {
+            let reply = client
+                .send_request(request.body(Full::new(Bytes::from(body)))?)
+                .await?;
+            let status = reply.status();
+            let payload = if status == StatusCode::OK && path == "/v1/accept" {
+                Limited::new(reply.into_body(), 4096)
+                    .collect()
+                    .await?
+                    .to_bytes()
+            } else {
+                Bytes::new()
+            };
+            Ok((status.as_u16(), payload))
         };
-        Ok(reply.status() == StatusCode::NO_CONTENT)
+        tokio::pin!(response);
+        tokio::select! {
+            result = &mut response => result,
+            _ = connection => response.await,
+        }
     }
 
-    async fn connect(&self, profile: &Enrollment, trial: bool) -> Result<Option<Control>> {
-        let path = registration_path(&profile.session, trial);
+    pub async fn channel(&self, profile: &Enrollment, channel: &str) -> io::Result<Channel> {
+        if !is_hex(channel, 32) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = format!("/v1/sessions/{}/channels/{channel}", profile.session);
+        timeout(PULSE, self.connect(profile, &path, false))
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)?
+            .map_err(|_| io::ErrorKind::ConnectionAborted)?
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+
+    async fn connect(
+        &self,
+        profile: &Enrollment,
+        path: &str,
+        control: bool,
+    ) -> Result<Option<Channel>> {
         let authority = profile.origin.authority().ok_or("missing host")?;
         let mut request = format!("wss://{authority}{path}").into_client_request()?;
         let tls = self.tls(profile).await?;
         let headers = request.headers_mut();
         for (name, value) in profile
             .identity
-            .headers("GET", &path, &[], Some(&profile.key))?
+            .headers("GET", path, &[], Some(&profile.key))?
         {
             headers.insert(HeaderName::from_bytes(name.as_bytes())?, value.parse()?);
         }
-        let encoded = utf8_percent_encode(&profile.name, ESCAPE).to_string();
         let mut session_key = hyper::header::HeaderValue::from_str(&profile.key)?;
         session_key.set_sensitive(true);
         headers.insert("x-session-key", session_key);
-        headers.insert("x-computer-name", encoded.parse()?);
-        headers.insert(
-            "x-computer-fingerprint",
-            profile.identity.fingerprint().parse()?,
-        );
+        if control {
+            let encoded = utf8_percent_encode(&profile.name, ESCAPE).to_string();
+            headers.insert("x-computer-name", encoded.parse()?);
+            headers.insert(
+                "x-computer-fingerprint",
+                profile.identity.fingerprint().parse()?,
+            );
+        }
+        let limit = if control { 2048 } else { 65536 };
         let config = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(0)
-            .max_write_buffer_size(8192)
-            .max_message_size(Some(2048))
-            .max_frame_size(Some(2048));
+            .max_write_buffer_size(4 * limit)
+            .max_message_size(Some(limit))
+            .max_frame_size(Some(limit));
         match client_async_with_config(request, tls, Some(config)).await {
             Ok((socket, _)) => Ok(Some(socket)),
             Err(Error::Http(reply)) if reply.status() == StatusCode::GONE => Ok(None),
@@ -161,7 +208,8 @@ impl Network {
         let mut failures = 0u32;
         loop {
             let trial = trial_pending(&self.trial_marker).then_some(self.trial_marker.as_path());
-            match timeout(PULSE, self.connect(profile, trial.is_some())).await {
+            let path = registration_path(&profile.session, trial.is_some());
+            match timeout(PULSE, self.connect(profile, &path, true)).await {
                 Ok(Ok(None)) => return,
                 Ok(Ok(Some(socket))) => {
                     let mut registered = None;

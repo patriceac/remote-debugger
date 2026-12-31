@@ -1,20 +1,26 @@
 //! Windows Installer databases are opened read-only. The Appx reader extracts
 //! only the signed manifest, without unpacking payloads or activating the app.
+#[cfg(feature = "native-host")]
 use rd_update_job::mailbox::SoftwareExit;
 use std::{io, os::windows::ffi::OsStrExt, path::Path};
+#[cfg(feature = "native-host")]
 use windows::{
     Foundation::Uri,
     Management::Deployment::{DeploymentOptions, PackageManager},
+    Win32::{Foundation::ERROR_PACKAGES_IN_USE, UI::Shell::UrlCreateFromPathW},
+    core::{HRESULT, HSTRING, PWSTR},
+};
+use windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, ERROR_PACKAGES_IN_USE, RPC_E_CHANGED_MODE},
+        Foundation::{E_INVALIDARG, RPC_E_CHANGED_MODE},
         Storage::Packaging::Appx::{APPX_FOOTPRINT_FILE_TYPE_MANIFEST, AppxFactory, IAppxFactory},
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, STGM_READ, STGM_SHARE_DENY_WRITE},
             WinRT::{RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize},
         },
-        UI::Shell::{SHCreateStreamOnFileW, UrlCreateFromPathW},
+        UI::Shell::SHCreateStreamOnFileW,
     },
-    core::{HRESULT, HSTRING, PCWSTR, PWSTR, Result as WinResult},
+    core::{PCWSTR, Result as WinResult},
 };
 use windows_sys::Win32::{
     Foundation::ERROR_NO_MORE_ITEMS, System::ApplicationInstallationAndServicing::*,
@@ -157,6 +163,7 @@ pub(super) fn msix(path: &Path) -> io::Result<(String, String)> {
     metadata(&super::xml_text(&bytes)?)
 }
 
+#[cfg(feature = "native-host")]
 fn add_package(path: &Path) -> WinResult<()> {
     let _apartment = Apartment::enter()?;
     let mut url = vec![0u16; 32768];
@@ -177,6 +184,7 @@ fn add_package(path: &Path) -> WinResult<()> {
         .ok()
 }
 
+#[cfg(feature = "native-host")]
 pub(super) fn deploy(path: &Path) -> SoftwareExit {
     match add_package(path) {
         Ok(()) => SoftwareExit::Installed,

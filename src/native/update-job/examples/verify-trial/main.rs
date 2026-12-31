@@ -25,7 +25,7 @@ const VERSION: &str = "0.12.7";
 const PUBLISHER: &str = "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
 const NOTICE: &str = "RemoteDebugger.Notice.dll";
 const FRAME_PREP: &str = "RemoteDebugger.FramePrep.dll";
-const SERVICE: &str = "RemoteDebugger.Service.dll";
+const LEGACY_SERVICE: &str = "RemoteDebugger.Service.dll";
 
 fn check(ok: bool, message: &str) -> io::Result<()> {
     ok.then_some(())
@@ -98,7 +98,12 @@ fn image(
         ),
         "Notice" => ("RemoteDebugger", NOTICE, "0.12.7.0", "Remote Debugger"),
         "FramePrep" => ("RemoteDebugger", FRAME_PREP, "0.12.7.0", "Remote Debugger"),
-        "Service" => ("RemoteDebugger", SERVICE, "0.12.7.0", "Remote Debugger"),
+        "Service" => (
+            "RemoteDebugger",
+            LEGACY_SERVICE,
+            "0.12.7.0",
+            "Remote Debugger",
+        ),
         "Tray" => (
             "Remote Debugger",
             "RemoteDebugger.Tray.exe",
@@ -223,7 +228,7 @@ fn verify_files(root: &Path, build: &Build, installed: bool) -> io::Result<()> {
         for (name, role) in [
             (NOTICE, "Notice"),
             (FRAME_PREP, "FramePrep"),
-            (SERVICE, "Service"),
+            (LEGACY_SERVICE, "Service"),
         ] {
             let path = root.join(name);
             match fs::symlink_metadata(&path) {
@@ -238,6 +243,11 @@ fn verify_files(root: &Path, build: &Build, installed: bool) -> io::Result<()> {
                 Err(error) => return Err(error),
             }
         }
+    } else {
+        check(
+            matches!(fs::symlink_metadata(desktop.join(LEGACY_SERVICE)), Err(e) if e.kind() == io::ErrorKind::NotFound),
+            "A new desktop stage must not contain the retired service DLL",
+        )?;
     }
     let hashes = &build.payload_sha256;
     image(
@@ -335,13 +345,25 @@ fn run() -> io::Result<()> {
             let role = role.to_str().ok_or(io::ErrorKind::InvalidInput)?;
             println!("{}", image(Path::new(file), role, None, None)?);
         }
-        [verb] if verb == "guarded" => {
+        [verb] | [verb, _] if verb == "guarded" => {
             let base = installation()?;
-            let root = stage();
+            let mut root = stage();
+            if let Some(name) = args.get(1) {
+                let name = name.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+                check(
+                    !name.is_empty()
+                        && name
+                            .bytes()
+                            .all(|n| n.is_ascii_alphanumeric() || matches!(n, b'-' | b'_')),
+                    "Invalid local trial stage",
+                )?;
+                root.push(name);
+                rd_update_job::durable::safe(&root)?;
+            }
             let existing: Build = manifest::read(&base.join("build-info.json"))?;
             let next: Build = manifest::read(&root.join(r"guarded\release\build-info.json"))?;
             let native: Native = manifest::read(&root.join(r"native-desktop\trial.json"))?;
-            let (desktop, notice, frame_prep, service) = next.candidate(&native)?;
+            let (desktop, notice, frame_prep) = next.candidate(&native)?;
             check(
                 existing.executable_sha256 == native.paired_sha256,
                 "The installed host changed since this desktop was staged",
@@ -351,7 +373,6 @@ fn run() -> io::Result<()> {
             for (name, role, hash) in [
                 (NOTICE, "Notice", notice),
                 (FRAME_PREP, "FramePrep", frame_prep),
-                (SERVICE, "Service", service),
             ] {
                 image(
                     &root.join("native-desktop").join(name),

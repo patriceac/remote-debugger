@@ -31,6 +31,13 @@ fn video_source(heartbeat: &Value) -> &'static str {
 
 #[derive(Default)]
 pub struct Local {
+    // Alternate profiles cannot see or signal the installed support session.
+    pub separate: bool,
+    pub loopback: bool,
+    pub receiver: bool,
+    #[cfg(feature = "native-host")]
+    pub support_changed: bool,
+    pub presence_only: bool,
     pub instance: Option<Instance>,
     pub viewer_frame: Option<crate::viewer_commands::Observation>,
     pub viewer_busy: bool,
@@ -43,6 +50,16 @@ pub struct Local {
     pub generation: i64,
     pub list_generation: u64,
     pub hidden_since: Option<Instant>,
+}
+
+impl Local {
+    pub fn new(separate: bool, loopback: bool) -> Self {
+        Self {
+            separate,
+            loopback,
+            ..Default::default()
+        }
+    }
 }
 impl App {
     pub fn claim(&mut self, silent: bool) -> io::Result<bool> {
@@ -91,8 +108,13 @@ impl App {
     pub fn local_state(&self) -> Value {
         let s = &self.view.status;
         let presence = &self.view.presence;
-        let receiving = crate::tray::incoming_share();
-        let receiver_id = if receiving {
+        let local = self.local.separate || self.local.receiver;
+        let receiving = if local {
+            presence.receiving
+        } else {
+            crate::tray::incoming_share()
+        };
+        let receiver_id = if receiving && !self.local.separate {
             Share::current().map(|share| share.session_id(self.target()))
         } else {
             None
@@ -214,6 +236,7 @@ impl App {
             .local
             .hidden_since
             .is_some_and(|time| now.duration_since(time) > Duration::from_secs(12))
+            && !self.local.receiver
             && !self.view.status.connected
             && !self.view.status.connecting
             && !self.view.status.refreshing
@@ -317,6 +340,12 @@ impl App {
                     );
                     return;
                 }
+                if self.local.loopback {
+                    // Loopback has manual code pairing only. Never broadcast
+                    // on the LAN or query a private relay for this workspace.
+                    request.ok(json!({"devices":[]}));
+                    return;
+                }
                 if (op == "local.connect"
                     && (s.connected
                         || self
@@ -355,6 +384,8 @@ impl App {
                 // This targets only the tray instance named by local.status.
                 // Never fall through to the outgoing controller command.
                 let accepted = !self.isolated
+                    && !self.local.separate
+                    && !self.local.presence_only
                     && !self.view_only
                     && crate::tray::incoming_share()
                     && Share::current().is_some_and(|share| {

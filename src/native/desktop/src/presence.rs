@@ -1,8 +1,8 @@
 //! The registry hint is used for display only. Every support action must still
 //! pass the receiver's own checks. Ignore stale hints and other Windows logins.
-use std::ptr::null_mut;
-use rd_local_api::trial::{console, standby_pid};
 pub use rd_local_api::trial::{active_user, ready_for_trial, setup_pending};
+use rd_local_api::trial::{console, standby_pid};
+use std::ptr::null_mut;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -14,6 +14,8 @@ use windows_sys::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presence {
     pub ready: bool,
+    pub pairing_code: Option<String>,
+    pub warning: Option<String>,
     pub relay: bool,
     pub sharing: bool,
     pub scope: Option<String>,
@@ -134,21 +136,32 @@ impl Presence {
 
 // The controller's inbound opt-in is a separate, per-login preference.
 // Absence, a legacy maintenance file or any parse error means no opt-in.
-pub(super) fn support_preference(root: &std::path::Path) -> bool {
+pub fn support_preference(root: &std::path::Path) -> bool {
+    receiver_enabled(root, true)
+}
+
+/// A receiver-only login has no controller switch. Honor a saved opt-out
+/// even if the previous controller key is missing or can no longer be read.
+pub fn receiver_enabled(root: &std::path::Path, controller: bool) -> bool {
     #[derive(serde::Deserialize)]
     struct Saved {
         #[serde(rename = "Enabled")]
         enabled: bool,
     }
-    let Ok(file) = rd_update_job::pin_file(&root.join("support-enabled.json")) else {
+    if !controller && root.join("update-admin.dpapi").try_exists().unwrap_or(true) {
         return false;
+    }
+    let file = match rd_update_job::pin_file(&root.join("support-enabled.json")) {
+        Ok(file) => file,
+        Err(error) => {
+            return !controller && error.kind() == std::io::ErrorKind::NotFound;
+        }
     };
     if !file.metadata().is_ok_and(|m| m.len() <= 4096) {
         return false;
     }
     serde_json::from_reader::<_, Saved>(file).is_ok_and(|v| v.enabled)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -160,6 +173,12 @@ mod tests {
         let path = dir.join("support-enabled.json");
         std::fs::write(dir.join("admin-maintenance.json"), r#"{"Enabled":true}"#).unwrap();
         assert!(!support_preference(&dir));
+        assert!(receiver_enabled(&dir, false));
+        std::fs::write(dir.join("update-admin.dpapi"), b"invalid").unwrap();
+        assert!(!receiver_enabled(&dir, false));
+        std::fs::write(&path, r#"{"Enabled":true}"#).unwrap();
+        assert!(!receiver_enabled(&dir, false));
+        std::fs::remove_file(dir.join("update-admin.dpapi")).unwrap();
         for (contents, saved) in [
             (r#"{"Enabled":true}"#, true),
             (r#"{"Enabled":false}"#, false),
@@ -168,6 +187,7 @@ mod tests {
         ] {
             std::fs::write(&path, contents).unwrap();
             assert_eq!(support_preference(&dir), saved);
+            assert_eq!(receiver_enabled(&dir, false), saved);
         }
         std::fs::remove_file(dir.join("admin-maintenance.json")).unwrap();
         std::fs::remove_file(path).unwrap();

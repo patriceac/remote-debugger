@@ -18,7 +18,7 @@ $install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RemoteDebug
 $info = Get-Content -LiteralPath "$install\build-info.json" -Raw | ConvertFrom-Json
 $manifestHash = (Get-FileHash -LiteralPath "$native\trial.json").Hash
 $desktop = Get-Content -LiteralPath "$native\trial.json" -Raw | ConvertFrom-Json
-$pair = Get-Content -LiteralPath "$trial\native-updater\validation.json" -Raw | ConvertFrom-Json
+$pair = Get-Content -LiteralPath "$stage\native-updater\validation.json" -Raw | ConvertFrom-Json
 $pin = (Get-FileHash -LiteralPath "$install\RemoteDebugger.publisher.cer").Hash
 $version = '0.12.7'
 if ($pin -cne '772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC' -or
@@ -32,7 +32,7 @@ if ($pin -cne '772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC'
     $pair.staged.embeddedJobSha256 -cne $pair.staged.job.sha256) {
     throw 'The installed trial, native desktop or staged updater pair does not match PC-PATRICE.'
 }
-$updater = Join-Path "$trial\native-updater" $pair.directory
+$updater = Join-Path "$stage\native-updater" $pair.directory
 $probe = & "$PSScriptRoot\Build-TrialVerifier.ps1"
 
 function Assert-TrialImage([string]$Path, [string]$Hash, [string]$Role) {
@@ -55,28 +55,33 @@ $noticeHash = $desktop.files.'RemoteDebugger.Notice.dll'
 Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
 $frameHash = $desktop.files.'RemoteDebugger.FramePrep.dll'
 Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
-$serviceHash = $desktop.files.'RemoteDebugger.Service.dll'
-Assert-TrialImage "$native\RemoteDebugger.Service.dll" $serviceHash Service
+if ($desktop.files.PSObject.Properties['RemoteDebugger.Service.dll'] -or (Test-Path -LiteralPath "$native\RemoteDebugger.Service.dll")) {
+    throw 'The desktop stage predates the statically linked service. Rebuild under a new -StageName.'
+}
 foreach ($name in 'avcodec-63.dll','avutil-61.dll','swscale-10.dll','swresample-7.dll','LICENSE.txt') {
     $file = "codecs\$name"
     if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop codec mismatch for $name" }
 }
 $hashes = [ordered]@{
     UpdateJob = $pair.staged.job.sha256; Updater = $pair.staged.scheduler.sha256
-    Standby = $info.payloadSha256.Standby; Tray = $desktop.files.'RemoteDebugger.Tray.exe'
+    Standby = (Get-FileHash -LiteralPath "$stage\standby\RemoteDebugger.Standby.exe").Hash
+    Tray = $desktop.files.'RemoteDebugger.Tray.exe'
 }
-$source = @{ Updater = $updater; UpdateJob = $updater; Standby = "$trial\payload"; Tray = $native }
-foreach ($path in $guarded,$payload,$release,"$guarded\build") {
+$source = @{ Updater = $updater; UpdateJob = $updater; Standby = "$stage\standby"; Tray = $native }
+foreach ($path in $guarded,$payload,$release) {
     $dir = [IO.Directory]::CreateDirectory($path)
     if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected redirected staging directory $path" }
 }
 $locks = [Collections.Generic.List[IO.FileStream]]::new()
-$telemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
-$workload = $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE
+$original = @{}
+foreach ($key in 'PATH','CARGO_HOME','CARGO_TARGET_DIR','RUSTUP_HOME','RD_PUBLISHER_PIN','RD_NOTICE_SHA256',
+    'RD_FRAME_PREP_SHA256','RD_DESKTOP_SHA256','RD_NATIVE_DIR','RD_PAYLOAD_DIR','RD_SOURCE_COMMIT') {
+    $original[$key] = [Environment]::GetEnvironmentVariable($key)
+}
 try {
     $locks.Add([IO.File]::OpenRead("$native\trial.json"))
     if ((Get-FileHash -LiteralPath "$native\trial.json").Hash -cne $manifestHash) { throw 'Desktop manifest changed.' }
-    foreach ($file in 'RemoteDebugger.Desktop.exe','RemoteDebugger.Notice.dll','RemoteDebugger.FramePrep.dll','RemoteDebugger.Service.dll','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
+    foreach ($file in 'RemoteDebugger.Desktop.exe','RemoteDebugger.Notice.dll','RemoteDebugger.FramePrep.dll','codecs\avcodec-63.dll','codecs\avutil-61.dll','codecs\swscale-10.dll','codecs\swresample-7.dll','codecs\LICENSE.txt') {
         $locks.Add([IO.File]::OpenRead("$native\$file"))
         if ((Get-FileHash -LiteralPath "$native\$file").Hash -cne $desktop.files.$file) { throw "Desktop stage changed for $file" }
     }
@@ -94,16 +99,25 @@ try {
         throw 'Staged tray or scheduler does not pin its intended companion.'
     }
 
-    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-    $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = '1'
-    $cache = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.nuget\packages'
-    $options = @('-c','Release','-r','win-x64','--self-contained','true',
-        '--artifacts-path',"$guarded\build",'--disable-build-servers',"-p:RestoreSources=$cache",'-p:NuGetAudit=false',
-        '-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-p:DebugType=none',
-        '-p:PublishReadyToRun=true','-p:PublishReadyToRunComposite=false',"-p:Version=$version",
-        '-p:NativeStandby=true',"-p:NativeDesktopDir=$native","-p:NativePayloadDir=$payload","-p:UpdaterPayload=$payload\RemoteDebugger.Updater.exe")
-    & dotnet publish "$root\src\RemoteDebugger\RemoteDebugger.csproj" @options -o $release
-    if ($LASTEXITCODE) { throw 'Guarded host build failed.' }
+    $commit = & git -C $root rev-parse HEAD
+    if ($LASTEXITCODE) { throw 'Cannot identify the local build commit.' }
+    $env:CARGO_HOME = "$root\artifacts\rust\cargo"
+    $env:RUSTUP_HOME = "$root\artifacts\rust\rustup"
+    $env:CARGO_TARGET_DIR = "$root\artifacts\rust\native-host-target"
+    $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+    $env:RD_SOURCE_COMMIT = $commit
+    $env:RD_PUBLISHER_PIN = $pin
+    $env:RD_NOTICE_SHA256 = $noticeHash
+    $env:RD_FRAME_PREP_SHA256 = $frameHash
+    $env:RD_DESKTOP_SHA256 = $desktopHash
+    $env:RD_NATIVE_DIR = $native
+    $env:RD_PAYLOAD_DIR = $payload
+    & cargo.exe build --manifest-path "$root\src\native\windows-host\Cargo.toml" --features packaged --release --locked --offline
+    if ($LASTEXITCODE) { throw 'Rust application build failed.' }
+    $image = "$env:CARGO_TARGET_DIR\release\rd-windows-host.exe"
+    $tmp = Join-Path $release ([IO.Path]::GetRandomFileName())
+    [IO.File]::Copy($image, $tmp)
+    [IO.File]::Move($tmp, $app, $true)
     $signed = & "$PSScriptRoot\Sign-Release.ps1" -ExecutablePath $app -SkipRecovery
     if ($signed.PublisherSha256 -cne $pin -or (Get-FileHash -LiteralPath $signed.PublicCertificate).Hash -cne $pin) {
         throw 'Host signing identity changed.'
@@ -115,10 +129,8 @@ try {
     Assert-TrialImage "$native\RemoteDebugger.Desktop.exe" $desktopHash Desktop
     Assert-TrialImage "$native\RemoteDebugger.Notice.dll" $noticeHash Notice
     Assert-TrialImage "$native\RemoteDebugger.FramePrep.dll" $frameHash FramePrep
-    Assert-TrialImage "$native\RemoteDebugger.Service.dll" $serviceHash Service
-    $commit = & git -C $root rev-parse HEAD
-    if ($LASTEXITCODE) { throw 'Cannot identify the local build commit.' }
-    $changes = & git -C $root status --porcelain
+    if ((& git -C $root rev-parse HEAD) -cne $commit) { throw 'Source revision changed during the build.' }
+    $changes = & git -C $root status --porcelain -- src/native scripts installer
     if ($LASTEXITCODE) { throw 'Cannot check local changes.' }
     $metadata = [ordered]@{
         version = $version; sourceCommit = $commit; sourceDirty = [bool]$changes
@@ -134,6 +146,5 @@ try {
     [pscustomobject]@{ Stage = $release; Version = $version; Host = $signed.Sha256; Desktop = $desktopHash; Preflight = $check.ExitCode }
 } finally {
     foreach ($file in $locks) { $file.Dispose() }
-    $env:DOTNET_CLI_TELEMETRY_OPTOUT = $telemetry
-    $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = $workload
+    foreach ($key in $original.Keys) { [Environment]::SetEnvironmentVariable($key, $original[$key]) }
 }

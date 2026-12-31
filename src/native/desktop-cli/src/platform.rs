@@ -60,6 +60,12 @@ fn registration(install: &Path, state: &Path) -> io::Result<Option<Registration>
 }
 
 pub(super) fn status(install: &Path, state: &Path) -> Option<Value> {
+    let expected = install.parent()?.join("RemoteDebugger.exe");
+    preflight(install, state, &expected)
+}
+
+/// Return an offline failure, or require the signed host's verified IPC probe.
+pub fn preflight(install: &Path, state: &Path, host: &Path) -> Option<Value> {
     let (availability, message, config) = match registration(install, state) {
         Ok(None) => ("NotProvisioned",
             "Privileged local support is not provisioned. The first setup requires one explicit Windows administrator consent.".to_owned(),
@@ -72,6 +78,7 @@ pub(super) fn status(install: &Path, state: &Path) -> Option<Value> {
             if let Some(path) = config.registered_application_path.as_deref()
                 && let Ok(path) = absolute(path)
                 && path.as_os_str().eq_ignore_ascii_case(expected.as_os_str())
+                && host.as_os_str().eq_ignore_ascii_case(expected.as_os_str())
             {
                 // This is the one case that needs the protected broker's live
                 // response. The paired host rechecks registration and verifies
@@ -79,7 +86,7 @@ pub(super) fn status(install: &Path, state: &Path) -> Option<Value> {
                 return None;
             }
             ("IdentityRejected",
-                "Privileged support is installed for the managed Remote Debugger application. Relaunch that signed Program Files copy.".to_owned(),
+                "Privileged support is registered to another executable. Relaunch the signed Remote Debugger application in Program Files.".to_owned(),
                 config)
         }
     };
@@ -125,6 +132,10 @@ mod tests {
         data["registeredApplicationPath"] = json!(root.join("REMOTEDebugger.exe"));
         fs::write(&config, format!("\u{feff}{data}"))?;
         assert!(status(&install, &install).is_none());
+        assert_eq!(
+            preflight(&install, &install, &root.join("portable.exe")).unwrap()["status"]["availability"],
+            "IdentityRejected"
+        );
         fs::remove_file(config)?;
         fs::remove_file(service)?;
         fs::remove_dir(install)?;

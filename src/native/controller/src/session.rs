@@ -29,6 +29,78 @@ pub(super) mod clipboard;
 pub(super) mod files;
 pub(super) mod grant;
 pub(super) mod input;
+pub(super) mod power;
+
+/// Feature advertisements supplement, and never replace, grant and desktop
+/// checks. Older peers omit these fields. A malformed explicit flag fails closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ToolAvailability {
+    pub files: bool,
+    pub maintenance: bool,
+    pub power: bool,
+    pub automatic_wan: bool,
+    user_commands: bool,
+    maintenance_commands: bool,
+    debug: bool,
+}
+
+impl ToolAvailability {
+    pub fn from_heartbeat(report: &Value) -> Self {
+        let enabled = |field: &str| report.get(field).is_none_or(|value| value == true);
+        Self {
+            files: enabled("filesAvailable"),
+            maintenance: enabled("maintenanceAvailable"),
+            power: enabled("powerAvailable"),
+            automatic_wan: enabled("automaticWanAvailable"),
+            user_commands: enabled("userCommands"),
+            maintenance_commands: enabled("maintenanceCommandsAvailable"),
+            debug: enabled("debugAvailable"),
+        }
+    }
+
+    pub fn diagnostic(self, operation: &str) -> bool {
+        match operation {
+            "files" | "file.info" => self.files,
+            "maintenance.status" | "maintenance.verifyRD" => self.maintenance,
+            _ => true,
+        }
+    }
+
+    /// Honor explicit receiver limits before sending a saved-session operation.
+    /// A missing flag on older releases never substitutes for authorization.
+    pub fn require(self, operation: &str) -> io::Result<()> {
+        let message = match operation {
+            "command" if !self.user_commands => "This receiver does not accept user commands.",
+            "maintenance.session" | "maintenance.elevated" if !self.maintenance_commands => {
+                "This receiver does not accept maintenance commands."
+            }
+            "debug.attach" | "debug.dump" if !self.debug => {
+                "This receiver does not offer process debugging."
+            }
+            "power.preflight" | "power.issue" | "power.validateLogin" if !self.power => {
+                "This receiver does not offer remote power control."
+            }
+            "maintenance.verifyRD" if !self.maintenance => {
+                "RD verification is unavailable in this session."
+            }
+            op if !self.files
+                && (matches!(op, "files" | "upload" | "download")
+                    || op.starts_with("file.")
+                    || op.starts_with("upload.")) =>
+            {
+                "File access is unavailable in this session."
+            }
+            _ => return Ok(()),
+        };
+        Err(io::Error::new(io::ErrorKind::Unsupported, message))
+    }
+}
+
+impl Default for ToolAvailability {
+    fn default() -> Self {
+        Self::from_heartbeat(&Value::Null)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Desktop {
@@ -143,6 +215,7 @@ pub(super) struct State {
     pub poll: Notify,
     recovered: broadcast::Sender<Desktop>,
     reconnecting: AtomicBool,
+    power_pending: AtomicBool,
     pub ending: AtomicBool,
     reason: std::sync::OnceLock<io::Error>,
     // Only the visible owner can publish this grant or close the session.
@@ -349,6 +422,7 @@ impl Controller {
             poll: Notify::new(),
             recovered: broadcast::channel(1).0,
             reconnecting: AtomicBool::new(false),
+            power_pending: AtomicBool::new(false),
             ending: AtomicBool::new(false),
             reason: std::sync::OnceLock::new(),
             deadline,
@@ -498,7 +572,9 @@ impl State {
         if !desktop.ready || self.route.peer.support_id.is_empty() || !self.route.advertised_due() {
             return Ok(());
         }
-        let wan = relay && !desktop.android;
+        let wan = relay
+            && !desktop.android
+            && ToolAvailability::from_heartbeat(&desktop.report).automatic_wan;
         let probe = async {
             let data = self
                 .exchange(
@@ -532,6 +608,9 @@ impl State {
             self.route.require().await?;
             let mut link = self.heartbeat.lock().await;
             self.check()?;
+            if self.power_pending.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let (mut client, open) = if let Some(channel) = link.tls.take() {
                 (channel, false)
             } else {
@@ -579,6 +658,13 @@ impl State {
         let mut last_saved = last_good;
         let mut interrupted = None;
         loop {
+            // A confirmed power operation owns its own countdown, cancellation
+            // and return deadline. The independent route watcher stays live.
+            if self.power_pending.load(Ordering::Acquire) {
+                self.poll.notified().await;
+                last_good = Instant::now();
+                continue;
+            }
             let delay = heartbeat_delay(&self.desktop.borrow(), interrupted.is_some());
             // Bound both the wait and any outstanding 20-second heartbeat.
             // The independent authorization watcher remains terminal.
@@ -594,6 +680,9 @@ impl State {
                     self.beat().await
                 } => result,
             };
+            if self.power_pending.load(Ordering::Acquire) {
+                continue;
+            }
             match result {
                 Ok(_) => {
                     last_good = Instant::now();
@@ -694,6 +783,11 @@ impl State {
         }
         if !matches!(operation, "status" | "monitors") {
             desktop.require_tools()?;
+            if !ToolAvailability::from_heartbeat(&self.desktop.borrow().report)
+                .diagnostic(operation)
+            {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
         }
         self.exchange(desktop, operation, args, seconds).await
     }
@@ -789,6 +883,7 @@ impl Session {
     /// heartbeat confirms a ready desktop. This never initiates a heartbeat.
     pub fn video_retry_ready(&self) -> bool {
         self.state().require_owner().is_ok()
+            && !self.state().power_pending.load(Ordering::Acquire)
             && !self.reconnecting()
             && self.state().desktop.borrow().ready
     }
@@ -922,6 +1017,46 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn older_receivers_use_existing_checks_and_explicit_tool_denials_win() {
+        let legacy = ToolAvailability::from_heartbeat(&json!({"desktopReady":true}));
+        assert!(legacy.files && legacy.maintenance && legacy.power);
+        assert!(legacy.require("command").is_ok() && legacy.automatic_wan);
+        let limited = ToolAvailability::from_heartbeat(&json!({
+            "filesAvailable":true, "maintenanceAvailable":null, "powerAvailable":false
+        }));
+        assert!(limited.diagnostic("file.info") && limited.diagnostic("system"));
+        assert!(!limited.diagnostic("maintenance.status") && !limited.power);
+        let current = ToolAvailability::from_heartbeat(&json!({
+            "userCommands":false, "maintenanceCommandsAvailable":false, "debugAvailable":false,
+            "automaticWanAvailable":false, "filesAvailable":null, "powerAvailable":false
+        }));
+        assert!(!current.automatic_wan);
+        for op in [
+            "command",
+            "maintenance.session",
+            "maintenance.elevated",
+            "debug.dump",
+            "power.issue",
+            "upload",
+            "file.info",
+        ] {
+            assert_eq!(
+                current.require(op).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+        }
+        for op in [
+            "maintenance.status",
+            "maintenance.verifyRD",
+            "system",
+            "session.end",
+            "power.cancelWait",
+        ] {
+            assert!(current.require(op).is_ok());
+        }
+    }
+
     #[test]
     fn heartbeat_recovery_uses_the_receivers_deadline_and_not_a_capture_loop() {
         let last = Instant::now();

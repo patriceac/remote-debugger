@@ -2,9 +2,11 @@ param([string]$RunnerPath = (Join-Path $env:USERPROFILE '.agents\skills\hyperv-t
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot
 $artifacts = Join-Path $projectRoot 'artifacts'
-& $RunnerPath -ArtifactPath (Join-Path $artifacts 'lab') -ExecutableRelativePath 'RemoteDebugger.Lab.exe' `
+. "$PSScriptRoot\CompatibilityLab.ps1"
+$artifact = Get-CompatibilityLabPath
+& $RunnerPath -ArtifactPath (Join-Path $artifact 'lab') -ExecutableRelativePath 'RemoteDebugger.Lab.exe' `
     -Arguments 'loopbackmcp "{OUTDIR}" runtime none "{HOSTINPUT:release}\RemoteDebugger.exe" "{HOSTINPUT:mcp}"' `
-    -ReadOnlyHostInput @(@{ Name = 'release'; Path = (Join-Path $artifacts 'release'); Mode = 'Vhdx' }, @{ Name = 'mcp'; Path = (Join-Path $artifacts 'mcp'); Mode = 'Vhdx' }) `
+    -ReadOnlyHostInput @(@{ Name = 'release'; Path = (Join-Path $artifact 'release'); Mode = 'Vhdx' }, @{ Name = 'mcp'; Path = (Join-Path $artifacts 'mcp'); Mode = 'Vhdx' }) `
     -ActionsPath (Join-Path $projectRoot 'tests\hyperv-actions.json') -NetworkProfile None `
     -AssertResultFile '{OUTDIR}\lab-result.json' -AssertResultJsonPointer '/passed' -AssertResultEqualsJson 'true' `
     -ExecutionTimeoutSeconds 600 -ThrowOnFailure

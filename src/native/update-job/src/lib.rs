@@ -1,13 +1,20 @@
-//! Local verification and durable records shared by the Windows packager,
-//! support service and updater. No network access or process launch.
+//! Local verification, protected installation and recovery shared by the Windows packager,
+//! signed host, support service and updater.
 mod authenticode;
 pub mod catalog;
 pub mod durable;
+#[cfg(test)]
+mod fixture;
 pub mod identity;
+pub mod journal;
+pub mod legacy;
 pub mod mailbox;
 mod manifest;
 mod order;
+pub mod security;
 pub mod selection;
+pub mod service;
+pub mod storage;
 pub mod user_package;
 mod version_info;
 
@@ -23,9 +30,13 @@ use windows_sys::Win32::Storage::FileSystem::*;
 
 pub use authenticode::Publisher;
 pub use manifest::WindowsManifest;
-pub use order::MaintenanceOrder;
+pub use order::{AUTHORITY, MaintenanceOrder};
 pub use version_info::version;
 pub(crate) use version_info::{VersionInfo, checked, require, wide};
+
+/// Authenticode certificate pin for the installed Windows client and support host.
+pub const DEBUGGER_PUBLISHER: &str =
+    "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC";
 
 pub fn file_version(path: &Path) -> io::Result<[u32; 4]> {
     version(&VersionInfo::read(path)?.string("FileVersion")?)

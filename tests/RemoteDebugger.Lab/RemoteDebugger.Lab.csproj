@@ -10,8 +10,19 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Text.Json" Version="9.0.1" />
-    <ProjectReference Include="../../src/RemoteDebugger/RemoteDebugger.csproj" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
+    <!-- White-box interoperability fixtures exercise the previous WinForms
+         release. No part of this harness is in the Windows client build. -->
+    <Reference Include="RemoteDebugger" HintPath="$(PreviousClient)\RemoteDebugger.dll" />
+    <Reference Include="RemoteDebugger.Core" HintPath="$(PreviousClient)\RemoteDebugger.Core.dll" />
+    <Compile Include="../RemoteDebugger.Lab.Tests/SetupReceipt.cs" Link="SetupReceipt.cs" />
+    <Compile Include="../RemoteDebugger.Lab.Tests/FixtureBinding.cs" Link="FixtureBinding.cs" />
+    <Using Include="System.IO" />
     <Compile Include="../UpdateAcceptanceAuthority.cs" Link="UpdateAcceptanceAuthority.cs" />
     <Content Include="../acceptance-contract.json" Link="acceptance-contract.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" ExcludeFromSingleFile="true" />
   </ItemGroup>
+  <Target Name="CheckReferenceClient" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(PreviousClient)' == '' or !Exists('$(PreviousClient)\RemoteDebugger.dll') or !Exists('$(PreviousClient)\RemoteDebugger.Core.dll')"
+           Text="Run scripts/Build-CompatibilityLab.ps1 -PreviousClient PATH with the archived 0.12.6 assembly directory. Use scripts/Test-Unit.ps1 for the current Windows client." />
+  </Target>
 </Project>

@@ -3,14 +3,22 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::Uri;
 use rd_device_proof::Identity;
 use serde::Deserialize;
+mod desktop;
 #[path = "sharing.rs"]
 mod sharing;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr::{null, null_mut},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree},
@@ -22,6 +30,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     },
     System::{
         RemoteDesktop::ProcessIdToSessionId,
@@ -65,18 +74,41 @@ struct Internet {
     #[serde(default)]
     group_id: String,
     relay_url: String,
-    // Legacy profiles require the managed migration before native use.
+    // The host commits migration before the receiver may use this profile.
     access_key: Option<serde::de::IgnoredAny>,
     pairing_key: Option<serde::de::IgnoredAny>,
 }
 
 impl Internet {
     fn sharing_scope(&self, fingerprint: &str) -> String {
-        sharing::scope(&self.relay_url, &self.security_id, &self.group_id, fingerprint)
+        sharing::scope(
+            &self.relay_url,
+            &self.security_id,
+            &self.group_id,
+            fingerprint,
+        )
     }
 
     fn needs_migration(&self) -> bool {
         self.access_key.is_some() || self.pairing_key.is_some()
+    }
+
+    fn checked(&self, root: &Path) -> Result<(Uri, PathBuf), StartError> {
+        use StartError::*;
+        if self.needs_migration() {
+            return Err(Unsupported);
+        }
+        if !is_hex(&self.security_id, 32) || !is_hex(&self.group_id, 64) {
+            return Err(Invalid);
+        }
+        let marker = root.join(format!(
+            "removed-{}.dpapi",
+            self.security_id.to_ascii_lowercase()
+        ));
+        if !absent(&marker)? {
+            return Err(Revoked);
+        }
+        Ok((relay_origin(&self.relay_url).ok_or(Invalid)?, marker))
     }
 }
 
@@ -88,16 +120,17 @@ struct Invitation {
 
 pub(super) struct Enrollment {
     pub name: String,
-    pub identity: Identity,
+    pub identity: Arc<Identity>,
     pub sharing_scope: String,
     pub session: String,
     pub key: Zeroizing<String>,
     pub group_id: String,
     pub origin: Uri,
-    registered_sid: String,
+    registered_sid: Option<String>,
     dir: PathBuf,
     marker: PathBuf,
     stamps: [(u64, u64); 4],
+    revoked: AtomicBool,
 }
 
 impl Enrollment {
@@ -115,15 +148,8 @@ impl Enrollment {
 
     fn read(root: &Path, registered_sid: &str) -> Result<Self, StartError> {
         use StartError::*;
-        for dir in root.ancestors() {
-            match fs::symlink_metadata(dir) {
-                Ok(m) if m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
-                Ok(_) => return Err(Invalid),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Missing),
-                Err(e) => return Err(Io(e)),
-            }
-        }
-        if !root.join(FILES[0]).try_exists()? {
+        directory(root)?;
+        if absent(&root.join(FILES[0]))? {
             return Err(Missing);
         }
         let profile_stamp = stamp(&root.join(FILES[0]))?;
@@ -138,21 +164,8 @@ impl Enrollment {
             return Err(Invalid);
         }
         let config = profile.internet.as_ref().ok_or(Unsupported)?;
-        if config.needs_migration() {
-            return Err(Unsupported);
-        }
-        if !is_hex(&config.security_id, 32) || !is_hex(&config.group_id, 64) {
-            return Err(Invalid);
-        }
-        let marker = root.join(format!(
-            "removed-{}.dpapi",
-            config.security_id.to_ascii_lowercase()
-        ));
-        if marker.try_exists()? {
-            return Err(Revoked);
-        }
-        let origin = relay_origin(&config.relay_url).ok_or(Invalid)?;
-        let stamps = snapshot(root)?;
+        let (origin, marker) = config.checked(root)?;
+        let stamps = snapshot(root, true)?;
         if profile_stamp != stamps[0] {
             return Err(Invalid);
         }
@@ -177,39 +190,36 @@ impl Enrollment {
             Ok(plain)
         };
         let pfx = registered(2, profile.certificate.as_deref(), 16384)?;
-        let identity = Identity::from_pfx(&pfx).map_err(|_| Invalid)?;
+        let identity = Arc::new(Identity::from_pfx(&pfx).map_err(|_| Invalid)?);
         let invitation = registered(3, profile.invitation.as_deref(), 2048)?;
-        let invite: Invitation = serde_json::from_slice(&invitation).map_err(|_| Invalid)?;
-        let key = Zeroizing::new(invite.key);
-        if !is_hex(&key, 64) {
-            return Err(Invalid);
-        }
-        let id = invite.id.trim().replace('-', "").to_ascii_uppercase();
-        let session = id.strip_prefix("RD").unwrap_or(&id);
-        if !is_hex(session, 16) {
-            return Err(Invalid);
-        }
-        let loaded = Self {
+        let (session, key) = invitation_parts(&invitation)?;
+        Self {
             name: computer_name()?,
             sharing_scope: config.sharing_scope(identity.fingerprint()),
             identity,
-            session: session.to_owned(),
+            session,
             key,
             group_id: config.group_id.clone(),
             origin,
             dir: root.into(),
             marker,
             stamps,
-            registered_sid: registered_sid.into(),
-        };
-        if let Some(reason) = loaded.changed() {
+            registered_sid: Some(registered_sid.into()),
+            revoked: AtomicBool::new(false),
+        }
+        .validated()
+    }
+
+    fn validated(self) -> Result<Self, StartError> {
+        use StartError::*;
+        if let Some(reason) = self.changed() {
             return Err(if matches!(reason, Event::Removed) {
                 Revoked
             } else {
                 Invalid
             });
         }
-        Ok(loaded)
+        Ok(self)
     }
 
     pub fn support_id(&self) -> String {
@@ -218,12 +228,18 @@ impl Enrollment {
     }
 
     pub fn changed(&self) -> Option<Event> {
-        if snapshot(&self.dir).ok() != Some(self.stamps) {
+        if self.revoked.load(Ordering::Acquire) {
+            return Some(Event::Removed);
+        }
+        let machine = self.registered_sid.is_some();
+        if (!machine && !absent(&self.dir.join(FILES[0])).unwrap_or(false))
+            || snapshot(&self.dir, machine).ok() != Some(self.stamps)
+        {
             return Some(Event::ProfileChanged);
         }
-        match self.marker.try_exists() {
-            Ok(false) => None,
-            Ok(true) => Some(Event::Removed),
+        match absent(&self.marker) {
+            Ok(true) => None,
+            Ok(false) => Some(Event::Removed),
             Err(_) => Some(Event::ProfileChanged),
         }
     }
@@ -231,6 +247,9 @@ impl Enrollment {
     // Called only for a TLS-authenticated HTTP 410 on this exact registration.
     // A previous connection may finish after a replacement profile was installed.
     pub fn revoked_by_relay(&self) -> Event {
+        // A failed disk write must not permit a still-running session to
+        // reuse this enrollment after an authenticated removal.
+        self.revoked.store(true, Ordering::Release);
         match self.mark_removed() {
             Ok(()) | Err(StartError::Revoked) => Event::Removed,
             Err(_) => Event::ProfileChanged,
@@ -239,7 +258,7 @@ impl Enrollment {
 
     fn mark_removed(&self) -> Result<(), StartError> {
         // Deny replacement or mutation until the marker and cleanup are complete.
-        let _locks = FILES
+        let _locks = files(self.registered_sid.is_some())
             .iter()
             .map(|name| {
                 OpenOptions::new()
@@ -249,7 +268,10 @@ impl Enrollment {
                     .open(self.dir.join(name))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let current = Self::read(&self.dir, &self.registered_sid)?;
+        let current = match &self.registered_sid {
+            Some(sid) => Self::read(&self.dir, sid)?,
+            None => Self::desktop(&self.dir, None)?,
+        };
         if self.stamps != current.stamps
             || self.marker != current.marker
             || self.identity.fingerprint() != current.identity.fingerprint()
@@ -269,18 +291,7 @@ impl Enrollment {
             )
             .map_err(|_| StartError::Invalid)?;
         }
-        let encrypted = dpapi(&mut bytes, true)?;
-        let temp = self.marker.with_extension(format!(
-            "{}.new",
-            u64::from_ne_bytes(super::relay::random()?)
-        ));
-        let mut file = fs::File::create_new(&temp)?;
-        let write = file.write_all(&encrypted).and_then(|_| file.sync_all());
-        drop(file);
-        if let Err(e) = write.and_then(|_| fs::rename(&temp, &self.marker)) {
-            let _ = fs::remove_file(&temp);
-            return Err(StartError::Io(e));
-        }
+        publish(&self.marker, &mut bytes, false)?;
         // Match PrivateAccess.MarkRemoved. The SYSTEM presence account never
         // installs a desktop RunOnce entry, so no user's registry is touched.
         for name in [
@@ -298,6 +309,66 @@ impl Enrollment {
         }
         Ok(())
     }
+}
+
+fn invitation_parts(plain: &[u8]) -> Result<(String, Zeroizing<String>), StartError> {
+    let invite: Invitation = serde_json::from_slice(plain).map_err(|_| StartError::Invalid)?;
+    let key = Zeroizing::new(invite.key);
+    let id = invite.id.trim().replace('-', "").to_ascii_uppercase();
+    let session = id.strip_prefix("RD").unwrap_or(&id);
+    if !is_hex(&key, 64) || !is_hex(session, 16) {
+        return Err(StartError::Invalid);
+    }
+    Ok((session.into(), key))
+}
+
+fn directory(root: &Path) -> Result<(), StartError> {
+    for dir in root.ancestors() {
+        match fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+            Ok(_) => return Err(StartError::Invalid),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(StartError::Missing),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn absent(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn publish(path: &Path, data: &mut [u8], replace: bool) -> io::Result<()> {
+    let encrypted = dpapi(data, true)?;
+    let temp = path.with_extension(format!(
+        "{}.new",
+        u64::from_ne_bytes(super::relay::random()?)
+    ));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(&encrypted)?;
+        file.sync_all()?;
+        drop(file);
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let flags = MOVEFILE_WRITE_THROUGH
+            | if replace {
+                MOVEFILE_REPLACE_EXISTING
+            } else {
+                0
+            };
+        // Same-directory move publishes the encrypted file in one operation.
+        // A revocation marker or first invitation cannot replace a competing writer.
+        if unsafe { MoveFileExW(wide(&temp).as_ptr(), wide(path).as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(temp);
+    result
 }
 
 pub(super) fn is_hex(value: &str, len: usize) -> bool {
@@ -328,10 +399,14 @@ fn stamp(path: &Path) -> io::Result<(u64, u64)> {
     Ok((m.last_write_time(), m.len()))
 }
 
-fn snapshot(dir: &Path) -> io::Result<[(u64, u64); 4]> {
+fn files(machine: bool) -> &'static [&'static str] {
+    if machine { &FILES } else { &FILES[1..] }
+}
+
+fn snapshot(dir: &Path, machine: bool) -> io::Result<[(u64, u64); 4]> {
     let mut stamps = [(0, 0); 4];
-    for (i, name) in FILES.iter().enumerate() {
-        stamps[i] = stamp(&dir.join(name))?;
+    for (s, name) in stamps.iter_mut().rev().zip(files(machine).iter().rev()) {
+        *s = stamp(&dir.join(name))?;
     }
     Ok(stamps)
 }
@@ -464,19 +539,7 @@ fn accepts_only_authenticated_relay_origins() {
 
 #[test]
 fn revocation_never_removes_an_updated_profile() {
-    use std::process::Command;
-    let output = Command::new("pwsh")
-        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
-            using namespace System.Security.Cryptography
-            using namespace System.Security.Cryptography.X509Certificates
-            $ErrorActionPreference = 'Stop'
-            $rsa = [RSA]::Create(2048)
-            $request = [CertificateRequest]::new('CN=RD test',$rsa,[HashAlgorithmName]::SHA256,[RSASignaturePadding]::Pkcs1)
-            $cert = $request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-1), [DateTimeOffset]::UtcNow.AddMinutes(5))
-            [Console]::OpenStandardOutput().Write($cert.Export([X509ContentType]::Pfx))
-        "#]).output().unwrap();
-    assert!(output.status.success());
-    let pfx = Zeroizing::new(output.stdout);
+    let pfx = rd_update_job::identity::receiver().unwrap();
     let temp = std::env::temp_dir().join(format!(
         "rd-profile-{}",
         u64::from_ne_bytes(super::relay::random().unwrap())
@@ -493,13 +556,39 @@ fn revocation_never_removes_an_updated_profile() {
         data.zeroize();
         fs::write(temp.join(FILES[index]), &*encrypted).unwrap();
     };
+    // Both desktop and broker read the same invitation without touching any
+    // live settings. A read-only sync cannot create a missing invitation.
+    let trial = temp.join("pending-update.json");
+    let desktop = |start| crate::Profile::desktop(&temp, start, trial.clone());
+    assert!(desktop(None).unwrap().is_none());
+    save(1, config.to_string().into_bytes());
+    save(2, pfx.to_vec());
+    assert!(desktop(None).is_err());
+    assert!(!temp.join(FILES[3]).exists());
+    let active = desktop(Some(false)).unwrap().unwrap();
+    let support_id = active.support_id();
+    assert_eq!(desktop(None).unwrap().unwrap().support_id(), support_id);
+    assert_eq!(
+        desktop(Some(true)).unwrap().unwrap().support_id(),
+        support_id
+    );
+    fs::write(&trial, []).unwrap();
+    assert_eq!(
+        desktop(Some(false)).unwrap().unwrap().support_id(),
+        support_id
+    );
+    fs::remove_file(trial.clone()).unwrap();
+    let next = desktop(Some(false)).unwrap().unwrap();
+    assert_ne!(next.support_id(), support_id);
+    assert!(!active.current() && next.current());
+
     save(0, profile.to_string().into_bytes());
+    assert!(desktop(None).is_err());
     // Let the existing broker finish a one-time migration if the two files
     // straddle its atomic profile replacements. Never use legacy bearer keys.
     let legacy = serde_json::json!({"relayUrl":"https://example.test","securityId":"A".repeat(32),
         "accessKey":"B".repeat(64),"pairingKey":"C".repeat(64)});
     save(1, legacy.to_string().into_bytes());
-    save(2, pfx.to_vec());
     save(3, invitation.into_bytes());
     assert!(matches!(
         Enrollment::read(&temp, "local-test"),

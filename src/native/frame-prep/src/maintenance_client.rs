@@ -41,6 +41,7 @@ struct Status {
     jobs: Vec<Job>,
 }
 
+#[cfg(any(test, feature = "native-host"))]
 impl Status {
     fn find(&self, fingerprint: &str) -> io::Result<&Device> {
         let mut matches = self.devices.iter().filter(|d| d.fingerprint == fingerprint);
@@ -98,6 +99,7 @@ fn status(client: &Controller, cancelled: &dyn Fn() -> bool) -> io::Result<Statu
     )?)
 }
 
+#[cfg(any(test, feature = "native-host"))]
 pub(super) fn cli<'a>(
     client: &Controller,
     verb: &str,

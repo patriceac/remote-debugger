@@ -9,7 +9,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot
-$artifact = if ($ArtifactPath) { [IO.Path]::GetFullPath($ArtifactPath) } else { Join-Path $projectRoot 'artifacts' }
+. "$PSScriptRoot\CompatibilityLab.ps1"
+$artifact = Get-CompatibilityLabPath -ArtifactPath $ArtifactPath
+if ($Scenario -eq 'Upgrade' -and !(Test-Path -LiteralPath (Join-Path $artifact 'previous\RemoteDebugger.exe') -PathType Leaf)) {
+    throw 'Upgrade requires -PreviousApplication and -Application in scripts/Build-CompatibilityLab.ps1.'
+}
 $group = [guid]::NewGuid().ToString('N')
 $runner = Join-Path $env:USERPROFILE '.agents\skills\hyperv-test-executables\scripts\Invoke-HyperVExecutableTest.ps1'
 $releaseHash = (Get-FileHash -LiteralPath (Join-Path $artifact 'release\RemoteDebugger.exe') -Algorithm SHA256).Hash

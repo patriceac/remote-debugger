@@ -15,7 +15,6 @@ fn endpoint(value: &Value) -> Option<(Ipv4Addr, u16)> {
     (port != 0).then_some((ip, port))
 }
 
-// Keep this aligned with AutomaticWan.IsPublic and rd_network_ipv4.
 fn public(ip: Ipv4Addr) -> bool {
     !ip.is_private()
         && !ip.is_documentation()

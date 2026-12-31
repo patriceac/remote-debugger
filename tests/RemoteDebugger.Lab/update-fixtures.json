@@ -1,0 +1,26 @@
+[
+  {
+    "name": "older",
+    "version": "0.1.9",
+    "relativePath": "older/RemoteDebugger.exe",
+    "sha256": "83DEAEDC7EB9B69554981680FD3321A53D67278119DD392A3AF5B6D15FB1A1BA",
+    "publisherSha256": "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC",
+    "testOnlyUpdateAuthority": true
+  },
+  {
+    "name": "newer",
+    "version": "0.2.1",
+    "relativePath": "newer/RemoteDebugger.exe",
+    "sha256": "484145F4F2D563ABD26B48C4C6460B69CD94080AC6F20BFB8F6C615E1628A458",
+    "publisherSha256": "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC",
+    "testOnlyUpdateAuthority": true
+  },
+  {
+    "name": "same-version",
+    "version": "0.2.0",
+    "relativePath": "same-version/RemoteDebugger.exe",
+    "sha256": "EA8CC0767DCF4356AD2A190A06E4F5ADF80AA3173A9429CE7E9012BB7426E67A",
+    "publisherSha256": "772169E21DEBE5D4E39D74BE04F168038C539552844CA06F86766A5FAEAD36EC",
+    "testOnlyUpdateAuthority": true
+  }
+]

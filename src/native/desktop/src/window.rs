@@ -3,13 +3,14 @@
 pub(super) mod text_fields;
 #[path = "viewer_shortcuts.rs"]
 mod viewer_shortcuts;
-pub(super) use viewer_shortcuts::ViewerShortcuts;
 use crate::{App, draw::*, model::*, preferences::*};
 use std::{
     cell::RefCell,
     io,
     ptr::{null, null_mut},
+    time::{Duration, Instant},
 };
+pub(super) use viewer_shortcuts::ViewerShortcuts;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -31,7 +32,7 @@ pub fn titlebar(hwnd: HWND, dark: bool) {
         );
     }
 }
-pub fn run(mut app: App) -> io::Result<()> {
+pub fn run(mut app: App, mut host_tick: impl FnMut(&mut App)) -> io::Result<()> {
     let _accessibility = crate::accessibility::start();
     let _drawing =
         Drawing::start().ok_or_else(|| io::Error::other("Could not start Windows drawing"))?;
@@ -75,10 +76,14 @@ pub fn run(mut app: App) -> io::Result<()> {
         app.hwnd = hwnd;
         app.dpi = GetDpiForWindow(hwnd).max(96);
         titlebar(hwnd, app.dark);
+        if SetTimer(hwnd, 1, 100, None) == 0 {
+            let error = io::Error::last_os_error();
+            DestroyWindow(hwnd);
+            return Err(error);
+        }
         app.tray_update(true);
         let visible = app.local.hidden_since.is_none();
         STATE.with(|slot| *slot.borrow_mut() = Some(app));
-        SetTimer(hwnd, 1, 100, None);
         if visible {
             ShowWindow(
                 hwnd,
@@ -91,11 +96,28 @@ pub fn run(mut app: App) -> io::Result<()> {
             UpdateWindow(hwnd);
         }
         let mut msg = MSG::default();
-        loop {
+        let mut next_host = Instant::now();
+        let result = loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
-                0 => break,
-                -1 => return Err(io::Error::last_os_error()),
+                0 => break Ok(()),
+                -1 => break Err(io::Error::last_os_error()),
                 _ => {
+                    if msg.hwnd == hwnd
+                        && msg.message == WM_TIMER
+                        && msg.wParam == 1
+                        && Instant::now() >= next_host
+                    {
+                        // Poll outside the window procedure. The host borrows its
+                        // entry-thread lifecycle for exactly one message loop.
+                        STATE.with(|slot| {
+                            if let Some(app) = slot.borrow_mut().as_mut()
+                                && !app.closing
+                            {
+                                host_tick(app);
+                            }
+                        });
+                        next_host = Instant::now() + Duration::from_millis(500);
+                    }
                     if matches!(
                         msg.message,
                         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP
@@ -108,9 +130,30 @@ pub fn run(mut app: App) -> io::Result<()> {
                     }
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
-                    let pending = STATE.with(|slot| {
-                        slot.borrow_mut().as_mut().and_then(App::take_maintenance)
-                    });
+                    let power =
+                        STATE.with(|slot| slot.borrow_mut().as_mut().and_then(App::take_power));
+                    if let Some(power) = power {
+                        let outcome = power.run(|| {
+                            STATE.with(|slot| {
+                                let mut state = slot.borrow_mut();
+                                let Some(app) = state.as_mut() else {
+                                    return false;
+                                };
+                                if Instant::now() >= next_host && !app.closing {
+                                    host_tick(app);
+                                    next_host = Instant::now() + Duration::from_millis(500);
+                                }
+                                !app.closing && app.playback.is_some() && !app.view.status.ending
+                            })
+                        });
+                        STATE.with(|slot| {
+                            if let Some(app) = slot.borrow_mut().as_mut() {
+                                app.finish_power(outcome);
+                            }
+                        });
+                    }
+                    let pending = STATE
+                        .with(|slot| slot.borrow_mut().as_mut().and_then(App::take_maintenance));
                     if let Some(show) = pending {
                         let error = show().err().map(|_| "MaintUnavailable");
                         STATE.with(|slot| {
@@ -121,12 +164,21 @@ pub fn run(mut app: App) -> io::Result<()> {
                     }
                 }
             }
+        };
+        if let Some(mut app) = STATE.with(|slot| slot.borrow_mut().take()) {
+            app.tray_update(false);
         }
-        STATE.with(|slot| slot.borrow_mut().take());
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+        result
     }
-    Ok(())
 }
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    #[cfg(feature = "native-host")]
+    if msg == WM_ENDSESSION {
+        crate::shutdown::observe(msg, wp, lp);
+    }
     unsafe {
         match msg {
             WM_GETOBJECT => {
@@ -299,7 +351,8 @@ impl App {
     }
 
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        if self.installed_busy && matches!(msg, WM_CLOSE | crate::tray::NOTIFY)
+        if self.installed_busy
+            && matches!(msg, WM_CLOSE | crate::tray::NOTIFY)
             && unsafe { IsWindowEnabled(self.hwnd) } == 0
         {
             return Some(0);
@@ -334,13 +387,17 @@ impl App {
             }
             if msg == WM_CONTEXTMENU && self.edit_menu(lp)
                 || msg == WM_KEYUP && wp == VK_APPS as usize && self.edit_menu(-1)
-                || matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) && wp == VK_F10 as usize
-                    && unsafe { GetKeyState(VK_SHIFT as i32) } < 0 && self.edit_menu(-1)
+                || matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+                    && wp == VK_F10 as usize
+                    && unsafe { GetKeyState(VK_SHIFT as i32) } < 0
+                    && self.edit_menu(-1)
             {
                 return Some(0);
             }
-            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE)
-                && matches!(self.view.page, Page::Screen | Page::Diagnostics)
+            if matches!(
+                msg,
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_MOUSEMOVE
+            ) && matches!(self.view.page, Page::Screen | Page::Diagnostics)
                 && self.select_local_text(msg, x, y)
             {
                 return Some(0);

@@ -2,8 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
-    & dotnet test tests/RemoteDebugger.Platform.Tests/RemoteDebugger.Platform.Tests.csproj -c Release --filter 'FullyQualifiedName~ControllerRosterTests|FullyQualifiedName~PrivateAccessTests|FullyQualifiedName~ProtectedSetupImportTests|FullyQualifiedName~InternetTransportTests.ExistingDevice'
-    if ($LASTEXITCODE -ne 0) { throw 'Device migration tests failed.' }
+    & "$PSScriptRoot\Test-Unit.ps1" -Crate 'controller','device-proof','receiver','support-service','frame-prep','update-job'
     & npm --prefix relay test
     if ($LASTEXITCODE -ne 0) { throw 'Relay access tests failed.' }
 } finally { Pop-Location }

@@ -27,6 +27,7 @@ pub struct Viewer {
     pub warning: ReconnectWarning,
     pub desktop: i64,
     pub tools: bool,
+    pub available: rd_controller::ToolAvailability,
     pub phone: bool,
     pub clipboard: bool,
     pub input_allowed: bool,
@@ -62,14 +63,22 @@ impl ReconnectWarning {
         *self = Self::default();
     }
     pub fn tick(&mut self, now: Instant) -> bool {
-        if self.visible || !self.since.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(2)) {
+        if self.visible
+            || !self
+                .since
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(2))
+        {
             return false;
         }
         self.visible = true;
         true
     }
     fn label(&self) -> Option<&'static str> {
-        self.visible.then_some(if self.session { "SessionRetrying" } else { "ReconnectingStream" })
+        self.visible.then_some(if self.session {
+            "SessionRetrying"
+        } else {
+            "ReconnectingStream"
+        })
     }
 }
 #[derive(Default)]
@@ -94,21 +103,37 @@ impl Full {
             self.start = Some(now);
             self.from = self.position;
         }
-        let t = self.start.map(|s| (s.elapsed().as_secs_f32() * 5.).clamp(0., 1.)).unwrap_or_default();
-        self.position = self.from + ((if show { 1. } else { 0. }) - self.from) * (1. - (1. - t).powi(3));
+        let t = self
+            .start
+            .map(|s| (s.elapsed().as_secs_f32() * 5.).clamp(0., 1.))
+            .unwrap_or_default();
+        self.position =
+            self.from + ((if show { 1. } else { 0. }) - self.from) * (1. - (1. - t).powi(3));
         height + ((self.position - 1.) * height as f32).round_ties_even() as i32
     }
 }
 impl Viewer {
+    pub fn files_allowed(&self) -> bool {
+        self.tools && self.available.files
+    }
+
     fn selected_monitor(&self) -> usize {
-        self.monitors.iter().position(|&(id, _)| id == self.monitor).unwrap_or_default()
+        self.monitors
+            .iter()
+            .position(|&(id, _)| id == self.monitor)
+            .unwrap_or_default()
     }
     fn monitor_highlight(&mut self, desired: usize) {
         let length = self.monitors.len().max(1);
         let rows = self.monitor_rows.max(1);
         self.monitor_focus = desired.min(length - 1);
-        self.monitor_top = self.monitor_top.min(length.saturating_sub(rows)).min(self.monitor_focus);
-        self.monitor_top = self.monitor_top.max((self.monitor_focus + 1).saturating_sub(rows));
+        self.monitor_top = self
+            .monitor_top
+            .min(length.saturating_sub(rows))
+            .min(self.monitor_focus);
+        self.monitor_top = self
+            .monitor_top
+            .max((self.monitor_focus + 1).saturating_sub(rows));
     }
     fn monitor_move(&mut self, key: u16) -> bool {
         let here = self.monitor_focus;
@@ -132,7 +157,9 @@ pub enum Info {
 }
 impl App {
     pub fn init_viewer(&mut self) {
-        let Some(peer) = self.active_peer.as_ref() else { return };
+        let Some(peer) = self.active_peer.as_ref() else {
+            return;
+        };
         let mut preferences = ViewerPreferences::load(&self.view.root, &peer.fingerprint);
         // Observing a stream must leave per-device control and sharing choices intact.
         if self.view_only {
@@ -156,13 +183,31 @@ impl App {
         if self.view.status.ending {
             return;
         }
-        let Ok((current, permitted)) = p.session.viewer_heartbeat() else { return };
+        let Ok((current, permitted)) = p.session.viewer_heartbeat() else {
+            return;
+        };
         let generation = current["desktopGeneration"].as_i64().unwrap_or_default();
         let ready = current["desktopReady"].as_bool().unwrap_or(generation == 0);
-        let tools =
-            ready && current["signedOut"] != true && current["screenShareOnly"] != true && !self.view.viewer.phone;
+        let tools = ready
+            && current["signedOut"] != true
+            && current["screenShareOnly"] != true
+            && !self.view.viewer.phone;
         let v = &mut self.view.viewer;
-        v.clipboard = tools && current["clipboardAvailable"] == true;
+        let available = rd_controller::ToolAvailability::from_heartbeat(&current);
+        let clipboard = tools && current["clipboardAvailable"] == true;
+        if v.available != available || v.clipboard != clipboard {
+            if v.available.files && !available.files {
+                self.view.files.reset();
+            }
+            if v.available.files != available.files
+                || v.available.maintenance != available.maintenance
+            {
+                self.view.diagnostics = Default::default();
+            }
+            v.available = available;
+            v.clipboard = clipboard;
+            self.dirty = true;
+        }
         let allowed = !self.view_only && permitted;
         let sign_in = current["signedOut"] == true;
         // Older receivers have no live desktop handoff or progress video.
@@ -180,7 +225,8 @@ impl App {
             v.retry = p.retry;
             self.dirty = true
         }
-        let visible = !self.minimized && self.local.hidden_since.is_none() && self.view.page != Page::Give;
+        let visible =
+            !self.minimized && self.local.hidden_since.is_none() && self.view.page != Page::Give;
         if v.desktop != generation || v.tools != tools {
             if v.desktop != generation {
                 v.warning.recover();
@@ -206,27 +252,42 @@ impl App {
                 let tx = self.tx.clone();
                 let id = self.local.generation;
                 thread::spawn(move || {
-                    let _ = tx.send(Event::Viewer(id, generation, Info::Monitors(session.monitors())));
+                    let _ = tx.send(Event::Viewer(
+                        id,
+                        generation,
+                        Info::Monitors(session.monitors()),
+                    ));
                 });
             }
-            if !tools && matches!(self.view.page, Page::Files | Page::Processes | Page::Diagnostics) {
-                self.view.set_page(Page::Screen);
-                self.start_video();
-                return;
-            }
+        }
+        if self.view.page == Page::Files && !v.files_allowed()
+            || !tools && matches!(self.view.page, Page::Processes | Page::Diagnostics)
+        {
+            self.view.set_page(Page::Screen);
+            self.start_video();
+            return;
         }
         let direct = matches!(p.session.route().as_str(), "Direct LAN" | "Direct WAN");
         if !(visible && direct && tools) && !v.charts.is_stale() {
             v.charts.stale();
             self.dirty = true;
         }
-        if visible && direct && tools && !v.loading && v.next_sample.is_none_or(|t| Instant::now() >= t) {
+        if visible
+            && direct
+            && tools
+            && !v.loading
+            && v.next_sample.is_none_or(|t| Instant::now() >= t)
+        {
             v.loading = true;
             let tx = self.tx.clone();
             let id = self.local.generation;
             let session = p.session.clone();
             thread::spawn(move || {
-                let _ = tx.send(Event::Viewer(id, generation, Info::System(session.system())));
+                let _ = tx.send(Event::Viewer(
+                    id,
+                    generation,
+                    Info::System(session.system()),
+                ));
             });
         }
     }
@@ -248,8 +309,11 @@ impl App {
                         .enumerate()
                         .take(64)
                         .filter_map(|(n, item)| {
-                            let index = i32::try_from(item["index"].as_i64().unwrap_or(n as i64)).ok()?;
-                            (0..=255).contains(&index).then_some((index, item["primary"] == true))
+                            let index =
+                                i32::try_from(item["index"].as_i64().unwrap_or(n as i64)).ok()?;
+                            (0..=255)
+                                .contains(&index)
+                                .then_some((index, item["primary"] == true))
                         })
                         .collect();
                     v.monitor_highlight(v.selected_monitor());
@@ -275,8 +339,11 @@ impl App {
         match action {
             Action::FullScreen => self.set_fullscreen(!self.view.full),
             Action::Monitor => {
-                self.view.dropdown =
-                    if self.view.dropdown == Some(Action::Monitor) { None } else { Some(Action::Monitor) };
+                self.view.dropdown = if self.view.dropdown == Some(Action::Monitor) {
+                    None
+                } else {
+                    Some(Action::Monitor)
+                };
                 self.view.focus = Some(Action::Monitor);
                 v.monitor_highlight(v.selected_monitor());
             }
@@ -298,7 +365,11 @@ impl App {
                 match action {
                     Action::Input => v.prefs.control = !v.prefs.control,
                     Action::Clipboard if v.clipboard => v.prefs.clipboard = !v.prefs.clipboard,
-                    Action::Economy if self.view.status.route == "Relay" && !v.retry && !self.view.status.ending => {
+                    Action::Economy
+                        if self.view.status.route == "Relay"
+                            && !v.retry
+                            && !self.view.status.ending =>
+                    {
                         v.prefs.relay_economy = !v.prefs.relay_economy;
                         p.economy = v.prefs.relay_economy;
                     }
@@ -336,7 +407,10 @@ impl App {
                     return false;
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN
-                    if !matches!(self.view.hit(x, y), Some(Action::Monitor | Action::MonitorAt(_))) =>
+                    if !matches!(
+                        self.view.hit(x, y),
+                        Some(Action::Monitor | Action::MonitorAt(_))
+                    ) =>
                 {
                     self.view.dropdown = None;
                     self.view.pressed = None;
@@ -377,7 +451,11 @@ impl App {
         }
         if (alt && matches!(key, VK_DOWN | VK_UP)) || matches!(key, VK_F4 | VK_RETURN | VK_SPACE) {
             if lp & (1 << 30) == 0 {
-                let action = if open { Action::MonitorAt(self.view.viewer.monitor_focus) } else { Action::Monitor };
+                let action = if open {
+                    Action::MonitorAt(self.view.viewer.monitor_focus)
+                } else {
+                    Action::Monitor
+                };
                 self.action(action);
             }
             return true;
@@ -402,10 +480,19 @@ impl App {
         unsafe {
             let target = self.hwnd;
             if enable {
-                let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as _, ..Default::default() };
-                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as _, ..Default::default() };
+                let mut placement = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as _,
+                    ..Default::default()
+                };
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as _,
+                    ..Default::default()
+                };
                 if GetWindowPlacement(target, &mut placement) == 0
-                    || GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &mut info) == 0
+                    || GetMonitorInfoW(
+                        MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST),
+                        &mut info,
+                    ) == 0
                 {
                     return;
                 }
@@ -470,7 +557,10 @@ impl App {
         let y = p.y * 96 / self.dpi as i32;
         if inside && y >= 0 && y < self.view.viewer.bar.max(3)
             || self.view.viewer.bar > 0
-                && matches!(self.view.focus, Some(Action::Chat | Action::FullScreen | Action::End))
+                && matches!(
+                    self.view.focus,
+                    Some(Action::Chat | Action::FullScreen | Action::End)
+                )
         {
             self.full.reveal();
         }
@@ -491,7 +581,10 @@ struct Surface {
 }
 impl Surface {
     fn new(c: &Canvas) -> Self {
-        Self { d: Canvas::new(c.dc, 96, c.colors), scale: c.dpi as f32 / 96. }
+        Self {
+            d: Canvas::new(c.dc, 96, c.colors),
+            scale: c.dpi as f32 / 96.,
+        }
     }
     fn px(&self, n: i32) -> i32 {
         (n as f32 * self.scale).round_ties_even() as i32
@@ -510,7 +603,8 @@ impl Surface {
     }
     fn button_width(&self, label: &str, min: i32, header: bool) -> i32 {
         let text = self.padded_size(label, self.font(10.), false).0;
-        self.px(min).max(text + 12 + if header { 0 } else { 2 * self.px(12) })
+        self.px(min)
+            .max(text + 12 + if header { 0 } else { 2 * self.px(12) })
     }
     fn button(&self, v: &mut View, b: Rect, a: Action, label: &str, enabled: bool, header: bool) {
         let c = &self.d;
@@ -537,7 +631,13 @@ impl Surface {
         let bg = if !enabled {
             if p.dark { p.input } else { 0xeef2f5 }
         } else if primary {
-            if pressed { 0x005f66 } else if hover { 0x00a5b3 } else { TEAL }
+            if pressed {
+                0x005f66
+            } else if hover {
+                0x00a5b3
+            } else {
+                TEAL
+            }
         } else if pressed {
             match (p.dark, danger) {
                 (false, false) => 0x9d9d9d,
@@ -546,7 +646,11 @@ impl Surface {
                 (true, true) => 0x191919,
             }
         } else if danger {
-            if p.dark { if hover { 0x333333 } else { p.input } } else { 0xfff0f1 }
+            if p.dark {
+                if hover { 0x333333 } else { p.input }
+            } else {
+                0xfff0f1
+            }
         } else if p.dark && hover {
             0x2d2d2d
         } else {
@@ -587,7 +691,15 @@ impl Surface {
         c.text(text, label, self.font(10.), false, fg, CENTER);
         c.unclip(saved)
     }
-    fn checkbox(&self, v: &mut View, b: Rect, action: Action, label: &str, checked: bool, enabled: bool) {
+    fn checkbox(
+        &self,
+        v: &mut View,
+        b: Rect,
+        action: Action,
+        label: &str,
+        checked: bool,
+        enabled: bool,
+    ) {
         let c = &self.d;
         let k = self.scale;
         let p = c.colors;
@@ -612,13 +724,20 @@ impl Surface {
         } else {
             0x999ea5
         };
-        Shape::new(c, b.0, b.1, 1., line, k).round([k / 2., top, 14. * k, 14. * k], 2. * k, Some(fill), true);
+        Shape::new(c, b.0, b.1, 1., line, k).round(
+            [k / 2., top, 14. * k, 14. * k],
+            2. * k,
+            Some(fill),
+            true,
+        );
         if checked {
-            Shape::new(c, b.0, b.1, 1., WHITE, k * 1.3).miter().polyline(&[
-                (3.5 * k, top + 7.5 * k),
-                (6.3 * k, top + 10. * k),
-                (11. * k, top + 4.5 * k),
-            ]);
+            Shape::new(c, b.0, b.1, 1., WHITE, k * 1.3)
+                .miter()
+                .polyline(&[
+                    (3.5 * k, top + 7.5 * k),
+                    (6.3 * k, top + 10. * k),
+                    (11. * k, top + 4.5 * k),
+                ]);
         }
         let offset = (23. * k) as i32;
         c.text(
@@ -633,8 +752,11 @@ impl Surface {
     }
 }
 const MONITOR_ROWS: usize = 8;
-const FULL_BUTTONS: [(Action, &str, i32); 3] =
-    [(Action::Chat, "ChatGPT", 96), (Action::FullScreen, "ExitFullScreen", 190), (Action::End, "EndSupport", 160)];
+const FULL_BUTTONS: [(Action, &str, i32); 3] = [
+    (Action::Chat, "ChatGPT", 96),
+    (Action::FullScreen, "ExitFullScreen", 190),
+    (Action::End, "EndSupport", 160),
+];
 fn full_height(dpi: u32) -> i32 {
     let px = |n: i32| (n as f32 * dpi as f32 / 96.).round_ties_even() as i32;
     px(38) + 2 * (px(3) + px(4))
@@ -645,7 +767,11 @@ impl View {
         let metrics = &self.status.subtitle;
         if metrics.is_empty() {
             return self
-                .text(if self.viewer.retry { "ConnectionScreenInterrupted" } else { "WaitingFreshFrame" })
+                .text(if self.viewer.retry {
+                    "ConnectionScreenInterrupted"
+                } else {
+                    "WaitingFreshFrame"
+                })
                 .into();
         }
         match self.status.route.as_str() {
@@ -654,8 +780,13 @@ impl View {
         }
     }
     fn input_label(&self) -> std::borrow::Cow<'_, str> {
-        if self.status.connected && self.viewer.sign_in
-            && (!self.viewer.input_allowed || self.viewer.view_only || !self.viewer.prefs.control || self.status.preview) {
+        if self.status.connected
+            && self.viewer.sign_in
+            && (!self.viewer.input_allowed
+                || self.viewer.view_only
+                || !self.viewer.prefs.control
+                || self.status.preview)
+        {
             return format!("{} · {}", self.text("ViewOnly"), self.text("WindowsSignIn")).into();
         }
         let message = if !self.status.connected {
@@ -708,7 +839,10 @@ impl View {
         if let Some(fill) = dot {
             let diameter = c.scale(8);
             let delta = diameter + c.scale(7);
-            d.dot(Rect(r.0, r.1 + (r.3 - diameter) / 2, diameter, diameter), fill);
+            d.dot(
+                Rect(r.0, r.1 + (r.3 - diameter) / 2, diameter, diameter),
+                fill,
+            );
             r.0 += delta;
             r.2 -= delta;
         }
@@ -726,14 +860,26 @@ impl View {
         let px = (9.5 * c.dpi as f32 / 72.).ceil() as i32;
         let line = d.measure("CPU", px, false, 0).1;
         let label = self.input_label();
-        let mut b = Rect(left + stream + (line + 5) / 6, y, width - stream - (line + 3) / 4 - (line + 5) / 6, height);
+        let mut b = Rect(
+            left + stream + (line + 5) / 6,
+            y,
+            width - stream - (line + 3) / 4 - (line + 5) / 6,
+            height,
+        );
         let wrapped = d.measure(&label, px, false, b.2).1;
         b.1 += b.3 / 2 - wrapped / 2;
         b.3 = wrapped;
         // The label reserves side bearings but clips only at the column edge,
         // so an italic or antialiased glyph can occupy the overhang.
         let clip = d.clip(Rect(left + stream, y, width - stream, height));
-        d.text(b, &label, px, false, c.colors.muted, DT_RIGHT | DT_WORDBREAK | DT_NOCLIP);
+        d.text(
+            b,
+            &label,
+            px,
+            false,
+            c.colors.muted,
+            DT_RIGHT | DT_WORDBREAK | DT_NOCLIP,
+        );
         d.unclip(clip);
     }
     pub fn live_badge(&self, c: &Canvas, b: Rect) {
@@ -744,9 +890,21 @@ impl View {
         let side = (h + 5) / 6;
         let left = c.scale(b.0) + c.scale(16);
         let top = c.scale(b.1) + c.scale(14);
-        let badge = Rect(left, top, w + side + (h + 3) / 4 + c.scale(8) * 2, h + c.scale(5) * 2);
+        let badge = Rect(
+            left,
+            top,
+            w + side + (h + 3) / 4 + c.scale(8) * 2,
+            h + c.scale(5) * 2,
+        );
         let clip = c.clip(b);
-        d.fill(badge, if c.colors.dark { c.colors.input } else { 0xe3f3e9 });
+        d.fill(
+            badge,
+            if c.colors.dark {
+                c.colors.input
+            } else {
+                0xe3f3e9
+            },
+        );
         d.text(
             Rect(left + c.scale(8) + side, top + c.scale(5), w, h),
             &text,
@@ -772,11 +930,22 @@ impl View {
         let end_width = s.button_width(end, 104, true);
         let end_left = px(w) - px(18) - end_width;
         let reconnecting = self.status.connecting || self.status.reconnecting;
-        let status = self.text(if reconnecting { "Reconnecting" } else { "Connected" });
+        let status = self.text(if reconnecting {
+            "Reconnecting"
+        } else {
+            "Connected"
+        });
         let status_size = s.padded_size(status, s.font(9.5), false);
         let pill_width = px(106).max(status_size.0 + px(32));
         let pill_left = end_left - px(11) - pill_width;
-        s.button(self, Rect(end_left, center - px(19), end_width, px(38)), Action::End, end, !self.status.ending, true);
+        s.button(
+            self,
+            Rect(end_left, center - px(19), end_width, px(38)),
+            Action::End,
+            end,
+            !self.status.ending,
+            true,
+        );
         let pill = Rect(pill_left, center - px(17), pill_width, px(34));
         let fill = if p.dark {
             p.input
@@ -800,11 +969,23 @@ impl View {
         } else {
             0x206b45
         };
-        let dot_color = if reconnecting || p.dark { ink } else { 0x32895b };
+        let dot_color = if reconnecting || p.dark {
+            ink
+        } else {
+            0x32895b
+        };
         let clip = d.clip(pill);
-        for (text, size, inset, color) in [("●", s.font(9.), 12, dot_color), (status, s.font(9.5), 30, ink)] {
+        for (text, size, inset, color) in [
+            ("●", s.font(9.), 12, dot_color),
+            (status, s.font(9.5), 30, ink),
+        ] {
             let (width, height) = d.measure(text, size, false, 0);
-            let r = Rect(pill.0 + px(inset) + (height + 5) / 6, pill.1 + (pill.3 - height) / 2, width, height);
+            let r = Rect(
+                pill.0 + px(inset) + (height + 5) / 6,
+                pill.1 + (pill.3 - height) / 2,
+                width,
+                height,
+            );
             d.text(r, text, size, false, color, DT_SINGLELINE);
         }
         d.unclip(clip);
@@ -829,24 +1010,44 @@ impl View {
         );
         d.fill(Rect(origin, px(18), px(w) - origin, 1), p.border);
         let chart_left = if below { left } else { origin + title_width };
-        let chart_right = if below { px(w) - px(18) } else { pill_left - px(10) };
-        let bounds = Rect(chart_left, px(if below { 96 } else { 34 }), (chart_right - chart_left).max(0), px(66));
+        let chart_right = if below {
+            px(w) - px(18)
+        } else {
+            pill_left - px(10)
+        };
+        let bounds = Rect(
+            chart_left,
+            px(if below { 96 } else { 34 }),
+            (chart_right - chart_left).max(0),
+            px(66),
+        );
         self.viewer.chart_bounds = s.logical(bounds);
         self.viewer.charts.draw_pixels(c, bounds, self);
     }
 
     pub(super) fn monitor_label(&self, n: usize) -> String {
-        if self.viewer.monitors.get(n).is_none_or(|&(_, primary)| primary) {
+        if self
+            .viewer
+            .monitors
+            .get(n)
+            .is_none_or(|&(_, primary)| primary)
+        {
             self.text("PrimaryMonitor").into()
         } else {
-            self.text("MonitorNumber").replace("{0}", &(n + 1).to_string())
+            self.text("MonitorNumber")
+                .replace("{0}", &(n + 1).to_string())
         }
     }
     fn can_ask(&self) -> bool {
-        self.chat.open || self.status.streaming && (self.viewer.tools || self.viewer.phone && !self.viewer.sign_in)
+        self.chat.open
+            || self.status.streaming
+                && (self.viewer.tools || self.viewer.phone && !self.viewer.sign_in)
     }
     pub(super) fn economy_enabled(&self) -> bool {
-        self.status.connected && !self.status.ending && !self.viewer.retry && self.status.route == "Relay"
+        self.status.connected
+            && !self.status.ending
+            && !self.viewer.retry
+            && self.status.route == "Relay"
     }
     pub fn screen(&mut self, c: &Canvas, w: i32, h: i32) {
         let s = Surface::new(c);
@@ -858,7 +1059,11 @@ impl View {
         let width = px(w) - left;
         let font = s.font(10.5);
         let monitor = self.text("Monitor");
-        let secure = if self.viewer.phone { "Phone controls" } else { "Ctrl+Alt+Del" };
+        let secure = if self.viewer.phone {
+            "Phone controls"
+        } else {
+            "Ctrl+Alt+Del"
+        };
         let keys = [
             (
                 "MouseKeyboardControl",
@@ -880,13 +1085,22 @@ impl View {
             ),
         ];
         let buttons = [
-            (Action::Chat, "ChatGPT", s.button_width("ChatGPT", 96, false), self.can_ask()),
+            (
+                Action::Chat,
+                "ChatGPT",
+                s.button_width("ChatGPT", 96, false),
+                self.can_ask(),
+            ),
             (
                 Action::Attention,
                 secure,
                 s.button_width(secure, 116, false),
-                !self.viewer.view_only && !self.viewer.sign_in && !self.chat.open
-                    && self.viewer.input_allowed && self.status.streaming && self.viewer.prefs.control,
+                !self.viewer.view_only
+                    && !self.viewer.sign_in
+                    && !self.chat.open
+                    && self.viewer.input_allowed
+                    && self.status.streaming
+                    && self.viewer.prefs.control,
             ),
             (
                 Action::FullScreen,
@@ -932,13 +1146,31 @@ impl View {
             first = next;
         }
         let height = (row_top - top + px(8)).max(px(52)).max(px(38) + px(8) * 2);
-        d.fill(Rect(left, top, width, height), if p.dark { p.input } else { 0xf7f9fb });
-        d.text(controls[0], monitor, font, false, if p.dark { p.muted } else { 0x5b6979 }, DT_SINGLELINE);
+        d.fill(
+            Rect(left, top, width, height),
+            if p.dark { p.input } else { 0xf7f9fb },
+        );
+        d.text(
+            controls[0],
+            monitor,
+            font,
+            false,
+            if p.dark { p.muted } else { 0x5b6979 },
+            DT_SINGLELINE,
+        );
         let b = controls[1];
         self.viewer.selection = s.logical(b);
         let focused = self.focus == Some(Action::Monitor) || self.dropdown == Some(Action::Monitor);
         let name = self.monitor_label(self.viewer.selected_monitor());
-        crate::settings::combo(d, b, s.scale, focused, &name, font, if p.dark { p.text } else { 0x1e3150 });
+        crate::settings::combo(
+            d,
+            b,
+            s.scale,
+            focused,
+            &name,
+            font,
+            if p.dark { p.text } else { 0x1e3150 },
+        );
         self.areas.push((self.viewer.selection, Action::Monitor));
         for (i, (key, action, on, enabled)) in keys.into_iter().enumerate() {
             s.checkbox(self, controls[i + 2], action, self.text(key), on, enabled);
@@ -953,7 +1185,10 @@ impl View {
             x += bw + px(8);
         }
         let screen_top = s.logical(Rect(0, top + height, 0, 0)).1;
-        self.viewer_area = self.split_chat(c, Rect(218, screen_top, w - 218, (h - screen_top - 48).max(0)));
+        self.viewer_area = self.split_chat(
+            c,
+            Rect(218, screen_top, w - 218, (h - screen_top - 48).max(0)),
+        );
         c.fill(self.viewer_area, 0);
     }
     fn monitor_menu(&mut self, c: &Canvas) {
@@ -964,7 +1199,9 @@ impl View {
         let height = px(24).max(1);
         let count = self.viewer.monitors.len().max(1);
         let usable = px(self.viewer_area.1 + self.viewer_area.3) - b.bottom;
-        let rows = count.min(MONITOR_ROWS).min((usable / height).max(1) as usize);
+        let rows = count
+            .min(MONITOR_ROWS)
+            .min((usable / height).max(1) as usize);
         self.viewer.monitor_rows = rows;
         self.viewer.monitor_highlight(self.viewer.monitor_focus);
         let brush = |color| rgb(unsafe { GetSysColor(color) });
@@ -974,15 +1211,31 @@ impl View {
         let indent = (d.measure("CPU", font, false, 0).1 + 5) / 6;
         for i in 0..rows {
             let index = self.viewer.monitor_top + i;
-            let r = Rect(menu.0 + 1, menu.1 + 1 + i as i32 * height, menu.2 - 2, height);
+            let r = Rect(
+                menu.0 + 1,
+                menu.1 + 1 + i as i32 * height,
+                menu.2 - 2,
+                height,
+            );
             let current = index == self.viewer.monitor_focus;
-            d.fill(r, brush(if current { COLOR_HIGHLIGHT } else { COLOR_WINDOW }));
+            d.fill(
+                r,
+                brush(if current {
+                    COLOR_HIGHLIGHT
+                } else {
+                    COLOR_WINDOW
+                }),
+            );
             d.text(
                 r.inset(indent, 0),
                 &self.monitor_label(index),
                 font,
                 false,
-                brush(if current { COLOR_HIGHLIGHTTEXT } else { COLOR_WINDOWTEXT }),
+                brush(if current {
+                    COLOR_HIGHLIGHTTEXT
+                } else {
+                    COLOR_WINDOWTEXT
+                }),
                 LEFT,
             );
             self.areas.push((s.logical(r), Action::MonitorAt(index)));
@@ -992,7 +1245,10 @@ impl View {
             let thumb = (rail.3 * rows as i32 / count as i32).max(px(6));
             let offset = (rail.3 - thumb) * self.viewer.monitor_top as i32 / (count - rows) as i32;
             d.fill(rail, brush(COLOR_SCROLLBAR));
-            d.fill(Rect(rail.0, rail.1 + offset, rail.2, thumb), brush(COLOR_GRAYTEXT));
+            d.fill(
+                Rect(rail.0, rail.1 + offset, rail.2, thumb),
+                brush(COLOR_GRAYTEXT),
+            );
         }
     }
     fn full_toolbar(&mut self, c: &Canvas) {
@@ -1011,9 +1267,23 @@ impl View {
             rectangles[i] = Rect(right, y + (height - px(38)) / 2, w, px(38));
             right -= margin;
         }
-        let chart = Rect(right - px(12) - px(264), y + (height - px(34)) / 2, px(264), px(34));
+        let chart = Rect(
+            right - px(12) - px(264),
+            y + (height - px(34)) / 2,
+            px(264),
+            px(34),
+        );
         let first = px(16) + margin;
-        self.route_label(c, Rect(first, y + px(4), chart.0 - px(12) - margin - first, height - px(4) * 2), true);
+        self.route_label(
+            c,
+            Rect(
+                first,
+                y + px(4),
+                chart.0 - px(12) - margin - first,
+                height - px(4) * 2,
+            ),
+            true,
+        );
         self.viewer.chart_bounds = s.logical(chart);
         self.viewer.charts.draw_pixels(c, chart, self);
         for (r, (action, key, _)) in rectangles.into_iter().zip(FULL_BUTTONS) {
@@ -1040,12 +1310,34 @@ impl View {
         let top = b.top + ((b.bottom - b.top - total) / 2).max(0);
         let clip = d.clip(Rect(b.left, b.top, b.right - b.left, b.bottom - b.top));
         // The translucent WinForms Label blends onto screenSurface's color.
-        d.fill(Rect(center(label_w), top, label_w, label_h), if c.colors.dark { 0x1a272f } else { 0x45535c });
-        d.text(Rect(center(label_w) + px(10) + (height + 5) / 6, top + px(7), width, height), label, font, false, WHITE, LEFT);
+        d.fill(
+            Rect(center(label_w), top, label_w, label_h),
+            if c.colors.dark { 0x1a272f } else { 0x45535c },
+        );
+        d.text(
+            Rect(
+                center(label_w) + px(10) + (height + 5) / 6,
+                top + px(7),
+                width,
+                height,
+            ),
+            label,
+            font,
+            false,
+            WHITE,
+            LEFT,
+        );
         if retry {
             let caption = self.text("ConnectionRetryStream");
             let width = px(160).max(s.padded_size(caption, s.font(10.), false).0 + 2 * px(12) + 10);
-            s.button(self, Rect(center(width), top + label_h + px(8), width, px(38)), Action::Retry, caption, true, false);
+            s.button(
+                self,
+                Rect(center(width), top + label_h + px(8), width, px(38)),
+                Action::Retry,
+                caption,
+                true,
+                false,
+            );
         }
         d.unclip(clip);
     }
@@ -1060,7 +1352,10 @@ impl View {
                 self.interruption(c, key, false);
             } else if self.viewer.desktop_paused && !self.status.reconnecting {
                 self.interruption(c, "WaitingForUserDesktop", false);
-            } else if self.viewer.waiting_for_lock && !self.status.streaming && !self.status.reconnecting {
+            } else if self.viewer.waiting_for_lock
+                && !self.status.streaming
+                && !self.status.reconnecting
+            {
                 self.interruption(c, "WaitingForLockScreen", false);
             }
         }
@@ -1115,7 +1410,10 @@ mod tests {
         assert_ne!(waiting, initial);
         assert!(v.areas.is_empty());
         v.status.streaming = true;
-        assert_eq!(raster(464, 135, 96, false, |c| v.viewer_overlays(c)), initial);
+        assert_eq!(
+            raster(464, 135, 96, false, |c| v.viewer_overlays(c)),
+            initial
+        );
         v.status.streaming = false;
         v.viewer.waiting_for_lock = false;
         v.viewer.retry = true;
@@ -1165,7 +1463,10 @@ mod tests {
             v.viewer.sign_in = true;
             v.viewer.input_allowed = false;
             v.viewer.notice = v.text("RestoringControl").into();
-            assert_eq!(v.input_label(), format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn")));
+            assert_eq!(
+                v.input_label(),
+                format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn"))
+            );
             v.areas.clear();
             raster(1280, 130, 96, false, |c| v.screen(c, 1280, 860));
             assert!(!v.areas.iter().any(|a| a.1 == Action::Input));
@@ -1175,7 +1476,10 @@ mod tests {
             v.viewer.notice.clear();
             assert_eq!(v.input_label(), v.text("WindowsSignIn"));
             v.viewer.view_only = true;
-            assert_eq!(v.input_label(), format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn")));
+            assert_eq!(
+                v.input_label(),
+                format!("{} · {}", v.text("ViewOnly"), v.text("WindowsSignIn"))
+            );
             v.viewer.view_only = false;
             v.viewer.input_allowed = false;
             v.viewer.sign_in = false;
@@ -1220,14 +1524,34 @@ mod tests {
                     v.status.subtitle = "H.264 · 18.0 fps · 1.8 Mbit/s · capture 12 ms".into();
                     let width = px(w);
                     let toolbar = raster(width, px(130), dpi, dark, |c| v.screen(c, w, 860));
-                    assert_eq!(toolbar[px(219) as usize], if dark { 0x2b2b2b } else { 0xf7f9fb });
                     assert_eq!(
-                        v.areas.iter().map(|(_, action)| *action).collect::<Vec<_>>(),
-                        [Action::Monitor, Action::Input, Action::Clipboard, Action::Chat, Action::Attention, Action::FullScreen]
+                        toolbar[px(219) as usize],
+                        if dark { 0x2b2b2b } else { 0xf7f9fb }
                     );
-                    assert_eq!(v.hit(v.viewer.selection.0 + 4, v.viewer.selection.1 + 4), Some(Action::Monitor));
+                    assert_eq!(
+                        v.areas
+                            .iter()
+                            .map(|(_, action)| *action)
+                            .collect::<Vec<_>>(),
+                        [
+                            Action::Monitor,
+                            Action::Input,
+                            Action::Clipboard,
+                            Action::Chat,
+                            Action::Attention,
+                            Action::FullScreen
+                        ]
+                    );
+                    assert_eq!(
+                        v.hit(v.viewer.selection.0 + 4, v.viewer.selection.1 + 4),
+                        Some(Action::Monitor)
+                    );
                     for (rect, _) in &v.areas {
-                        assert!(rect.0 >= 218 && rect.0 + rect.2 <= w && rect.1 + rect.3 <= v.viewer_area.1)
+                        assert!(
+                            rect.0 >= 218
+                                && rect.0 + rect.2 <= w
+                                && rect.1 + rect.3 <= v.viewer_area.1
+                        )
                     }
                     let header_height = px(if w - 218 < 1040 { 174 } else { 116 });
                     v.areas.clear();
@@ -1239,7 +1563,10 @@ mod tests {
                     });
                     assert_eq!(v.areas.last().unwrap().1, Action::End);
                     assert!(v.viewer.chart_bounds.2 > 0);
-                    assert_eq!(header[(px(18) * width + px(218)) as usize], Palette::new(dark).border);
+                    assert_eq!(
+                        header[(px(18) * width + px(218)) as usize],
+                        Palette::new(dark).border
+                    );
                     v.viewer.view_only = true;
                     let footer = raster(width, px(48), dpi, dark, |c| {
                         c.fill(Rect(0, 0, w, 48), c.colors.surface);
@@ -1255,13 +1582,20 @@ mod tests {
                     v.areas.clear();
                     v.viewer_area = Rect(0, 0, w - 350, 860);
                     v.viewer.bar_pixels = full_height(dpi);
-                    let full = raster(width, v.viewer.bar_pixels, dpi, dark, |c| v.viewer_overlays(c));
+                    let full = raster(width, v.viewer.bar_pixels, dpi, dark, |c| {
+                        v.viewer_overlays(c)
+                    });
                     assert_eq!(full[(width - 1) as usize], Palette::new(dark).canvas);
                     assert_eq!(v.areas.len(), 3);
                     assert_eq!(v.viewer.chart_bounds.2, 264);
                     assert!(v.areas.last().unwrap().0.0 > w - 350);
-                    let badge = raster(px(240), px(60), dpi, dark, |c| v.live_badge(c, Rect(0, 0, w, 860)));
-                    assert_eq!(badge[(px(240) * px(14) + px(16)) as usize], if dark { 0x2b2b2b } else { 0xe3f3e9 });
+                    let badge = raster(px(240), px(60), dpi, dark, |c| {
+                        v.live_badge(c, Rect(0, 0, w, 860))
+                    });
+                    assert_eq!(
+                        badge[(px(240) * px(14) + px(16)) as usize],
+                        if dark { 0x2b2b2b } else { 0xe3f3e9 }
+                    );
                 }
             }
         }

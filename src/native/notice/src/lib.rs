@@ -1,13 +1,12 @@
 //! Visible support notices and the separate local invitation. The signed UI host is solely
 //! responsible for the session, the tray affordance and the action handlers.
 //! Nothing in this library can start, approve, control or end a session.
-mod ffi;
+mod invitation;
 mod maintenance;
 mod paint;
-mod share;
-mod watch;
 mod window;
 
+pub use invitation::{invite, pump, sharing_question};
 use std::time::Duration;
 pub use window::Notice;
 

@@ -8,7 +8,7 @@ use std::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
     thread,
     time::{Duration, Instant},
@@ -22,6 +22,7 @@ use windows_sys::Win32::{
         CloseHandle, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SERVICE_DOES_NOT_EXIST,
         HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
+    Security::TOKEN_QUERY,
     System::{
         Diagnostics::ToolHelp::*,
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
@@ -29,12 +30,17 @@ use windows_sys::Win32::{
         RemoteDesktop::*,
         Threading::*,
     },
-    UI::WindowsAndMessaging::*,
+    UI::{Shell::CSIDL_LOCAL_APPDATA, WindowsAndMessaging::*},
 };
 
+mod query_access;
 #[path = "registration.rs"]
 mod registration;
-use registration::{BROKER, read_key, registered};
+pub use query_access::ensure_query_access;
+pub use registration::{BROKER, STANDBY};
+use registration::{read_key, registered};
+
+pub mod trial;
 
 pub fn standby(paths: &Paths) -> io::Result<bool> {
     registration::standby(&paths.support)
@@ -212,16 +218,43 @@ fn exited(process: &OwnedHandle, ms: u32) -> io::Result<bool> {
     }
 }
 
-fn desktop_process(paths: &Paths, id: u32, stop: bool) -> io::Result<bool> {
+fn desktop_process(
+    paths: &Paths,
+    expected: &Path,
+    id: u32,
+    stop: bool,
+    original: bool,
+) -> io::Result<bool> {
     let process = match open_process(id, stop) {
         Ok(p) => p,
         Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => return Ok(false),
+        Err(e) if original && e.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
         Err(e) => return Err(e),
     };
-    if exited(&process, 0)? || !image(&process, paths.app())? {
+    if exited(&process, 0)? || !image(&process, expected)? {
         return Ok(false);
     }
     if stop {
+        if original {
+            let (mut current, mut other) = (0, 0);
+            let mut raw = null_mut();
+            unsafe {
+                checked(ProcessIdToSessionId(std::process::id(), &mut current))?;
+                checked(ProcessIdToSessionId(id, &mut other))?;
+                if current != other {
+                    return Ok(false);
+                }
+                checked(OpenProcessToken(
+                    process.as_raw_handle(),
+                    TOKEN_QUERY,
+                    &mut raw,
+                ))?;
+                let token = OwnedHandle::from_raw_handle(raw);
+                if security::user(token.as_raw_handle())? != security::current_user()? {
+                    return Ok(false);
+                }
+            }
+        }
         require(!legacy::active(paths)?)?;
         if (!close_window(id) || !exited(&process, 3000)?) && !exited(&process, 0)? {
             require(!legacy::active(paths)?)?;
@@ -235,6 +268,41 @@ fn desktop_process(paths: &Paths, id: u32, stop: bool) -> io::Result<bool> {
 }
 
 pub fn desktop(paths: &Paths, stop: bool) -> io::Result<bool> {
+    product_process(paths, paths.app(), stop, false)
+}
+
+pub fn legacy_path() -> io::Result<PathBuf> {
+    Ok(crate::storage::folder(CSIDL_LOCAL_APPDATA)?
+        .join(r"Programs\Remote Debugger\RemoteDebugger.exe"))
+}
+
+pub fn close_original(paths: &Paths) -> io::Result<()> {
+    product_process(paths, paths.app(), true, true)?;
+    product_process(paths, &legacy_path()?, true, true).map(drop)
+}
+
+/// Never forcibly close an active desktop in order to replace a trial.
+pub fn workspace_running(paths: &Paths) -> io::Result<bool> {
+    product_process(
+        paths,
+        &paths.product.join("RemoteDebugger.Desktop.exe"),
+        false,
+        false,
+    )
+}
+
+pub fn close_tray(paths: &Paths) -> io::Result<()> {
+    product_process(
+        paths,
+        &paths.product.join("RemoteDebugger.Tray.exe"),
+        true,
+        false,
+    )
+    .map(drop)
+}
+
+fn product_process(paths: &Paths, expected: &Path, stop: bool, original: bool) -> io::Result<bool> {
+    let name = expected.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let mut running = false;
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -253,10 +321,10 @@ pub fn desktop(paths: &Paths, stop: bool) -> io::Result<bool> {
                 .iter()
                 .position(|v| *v == 0)
                 .unwrap_or(entry.szExeFile.len());
-            if OsString::from_wide(&entry.szExeFile[..end])
-                .eq_ignore_ascii_case("RemoteDebugger.exe")
+            if entry.th32ProcessID != std::process::id()
+                && OsString::from_wide(&entry.szExeFile[..end]).eq_ignore_ascii_case(name)
             {
-                running |= desktop_process(paths, entry.th32ProcessID, stop)?;
+                running |= desktop_process(paths, expected, entry.th32ProcessID, stop, original)?;
             }
             if Process32NextW(snapshot.as_raw_handle(), &mut entry) == 0 {
                 let error = io::Error::last_os_error();
@@ -271,13 +339,33 @@ pub fn desktop(paths: &Paths, stop: bool) -> io::Result<bool> {
 }
 
 pub fn starts_at_sign_in(user: &security::Registration) -> bool {
+    registered_profile(user).is_ok_and(|profile|{
+        profile.join(r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Remote Debugger.lnk").is_file()
+    })
+}
+
+/// Use only the registered account's local profile, never a path submitted
+/// in a worker command or claimed in user-writable configuration.
+pub fn registered_profile(user: &security::Registration) -> io::Result<std::path::PathBuf> {
+    require(user.sid.strip_prefix("S-1-").is_some_and(|s| {
+        s.split('-')
+            .all(|field| !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit()))
+    }))?;
     let key = format!(
         r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{}",
         user.sid
     );
-    read_key(&key,"ProfileImagePath",RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ).is_ok_and(|profile|{
-        Path::new(&profile).join(r"AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Remote Debugger.lnk").is_file()
-    })
+    let profile = std::path::PathBuf::from(read_key(
+        &key,
+        "ProfileImagePath",
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+    )?);
+    require(
+        matches!(profile.components().next(), Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(), std::path::Prefix::Disk(_))),
+    )?;
+    crate::durable::safe(&profile)?;
+    Ok(profile)
 }
 
 /// Return the verified desktop to its original console user without elevation.

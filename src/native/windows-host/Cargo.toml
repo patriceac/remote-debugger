@@ -1,0 +1,23 @@
+[package]
+name = "rd-windows-host"
+version = "0.12.7"
+edition = "2024"
+publish = false
+
+[features]
+packaged = []
+
+[dependencies]
+rd-frame-prep = { path = "../frame-prep", features = ["native-host"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_System_LibraryLoader",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

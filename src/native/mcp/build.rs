@@ -1,5 +1,5 @@
 fn main() {
-    let icon = "../../RemoteDebugger/Assets/RemoteDebugger.ico";
+    let icon = "../assets/RemoteDebugger.ico";
     println!("cargo:rerun-if-changed={icon}");
     winresource::WindowsResource::new()
         .set_icon(icon)

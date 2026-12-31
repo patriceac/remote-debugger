@@ -1,22 +1,24 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
-    let icon = "../../RemoteDebugger/Assets/RemoteDebugger.ico";
+    let icon = "../assets/RemoteDebugger.ico";
     println!("cargo:rerun-if-changed={icon}");
-    winresource::WindowsResource::new()
-        .set_icon(icon)
-        .set("ProductName", "RemoteDebugger")
-        .set("FileDescription", "Remote Debugger")
-        .set("OriginalFilename", "RemoteDebugger.Notice.dll")
-        .set("FileVersion", concat!(env!("CARGO_PKG_VERSION"), ".0"))
-        .compile()
-        .expect("compile Remote Debugger notice resources");
+    if env::var_os("CARGO_FEATURE_EMBEDDED").is_none() {
+        winresource::WindowsResource::new()
+            .set_icon(icon)
+            .set("ProductName", "RemoteDebugger")
+            .set("FileDescription", "Remote Debugger")
+            .set("OriginalFilename", "RemoteDebugger.Notice.dll")
+            .set("FileVersion", concat!(env!("CARGO_PKG_VERSION"), ".0"))
+            .compile()
+            .expect("compile Remote Debugger notice resources");
+    }
 
-    // Same keys and translations as SupportConnectionNotice.cs. No extra
+    // Read the shared Windows translation tables. No extra
     // resource files or culture lookup are needed at run time.
     let mut table = String::new();
     for locale in ["", ".fr", ".es"] {
-        let file = format!("../../RemoteDebugger.Core/Localization/Strings{locale}.resx");
+        let file = format!("../assets/Strings{locale}.resx");
         println!("cargo:rerun-if-changed={file}");
         let source = fs::read_to_string(file).unwrap();
         let doc = roxmltree::Document::parse(&source).unwrap();

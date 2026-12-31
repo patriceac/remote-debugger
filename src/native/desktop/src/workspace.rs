@@ -141,7 +141,11 @@ impl View {
             };
             c.text(
                 Rect(282, h - 47, left_width, 48),
-                self.text(notice.unwrap_or(if self.lan_only { "ConnectionDirectLan" } else { "ConnectionPrivateNetwork" })),
+                self.text(notice.unwrap_or(if self.lan_only {
+                    "ConnectionDirectLan"
+                } else {
+                    "ConnectionPrivateNetwork"
+                })),
                 16,
                 false,
                 p.muted,
@@ -224,7 +228,7 @@ impl View {
                         self.page == page,
                         page == Connection
                             || page == Screen && self.status.connected
-                            || self.viewer.tools,
+                            || page == Files && self.viewer.files_allowed(),
                     );
                     y += 45;
                 }
@@ -254,6 +258,28 @@ impl View {
                             self.page == page,
                             self.viewer.tools,
                         );
+                    }
+                }
+                if self.allow_power
+                    && self.status.connected
+                    && !self.viewer.phone
+                    && !self.viewer.view_only
+                {
+                    y += 45;
+                    for (restart, key, icon) in [
+                        (true, "RestartPcAction", "Restart"),
+                        (false, "ShutdownPcAction", "Wake"),
+                    ] {
+                        self.nav(
+                            c,
+                            Rect(8, y, 202, 38),
+                            Action::Power(restart),
+                            key,
+                            icon,
+                            false,
+                            self.power_available(),
+                        );
+                        y += 38;
                     }
                 }
             }

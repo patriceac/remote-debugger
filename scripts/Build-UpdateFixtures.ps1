@@ -1,22 +1,29 @@
 #Requires -Version 7.0
-# Build real signed application variants for the isolated update acceptance lab.
-# The disposable authority is compile-time only; the real update protocol is unchanged.
-param()
+# Import the three immutable, signed acceptance images for the external guest Lab.
+[CmdletBinding()]
+param([string]$Archive)
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path $PSScriptRoot
-$source = Join-Path $projectRoot 'src\RemoteDebugger\RemoteDebugger.csproj'
-$fixtures = @(
-    @{ Name = 'older'; Version = '0.1.9'; InformationalVersion = '0.1.9+update-acceptance' },
-    @{ Name = 'newer'; Version = '0.2.1'; InformationalVersion = '0.2.1+update-acceptance' },
-    @{ Name = 'same-version'; Version = '0.2.0'; InformationalVersion = '0.2.0+different-build-acceptance' }
-)
-$manifest = @()
-foreach ($fixture in $fixtures) {
-    $destination = Join-Path $projectRoot ('artifacts\update-fixtures\' + $fixture.Name)
-    & dotnet publish $source -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DefineConstants=REMOTEDEBUGGER_UPDATE_ACCEPTANCE ('-p:Version=' + $fixture.Version) ('-p:InformationalVersion=' + $fixture.InformationalVersion) -o $destination
-    if ($LASTEXITCODE -ne 0) { throw ('Update fixture publish failed: ' + $fixture.Name) }
-    $executable = Join-Path $destination 'RemoteDebugger.exe'
-    $signed = & (Join-Path $PSScriptRoot 'Sign-Release.ps1') -ExecutablePath $executable
-    $manifest += [pscustomobject]@{ name = $fixture.Name; version = $fixture.Version; relativePath = $fixture.Name + '/RemoteDebugger.exe'; sha256 = $signed.Sha256; publisherSha256 = $signed.PublisherSha256; testOnlyUpdateAuthority = $true }
+Set-StrictMode -Version Latest
+. "$PSScriptRoot\CompatibilityLab.ps1"
+if (!$Archive -or !(Test-Path -LiteralPath $Archive -PathType Container)) {
+    throw 'Supply -Archive with the archived older, newer and same-version signed fixture directories.'
 }
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $projectRoot 'artifacts\update-fixtures\manifest.json') -Encoding utf8
+$payload = Get-CompatibilityLabPath -LabOnly
+$destination = Join-Path $payload 'update-fixtures'
+$Archive = (Resolve-Path -LiteralPath $Archive).Path
+Assert-CompatibilityUpdateFixtures $Archive
+if (!(Test-Path -LiteralPath $destination)) {
+    $staging = Join-Path (Split-Path $payload) ([guid]::NewGuid().ToString('N'))
+    $inventory = Join-Path (Split-Path $PSScriptRoot) 'tests\RemoteDebugger.Lab\update-fixtures.json'
+    foreach ($fixture in (Get-Content -LiteralPath $inventory -Raw | ConvertFrom-Json)) {
+        $target = Join-Path $staging $fixture.relativePath
+        [void][IO.Directory]::CreateDirectory((Split-Path $target))
+        [IO.File]::Copy((Join-Path $Archive $fixture.relativePath), $target)
+    }
+    [IO.File]::Copy($inventory, (Join-Path $staging 'manifest.json'))
+    Assert-CompatibilityUpdateFixtures $staging
+    [IO.Directory]::Move($staging, $destination)
+} else {
+    Assert-CompatibilityUpdateFixtures $destination
+}
+$destination

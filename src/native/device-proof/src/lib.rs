@@ -12,6 +12,9 @@ use std::{
 use windows_sys::Win32::Security::Cryptography::*;
 use zeroize::Zeroizing;
 
+/// Public verification key shared by receiver discovery, maintenance, enrollment and the catalog.
+pub const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
+
 pub struct Identity {
     certificate: String,
     fingerprint: String,
@@ -104,6 +107,18 @@ impl Identity {
         &self.fingerprint
     }
 
+    pub fn certificate_der(&self) -> io::Result<Vec<u8>> {
+        STANDARD
+            .decode(&self.certificate)
+            .map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
+    /// rustls supplies the handshake transcript and chooses an offered RSA
+    /// signature scheme. The same non-persistent CNG key signs the device proofs.
+    pub fn sign_tls_sha256(&self, message: &[u8], pss: bool) -> io::Result<Vec<u8>> {
+        self.sign_hash(&Sha256::digest(message).into(), pss)
+    }
+
     pub fn headers(
         &self,
         method: &str,
@@ -137,8 +152,27 @@ impl Identity {
             .chain_update(message)
             .chain_update(session_key.unwrap_or_default())
             .finalize();
-        let padding = BCRYPT_PKCS1_PADDING_INFO {
+        let signature = self.sign_hash(&digest.into(), false)?;
+        Ok([
+            ("X-Device-Certificate", self.certificate.clone()),
+            ("X-Device-Time", time),
+            ("X-Device-Nonce", nonce),
+            ("X-Device-Signature", STANDARD.encode(signature)),
+        ])
+    }
+
+    fn sign_hash(&self, digest: &[u8; 32], pss: bool) -> io::Result<Vec<u8>> {
+        let pkcs1 = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
+        };
+        let pss_padding = BCRYPT_PSS_PADDING_INFO {
+            pszAlgId: BCRYPT_SHA256_ALGORITHM,
+            cbSalt: digest.len() as u32,
+        };
+        let (padding, flags) = if pss {
+            ((&raw const pss_padding).cast(), NCRYPT_PAD_PSS_FLAG)
+        } else {
+            ((&raw const pkcs1).cast(), NCRYPT_PAD_PKCS1_FLAG)
         };
         let mut signature = [0u8; 1024];
         let mut written = 0;
@@ -148,27 +182,19 @@ impl Identity {
         let status = unsafe {
             NCryptSignHash(
                 key.handle,
-                (&raw const padding).cast(),
+                padding,
                 digest.as_ptr(),
                 digest.len() as u32,
                 signature.as_mut_ptr(),
                 signature.len() as u32,
                 &mut written,
-                NCRYPT_PAD_PKCS1_FLAG | NCRYPT_SILENT_FLAG,
+                flags | NCRYPT_SILENT_FLAG,
             )
         };
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status));
         }
-        Ok([
-            ("X-Device-Certificate", self.certificate.clone()),
-            ("X-Device-Time", time),
-            ("X-Device-Nonce", nonce),
-            (
-                "X-Device-Signature",
-                STANDARD.encode(&signature[..written as usize]),
-            ),
-        ])
+        Ok(signature[..written as usize].to_vec())
     }
 }
 

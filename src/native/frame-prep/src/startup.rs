@@ -3,7 +3,6 @@
 use crate::cli;
 use serde_json::{Value, json};
 use std::{
-    ffi::c_void,
     io,
     os::windows::io::{FromRawHandle, OwnedHandle},
 };
@@ -30,18 +29,15 @@ fn client(route: &str, args: &[&str]) -> Value {
         _ => None,
     };
     let startup = has("--startup");
-    let resume_update = has("--resume-update");
     let resume_restart = has("--resume-restart");
-    let tray = startup || has("--machine-startup") || resume_update;
+    let tray = startup || has("--machine-startup");
     json!({
         "route":route, "dataRoot":after("--data-root").first(),
         "language":after("--ui-language").first(), "restartTarget":restart,
         "waitPid":wait.map(|v| v.0), "waitTicks":wait.map(|v| v.1),
-        "transaction":after("--update-transaction").first(), "ticket":after("--resume-update").first(),
-        "hasTransaction":has("--update-transaction"), "resumeUpdate":resume_update,
         "startInTray":tray, "silent":tray || resume_restart, "adminSetup":has("--admin-setup"),
         "loopbackOnly":has("--loopback-only"), "startup":startup, "controllerOnly":has("--controller"),
-        "enableSupport":has("--enable-support") || resume_update || resume_restart,
+        "enableSupport":has("--enable-support") || resume_restart,
         "security":has("--security")
     })
 }
@@ -67,6 +63,13 @@ fn plan(args: &[&str]) -> Value {
         _ if prefixed("--trial-query")
             || prefixed("--trial-support-settings")
             || prefixed("--trial-maintenance-dialog") =>
+        {
+            "Reject"
+        }
+        // A standby installation cannot resume a remote replacement. Reject
+        // stale task arguments before opening a profile or enabling support.
+        _ if args.first() != Some(&"cli")
+            && (prefixed("--update-transaction") || prefixed("--resume-update")) =>
         {
             "Reject"
         }
@@ -104,6 +107,7 @@ fn plan(args: &[&str]) -> Value {
         ["--installer-provision-request", _] => "ProvisionRequest",
         ["--installer-ensure-support", _] => "EnsureSupport",
         ["--installer-shutdown"] => "Shutdown",
+        ["--installer-repair-lan"] => "RepairLan",
         ["--installer-user-cleanup"] => "UserCleanup",
         ["--installer-user-startup"] => "UserStartup",
         ["--support-uninstall"] => "Uninstall",
@@ -117,45 +121,6 @@ fn plan(args: &[&str]) -> Value {
         _ => return client("RunClient", args),
     };
     json!({"route":route})
-}
-
-type Invoke = extern "system" fn(*const u8, usize, *mut c_void, Reply) -> i32;
-type Reply = extern "system" fn(*mut c_void, *const u8, usize) -> i32;
-type Cancel = extern "system" fn() -> i32;
-
-// A reply is borrowed only while the host's UTF-8 array is pinned. In
-// particular, no pointer into the managed heap survives a GC or an await.
-extern "system" fn reply(slot: *mut c_void, data: *const u8, len: usize) -> i32 {
-    if slot.is_null() || data.is_null() || !(1..=256 * 1024 * 1024).contains(&len) {
-        return 0;
-    }
-    let Ok(value) =
-        serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, len) })
-    else {
-        return 0;
-    };
-    unsafe { *slot.cast::<Option<Value>>() = Some(value) };
-    1
-}
-
-fn call(invoke: Invoke, request: &Value) -> io::Result<Value> {
-    let bytes = serde_json::to_vec(request)?;
-    let mut result: Option<Value> = None;
-    let status = invoke(bytes.as_ptr(), bytes.len(), (&raw mut result).cast(), reply);
-    let response = result.ok_or_else(|| io::Error::other("Missing Windows response."))?;
-    let kind = match status {
-        0 => return Ok(response),
-        1 => io::ErrorKind::Interrupted,
-        2 => io::ErrorKind::PermissionDenied,
-        _ => io::ErrorKind::Other,
-    };
-    Err(io::Error::new(
-        kind,
-        response
-            .as_str()
-            .unwrap_or("Windows operation failed.")
-            .to_owned(),
-    ))
 }
 
 pub(super) fn single_instance(name: &str) -> io::Result<Option<OwnedHandle>> {
@@ -223,14 +188,16 @@ fn run_client(p: &Value, installed: bool, invoke: &Operations<'_>) -> io::Result
         if flag("startup") && check("MachineReceiver")? {
             return Ok(0);
         }
+        // A broker-launched receiver uses its own slot. It must not acquire
+        // the workspace mutex or open an invisible desktop when it wins a race
+        // with the tray. Receiver verifies its parent again before claiming.
+        if flag("startup") && warning.is_none() && check("Registered")? {
+            return exit(action("Receiver")?);
+        }
     }
     if !check("Acquire")? {
-        // A registered receiver may join a native GUI, but a personal login
-        // shortcut must never surface an existing window.
+        // A personal login shortcut must not surface an existing window.
         if silent {
-            if warning.is_none() && check("Registered")? {
-                return exit(action("Receiver")?);
-            }
             return Ok(0);
         }
         if check("Activate")? {
@@ -245,27 +212,20 @@ fn run_client(p: &Value, installed: bool, invoke: &Operations<'_>) -> io::Result
         if installed && !silent {
             action("Tray")?;
         }
-        if flag("hasTransaction") {
-            if !p["transaction"].is_string() || !flag("resumeUpdate") {
+        if check("ApplicationPath")? {
+            if check("ReplacementPending")? {
                 return Ok(2);
             }
-            action("PrepareUpdate")?;
-        } else {
-            if check("ApplicationPath")? {
-                if check("ReplacementPending")? {
-                    return Ok(2);
-                }
-                action("FinalizeProfile")?;
-            }
-            if let Err(error) = action("Claim") {
-                warning = Some(error.to_string());
-            }
+            action("FinalizeProfile")?;
+        }
+        if let Err(error) = action("Claim") {
+            warning = Some(error.to_string());
         }
     }
     exit(invoke(&json!({"action":"ShowWindow","warning":warning}))?)
 }
 
-fn run(
+pub(super) fn run(
     request: cli::Request,
     invoke: &Operations<'_>,
     cancel: &dyn Fn() -> bool,
@@ -292,7 +252,7 @@ fn run(
         }
         "Cli" => {
             let interactive = invoke(&json!({"action":"Cli"}))? == true;
-            let (code, text) = cli::run(request, cancel, invoke, interactive);
+            let (code, text) = cli::run(request, cancel, interactive);
             return Ok(if text.is_empty() || emit(&text) {
                 code
             } else {
@@ -314,47 +274,6 @@ fn run(
     run_client(&p, request.installed, invoke)
 }
 
-/// # Safety
-/// The caller lends a JSON launch request and synchronous callbacks until
-/// return. Each invoke must call its reply exactly once with the supplied slot
-/// and may retain neither of them. All UI actions run on the calling STA.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_application_entry(
-    input: *const u8,
-    len: usize,
-    setup_only: i32,
-    invoke: Option<Invoke>,
-    cancel: Option<Cancel>,
-) -> i32 {
-    let (Some(invoke), Some(cancel)) = (invoke, cancel) else {
-        return 2;
-    };
-    if input.is_null() || !(1..=512 * 1024).contains(&len) {
-        return 2;
-    }
-    let Ok(request) =
-        serde_json::from_slice::<cli::Request>(unsafe { std::slice::from_raw_parts(input, len) })
-    else {
-        return 2;
-    };
-    if setup_only != 0
-        && !request
-            .args
-            .first()
-            .is_some_and(|first| setup_command(first))
-    {
-        return 2;
-    }
-    let host = crate::host_launch::Host::new(&request);
-    run(
-        request,
-        &|value| host.operation(value, &|binding| call(invoke, binding)),
-        &|| cancel() != 0,
-        &rd_desktop_cli::console::write,
-    )
-    .unwrap_or(2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,13 +293,24 @@ mod tests {
         };
         assert_eq!(
             run(
+                &["--startup", "--data-root", "registered", "--local-request"],
+                &[
+                    ("Initialize", Value::Null),
+                    ("Relaunch", json!(false)),
+                    ("MachineReceiver", json!(false)),
+                    ("Registered", json!(true)),
+                    ("Receiver", json!(0))
+                ]
+            ),
+            0
+        );
+        assert_eq!(
+            run(
                 &["--machine-startup"],
                 &[
                     ("Initialize", Value::Null),
                     ("Relaunch", json!(false)),
-                    ("Acquire", json!(false)),
-                    ("Registered", json!(true)),
-                    ("Receiver", json!(0))
+                    ("Acquire", json!(false))
                 ]
             ),
             0
@@ -399,18 +329,13 @@ mod tests {
             ),
             0
         );
-        assert_eq!(
-            run(
-                &["--update-transaction", "pending"],
-                &[
-                    ("Initialize", Value::Null),
-                    ("PendingAdmin", json!(false)),
-                    ("Relaunch", json!(false)),
-                    ("Acquire", json!(true))
-                ]
-            ),
-            2
-        );
+        for retired in [
+            "--resume-update",
+            "--update-transaction",
+            "--update-transaction=stale",
+        ] {
+            assert_eq!(plan(&["--startup", retired, "pending"])["route"], "Reject");
+        }
     }
 
     #[test]
@@ -444,35 +369,28 @@ mod tests {
 
     #[test]
     fn setup_routes_are_exact_and_never_open_a_workspace() {
-        extern "system" fn accept(
-            data: *const u8,
-            len: usize,
-            slot: *mut c_void,
-            reply: Reply,
-        ) -> i32 {
-            let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-            if serde_json::from_slice::<Value>(bytes).ok()
-                == Some(json!({"action":"Setup","plan":{"route":"Upgrade","pid":42}}))
-            {
-                return 1 - reply(slot, b"0".as_ptr(), 1);
-            }
-            -1
-        }
-        extern "system" fn cancel() -> i32 {
-            0
-        }
         let bootstrap = |args: &[&str]| {
-            let input =
-                json!({"args":args,"root":std::env::temp_dir(),"installed":false}).to_string();
-            unsafe {
-                rd_application_entry(input.as_ptr(), input.len(), 1, Some(accept), Some(cancel))
-            }
+            let input = cli::Request {
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                root: std::env::temp_dir(),
+                installed: false,
+            };
+            run(
+                input,
+                &|request| {
+                    assert_eq!(
+                        *request,
+                        json!({"action":"Setup","plan":{"route":"Upgrade","pid":42}})
+                    );
+                    Ok(0.into())
+                },
+                &|| false,
+                &|_| unreachable!(),
+            )
+            .unwrap()
         };
         assert_eq!(bootstrap(&["--installer-begin-upgrade", "42"]), 0);
         assert_eq!(bootstrap(&["--installer-begin-upgrade", "bad"]), 2);
-        assert_eq!(bootstrap(&["cli", "help"]), 2);
-        assert_eq!(bootstrap(&["--platform-service"]), 2);
-        assert_eq!(bootstrap(&[]), 2);
         assert_eq!(plan(&["--platform-service"])["route"], "Service");
         let retired = cli::Request {
             args: vec!["--elevated-job".into(), "ignored".into()],
@@ -540,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_preserves_first_values_missing_tickets_and_parent_identity() {
+    fn startup_preserves_first_values_and_parent_identity() {
         let p = plan(&[
             "--ui-language",
             "fr",
@@ -552,20 +470,17 @@ mod tests {
             "42",
             "638842200000000001",
             "--resume-restart",
-            "--update-transaction",
         ]);
         assert_eq!(p["language"], "fr");
         assert_eq!(p["dataRoot"], "");
         assert_eq!(p["waitPid"], 42);
         assert_eq!(p["waitTicks"], 638842200000000001_i64);
-        assert_eq!(p["hasTransaction"], true);
-        assert!(p["transaction"].is_null());
         assert_eq!(p["silent"], true);
         assert_eq!(p["startInTray"], false);
         assert_eq!(p["enableSupport"], true);
-        let p = plan(&["--update-transaction", "next", "--resume-update"]);
-        assert_eq!(p["resumeUpdate"], true);
-        assert_eq!(p["startInTray"], true);
-        assert!(p["ticket"].is_null());
+        assert_eq!(
+            plan(&["--update-transaction", "next", "--resume-update"])["route"],
+            "Reject"
+        );
     }
 }

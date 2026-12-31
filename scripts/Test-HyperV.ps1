@@ -17,12 +17,11 @@ $projectRoot = Split-Path $PSScriptRoot
 $defaultRunner = Join-Path $env:USERPROFILE '.agents\skills\hyperv-test-executables\scripts\Invoke-HyperVExecutableTest.ps1'
 $runner = if ([string]::IsNullOrWhiteSpace($RunnerPath)) { $defaultRunner } else { (Resolve-Path -LiteralPath $RunnerPath -ErrorAction Stop).Path }
 $actions = Join-Path $projectRoot 'tests\hyperv-actions.json'
-$artifact = Join-Path $projectRoot 'artifacts'
+. "$PSScriptRoot\CompatibilityLab.ps1"
+$artifact = Get-CompatibilityLabPath -LabOnly:($UpdateVariant -in @('Upgrade', 'Downgrade', 'Rollback'))
 
 if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw "Hyper-V executable runner not found: $runner" }
 if (-not (Test-Path -LiteralPath $actions -PathType Leaf)) { throw "Acceptance actions file not found: $actions" }
-if (-not (Test-Path -LiteralPath (Join-Path $artifact 'release\RemoteDebugger.exe') -PathType Leaf)) { throw 'Build the Release artifact before submitting acceptance.' }
-if (-not (Test-Path -LiteralPath (Join-Path $artifact 'lab\RemoteDebugger.Lab.exe') -PathType Leaf)) { throw 'Build the Lab artifact with scripts\Build.ps1 -IncludeLab before submitting acceptance.' }
 if ($ExecutionTimeoutSeconds -lt 300 -or $ExecutionTimeoutSeconds -gt 1800) { throw 'ExecutionTimeoutSeconds must be between 300 and 1800 seconds.' }
 if ($UpdateVariant -ne 'None' -and $Scope -notin @('Provisioned', 'Full')) { throw 'UpdateVariant requires a Provisioned or Full scope.' }
 if ($Role -eq 'Input' -and ($Scope -ne 'Provisioned' -or $UpdateVariant -ne 'None')) { throw 'Input requires Provisioned scope and None update variant.' }
@@ -34,12 +33,15 @@ if ($Scope -in @('Provisioned', 'Full')) {
     }
 }
 if ($UpdateVariant -ne 'None') {
-    foreach ($fixture in @('older', 'newer', 'same-version')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $artifact "update-fixtures\$fixture\RemoteDebugger.exe") -PathType Leaf)) {
-            throw "Update fixture is missing: $fixture. Run scripts\Build-UpdateFixtures.ps1 after the Release build."
+    Assert-CompatibilityUpdateFixtures (Join-Path $artifact 'update-fixtures')
+    if ($UpdateVariant -eq 'SameVersion') {
+        $controller = Get-Item -LiteralPath (Join-Path $artifact 'release\RemoteDebugger.exe')
+        $agent = Get-Item -LiteralPath (Join-Path $artifact 'update-fixtures\same-version\RemoteDebugger.exe')
+        if ($controller.VersionInfo.FileVersion -cne $agent.VersionInfo.FileVersion -or
+            (Get-FileHash -LiteralPath $controller.FullName).Hash -ceq (Get-FileHash -LiteralPath $agent.FullName).Hash) {
+            throw 'SameVersion needs a distinct archived 0.2.0 build as -Application in scripts/Build-CompatibilityLab.ps1.'
         }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $artifact 'update-fixtures\manifest.json') -PathType Leaf)) { throw 'Update fixture manifest is missing.' }
 }
 
 function New-RoleRequest([string]$roleName) {
@@ -55,8 +57,7 @@ function New-RoleRequest([string]$roleName) {
         ThrowOnFailure = $true
     }
     if ($roleName -in @('Loopback', 'LoopbackEconomy', 'LoopbackTray', 'LoopbackLifetime', 'LoopbackUi', 'LoopbackExit', 'LoopbackScale', 'LoopbackColumns', 'LoopbackWan', 'LoopbackWake', 'LoopbackVersions', 'LoopbackTransport', 'LoopbackNavigation', 'LoopbackViewer', 'LoopbackPerformance', 'Localization', 'LanguageSelection', 'SingleInstance')) {
-        # Runtime checks consume the two canonical build outputs only. Old
-        # installers, tampered signing fixtures and update variants are unrelated.
+        # Runtime checks consume only the chosen application and guest Lab.
         $request.ArtifactPath = Join-Path $artifact 'lab'
         $request.ExecutableRelativePath = 'RemoteDebugger.Lab.exe'
         $request.ReadOnlyHostInput = @(@{ Name = 'release'; Path = (Join-Path $artifact 'release'); Mode = 'Vhdx' })

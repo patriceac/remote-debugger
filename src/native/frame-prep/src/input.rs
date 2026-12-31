@@ -1,7 +1,7 @@
 //! Receiver dispatch after the host verifies authorization, focus and layout.
-//! No input structures or Windows handles cross the managed boundary.
+//! Windows event structures remain private to the user-desktop dispatcher.
 pub(super) mod focus;
-mod shared;
+pub(super) mod shared;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -260,8 +260,7 @@ fn tracked(event: &INPUT) -> i32 {
     1
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_send_key(vk: i32, scan: i32, extended: i32, up: i32) -> i32 {
+pub(crate) fn send_key(vk: i32, scan: i32, extended: i32, up: i32) -> i32 {
     let mut event = INPUT::default();
     match prepare_key(vk, scan, extended, up, &mut event) {
         1 => tracked(&event),
@@ -269,14 +268,10 @@ pub extern "system" fn rd_input_send_key(vk: i32, scan: i32, extended: i32, up: 
     }
 }
 
-/// # Safety
-/// The caller pins len UTF-16 code units for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_input_send_text(text: *const u16, len: i32) -> i32 {
-    if text.is_null() || !(1..=8192).contains(&len) {
-        return -1;
+pub(crate) fn send_text(units: &[u16]) -> bool {
+    if !(1..=4).contains(&units.len()) {
+        return false;
     }
-    let units = unsafe { std::slice::from_raw_parts(text, len as usize) };
     let mut events = prepare_text(units);
     let sent = dispatch(&events);
     // These UTF-16 values may contain private text.
@@ -285,17 +280,10 @@ pub unsafe extern "system" fn rd_input_send_text(text: *const u16, len: i32) -> 
             zeroize::Zeroize::zeroize(&mut event.Anonymous.ki.wScan);
         }
     }
-    i32::from(sent)
+    sent
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_send_pointer(
-    kind: i32,
-    button: i32,
-    delta: i32,
-    x: i32,
-    y: i32,
-) -> i32 {
+pub(crate) fn rd_input_send_pointer(kind: i32, button: i32, delta: i32, x: i32, y: i32) -> i32 {
     send_pointer(kind, button, delta, x, y, false)
 }
 
@@ -337,13 +325,23 @@ fn send_pointer(kind: i32, button: i32, delta: i32, x: i32, y: i32, shared: bool
     i32::from(dispatch(&events[..count as usize]))
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_pending() -> i32 {
+pub(crate) fn pending() -> i32 {
     i32::from(HELD.lock().unwrap().count != 0)
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_release() -> i32 {
+pub(crate) fn release_user() -> bool {
+    let active = rd_local_api::trial::active_user() && crate::sharing::local();
+    let keys = if active {
+        release() == 1
+    } else {
+        // Never replay releases on another user's desktop after a switch.
+        HELD.lock().unwrap().count = 0;
+        true
+    };
+    shared::finish() && keys
+}
+
+pub(crate) fn release() -> i32 {
     let mut events = [INPUT::default(); 250];
     let count = pending_releases(&HELD.lock().unwrap(), &mut events);
     if count < 0 {
@@ -352,85 +350,7 @@ pub extern "system" fn rd_input_release() -> i32 {
     for event in &events[..count as usize] {
         tracked(event);
     }
-    i32::from(rd_input_pending() == 0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_press(vk: i32) -> i32 {
-    if !matches!(vk, 13 | 32) {
-        return -1;
-    }
-    i32::from(dispatch(&[
-        key(vk as u16, 0, 0),
-        key(vk as u16, 0, KEYEVENTF_KEYUP),
-    ]))
-}
-
-fn chord_keys(chord: &str) -> Option<Vec<u16>> {
-    let upper = chord.to_ascii_uppercase();
-    let mut parts = upper.split('+');
-    let last = parts.next_back()?;
-    let mut keys = Vec::with_capacity(4);
-    for modifier in parts {
-        let vk = match modifier {
-            "SHIFT" => 16,
-            "CTRL" => 17,
-            "ALT" => 18,
-            _ => return None,
-        };
-        if keys.contains(&vk) {
-            return None;
-        }
-        keys.push(vk);
-    }
-    keys.push(match last {
-        "ENTER" => 13,
-        "TAB" => 9,
-        "ESCAPE" => 27,
-        "BACKSPACE" => 8,
-        "DELETE" => 46,
-        "LEFT" => 37,
-        "RIGHT" => 39,
-        "UP" => 38,
-        "DOWN" => 40,
-        "SPACE" => 32,
-        letter if matches!(letter.as_bytes(), [b'A'..=b'Z']) => u16::from(letter.as_bytes()[0]),
-        function => {
-            let digits = function.strip_prefix('F')?;
-            if !digits.bytes().all(|c| c.is_ascii_digit()) || digits.starts_with('0') {
-                return None;
-            }
-            let n = digits.parse::<u16>().ok()?;
-            if !(1..=12).contains(&n) {
-                return None;
-            }
-            111 + n
-        }
-    });
-    Some(keys)
-}
-
-/// # Safety
-/// The caller pins len UTF-16 code units. Validation precedes the host's
-/// foreground-window check and dispatch is only requested after it succeeds.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_input_chord(text: *const u16, len: i32, send: i32) -> i32 {
-    if text.is_null() || !(1..=32).contains(&len) || !matches!(send, 0 | 1) {
-        return -1;
-    }
-    let units = unsafe { std::slice::from_raw_parts(text, len as usize) };
-    let Some(keys) = String::from_utf16(units).ok().and_then(|s| chord_keys(&s)) else {
-        return -1;
-    };
-    if send == 0 {
-        return 1;
-    }
-    let events = keys
-        .iter()
-        .map(|&vk| key(vk, 0, 0))
-        .chain(keys.iter().rev().map(|&vk| key(vk, 0, KEYEVENTF_KEYUP)))
-        .collect::<Vec<_>>();
-    i32::from(dispatch(&events))
+    i32::from(pending() == 0)
 }
 
 const APPLY: i32 = 1;
@@ -504,22 +424,7 @@ mod tests {
     }
 
     #[test]
-    fn chords_and_ordinary_clicks_stay_within_the_supported_actions() {
-        assert_eq!(chord_keys("ctrl+ALT+shift+f12").unwrap(), [17, 18, 16, 123]);
-        assert_eq!(chord_keys("A").unwrap(), [65]);
-        for invalid in [
-            "",
-            "ALT",
-            "A+CTRL",
-            "CTRL+CTRL+A",
-            "F0",
-            "F01",
-            "F13",
-            "F+2",
-            "A+B",
-        ] {
-            assert_eq!(chord_keys(invalid), None);
-        }
+    fn ordinary_clicks_stay_within_the_supported_actions() {
         let mut events = [INPUT::default(); 3];
         let bounds = Bounds {
             left: 0,

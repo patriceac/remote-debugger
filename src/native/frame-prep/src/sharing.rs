@@ -1,9 +1,6 @@
 //! Machine sharing is a local decision. Even a verified command line cannot
 //! replace the visible prompt on the active, unlocked Windows user desktop.
-#[path = "../../receiver/src/sharing.rs"]
-mod binding;
-
-use crate::{desktop_state, host_launch, identity::bytes, private_access, wts};
+use crate::{desktop_state, host_launch, wts};
 use std::ptr::null_mut;
 use windows_sys::{
     Win32::System::{Registry::*, RemoteDesktop::ProcessIdToSessionId},
@@ -14,42 +11,14 @@ use windows_sys::{
 const KEY: PCWSTR = w!("SOFTWARE\\RemoteDebugger");
 const NAME: PCWSTR = w!("AllWindowsUsers");
 
-/// # Safety
-/// The caller lends a JSON tuple of public profile fields and a 64-byte output.
-#[unsafe(no_mangle)]
-unsafe extern "system" fn rd_sharing_scope(
-    input: *const u8,
-    len: usize,
-    out: &mut [u8; 64],
-) -> i32 {
-    if len > 65_536 {
-        return 0;
-    }
-    let Some([relay, security, group, device]) =
-        unsafe { bytes(input, len) }.and_then(|b| serde_json::from_slice::<[String; 4]>(b).ok())
-    else {
-        return 0;
-    };
-    if !rd_update_job::digest_id(&device)
-        || security.len() != 32
-        || group.len() != 64
-        || !security
-            .bytes()
-            .chain(group.bytes())
-            .all(|b| b.is_ascii_hexdigit())
-    {
-        return 0;
-    }
-    out.copy_from_slice(binding::scope(&relay, &security, &group, &device).as_bytes());
-    1
-}
-
-unsafe fn scope(text: *const u16, len: i32) -> Option<[u16; 65]> {
-    if unsafe { private_access::rd_private_identity(text, len, 1) } != 1 {
+fn scope(text: &str) -> Option<[u16; 65]> {
+    if !rd_update_job::digest_id(text) {
         return None;
     }
     let mut value = [0; 65];
-    value[..64].copy_from_slice(unsafe { std::slice::from_raw_parts(text, 64) });
+    for (out, ch) in value.iter_mut().zip(text.encode_utf16()) {
+        *out = ch
+    }
     Some(value)
 }
 
@@ -70,11 +39,8 @@ fn enabled(value: &[u16; 65]) -> bool {
     result == 0 && count == size_of_val(&saved) as u32 && &saved == value
 }
 
-/// # Safety
-/// The host lends len UTF-16 code units for the duration of this call.
-#[unsafe(no_mangle)]
-unsafe extern "system" fn rd_sharing_enabled(text: *const u16, len: i32) -> i32 {
-    i32::from(unsafe { scope(text, len) }.as_ref().is_some_and(enabled))
+pub(crate) fn scope_enabled(identity: &str) -> bool {
+    scope(identity).as_ref().is_some_and(enabled)
 }
 
 fn save(value: &[u16; 65], enable: bool) -> bool {
@@ -94,17 +60,14 @@ fn save(value: &[u16; 65], enable: bool) -> bool {
     }
 }
 
-fn local() -> bool {
+pub(crate) fn local() -> bool {
     let mut session = 0;
-    let mut input = [0; 256];
-    let mut thread = [0; 256];
     unsafe {
         ProcessIdToSessionId(std::process::id(), &mut session) != 0
             && session > 0
             && session == wts::rd_console_active()
             && wts::rd_console_locked(session as i32) == 0
-            && desktop_state::rd_capture_desktop(&mut input, &mut thread) == 1
-            && input[..8].iter().copied().eq("Default\0".encode_utf16())
+            && desktop_state::default_desktop()
     }
 }
 
@@ -124,29 +87,40 @@ fn decide(
     }
 }
 
-/// # Safety
-/// Both callbacks are borrowed synchronously on the caller's UI thread.
-/// Only the existing local administrator prompt can return explicit approval.
-#[unsafe(no_mangle)]
-unsafe extern "system" fn rd_sharing_confirm(
-    text: *const u16,
-    len: i32,
-    choice: i32,
-    administrator: extern "system" fn() -> i32,
-    prompt: extern "system" fn(i32) -> i32,
-) -> i32 {
-    let Some(value) = (unsafe { scope(text, len) }) else {
-        return 3;
+pub(crate) fn confirm(identity: &str, choice: &str, language: &str) -> i32 {
+    use rd_desktop::preferences::Language;
+    use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
+    let enable = match choice {
+        "on" => true,
+        "off" => false,
+        _ => return 3,
     };
-    if !matches!(choice, 0 | 1)
-        || !rd_local_api::product().is_ok_and(|root| host_launch::application_path(&root))
-    {
+    if !rd_local_api::product().is_ok_and(|root| host_launch::application_path(&root)) {
         return 3;
     }
+    let Some(value) = scope(identity) else {
+        return 3;
+    };
     decide(
-        || administrator() == 1 && local(),
-        || prompt(choice),
-        || save(&value, choice == 1),
+        || local() && unsafe { IsUserAnAdmin() != 0 },
+        || {
+            let lang = Language::from_code(language);
+            let Some(label) = lang.lookup("WindowsSharing") else {
+                return -1;
+            };
+            let Some(text) = lang.lookup(if enable {
+                "WindowsSharingConfirm"
+            } else {
+                "WindowsSharingDisable"
+            }) else {
+                return -1;
+            };
+            i32::from(rd_notice::sharing_question(
+                text,
+                &format!("Remote Debugger — {label}"),
+            ))
+        },
+        || save(&value, enable),
     )
 }
 
@@ -168,24 +142,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_protected_network_and_exact_device_can_form_a_scope() {
-        let mut out = [0; 64];
-        for (fingerprint, expected) in [('F', 1), ('f', 0)] {
-            let input = serde_json::to_vec(&[
-                "https://example.test".to_owned(),
-                "A".repeat(32),
-                "B".repeat(64),
-                fingerprint.to_string().repeat(64),
-            ])
-            .unwrap();
-            assert_eq!(
-                unsafe { rd_sharing_scope(input.as_ptr(), input.len(), &mut out) },
-                expected
-            );
-        }
-        assert_eq!(
-            &out,
-            b"E5864929C7FDBDDDF33316CC62F337912D6B00A253AE7050AE0C805ED49BF8E4"
-        );
+    fn only_a_canonical_sharing_scope_is_read() {
+        assert!(scope(&"F".repeat(64)).is_some());
+        assert!(scope(&"f".repeat(64)).is_none());
+        assert!(scope(&"A".repeat(63)).is_none());
+        assert!(scope(&"Z".repeat(64)).is_none());
     }
 }

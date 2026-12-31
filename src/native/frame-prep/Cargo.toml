@@ -7,6 +7,10 @@ publish = false
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+native-host = ["dep:rd-support-service", "dep:rd-notice", "dep:rd-receiver", "rd-desktop/native-host",
+    "dep:argon2", "dep:x509-parser"]
+
 [dependencies]
 rd-video = { path = "../video" }
 sha2 = "0.10"
@@ -15,22 +19,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [target.'cfg(windows)'.dependencies]
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+argon2 = { version = "0.5", optional = true, default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.22"
-bytes = "1"
-futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 native-tls = "0.2"
-socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 tokio-native-tls = "0.3"
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-p256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa", "ecdh", "pkcs8"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+p256 = { version = "0.13", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ring = "0.17"
-x509-parser = "0.18"
+x509-parser = {version = "0.18", optional = true}
 zeroize = "1"
 crc32fast = "1"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
@@ -40,39 +38,45 @@ rd-device-proof = { path = "../device-proof" }
 rd-desktop = { path = "../desktop", features = ["embedded"] }
 rd-desktop-cli = { path = "../desktop-cli" }
 rd-local-api = { path = "../local-api" }
+rd-notice = { path = "../notice", optional = true, features = ["embedded"] }
+rd-receiver = { path = "../receiver", optional = true }
+rd-support-service = { path = "../support-service", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 rd-update-job = { path = "../update-job" }
 tempfile = "3"
-time = { version = "0.3", features = ["parsing"] }
+time = { version = "0.3", features = ["parsing", "formatting", "serde-well-known"] }
 windows-sys = { version = "0.61", features = [
     "Win32_UI_Controls", "Win32_Graphics_Dwm",
     "Win32_System_ApplicationInstallationAndServicing", "Win32_System_LibraryLoader",
     "Win32_Networking_WinHttp", "Win32_Security_Authorization", "Win32_System_RemoteDesktop",
     "Win32_UI_Shell", "Win32_System_Com",
+    "Win32_System_Time", "Win32_System_Environment", "Win32_Security_Cryptography",
     "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory",
     "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading",
     "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry",
     "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_SystemServices",
-    "Win32_System_StationsAndDesktops", "Win32_UI_HiDpi", "Win32_System_Power",
+    "Win32_System_StationsAndDesktops", "Win32_UI_HiDpi",
     "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Services",
     "Win32_System_EventLog", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Diagnostics_Debug",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 windows = { version = "0.62", features = [
+    "Win32_System_TaskScheduler", "Win32_Security", "Win32_Storage_FileSystem",
     "Management_Deployment", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell",
     "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
     "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
     "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant",
-    "Win32_NetworkManagement_WindowsFirewall", "Win32_System_Wmi",
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_UI_Accessibility", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
     "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
 ] }
 
 [build-dependencies]
 winresource = "0.1"
+
 
 [profile.release]
 lto = true

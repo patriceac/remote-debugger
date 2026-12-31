@@ -1,82 +1,20 @@
-//! Fixed Private-profile rules for the installed receiver. The broker owns
-//! the lease pipe and passes its registered application, never a caller path.
-use crate::{
-    diagnostics::{ip, visit_adapters},
-    identity::{Emit, bytes},
-    network::rd_network_ipv4,
+//! Installer-owned private LAN permissions. Only the two signed product
+//! endpoints can trade places during a local upgrade or its rollback.
+use crate::application::PUBLISHER;
+use rd_update_job::{
+    Product, SignedImageIdentity, durable, pin_file, service::trial, storage::Paths,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::Value;
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    path::Path,
-};
+use std::{fs::File, io, path::Path};
 use windows::{
     Win32::{
         Foundation::{E_ACCESSDENIED, RPC_E_CHANGED_MODE, VARIANT_TRUE},
         NetworkManagement::WindowsFirewall::*,
-        System::{
-            Com::*,
-            Wmi::{ISWbemLocator, SWbemLocator, wbemFlagReturnImmediately},
-        },
+        System::{Com::*, Ole::IEnumVARIANT, Variant::VARIANT},
     },
-    core::{BSTR, Result},
-};
-use windows_sys::Win32::NetworkManagement::{
-    IpHelper::GAA_FLAG_SKIP_DNS_SERVER, Ndis::IfOperStatusUp,
+    core::{BSTR, Interface, Result},
 };
 
-const TEMPORARY: &str = "Remote Debugger - Temporary WAN TCP";
 const TCP: i32 = 45832;
-const CALLBACK: i32 = 45834;
-
-fn lease_port(args: &Value, standby: bool) -> Option<i32> {
-    let parameters = args.as_object()?;
-    if parameters
-        .keys()
-        .any(|key| !matches!(key.as_str(), "local" | "controller" | "phoneCallback"))
-    {
-        return None;
-    }
-    match parameters.get("phoneCallback") {
-        None => Some(TCP),
-        Some(Value::Bool(true)) if standby => Some(CALLBACK),
-        _ => None,
-    }
-}
-
-/// # Safety
-/// Caller lends the original request arguments for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_firewall_port(data: *const u8, len: usize, standby: i32) -> i32 {
-    unsafe { bytes(data, len) }
-        .and_then(|b| serde_json::from_slice(b).ok())
-        .and_then(|args| lease_port(&args, standby == 1))
-        .unwrap_or(0)
-}
-
-fn interface(local: Ipv4Addr) -> Option<u32> {
-    let mut index = None;
-    // The adapter list and its address records borrow a single snapshot.
-    visit_adapters(GAA_FLAG_SKIP_DNS_SERVER, |adapter| unsafe {
-        if adapter.OperStatus == IfOperStatusUp {
-            let mut next = adapter.FirstUnicastAddress;
-            while let Some(row) = next.as_ref() {
-                if ip(&row.Address) == Some(IpAddr::V4(local)) {
-                    if index.is_some() {
-                        return Err(1);
-                    }
-                    index = Some(adapter.Anonymous1.Anonymous.IfIndex);
-                    break;
-                }
-                next = row.Next;
-            }
-        }
-        Ok(false)
-    })
-    .ok()?;
-    index.filter(|i| *i != 0)
-}
 
 struct Apartment(bool);
 impl Drop for Apartment {
@@ -87,193 +25,221 @@ impl Drop for Apartment {
     }
 }
 
-fn update(target: Option<(&str, Ipv4Addr, Ipv4Addr, i32)>) -> Result<()> {
-    // The CLR may already have initialized this thread in either apartment.
+// Older releases could leave this temporary lease behind after a crash.
+// Never create it on behalf of a client.
+pub(crate) fn clear_lease() -> io::Result<()> {
+    policy(|rules| {
+        match unsafe { rules.Remove(&BSTR::from("Remote Debugger - Temporary WAN TCP")) } {
+            Err(err) if err.code().0 as u32 == 0x80070002 => Ok(()),
+            result => result,
+        }
+    })
+}
+
+const RULES: [(&str, i32, i32); 2] = [("TCP", 6, TCP), ("UDP", 17, 45833)];
+
+fn receiver(path: &Path) -> io::Result<File> {
+    let p = Paths::system()?;
+    durable::safe(path)?;
+    let held = pin_file(path)?;
+    if path == p.app() {
+        Product::inspect(path, PUBLISHER)?;
+    } else if path != trial::receiver_path(&p)
+        || SignedImageIdentity::inspect(path, PUBLISHER)?.original != "RemoteDebugger.Standby.exe"
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(held)
+}
+
+fn policy<T>(call: impl FnOnce(&INetFwRules) -> Result<T>) -> io::Result<T> {
+    // COM protects the rules collection, and all objects die before uninitializing.
     unsafe {
         let status = CoInitializeEx(None, COINIT_MULTITHREADED);
         if status != RPC_E_CHANGED_MODE {
-            status.ok()?;
+            status.ok().map_err(io::Error::other)?;
         }
         let _apartment = Apartment(status.is_ok());
-        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
-        let rules = policy.Rules()?;
-        let name = BSTR::from(TEMPORARY);
-        let Some((app, local, remote, port)) = target else {
-            return rules.Remove(&name);
-        };
-        let index = interface(local).ok_or(E_ACCESSDENIED)?;
-        let locator: ISWbemLocator = CoCreateInstance(&SWbemLocator, None, CLSCTX_INPROC_SERVER)?;
-        let empty = BSTR::new();
-        let cim = locator.ConnectServer(
-            &BSTR::from("."),
-            &BSTR::from(r"root\StandardCimv2"),
-            &empty,
-            &empty,
-            &empty,
-            &empty,
-            0,
-            None,
-        )?;
-        let query = format!(
-            "SELECT InterfaceIndex FROM MSFT_NetConnectionProfile WHERE InterfaceIndex = {index} AND NetworkCategory = 1 AND IPv4Connectivity > 0"
-        );
-        let matches = cim.ExecQuery(
-            &BSTR::from(query.as_str()),
-            &BSTR::from("WQL"),
-            wbemFlagReturnImmediately.0,
-            None,
-        )?;
-        if matches.Count()? != 1
-            || policy.get_FirewallEnabled(NET_FW_PROFILE2_PRIVATE)? != VARIANT_TRUE
-            || policy.get_DefaultInboundAction(NET_FW_PROFILE2_PRIVATE)? != NET_FW_ACTION_BLOCK
-        {
-            return Err(E_ACCESSDENIED.into());
-        }
+        let manager: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)
+            .map_err(io::Error::other)?;
+        call(&manager.Rules().map_err(io::Error::other)?).map_err(io::Error::other)
+    }
+}
+
+fn existing(rules: &INetFwRules, name: &BSTR) -> Result<Option<INetFwRule>> {
+    match unsafe { rules.Item(name) } {
+        Ok(rule) => Ok(Some(rule)),
+        Err(err) if err.code().0 as u32 == 0x80070002 => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn path_eq(value: &BSTR, path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|p| value.to_string().eq_ignore_ascii_case(p))
+}
+
+fn enabled(rule: &INetFwRule, protocol: i32, port: i32) -> Result<bool> {
+    unsafe {
+        Ok(rule.Protocol()? == protocol
+            && rule.Enabled()? == VARIANT_TRUE
+            && rule.Direction()? == NET_FW_RULE_DIR_IN
+            && rule.Action()? == NET_FW_ACTION_ALLOW
+            && rule.Profiles()? == NET_FW_PROFILE2_PRIVATE.0
+            && rule.LocalPorts()? == port.to_string().as_str()
+            && rule
+                .RemoteAddresses()?
+                .to_string()
+                .eq_ignore_ascii_case("LocalSubnet")
+            && rule.ServiceName()?.is_empty())
+    }
+}
+
+fn add(rules: &INetFwRules, name: &BSTR, program: &BSTR, protocol: i32, port: i32) -> Result<()> {
+    unsafe {
         let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
-        rule.SetName(&name)?;
-        rule.SetApplicationName(&BSTR::from(app))?;
-        rule.SetProfiles(NET_FW_PROFILE2_PRIVATE.0)?;
+        rule.SetName(name)?;
+        rule.SetApplicationName(program)?;
         rule.SetDirection(NET_FW_RULE_DIR_IN)?;
-        rule.SetProtocol(NET_FW_IP_PROTOCOL_TCP.0)?;
+        rule.SetProfiles(NET_FW_PROFILE2_PRIVATE.0)?;
+        rule.SetProtocol(protocol)?;
         rule.SetLocalPorts(&BSTR::from(port.to_string().as_str()))?;
-        rule.SetLocalAddresses(&BSTR::from(local.to_string().as_str()))?;
-        rule.SetRemoteAddresses(&BSTR::from(remote.to_string().as_str()))?;
+        rule.SetRemoteAddresses(&BSTR::from("LocalSubnet"))?;
         rule.SetAction(NET_FW_ACTION_ALLOW)?;
         rule.SetEnabled(VARIANT_TRUE)?;
-        rules.Remove(&name)?;
         rules.Add(&rule)
     }
 }
 
-/// # Safety
-/// The authenticated broker lends a UTF-8 application path for the call.
-/// Zero port is reserved for cleanup of the single named lease.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_firewall_wan(
-    app: *const u8,
-    len: usize,
-    local: u32,
-    remote: u32,
-    port: i32,
-) -> i32 {
-    let target = if port == 0 {
-        None
+pub(crate) fn ready(path: &Path) -> io::Result<bool> {
+    policy(|rules| {
+        for (kind, protocol, port) in RULES {
+            let name = BSTR::from(format!("Remote Debugger - Private {kind}").as_str());
+            let Some(rule) = existing(rules, &name)? else {
+                return Ok(false);
+            };
+            if !enabled(&rule, protocol, port)?
+                || !path_eq(&unsafe { rule.ApplicationName()? }, path)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+}
+
+pub(crate) fn ensure(path: &Path) -> io::Result<()> {
+    let _image = receiver(path)?;
+    let p = Paths::system()?;
+    let program = BSTR::from(path.to_str().ok_or(io::ErrorKind::InvalidInput)?);
+    policy(|rules| {
+        for (kind, protocol, port) in RULES {
+            let name = BSTR::from(format!("Remote Debugger - Private {kind}").as_str());
+            if let Some(rule) = existing(rules, &name)? {
+                // Keep the installed rule ID and any additional restrictions.
+                // A custom rule with our display name is not an installer grant.
+                let current = unsafe { rule.ApplicationName()? };
+                if !enabled(&rule, protocol, port)?
+                    || !(path_eq(&current, p.app()) || path_eq(&current, &trial::receiver_path(&p)))
+                {
+                    return Err(E_ACCESSDENIED.into());
+                }
+                if !path_eq(&current, path) {
+                    unsafe {
+                        rule.SetApplicationName(&program)?;
+                    }
+                }
+            } else {
+                add(rules, &name, &program, protocol, port)?;
+            }
+        }
+        Ok(())
+    })?;
+    if ready(path)? {
+        Ok(())
     } else {
-        let Some(path) = unsafe { bytes(app, len) }.and_then(|b| std::str::from_utf8(b).ok())
-        else {
-            return 0;
-        };
-        if !Path::new(path).is_absolute()
-            || path.contains('\0')
-            || !matches!(port, TCP | CALLBACK)
-            || rd_network_ipv4(local) != 1
-            || rd_network_ipv4(remote) != 2
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+pub(crate) fn remove(p: &Paths) -> io::Result<()> {
+    policy(|rules| {
+        for prefix in ["Private", "Migrated LAN"] {
+            for (kind, protocol, port) in RULES {
+                let name = BSTR::from(format!("Remote Debugger - {prefix} {kind}").as_str());
+                if let Some(rule) = existing(rules, &name)? {
+                    let current = unsafe { rule.ApplicationName()? };
+                    if enabled(&rule, protocol, port)?
+                        && (path_eq(&current, p.app())
+                            || path_eq(&current, &trial::receiver_path(p)))
+                    {
+                        unsafe {
+                            rules.Remove(&name)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn unrestricted(rule: &INetFwRule, old: &Path, protocol: i32) -> Result<bool> {
+    unsafe {
+        if rule.Protocol()? != protocol
+            || rule.Enabled()? != VARIANT_TRUE
+            || rule.Direction()? != NET_FW_RULE_DIR_IN
+            || rule.Action()? != NET_FW_ACTION_ALLOW
+            || rule.Profiles()? & NET_FW_PROFILE2_PUBLIC.0 == 0
+            || !path_eq(&rule.ApplicationName()?, old)
         {
-            return 0;
+            return Ok(false);
         }
-        Some((path, local.into(), remote.into(), port))
-    };
-    i32::from(update(target).is_ok())
+        let extended: INetFwRule3 = rule.cast()?;
+        Ok(rule.LocalPorts()? == "*"
+            && rule.RemotePorts()? == "*"
+            && rule.LocalAddresses()? == "*"
+            && rule.RemoteAddresses()? == "*"
+            && rule.InterfaceTypes()? == "All"
+            && rule.Interfaces()?.is_empty()
+            && rule.ServiceName()?.is_empty()
+            && extended.SecureFlags()? == 0
+            && extended.LocalUserAuthorizedList()?.is_empty()
+            && extended.RemoteUserAuthorizedList()?.is_empty()
+            && extended.RemoteMachineAuthorizedList()?.is_empty())
+    }
 }
 
-// NetSecurity uses stable rule InstanceIDs distinct from COM display names.
-// Keep those IDs for existing installs, setup rollback and removal.
-fn private_plan(action: i32, program: &str) -> Option<String> {
-    if action == 2 {
-        return Some("$ErrorActionPreference='Stop'; Get-NetFirewallRule -Name 'RemoteDebugger-Private-TCP','RemoteDebugger-Private-UDP' -ErrorAction SilentlyContinue | Remove-NetFirewallRule".to_owned());
+pub(crate) fn migrate(p: &Paths, expected: &str) -> io::Result<()> {
+    let path = trial::receiver_path(p);
+    let held = receiver(&path)?;
+    if rd_update_job::digest(&held)? != expected {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    if !matches!(action, 0 | 1)
-        || !Path::new(program).is_absolute()
-        || program.contains(['\0', '\r', '\n'])
-    {
-        return None;
-    }
-    // PowerShell also recognizes typographic quotes. Keep the entire path
-    // outside the script grammar, including after non-ASCII folder names.
-    let mut script = format!(
-        "$ErrorActionPreference='Stop';$program=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'));$changed=$false;",
-        STANDARD.encode(program)
-    );
-    script.push_str(r#"
-function Test-Rule([string]$name,[string]$protocol,[int]$port) {
-    $rule=Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
-    if($null -eq $rule -or @($rule).Count -ne 1){return $false}
-    if($rule.Enabled -ne 'True' -or $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or $rule.Profile -ne 'Private'){return $false}
-    $app=$rule|Get-NetFirewallApplicationFilter
-    $address=$rule|Get-NetFirewallAddressFilter
-    $ports=$rule|Get-NetFirewallPortFilter
-    return ($app.Program -eq $program -and $address.RemoteAddress -contains 'LocalSubnet' -and $ports.Protocol -eq $protocol -and [int]$ports.LocalPort -eq $port)
-}
-function Test-Receiver {
-    return ((Test-Rule 'RemoteDebugger-Private-TCP' 'TCP' 45832) -and (Test-Rule 'RemoteDebugger-Private-UDP' 'UDP' 45833))
-}
-$ready=Test-Receiver
-"#);
-    if action == 1 {
-        script.push_str("if(-not $ready){Remove-NetFirewallRule -Name 'RemoteDebugger-Private-TCP','RemoteDebugger-Private-UDP' -ErrorAction SilentlyContinue;");
-        for (protocol, port) in [("TCP", TCP), ("UDP", 45833)] {
-            script.push_str(&format!("New-NetFirewallRule -Name 'RemoteDebugger-Private-{protocol}' -DisplayName 'Remote Debugger - Private {protocol}' -Direction Inbound -Action Allow -Enabled True -Profile Private -RemoteAddress LocalSubnet -Program $program -Protocol {protocol} -LocalPort {port}|Out-Null;"));
+    let program = BSTR::from(path.to_str().ok_or(io::ErrorKind::InvalidInput)?);
+    policy(|rules| unsafe {
+        let items: IEnumVARIANT = rules._NewEnum()?.cast()?;
+        let mut granted = [false; 2];
+        loop {
+            let mut item = [VARIANT::default()];
+            let mut count = 0;
+            items.Next(&mut item, &mut count).ok()?;
+            if count != 1 {
+                break;
+            }
+            let rule: INetFwRule = IDispatch::try_from(&item[0])?.cast()?;
+            for (index, (_, protocol, _)) in RULES.iter().enumerate() {
+                if !granted[index] && unrestricted(&rule, p.app(), *protocol)? {
+                    granted[index] = true;
+                }
+            }
         }
-        script.push_str("$changed=$true;$ready=Test-Receiver};");
-    }
-    script.push_str("[pscustomobject]@{ready=$ready;changed=$changed}|ConvertTo-Json -Compress");
-    Some(script)
-}
-
-/// # Safety
-/// The host copies the generated NetSecurity command before returning.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_firewall_private(
-    action: i32,
-    app: *const u8,
-    len: usize,
-    emit: Emit,
-) -> i32 {
-    let Some(path) = unsafe { bytes(app, len) }.and_then(|b| std::str::from_utf8(b).ok()) else {
-        return 0;
-    };
-    let Some(plan) = private_plan(action, path) else {
-        return 0;
-    };
-    emit(plan.as_ptr(), plan.len())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn only_fixed_purposes_and_private_subnet_rules_are_available() {
-        assert_eq!(lease_port(&json!({}), false), Some(TCP));
-        assert_eq!(
-            lease_port(&json!({"phoneCallback":true}), true),
-            Some(CALLBACK)
-        );
-        assert_eq!(lease_port(&json!({"phoneCallback":true}), false), None);
-        for bad in [
-            json!({"port":443}),
-            json!({"phoneCallback":false}),
-            json!({"phoneCallback":null}),
-        ] {
-            assert_eq!(lease_port(&bad, true), None);
+        for ((kind, protocol, port), approved) in RULES.into_iter().zip(granted) {
+            let name = BSTR::from(format!("Remote Debugger - Migrated LAN {kind}").as_str());
+            if approved && existing(rules, &name)?.is_none() {
+                add(rules, &name, &program, protocol, port)?;
+            }
         }
-        let program = r"C:\User's Folder\app.exe";
-        let probe = private_plan(0, program).unwrap();
-        assert!(
-            !probe.contains("New-NetFirewallRule") && !probe.contains("Remove-NetFirewallRule")
-        );
-        let ensure = private_plan(1, program).unwrap();
-        assert!(ensure.contains(&STANDARD.encode(program)) && !ensure.contains(program));
-        assert_eq!(
-            ensure
-                .matches("-Profile Private -RemoteAddress LocalSubnet")
-                .count(),
-            2
-        );
-        assert!(
-            ensure.contains("-Protocol TCP -LocalPort 45832")
-                && ensure.contains("-Protocol UDP -LocalPort 45833")
-        );
-        assert!(!private_plan(2, "").unwrap().contains("New-NetFirewallRule"));
-    }
+        Ok(())
+    })
 }

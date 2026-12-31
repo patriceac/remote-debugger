@@ -151,6 +151,16 @@ fn outcome(reply: &Reply<'_>, raw: &Value, op: &str) -> Value {
     result
 }
 
+// The connected interface historically treats this name as a user command.
+// Validate the receiver's restrictions for both names before forwarding.
+fn connected_operation(op: &str) -> &str {
+    if op == "maintenance.session" {
+        "command"
+    } else {
+        op
+    }
+}
+
 impl SavedScope<'_> {
     pub fn dispatch(&self, request: &Value, cancel: Arc<AtomicBool>) -> Value {
         let mut reply = Reply::for_request(request);
@@ -160,12 +170,12 @@ impl SavedScope<'_> {
             let op = request["operation"]
                 .as_str()
                 .ok_or_else(|| invalid("Expected an operation name."))?;
-            let op = if op == "maintenance.session" {
-                "command"
-            } else {
-                op
-            };
             if op.starts_with("local.") {
+                if self.root.is_some() && !self.loopback {
+                    return Err(invalid(
+                        "An isolated local workspace requires --loopback-only and --data-root.",
+                    ));
+                }
                 let scope = if self.loopback {
                     Some(
                         self.root
@@ -186,23 +196,28 @@ impl SavedScope<'_> {
                 return super::connected(request, self.root.unwrap_or(self.default_root), &cancel)
                     .unwrap();
             }
-            let input = validate(op, request)?;
+            if self.loopback {
+                return Err(invalid(
+                    "An isolated local workspace cannot open a remote connection.",
+                ));
+            }
+            let input = validate(connected_operation(op), request)?;
             let expected = reply.target.as_deref().unwrap_or_default();
             if !(rd_local_api::remote_id(expected) || (op == "status" && expected.is_empty())) {
                 return Err(invalid("Call remote_status first and supply its targetId."));
             }
             // Re-read the protected connection for every worker line. Never
             // reload between the status check and the operation it authorizes.
-            let worker_root = if self.worker {
+            let scope = if self.worker {
                 Some(
                     self.root
                         .or_else(|| self.config.parent())
                         .ok_or_else(|| invalid("Missing controller root."))?,
                 )
             } else {
-                None
+                self.root
             };
-            let client = SavedClient::load(self.config, worker_root)?;
+            let client = SavedClient::load(self.config, scope)?;
             if !expected.is_empty()
                 && expected.split_once('.').map(|x| x.0) != Some(client.connection_id().as_str())
             {
@@ -319,6 +334,12 @@ impl SavedScope<'_> {
         if !phone && state["ready"] != true {
             return Err(io::ErrorKind::NotConnected.into());
         }
+        if !phone {
+            let tools = rd_controller::ToolAvailability::from_heartbeat(hb);
+            tools.require(op)?;
+            tools.require(connected_operation(op))?;
+        }
+        let op = connected_operation(op);
         if matches!(op, "upload" | "download") {
             let local = Path::new(text(&args, "localPath")?);
             let remote = text(&args, "remotePath")?;
@@ -385,6 +406,16 @@ mod tests {
             assert_eq!(run(op, args)["error"], "invalid_request", "{op}");
         }
         assert_eq!(run("status", json!({}))["error"], "not_connected");
+        for (loopback, op) in [(true, "status"), (false, "local.status")] {
+            let scoped = SavedScope {
+                loopback,
+                root: Some(&dir),
+                ..client
+            };
+            let request = json!({"id":crate::request_id().unwrap(), "operation":op});
+            let reply = scoped.dispatch(&request, Arc::new(AtomicBool::new(false)));
+            assert_eq!(reply["error"], "invalid_request");
+        }
     }
     #[test]
     fn successful_transport_requires_command_exit_or_gesture_acceptance() {

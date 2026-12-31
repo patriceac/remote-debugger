@@ -6,6 +6,8 @@ impl View {
     pub fn readiness(&self) -> &'static str {
         if self.presence.receiving {
             "PcBeingAssisted"
+        } else if self.presence.pairing_code.is_some() {
+            "ShareCode"
         } else if self.support_disabled() {
             "AdminMaintenanceDisabled"
         } else if self.presence.ready {
@@ -98,6 +100,8 @@ impl View {
             lw - 62,
             if self.presence.receiving {
                 "ConnectionStaysVisible"
+            } else if self.presence.pairing_code.is_some() {
+                "EnterCodeOnController"
             } else if ready {
                 "GiveWaiting"
             } else if self.support_disabled() {
@@ -118,6 +122,15 @@ impl View {
             let height = c.measure(&state, 14, false, lw).1;
             c.text(Rect(x, top, lw, height), &state, 14, false, p.text, WRAP);
             top + height + 28
+        } else if let Some(code) = &self.presence.pairing_code {
+            let top = rule + 26;
+            c.text(Rect(x, top, lw, 65), code, 40, true, p.text, LEFT);
+            top + 92
+        } else if let Some(warning) = &self.presence.warning {
+            let top = rule + 26;
+            let height = c.measure(warning, 16, false, lw).1;
+            c.text(Rect(x, top, lw, height), warning, 16, false, p.text, WRAP);
+            top + height + 24
         } else {
             let mut step = label(x, rule + 26, lw, "GiveConnectHeading", 25, true, p.text) + 24;
             for i in [1, 2] {

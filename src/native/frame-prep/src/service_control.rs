@@ -1,35 +1,22 @@
 //! Only the provisioned support broker is controllable. Standby is read-only.
-#[path = "../../update-job/src/registration.rs"]
-mod registration;
-
 use crate::user_context::folder;
-use registration::{BROKER, STANDBY, wide};
-use std::{
-    io,
-    path::PathBuf,
-    ptr::{null, null_mut},
-    slice, thread,
-    time::{Duration, Instant},
-};
+use rd_update_job::service::{BROKER, STANDBY};
+use std::{io, path::PathBuf, ptr::null, slice};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_INVALID_DATA, ERROR_SERVICE_ALREADY_RUNNING,
-        ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, ERROR_TIMEOUT, HANDLE, LocalFree,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE, LocalFree,
     },
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
-    Security::{Authorization::*, *},
-    Storage::FileSystem::DELETE,
-    System::{Services::*, Threading::WaitForSingleObject},
+    System::Services::*,
     UI::Shell::{CommandLineToArgvW, FOLDERID_ProgramFiles},
 };
 
-fn support() -> io::Result<PathBuf> {
-    Ok(folder(&FOLDERID_ProgramFiles)?.join(r"RemoteDebugger\Support"))
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
 }
 
-fn error(e: io::Error) -> i32 {
-    e.raw_os_error().unwrap_or(ERROR_INVALID_DATA as i32)
+fn support() -> io::Result<PathBuf> {
+    Ok(folder(&FOLDERID_ProgramFiles)?.join(r"RemoteDebugger\Support"))
 }
 
 fn check(ok: i32) -> io::Result<()> {
@@ -45,104 +32,6 @@ impl Drop for Local {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };
     }
-}
-
-fn with_query_access(sddl: &str) -> io::Result<Option<String>> {
-    let mut descriptor = null_mut();
-    check(unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(sddl).as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            null_mut(),
-        )
-    })?;
-    let descriptor = Local(descriptor);
-    let (mut acl, mut present) = (null_mut(), 0);
-    check(unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut 0) })?;
-    if present == 0 || acl.is_null() {
-        return Ok(None);
-    }
-    let query = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS;
-    // The Windows parser owns and validates the ACE data until descriptor drops.
-    for index in 0..unsafe { (*acl).AceCount } {
-        let mut ptr = null_mut();
-        check(unsafe { GetAce(acl, index.into(), &mut ptr) })?;
-        let header = unsafe { &*ptr.cast::<ACE_HEADER>() };
-        const ACCESS_ALLOWED: u8 = 0;
-        if header.AceType != ACCESS_ALLOWED || u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
-            continue;
-        }
-        let ace = ptr.cast::<ACCESS_ALLOWED_ACE>();
-        if unsafe {
-            (*ace).Mask & query == query
-                && IsWellKnownSid((&raw mut (*ace).SidStart).cast(), WinInteractiveSid) != 0
-        } {
-            return Ok(None);
-        }
-    }
-    // Extract just the DACL, preserving custom rules and their original order.
-    let (mut text, mut len) = (null_mut(), 0);
-    check(unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor.0,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut text,
-            &mut len,
-        )
-    })?;
-    let _owned = Local(text.cast());
-    let dacl = String::from_utf16(unsafe { slice::from_raw_parts(text, len as usize) })
-        .map_err(|_| io::ErrorKind::InvalidData)?;
-    Ok(Some(format!(
-        "{}(A;;CCLC;;;IU)",
-        dacl.trim_end_matches('\0')
-    )))
-}
-
-fn ensure_query_access() -> io::Result<()> {
-    let result = registration::sc("sdshow")?.output()?;
-    if !result.status.success() {
-        return Err(io::Error::from_raw_os_error(
-            result.status.code().unwrap_or(1),
-        ));
-    }
-    let current = std::str::from_utf8(&result.stdout).map_err(|_| io::ErrorKind::InvalidData)?;
-    if let Some(updated) = with_query_access(current.trim())? {
-        let status = registration::sc("sdset")?.arg(updated).output()?.status;
-        if !status.success() {
-            return Err(io::Error::from_raw_os_error(status.code().unwrap_or(1)));
-        }
-    }
-    Ok(())
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_query_access() -> i32 {
-    ensure_query_access().map_or_else(error, |_| 0)
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_standby() -> i32 {
-    match support().and_then(|path| registration::standby(&path)) {
-        Ok(value) => i32::from(value),
-        Err(e) => -error(e),
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "system" fn rd_service_configure(sid: *const u16, len: i32) -> i32 {
-    if sid.is_null() || !(1..=184).contains(&len) {
-        return ERROR_INVALID_DATA as i32;
-    }
-    // The host supplies the canonical, length-delimited SecurityIdentifier.
-    let Ok(sid) = String::from_utf16(unsafe { slice::from_raw_parts(sid, len as usize) }) else {
-        return ERROR_INVALID_DATA as i32;
-    };
-    support()
-        .and_then(|path| registration::configure(&path, &sid))
-        .map_or_else(error, |_| 0)
 }
 
 struct Service(SC_HANDLE);
@@ -230,7 +119,7 @@ fn attest(
         }
 }
 
-fn inspect(standby: bool, pid: u32) -> io::Result<()> {
+pub(super) fn inspect(standby: bool, pid: u32) -> io::Result<()> {
     let (name, image) = if standby {
         (STANDBY, "RemoteDebugger.Standby.exe")
     } else {
@@ -277,14 +166,6 @@ fn inspect(standby: bool, pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_inspect(standby: i32, pid: i32) -> i32 {
-    if !matches!(standby, 0 | 1) || pid <= 0 {
-        return ERROR_ACCESS_DENIED as i32;
-    }
-    inspect(standby == 1, pid as u32).map_or_else(error, |_| 0)
-}
-
 fn start() -> io::Result<()> {
     let service = Service::open(BROKER, SERVICE_START)?;
     check(unsafe { StartServiceW(service.0, 0, null()) })
@@ -307,16 +188,12 @@ fn step(state: u32, requested: bool) -> Step {
     }
 }
 
-fn ensure_running(cancel: HANDLE) -> io::Result<()> {
+pub(super) fn ensure_running(wait: impl Fn(u32) -> io::Result<()>) -> io::Result<()> {
     let service = Service::open(BROKER, SERVICE_QUERY_STATUS)?;
     let mut requested = false;
     let mut delay = 0;
     loop {
-        match unsafe { WaitForSingleObject(cancel, delay) } {
-            WAIT_OBJECT_0 => return Err(io::Error::from_raw_os_error(ERROR_CANCELLED as i32)),
-            WAIT_TIMEOUT => (),
-            _ => return Err(io::Error::last_os_error()),
-        }
+        wait(delay)?;
         match step(service.status()?.dwCurrentState, requested) {
             Step::Ready => return Ok(()),
             Step::Start => {
@@ -338,89 +215,9 @@ fn ensure_running(cancel: HANDLE) -> io::Result<()> {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_ensure_running(cancel: HANDLE) -> i32 {
-    ensure_running(cancel).map_or_else(error, |_| 0)
-}
-
-fn wait_for(service: &Service, target: u32, seconds: u64) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    while Instant::now() < deadline {
-        let state = service.status()?.dwCurrentState;
-        if state == target {
-            return Ok(());
-        }
-        if target == SERVICE_RUNNING && state != SERVICE_START_PENDING {
-            return Err(io::Error::from_raw_os_error(
-                ERROR_SERVICE_NOT_ACTIVE as i32,
-            ));
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    Err(io::Error::from_raw_os_error(ERROR_TIMEOUT as i32))
-}
-
-fn stop_existing() -> io::Result<()> {
-    let service = match Service::open(BROKER, SERVICE_QUERY_STATUS | SERVICE_STOP) {
-        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => return Ok(()),
-        result => result?,
-    };
-    match service.status()?.dwCurrentState {
-        SERVICE_STOPPED => return Ok(()),
-        SERVICE_STOP_PENDING => (),
-        _ => {
-            if let Err(e) = check(unsafe {
-                ControlService(
-                    service.0,
-                    SERVICE_CONTROL_STOP,
-                    &mut SERVICE_STATUS::default(),
-                )
-            }) && e.raw_os_error() != Some(ERROR_SERVICE_NOT_ACTIVE as i32)
-            {
-                return Err(e);
-            }
-        }
-    }
-    wait_for(&service, SERVICE_STOPPED, 30)
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_stop_existing() -> i32 {
-    stop_existing().map_or_else(error, |_| 0)
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_remove() -> i32 {
-    match Service::open(BROKER, DELETE) {
-        Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => 0,
-        Err(e) => error(e),
-        Ok(service) => check(unsafe { DeleteService(service.0) }).map_or_else(error, |_| 0),
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_start() -> i32 {
-    start().map_or_else(error, |_| 0)
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn rd_service_wait_ready() -> i32 {
-    Service::open(BROKER, SERVICE_QUERY_STATUS)
-        .and_then(|service| wait_for(&service, SERVICE_RUNNING, 60))
-        .map_or_else(error, |_| 0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn interactive_access_adds_only_query_rights_once_and_preserves_custom_rules() {
-        let original = "D:(D;;WP;;;IU)(A;;RP;;;LS)(A;;CCLCRPRC;;;SY)";
-        let updated = with_query_access(original).unwrap().unwrap();
-        assert_eq!(updated, format!("{original}(A;;CCLC;;;IU)"));
-        assert_eq!(with_query_access(&updated).unwrap(), None);
-    }
-
     #[test]
     fn pipe_must_match_running_system_service_and_exact_command() {
         let status = SERVICE_STATUS_PROCESS {

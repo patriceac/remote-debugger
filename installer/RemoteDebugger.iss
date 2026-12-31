@@ -1,4 +1,4 @@
-#ifndef AppVersion
+﻿#ifndef AppVersion
   #error AppVersion must be supplied by scripts\Build-Installer.ps1
 #endif
 #ifdef NativeStandby
@@ -13,9 +13,6 @@
 #ifdef NativeDesktopDir
   #ifndef NativeStandby
     #error The native desktop requires the signed machine-local Windows trial
-  #endif
-  #ifdef TrialBootstrap
-    #error The desktop dogfood build must not be used by the remote setup
   #endif
 #endif
 
@@ -48,11 +45,7 @@ OutputDir=..\artifacts\dogfood\0127\guarded\installer
 #else
 OutputDir=..\artifacts\dogfood\0127\installer
 #endif
-#ifdef TrialBootstrap
-OutputBaseFilename=RemoteDebugger-{#AppVersion}-PC-YOLANDE2-Trial-Setup
-#else
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Local-Trial-Setup
-#endif
 #else
 OutputDir=..\artifacts\installer
 #ifdef RelayProfilePath
@@ -61,9 +54,9 @@ OutputBaseFilename=RemoteDebugger-{#AppVersion}-Private-Setup
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Setup
 #endif
 #endif
-SetupIconFile=..\src\RemoteDebugger\Assets\RemoteDebugger.ico
+SetupIconFile=..\src\native\assets\RemoteDebugger.ico
 UninstallDisplayIcon={app}\{#AppExeName}
-#if defined(TrialBootstrap) || defined(NativeDesktopDir)
+#ifdef NativeDesktopDir
 Compression=lzma2/fast
 #else
 Compression=lzma2/ultra64
@@ -102,14 +95,6 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "{#RelayProfilePath}"; DestDir: "{app}"; DestName: "RemoteDebugger-Internet.rdrelay"; Flags: ignoreversion deleteafterinstall
 #endif
 #ifdef NativeStandby
-#ifndef FirewallRepair
-  #error The Rust trial requires the signed LAN repair helper
-#endif
-Source: "{#FirewallRepair}"; DestName: "RemoteDebugger-LAN-Repair.exe"; Flags: dontcopy noencryption
-#ifdef TrialBootstrap
-Source: "{#TrialBootstrap}"; DestName: "RemoteDebugger-TrialBootstrap.exe"; Flags: dontcopy noencryption
-Source: "{#TrialBootstrap}"; DestDir: "{app}"; DestName: "RemoteDebugger-TrialDesktopCheck.exe"; Flags: ignoreversion deleteafterinstall; Permissions: users-readexec
-#endif
 Source: "{#ReleaseDir}\RemoteDebugger.exe"; DestName: "RemoteDebugger-InstallerHelper.exe"; Flags: dontcopy noencryption
 Source: "{#ReleaseDir}\RemoteDebugger.publisher.cer"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef NativeDesktopDir
@@ -196,13 +181,6 @@ var
   Helper: String;
 begin
   Helper := InstallerHelperPath();
-#ifdef TrialBootstrap
-  if Pos('--installer-begin-upgrade ', Arguments) = 1 then
-  begin
-    ExtractTemporaryFile('RemoteDebugger-TrialBootstrap.exe');
-    Helper := ExpandConstant('{tmp}\RemoteDebugger-TrialBootstrap.exe');
-  end;
-#endif
   Result := Exec(Helper, Arguments, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
 #ifdef NativeDesktopDir
   TrialDesktopOpen := Result and (ResultCode = 9) and (Pos('--installer-begin-upgrade ', Arguments) = 1);
@@ -233,11 +211,7 @@ begin
   Result := '';
   InstalledPath := ExpandConstant('{autopf}\RemoteDebugger\{#AppExeName}');
 #ifdef NativeStandby
-#ifdef TrialBootstrap
-  if (CompareText(GetComputerNameString, 'PC-YOLANDE2') <> 0) or
-#else
   if (CompareText(GetComputerNameString, 'PC-PATRICE') <> 0) or
-#endif
      not FileExists(InstalledPath) or
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Support\RemoteDebugger.Support.exe')) or
      not FileExists(ExpandConstant('{commonappdata}\RemoteDebugger\Support\platform.json')) or
@@ -245,11 +219,7 @@ begin
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\enrolled.txt')) or
      not FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\ready.json')) then
   begin
-#ifdef TrialBootstrap
-    Result := 'This local trial requires the existing enrolled installation on PC-YOLANDE2.';
-#else
     Result := 'This local trial requires the existing enrolled installation on PC-PATRICE.';
-#endif
     Exit;
   end;
   if FileExists(ExpandConstant('{autopf}\RemoteDebugger\Updater\applying.json')) then
@@ -331,17 +301,6 @@ begin
         '--support-refresh', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
-#ifdef TrialBootstrap
-      { An alternate Windows user cannot read the registered owner's protected
-        service files. Verify them in Setup and check the desktop as that user. }
-      Probe := ExpandConstant('{tmp}\RemoteDebugger-TrialBootstrap.exe');
-      if not Exec(Probe, '--verify-machine ' + IntToStr(GetCurrentProcessId()),
-        ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-        RaiseException(CustomMessage('SupportSetupFailed') + ' (machine ' + IntToStr(ResultCode) + ')');
-      if not ExecAsOriginalUser(ExpandConstant('{app}\RemoteDebugger-TrialDesktopCheck.exe'), '--verify-desktop',
-        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-        RaiseException(CustomMessage('SupportSetupFailed') + ' (desktop ' + IntToStr(ResultCode) + ')');
-#else
       Probe := '--installer-check-upgrade';
 #ifdef RelayProfilePath
       Probe := Probe + ' "' + ExpandConstant('{app}\RemoteDebugger-Internet.rdrelay') + '"';
@@ -350,7 +309,6 @@ begin
         Probe, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         RaiseException(CustomMessage('SupportSetupFailed'));
       if ResultCode <> 0 then RaiseException(CustomMessage('SupportSetupFailed'));
-#endif
 #ifdef NativeDesktopDir
       { Check the new app, desktop, and codecs under the actual Windows user.
         An error here still belongs to the installer's rollback transaction. }
@@ -362,10 +320,9 @@ begin
         RaiseException(CustomMessage('SupportSetupFailed'));
       UpgradePending := False;
 #ifdef NativeStandby
-      ExtractTemporaryFile('RemoteDebugger-LAN-Repair.exe');
-      if not Exec(ExpandConstant('{tmp}\RemoteDebugger-LAN-Repair.exe'), '', ExpandConstant('{sys}'),
+      if not Exec(ExpandConstant('{app}\{#AppExeName}'), '--installer-repair-lan', ExpandConstant('{app}'),
         SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-        RaiseException('Remote Debugger was installed but LAN permission migration failed. Run RemoteDebugger-LAN-Repair.exe.');
+        RaiseException('Remote Debugger was installed but LAN permission migration failed. Run setup again to repair it.');
 #endif
 #ifdef AdminCredentialPath
       ApplyControllerMode();
@@ -426,20 +383,8 @@ end;
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
-#ifdef NativeStandby
-  Policy, Rules: Variant;
-#endif
 begin
   Result := Exec(ExpandConstant('{app}\{#AppExeName}'), '--support-uninstall', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := Result and (ResultCode = 0);
-#ifdef NativeStandby
-  if Result then
-  begin
-    Policy := CreateOleObject('HNetCfg.FwPolicy2');
-    Rules := Policy.Rules;
-    Rules.Remove('Remote Debugger - Migrated LAN TCP');
-    Rules.Remove('Remote Debugger - Migrated LAN UDP');
-  end;
-#endif
   if not Result then SuppressibleMsgBox('Protected support could not be removed. Finish any active update and retry uninstall.', mbError, MB_OK, IDOK);
 end;

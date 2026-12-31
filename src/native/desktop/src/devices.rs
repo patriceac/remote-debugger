@@ -1,5 +1,6 @@
 //! Device-specific controls for the existing Take control page. Settings
 //! use the selected fingerprint, never the displayed name or a row index.
+mod incidents;
 use crate::{
     App, Event, clipboard,
     draw::*,
@@ -245,6 +246,7 @@ pub struct Devices {
     settings: DeviceOptions,
     suggested_mac: String,
     errors: Vec<Value>,
+    incidents: incidents::Log,
     wake_error: Option<&'static str>,
 }
 
@@ -588,6 +590,7 @@ impl App {
             let busy = d.wake_busy;
             *d = Devices {
                 search: std::mem::take(&mut d.search),
+                incidents: std::mem::take(&mut d.incidents),
                 hints: std::mem::take(&mut d.hints),
                 tips: std::mem::take(&mut d.tips),
                 fingerprint: id,
@@ -627,6 +630,7 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let settings = client.device_options(&peer);
+            let _ = incidents::prune(&root, time::OffsetDateTime::now_utc());
             let errors =
                 rd_desktop_cli::recent_errors(&root, &fingerprint, &peer.host, &peer.support_id)
                     .unwrap_or_default();
@@ -979,78 +983,41 @@ impl App {
 
 impl App {
     pub fn device_failure(&mut self, name: &'static str, error: &io::Error) {
-        if self.isolated
-            || self.closing
-            || self.view.status.ending
-            || !matches!(
-                name,
-                "synchronization_failed"
-                    | "stream_failed"
-                    | "stream_interrupted"
-                    | "connection_lost"
-            )
-            || error.kind() == io::ErrorKind::Interrupted
-        {
+        if self.isolated || self.closing || self.view.status.ending {
             return;
         }
         let Some(peer) = self.active_peer.as_ref() else {
             return;
         };
-        let now = time::OffsetDateTime::now_utc();
-        let Ok(at) = now.format(&time::format_description::well_known::Rfc3339) else {
+        let failure = incidents::Failure {
+            name,
+            error,
+            machine: &peer.host,
+            peer: &peer.fingerprint,
+            session: self.local.generation,
+            route: &self.view.status.route,
+            connected: self.view.status.connected,
+            signing_in: self
+                .playback
+                .as_ref()
+                .and_then(|p| p.picture.as_ref())
+                .is_some_and(|p| p.signed_out),
+        };
+        let d = &mut self.view.devices;
+        let Some(record) =
+            d.incidents
+                .record(&self.view.root, failure, time::OffsetDateTime::now_utc())
+        else {
             return;
         };
-        let mut bytes = [0u8; 16];
-        if getrandom::fill(&mut bytes).is_err() {
-            return;
-        }
-        let id = format!("{:032x}", u128::from_be_bytes(bytes));
-        let code = rd_controller::remote_error_code(error).or(match error.kind() {
-            io::ErrorKind::TimedOut => Some("timeout"),
-            io::ErrorKind::PermissionDenied => Some("access_denied"),
-            _ => None,
-        });
-        let signed_out = self
-            .playback
-            .as_ref()
-            .and_then(|p| p.picture.as_ref())
-            .is_some_and(|p| p.signed_out);
-        let context = serde_json::json!({"machine":peer.host,"role":"controller","version":VERSION,
-            "peerFingerprint":peer.fingerprint,"route":self.view.status.route,"connected":self.view.status.connected,
-            "signingIn":signed_out});
-        let item = serde_json::json!({"at":at,"name":name,"context":context,"errorCode":code});
-        let record = serde_json::json!({"id":id,"firstSeen":at,"lastSeen":at,"occurrences":1,"failure":item,"history":[item]});
-        let d = &mut self.view.devices;
         if peer.fingerprint == d.fingerprint {
             d.revision = d.revision.wrapping_add(1);
             d.loading = false;
-            d.errors.insert(0, record.clone());
+            d.errors.retain(|old| old["id"] != record["id"]);
+            d.errors.insert(0, record);
             d.errors.truncate(2);
             self.view.errors = true;
         }
-        let directory = self.view.root.join("support-reports");
-        let file = format!(
-            "{:04}{:02}{:02}-incident-{id}.json",
-            now.year(),
-            now.month() as u8,
-            now.day()
-        );
-        std::thread::spawn(move || {
-            use std::{fs, os::windows::fs::MetadataExt};
-            if fs::create_dir_all(&directory).is_err()
-                || !fs::symlink_metadata(&directory).is_ok_and(|m| {
-                    m.is_dir()
-                        && m.file_attributes()
-                            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-                            == 0
-                })
-            {
-                return;
-            }
-            if let Ok(output) = fs::File::create_new(directory.join(file)) {
-                let _ = serde_json::to_writer(output, &record);
-            }
-        });
     }
 
     pub fn device_key(&mut self, k: u16) -> bool {

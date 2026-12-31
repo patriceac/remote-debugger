@@ -19,7 +19,7 @@ CloseApplications=no
 WizardStyle=modern
 OutputDir=..\artifacts\installer
 OutputBaseFilename=RemoteDebugger-{#AppVersion}-Controller-Setup
-SetupIconFile=..\src\RemoteDebugger\Assets\RemoteDebugger.ico
+SetupIconFile=..\src\native\assets\RemoteDebugger.ico
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=Remote Debugger controller settings
 

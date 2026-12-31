@@ -17,7 +17,7 @@ fn main() {
             )
         }
         None if env::var("PROFILE").unwrap() == "release" => panic!(
-            "Set RD_UPDATER_JOB to the signed NativeUpdateJob executable before building a release"
+            "Set RD_UPDATER_JOB to the signed RemoteDebugger.UpdateJob.exe before building a release"
         ),
         None => String::new(), // Unpinned debug tests cannot start the service.
     };

@@ -3,34 +3,27 @@
 #[path = "../../update-job/src/acl.rs"]
 mod acl;
 mod broker;
-mod cache;
-mod cim;
-mod console;
 mod delivery;
 mod dispatch;
 mod peer;
 mod pipe_io;
-mod power_execution;
 mod power_journal;
-mod attention;
+mod runtime;
 mod service_launch;
-mod share;
 mod standby;
 mod startup;
 mod supervisor;
 mod update_check;
-#[cfg(test)]
-#[path = "../../frame-prep/src/update_client.rs"]
-mod update_client;
 mod updater;
 #[path = "../../desktop-cli/src/account.rs"]
 mod user_context;
 mod wire;
-mod wts;
+pub mod wts;
 use std::{
     ffi::OsString,
+    io,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -49,57 +42,46 @@ use windows_service::{
 const NAME: &str = "RemoteDebuggerSupport";
 const FAILED: u32 = 1064;
 const INTERVAL: Duration = Duration::from_secs(2);
-type Host = extern "system" fn(u32, u32, i32) -> i32;
-static HOST: Mutex<Option<Host>> = Mutex::new(None);
+pub use dispatch::{Job, interactive_admin};
+pub use runtime::{Caller, Event, Fact, Host, request_active};
+pub use runtime::{active_admin, registered_console, start_registered_receiver};
+pub use standby::{drain_deliveries, pending_deliveries, push_delivery, reset_deliveries};
+pub use supervisor::Standby;
+static HOST: Mutex<Option<Arc<dyn Host>>> = Mutex::new(None);
 static SESSION: AtomicU64 = AtomicU64::new(1);
 define_windows_service!(start, service_main);
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_session_generation() -> u64 {
+pub fn generation() -> u64 {
     SESSION.load(Ordering::Acquire)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u32)]
 enum Action {
-    Start = 1,
+    Start,
     ClearWan,
-    RecoverPower,
     Listen,
     Supervise,
     Standby,
     Background,
-    ResetShares,
     Session,
-    PowerSession,
     Probe,
     KeepActive,
     Park,
     NotifyShutdown,
     Cancel,
     Drain,
-    StopPower,
     StopWorkers,
-    StopUpdates,
     Release,
 }
 
-const STARTUP: [Action; 6] = [
+const STARTUP: [Action; 5] = [
     Action::ClearWan,
-    Action::RecoverPower,
     Action::Listen,
     Action::Supervise,
     Action::Standby,
     Action::Background,
 ];
-const CHANGE: [Action; 3] = [Action::ResetShares, Action::Session, Action::PowerSession];
-const CLEANUP: [Action; 5] = [
-    Action::Drain,
-    Action::ClearWan,
-    Action::StopPower,
-    Action::StopWorkers,
-    Action::StopUpdates,
-];
+const CLEANUP: [Action; 3] = [Action::Drain, Action::ClearWan, Action::StopWorkers];
 
 fn status(state: ServiceState, code: u32) -> ServiceStatus {
     use ServiceState::*;
@@ -153,9 +135,12 @@ fn serve(
                     break;
                 }
                 Ok(ServiceControl::SessionChange(c)) => {
-                    if !CHANGE.into_iter().all(|step| {
-                        host(step, c.reason.to_raw(), c.notification.session_id as i32) == 0
-                    }) {
+                    if host(
+                        Action::Session,
+                        c.reason.to_raw(),
+                        c.notification.session_id as i32,
+                    ) != 0
+                    {
                         break;
                     }
                 }
@@ -180,29 +165,27 @@ fn serve(
         }
     }
     report(StopPending, 0);
-    // Only Windows shutdown preserves a pending restart. Cancellation also
-    // releases the token source allocated before a failed host constructor.
     // Never let one failed watcher skip the remaining cleanup callbacks.
-    let mut finish = |step, id| {
-        if host(step, 0, id) != 0 {
+    let mut finish = |step| {
+        if host(step, 0, 0) != 0 {
             code = FAILED;
         }
     };
     if shutdown {
-        finish(Action::NotifyShutdown, 0);
+        finish(Action::NotifyShutdown);
     }
-    finish(Action::Cancel, 0);
+    finish(Action::Cancel);
     if created {
         for step in CLEANUP {
-            finish(step, i32::from(shutdown && step == Action::StopPower));
+            finish(step);
         }
     }
-    finish(Action::Release, 0);
+    finish(Action::Release);
     report(Stopped, code);
 }
 
 fn service_main(_: Vec<OsString>) {
-    let Some(host) = HOST.lock().ok().and_then(|slot| *slot) else {
+    let Some(host) = HOST.lock().ok().and_then(|slot| slot.clone()) else {
         return;
     };
     let (send, events) = mpsc::channel();
@@ -221,36 +204,29 @@ fn service_main(_: Vec<OsString>) {
     }) else {
         return;
     };
+    let mut lifetime = runtime::Lifetime::new(host);
     serve(
         |state, code| handle.set_service_status(status(state, code)).is_ok(),
-        |action, reason, id| {
-            if action == Action::Probe && id == startup::POWER_JOURNAL {
-                return i32::from(power_journal::pending());
-            }
-            host(action as u32, reason, id)
-        },
+        |action, reason, id| lifetime.apply(action, reason, id).unwrap_or(-1),
         || events.recv_timeout(INTERVAL),
     );
 }
 
-// The signed host keeps this delegate alive until the dispatcher returns.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_support_run(handler: Option<Host>) -> u32 {
-    let Some(handler) = handler else { return 87 };
+/// Enter the registered Windows service dispatcher. Only one host may own it.
+pub fn run(host: Arc<dyn Host>) -> io::Result<i32> {
+    runtime::require_installed()?;
     {
-        let Ok(mut slot) = HOST.lock() else {
-            return FAILED;
-        };
+        let mut slot = HOST.lock().map_err(|_| io::ErrorKind::Other)?;
         if slot.is_some() {
-            return FAILED;
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
-        *slot = Some(handler);
+        *slot = Some(host);
     }
     let result = service_dispatcher::start(NAME, start);
     if let Ok(mut slot) = HOST.lock() {
         *slot = None;
     }
-    if result.is_ok() { 0 } else { FAILED }
+    result.map(|()| 0).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -292,22 +268,17 @@ mod tests {
             [
                 (Action::Start, 0, 0),
                 (Action::ClearWan, 0, 0),
-                (Action::RecoverPower, 0, 0),
                 (Action::Listen, 0, 0),
                 (Action::Supervise, 0, 0),
                 (Action::Standby, 0, 0),
                 (Action::Background, 0, 0),
-                (Action::ResetShares, 7, 7),
                 (Action::Session, 7, 7),
-                (Action::PowerSession, 7, 7),
                 (Action::Park, 0, 0),
                 (Action::NotifyShutdown, 0, 0),
                 (Action::Cancel, 0, 0),
                 (Action::Drain, 0, 0),
                 (Action::ClearWan, 0, 0),
-                (Action::StopPower, 0, 1),
                 (Action::StopWorkers, 0, 0),
-                (Action::StopUpdates, 0, 0),
                 (Action::Release, 0, 0),
             ]
         );
@@ -333,10 +304,7 @@ mod tests {
                     last = Some((state, code));
                     true
                 },
-                |action, _, id| {
-                    if action == Action::StopPower {
-                        assert_eq!(id, 0);
-                    }
+                |action, _, _| {
                     calls.push(action);
                     match action {
                         Action::Listen if failed => -1,
@@ -353,9 +321,7 @@ mod tests {
                 Action::Cancel,
                 Action::Drain,
                 Action::ClearWan,
-                Action::StopPower,
                 Action::StopWorkers,
-                Action::StopUpdates,
                 Action::Release,
             ]));
             assert_eq!(
@@ -391,7 +357,7 @@ mod tests {
         );
         assert!(calls.contains(&Action::KeepActive));
         assert!(!calls.contains(&Action::Park));
-        assert!(calls.ends_with(&[Action::StopWorkers, Action::StopUpdates, Action::Release]));
+        assert!(calls.ends_with(&[Action::StopWorkers, Action::Release]));
         assert_eq!(last, Some((ServiceState::Stopped, FAILED)));
     }
 }

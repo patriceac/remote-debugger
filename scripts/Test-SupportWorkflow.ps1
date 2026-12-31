@@ -1,7 +1,8 @@
 param([string]$Cohort = ('support-workflow-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot
-$artifact = Join-Path $projectRoot 'artifacts'
+. "$PSScriptRoot\CompatibilityLab.ps1"
+$artifact = Get-CompatibilityLabPath
 $runner = Join-Path $env:USERPROFILE '.agents\skills\hyperv-test-executables\scripts\Invoke-HyperVExecutableTest.ps1'
 $setupHash = (Get-FileHash -LiteralPath (Join-Path $artifact 'release\RemoteDebugger.exe') -Algorithm SHA256).Hash
 $jobs = @()

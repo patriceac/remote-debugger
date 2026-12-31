@@ -312,7 +312,6 @@ dependencies = [
  "time",
  "windows-service",
  "windows-sys",
- "winresource",
 ]
 
 [[package]]

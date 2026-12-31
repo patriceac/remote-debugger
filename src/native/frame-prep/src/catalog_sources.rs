@@ -3,20 +3,22 @@
 #[path = "../../desktop-cli/src/winget.rs"]
 mod winget;
 
-use crate::{installer, maintenance_client};
-use rd_controller::catalog::{self, Entry, label};
-use serde_json::{Value, json};
+use crate::installer;
+use rd_controller::catalog::{Entry, label};
+use serde_json::Value;
 use std::{
     fs::{self, File},
     io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 use tempfile::TempDir;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
+#[cfg(any(test, feature = "native-host"))]
+use {crate::maintenance_client, rd_controller::catalog, serde_json::json, std::path::Path};
 
 // Keep the directory open against replacement during download and review.
 // Drop the handle before TempDir removes its own files.
@@ -174,6 +176,7 @@ impl Candidate {
 
 // Decide ownership before reading a profile. No recognized request can be
 // retried by another client after authorization, I/O or cancellation.
+#[cfg(any(test, feature = "native-host"))]
 pub(crate) fn cli(
     args: &[String],
     root: &Path,
@@ -202,6 +205,7 @@ pub(crate) fn cli(
     Some(execute(verb, options, root, cancelled))
 }
 
+#[cfg(any(test, feature = "native-host"))]
 fn execute(
     verb: &str,
     options: &[String],

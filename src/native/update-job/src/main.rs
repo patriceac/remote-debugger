@@ -1,15 +1,12 @@
 #![windows_subsystem = "windows"]
 mod control;
 mod feed;
-use rd_update_job::identity;
+#[cfg(test)]
+mod fixture;
+use rd_update_job::{identity, journal, legacy, security, service, storage};
 mod installer;
-mod journal;
-mod legacy;
 mod maintenance;
 mod poll;
-mod security;
-mod service;
-mod storage;
 use control::Stop;
 use feed::Feed;
 use installer::Installer;

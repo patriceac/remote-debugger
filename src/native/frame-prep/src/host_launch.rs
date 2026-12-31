@@ -1,6 +1,7 @@
-//! Windows application lifetime. Only the signed container has access to its
-//! embedded resource digests and deployment journal. Neither can supply a path.
-use crate::{cli, host_instance};
+//! The signed Windows host selects the desktop from its embedded image pins
+//! and committed deployment record. A request cannot supply a launch path.
+use crate::cli;
+mod primary;
 use rd_local_api::{Claim, trial};
 use rd_update_job::{digest, durable, pin_file, verify_pinned};
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ pub(super) struct Host {
     profile: RefCell<Option<PathBuf>>,
     scope: RefCell<Option<PathBuf>>,
     claim: RefCell<Option<Claim>>,
+    workspace: primary::Workspace,
 }
 
 pub(crate) fn application_path(product: &Path) -> bool {
@@ -38,6 +40,7 @@ impl Host {
             profile: RefCell::default(),
             scope: RefCell::default(),
             claim: RefCell::default(),
+            workspace: primary::Workspace::new(&request.args),
         }
     }
 
@@ -90,6 +93,8 @@ impl Host {
             } else if invoke(&json!({"action":"TrialReady"}))? != true || !trial::ready_for_trial()
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
+            } else if controller {
+                command.arg("--controller");
             }
             // Keep the verified image pinned through process creation.
             command
@@ -118,11 +123,11 @@ impl Host {
         match request["action"].as_str().unwrap_or_default() {
             "Cli" => {
                 rd_desktop_cli::console::attach();
-                // The managed transport uses its cancellation token while a
-                // synchronous call is blocked. Register after console attach.
+                // Register cancellation only after attaching to the console.
                 invoke(request)
             }
             "Workspace" | "LocalWorkspace" => self.launch(request, invoke).map(Value::Bool),
+            "Tray" if self.separate() => Ok(false.into()),
             "Tray" => Ok(Value::Bool(self.launch(request, invoke).unwrap_or(false))),
             "Initialize" => {
                 let plan = &request["plan"];
@@ -131,11 +136,25 @@ impl Host {
                     .filter(|r| !r.trim().is_empty())
                     .map(std::path::absolute)
                     .transpose()?;
-                if plan["loopbackOnly"] == true {
+                self.workspace
+                    .initialize(plan, self.installed, &self.root, root.as_deref())?;
+                if root.as_ref().is_some_and(|path| {
+                    !path.as_os_str().eq_ignore_ascii_case(self.root.as_os_str())
+                }) {
+                    // A distinct profile must not activate or serve commands
+                    // through the installed user's desktop mutex and pipe.
                     self.scope.replace(root.clone());
                 }
                 self.profile.replace(root);
                 invoke(request)
+            }
+            "SetupAdmin" => {
+                if !self.installed && !self.separate() {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                let profile = self.profile.borrow();
+                let root = profile.as_deref().unwrap_or(&self.root);
+                self.workspace.activate_admin(root).map(Value::Bool)
             }
             "PendingAdmin" | "IsAdmin" => {
                 let profile = self.profile.borrow();
@@ -153,8 +172,14 @@ impl Host {
                     .into())
             }
             "Receiver" => Err(io::ErrorKind::PermissionDenied.into()),
+            "Relaunch" | "ApplicationPath" | "MachineReceiver" | "Claim" if self.separate() => {
+                Ok(false.into())
+            }
             "ApplicationPath" => Ok(Value::Bool(application_path(&rd_local_api::product()?))),
             "Acquire" => {
+                if !self.installed && !self.separate() {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
                 let mut slot = self.claim.borrow_mut();
                 let claim = match slot.as_mut() {
                     Some(claim) => claim,
@@ -162,18 +187,31 @@ impl Host {
                 };
                 claim.acquire().map(Value::Bool)
             }
-            "Activate" => Ok(Value::Bool(
-                self.claim
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|c| c.activate(true).is_ok()),
-            )),
+            "Activate" => {
+                Ok(Value::Bool(self.claim.borrow().as_ref().is_some_and(|c| {
+                    c.activate(self.scope.borrow().is_none()).is_ok()
+                })))
+            }
             "ShowWindow" => {
                 let claim = self.claim.take().ok_or(io::ErrorKind::PermissionDenied)?;
-                host_instance::show_primary(claim, || invoke(request))
+                let profile = self.profile.borrow();
+                self.workspace.show(
+                    claim,
+                    profile.as_deref().unwrap_or(&self.root),
+                    self.separate(),
+                    request["warning"].as_str(),
+                    invoke,
+                )
             }
             _ => invoke(request),
         }
+    }
+
+    fn separate(&self) -> bool {
+        self.profile
+            .borrow()
+            .as_ref()
+            .is_some_and(|root| !root.as_os_str().eq_ignore_ascii_case(self.root.as_os_str()))
     }
 }
 
@@ -207,6 +245,29 @@ mod tests {
             io::ErrorKind::PermissionDenied
         );
     }
+    #[test]
+    fn alternate_profile_never_borrows_the_installed_pipe_or_service() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("default");
+        let other = fixture.path().join("other");
+        let host = Host::new(&cli::Request {
+            args: vec!["--data-root".into(), other.to_string_lossy().into()],
+            root,
+            installed: false,
+        });
+        host.operation(
+            &json!({"action":"Initialize","plan":{"dataRoot":other}}),
+            &|_| Ok(Value::Null),
+        )
+        .unwrap();
+        assert_eq!(host.scope.borrow().as_ref(), Some(&other));
+        assert_eq!(
+            host.operation(&json!({"action":"Claim"}), &|_| unreachable!())
+                .unwrap(),
+            false
+        );
+    }
+
     #[test]
     fn staged_host_never_launches_an_installed_image_or_claims_a_grant() {
         let host = Host::new(&cli::Request {

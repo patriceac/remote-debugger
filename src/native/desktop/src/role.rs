@@ -75,6 +75,7 @@ impl App {
         let s = &self.view.status;
         let busy = s.connecting || s.connected || s.ending;
         if self.isolated
+            || self.local.presence_only
             || self.closing
             || (self.controller.is_none() && (busy || self.local.discovering))
             || !self
@@ -118,6 +119,9 @@ impl App {
             let Ok(client) = Controller::open_desktop(&self.view.root) else {
                 return;
             };
+            if self.local.loopback && !client.lan_only() {
+                return;
+            }
             self.role.retired = None;
             self.view
                 .roster

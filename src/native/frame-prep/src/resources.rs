@@ -1,6 +1,7 @@
-//! Receiver resource samples. The host retains its two independent cache locks,
-//! cancellation checks, DTOs and the authenticated support request.
-use std::{collections::HashMap, mem::size_of, ptr, time::Instant};
+//! Read-only resource sampling for the authenticated interactive receiver.
+mod query;
+pub(crate) use query::{os, process_info, processes, system};
+use std::{collections::HashMap, mem::size_of, ptr};
 use windows_sys::Win32::{
     Foundation::*,
     System::{
@@ -27,12 +28,6 @@ fn process_usage(previous: Option<Cpu>, current: Cpu, ms: f64, processors: i32) 
     }
     let cpu = current.ticks.checked_sub(old.ticks)? as f64 / 10000.;
     Some((cpu / ms / f64::from(processors) * 100.).clamp(0., 100.))
-}
-
-#[derive(Default)]
-pub struct Processes {
-    last: Option<Instant>,
-    before: HashMap<u32, Cpu>,
 }
 
 struct Handle(HANDLE);
@@ -144,7 +139,7 @@ pub(super) fn main_window_handles() -> HashMap<u32, HWND> {
     windows
 }
 
-fn snapshot() -> Result<Vec<Row>, u32> {
+fn snapshot(current: &dyn Fn() -> bool) -> Result<Vec<Row>, u32> {
     let mut rows = Vec::new();
     unsafe {
         let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -159,6 +154,9 @@ fn snapshot() -> Result<Vec<Row>, u32> {
         };
         let mut more = Process32FirstW(handle.0, &mut e);
         while more != 0 {
+            if !current() {
+                return Err(ERROR_CANCELLED);
+            }
             let pid = e.th32ProcessID;
             let name = process_name(pid, &e.szExeFile);
             let mut row = Row {
@@ -188,70 +186,6 @@ fn snapshot() -> Result<Vec<Row>, u32> {
         }
     }
     Ok(rows)
-}
-
-type Visit =
-    extern "system" fn(u32, *const u16, i32, u64, f64, usize, *const u16, i32, i32, i32) -> i32;
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_process_open() -> *mut Processes {
-    Box::into_raw(Box::default())
-}
-
-/// # Safety
-/// Return the unique sampler once, after all calls have finished.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_process_close(state: *mut Processes) {
-    if !state.is_null() {
-        unsafe { drop(Box::from_raw(state)) };
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_process_sample(
-    state: &mut Processes,
-    processors: i32,
-    visit: Visit,
-    elapsed: &mut f64,
-) -> u32 {
-    let rows = match snapshot() {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let now = Instant::now();
-    *elapsed = state
-        .last
-        .map_or(0., |last| now.duration_since(last).as_secs_f64() * 1000.);
-    let mut next = HashMap::with_capacity(rows.len());
-    for r in rows {
-        let usage = process_usage(
-            state.before.get(&r.pid).copied(),
-            r.cpu,
-            *elapsed,
-            processors,
-        );
-        if visit(
-            r.pid,
-            r.name.as_ptr(),
-            r.name.len() as i32,
-            r.cpu.start,
-            usage.unwrap_or(-1.),
-            r.memory,
-            r.title.as_ptr(),
-            r.title.len() as i32,
-            r.responding,
-            r.reason,
-        ) != 0
-        {
-            return ERROR_CANCELLED;
-        }
-        if r.reason == 0 {
-            next.insert(r.pid, r.cpu);
-        }
-    }
-    state.before = next;
-    state.last = Some(now);
-    0
 }
 
 #[derive(Default)]
@@ -358,7 +292,7 @@ impl Times {
 }
 
 #[derive(Default)]
-pub struct SystemSampler {
+struct SystemSampler {
     query: PDH_HQUERY,
     disk: PDH_HCOUNTER,
     gpu: PDH_HCOUNTER,
@@ -374,9 +308,12 @@ impl Drop for SystemSampler {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_system_open() -> *mut SystemSampler {
-    let mut state = Box::<SystemSampler>::default();
+// PDH query handles are owned by one sampler and only accessed while its
+// mutex is held. No callback or pointer into another thread is registered.
+unsafe impl Send for SystemSampler {}
+
+fn system_open() -> SystemSampler {
+    let mut state = SystemSampler::default();
     unsafe {
         let mut query = ptr::null_mut();
         if PdhOpenQueryW(ptr::null(), 0, &mut query) == 0 {
@@ -394,20 +331,10 @@ pub extern "system" fn rd_system_open() -> *mut SystemSampler {
             PdhCollectQueryData(query);
         }
     }
-    Box::into_raw(state)
+    state
 }
 
-/// # Safety
-/// Return the unique sampler once, after all calls have finished.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_system_close(state: *mut SystemSampler) {
-    if !state.is_null() {
-        unsafe { drop(Box::from_raw(state)) };
-    }
-}
-
-#[repr(C)]
-pub struct Totals {
+struct Totals {
     cpu: f64,
     disk: f64,
     gpu: f64,
@@ -416,15 +343,14 @@ pub struct Totals {
     has_memory: i32,
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_system_sample(state: &mut SystemSampler, ms: f64, out: &mut Totals) {
+fn system_sample(state: &mut SystemSampler, ms: f64) -> Totals {
     let now = Times::current();
     let mut memory = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     let has_memory = unsafe { GlobalMemoryStatusEx(&mut memory) };
-    *out = Totals {
+    let mut out = Totals {
         cpu: -1.,
         disk: -1.,
         gpu: -1.,
@@ -455,21 +381,20 @@ pub extern "system" fn rd_system_sample(state: &mut SystemSampler, ms: f64, out:
         }
     }
     state.previous = now;
+    out
 }
 
-#[repr(C)]
 #[derive(Default, Copy, Clone)]
-pub struct Volume {
+struct Volume {
     total: u64,
     free: u64,
     ready: i32,
 }
 
 /// The host caches this list for 30 seconds. Drive letters are emitted in ascending order.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_volumes(out: &mut [Volume; 26], mask: &mut u32) -> u32 {
+fn volumes(out: &mut [Volume; 26], mask: &mut u32) -> u32 {
     use windows_sys::Win32::{
-        Storage::FileSystem::{GetDiskFreeSpaceExW, GetLogicalDrives},
+        Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
         System::Diagnostics::Debug::{
             GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode,
         },
@@ -488,6 +413,11 @@ pub extern "system" fn rd_volumes(out: &mut [Volume; 26], mask: &mut u32) -> u32
                 continue;
             }
             let root = [u16::from(b'A') + i as u16, 58, 92, 0];
+            // A local diagnostic never opens a mapped network share.
+            if GetDriveTypeW(root.as_ptr()) == 4 {
+                *mask &= !(1 << i);
+                continue;
+            }
             v.ready =
                 GetDiskFreeSpaceExW(root.as_ptr(), &mut v.free, &mut v.total, ptr::null_mut());
         }

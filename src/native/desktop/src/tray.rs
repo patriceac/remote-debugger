@@ -32,19 +32,15 @@ pub fn incoming_share() -> bool {
         true
     }
 }
-impl App {
-    pub fn tray_update(&mut self, visible: bool) {
-        if self.isolated {
-            return;
-        }
-        let visible = visible && !incoming_share();
-        if self.tray.shown == visible {
+impl Tray {
+    pub(super) fn set(&mut self, hwnd: HWND, visible: bool, title: &str) {
+        if self.shown == visible {
             return;
         }
         unsafe {
             let mut data = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as _,
-                hWnd: self.hwnd,
+                hWnd: hwnd,
                 uID: 1,
                 hIcon: LoadIconW(GetModuleHandleW(null()), 1usize as _),
                 uCallbackMessage: NOTIFY,
@@ -53,18 +49,36 @@ impl App {
             };
             if !visible {
                 Shell_NotifyIconW(NIM_DELETE, &data);
-                self.tray.shown = false;
+                self.shown = false;
                 return;
             }
-            self.tray.reset = RegisterWindowMessageW(w!("TaskbarCreated"));
+            self.reset = RegisterWindowMessageW(w!("TaskbarCreated"));
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-            let tip = wide("Remote Debugger");
+            let tip = wide(title);
+            if tip.len() > data.szTip.len() {
+                return;
+            }
             data.szTip[..tip.len()].copy_from_slice(&tip);
-            self.tray.shown = Shell_NotifyIconW(NIM_ADD, &data) != 0;
-            if self.tray.shown {
+            self.shown = Shell_NotifyIconW(NIM_ADD, &data) != 0;
+            if self.shown {
                 Shell_NotifyIconW(NIM_SETVERSION, &data);
             }
         }
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(super) fn shown(&self) -> bool {
+        self.shown
+    }
+}
+
+impl App {
+    pub fn tray_update(&mut self, visible: bool) {
+        if self.isolated {
+            return;
+        }
+        let visible = visible && (self.local.separate || !incoming_share());
+        self.tray.set(self.hwnd, visible, "Remote Debugger");
     }
     pub fn tray_reset(&mut self) {
         self.tray.shown = false;
@@ -85,23 +99,20 @@ impl App {
             3 => {
                 // Equivalent to Quit in the ordinary Windows tray. Do not stop
                 // the installed receiver, support service, or updater.
-                unsafe {
-                    let event = OpenEventW(
-                        EVENT_MODIFY_STATE,
-                        0,
-                        w!(r"Local\RemoteDebugger.NativeTray.Quit"),
-                    );
-                    if !event.is_null() {
-                        SetEvent(event);
-                        CloseHandle(event);
+                if !self.local.separate {
+                    unsafe {
+                        let event = OpenEventW(
+                            EVENT_MODIFY_STATE,
+                            0,
+                            w!(r"Local\RemoteDebugger.NativeTray.Quit"),
+                        );
+                        if !event.is_null() {
+                            SetEvent(event);
+                            CloseHandle(event);
+                        }
                     }
                 }
-                self.closing = true;
-                if self.playback.is_some() || self.view.status.connecting {
-                    self.end_session()
-                } else {
-                    self.finish_close()
-                }
+                self.request_exit();
             }
             _ => {}
         }

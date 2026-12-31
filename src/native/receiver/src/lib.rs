@@ -2,8 +2,13 @@
 
 mod direct;
 mod discovery;
+mod private;
 mod profile;
 mod relay;
+
+pub use discovery::discover_local;
+pub use private::Profile;
+pub use relay::Channel;
 
 use profile::Enrollment;
 use std::{
@@ -81,7 +86,7 @@ impl Presence {
             .enable_io()
             .enable_time()
             .build()?;
-        // The managed worker will bind the accepted socket to its own IOCP.
+        // The session worker will bind the accepted socket to its own IOCP.
         // Registering it with Tokio here would prevent that handoff.
         let tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
         tcp.set_nonblocking(true)?;

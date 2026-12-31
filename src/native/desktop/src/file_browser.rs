@@ -646,7 +646,7 @@ impl View {
         let l = self.language;
         let clip = c.clip(b);
         let Rect(x, y, w, h) = b.inset(28, 28);
-        let enabled = self.status.connected && !self.status.ending && self.viewer.tools;
+        let enabled = self.status.connected && !self.status.ending && self.viewer.files_allowed();
         let available = enabled && self.files.cancel.is_none();
         let ready = enabled && !self.viewer.view_only && self.files.ready();
         let selected = self.files.selected.len();
@@ -1035,7 +1035,7 @@ impl App {
             && !self.view.modal
             && self.view.status.connected
             && !self.view.status.ending
-            && self.view.viewer.tools
+            && self.view.viewer.files_allowed()
             && self.playback.is_some()
     }
     fn open_path(&mut self, path: String) {
@@ -1528,7 +1528,7 @@ impl App {
         }
         if self.view.status.ending
             || !self.view.status.connected
-            || !self.view.viewer.tools
+            || !self.view.viewer.files_allowed()
             || self.playback.is_none()
             || f.scope.as_ref().and_then(|s| s.desktop_generation().ok())
                 != Some(self.view.viewer.desktop)

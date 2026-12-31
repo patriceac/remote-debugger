@@ -270,7 +270,10 @@ impl Playback {
         !self.stop.load(Ordering::Acquire)
             && self.picture.is_none()
             && self.preview.is_none()
-            && self.meter.started.is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+            && self
+                .meter
+                .started
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
     }
     fn preview_visible(&self) -> bool {
         self.preview
@@ -403,6 +406,10 @@ impl App {
             }
             _ => return,
         };
+        if self.local.loopback && (!client.lan_only() || peer.host != "127.0.0.1") {
+            self.view.status.message = self.view.text("LocalOnly").into();
+            return;
+        }
         let code = if client.lan_only() {
             if self.local.connect.is_some()
                 || self.minimized
@@ -589,11 +596,13 @@ impl App {
                         return Ok(());
                     }
                     if handoff.control(&packet) {
-                        publish(if packet.control == "desktop_unavailable" && !packet.signed_out {
-                            DisplayChange::Paused
-                        } else {
-                            DisplayChange::Clear
-                        })
+                        publish(
+                            if packet.control == "desktop_unavailable" && !packet.signed_out {
+                                DisplayChange::Paused
+                            } else {
+                                DisplayChange::Clear
+                            },
+                        )
                     }
                     if packet.reset_decoder {
                         decoder = Some(Decoder::new(packet.h264, packet.jpeg_regions)?);

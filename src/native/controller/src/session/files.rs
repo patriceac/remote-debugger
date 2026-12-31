@@ -1,6 +1,6 @@
 //! Verified file operations for the current authenticated desktop. The receiver
 //! resolves the remote path and runs its normal per-user authorization checks.
-mod bulk;
+pub mod bulk;
 use super::{Desktop, Session, State, cancelled};
 use crate::{
     denied, digest, enrollment, invalid, is_hex, relay::expired, transport::Channel, wire,
@@ -45,7 +45,7 @@ pub struct VerifiedTransfer {
     pub sha256: String,
 }
 
-pub(crate) fn path_check(value: &str, workspace: bool) -> io::Result<()> {
+pub fn path_check(value: &str, workspace: bool) -> io::Result<()> {
     if workspace && value.is_empty() {
         return Ok(());
     }
@@ -101,6 +101,9 @@ impl Session {
             .unwrap_or_else(|| state.desktop.borrow().clone());
         d.require_tools()?;
         state.current(&d)?;
+        if !super::ToolAvailability::from_heartbeat(&state.desktop.borrow().report).files {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         Ok(d)
     }
 
@@ -271,7 +274,7 @@ pub fn valid_transfer_name(relative: &str) -> bool {
         && path_check(relative, false).is_ok()
 }
 
-/// One FILEDESCRIPTORW for the native desktop and the managed fallback.
+/// One FILEDESCRIPTORW for a Windows desktop drag.
 pub fn transfer_descriptor(
     name: &str,
     directory: bool,
@@ -803,6 +806,20 @@ mod tests {
         })).unwrap();
         assert!(state.matches(path, &"B".repeat(64), 9, true));
         assert!(!state.matches(path, &"B".repeat(64), 9, false));
+    }
+
+    #[test]
+    fn virtual_file_descriptor_encodes_unicode_and_split_size() {
+        let name = "folder/café.bin";
+        let out = transfer_descriptor(name, false, 5 << 30, 731).unwrap();
+        assert_eq!(&out[64..72], &[1, 0, 0, 0, 0, 0, 0, 64]);
+        assert_eq!(out[84], b'\\');
+        assert_eq!(out[92], 233);
+        assert!(
+            out[72 + name.encode_utf16().count() * 2..]
+                .iter()
+                .all(|n| *n == 0)
+        );
     }
 
     #[test]

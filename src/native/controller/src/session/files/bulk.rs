@@ -1,5 +1,5 @@
 //! Same 256 KiB chunks, eight 2 MiB windows in flight and cumulative
-//! length-prefixed integer acknowledgements as RemoteDebugger.Core.BulkTransfer.
+//! length-prefixed integer acknowledgements in both directions.
 use super::{TransferProgress, invalid};
 use crate::{relay::expired, wire};
 use std::{io, time::Duration};
@@ -10,13 +10,13 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-pub(super) const CHUNK: usize = 256 * 1024;
+pub const CHUNK: usize = 256 * 1024;
 const WINDOW: u64 = 8 * CHUNK as u64;
 const FLIGHT: usize = 8;
-pub(super) const LIMIT: u64 = 16 * 1024 * 1024 * 1024;
-pub(super) const IDLE: Duration = Duration::from_secs(300);
+pub const LIMIT: u64 = 16 * 1024 * 1024 * 1024;
+pub const IDLE: Duration = Duration::from_secs(300);
 
-pub(super) fn check(offset: u64, total: u64) -> io::Result<()> {
+pub fn check(offset: u64, total: u64) -> io::Result<()> {
     if offset > total || total > LIMIT {
         return Err(invalid("Invalid transfer size or offset."));
     }
@@ -42,7 +42,7 @@ async fn copy_window(
     Ok(end)
 }
 
-pub(super) async fn send(
+pub async fn send(
     source: &mut (impl AsyncRead + Unpin),
     channel: &mut (impl AsyncRead + AsyncWrite + Unpin),
     offset: u64,
@@ -92,7 +92,7 @@ pub(super) async fn send(
     Ok(())
 }
 
-pub(super) async fn receive(
+pub async fn receive(
     channel: &mut (impl AsyncRead + AsyncWrite + Unpin),
     output: &mut (impl AsyncWrite + Unpin),
     mut offset: u64,

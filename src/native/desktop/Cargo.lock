@@ -974,7 +974,6 @@ name = "rd-desktop"
 version = "0.12.7"
 dependencies = [
  "base64",
- "getrandom 0.3.4",
  "rd-chat-provider",
  "rd-controller",
  "rd-desktop-cli",

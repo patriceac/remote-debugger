@@ -15,6 +15,7 @@ path = "src/entry.rs"
 [features]
 lab = []
 embedded = []
+native-host = ["embedded"]
 
 [dependencies]
 rd-chat-provider = { path = "../chat-provider" }
@@ -26,7 +27,6 @@ rd-local-api = { path = "../local-api" }
 base64 = "0.22"
 rd-controller = { path = "../controller" }
 rd-video = { path = "../video" }
-getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -61,6 +61,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Accessibility",
     "Win32_System_Services",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell_Common",

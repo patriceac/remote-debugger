@@ -78,37 +78,48 @@ fn membership(token: &OwnedHandle, kind: WELL_KNOWN_SID_TYPE) -> Option<bool> {
     Some(member != 0)
 }
 
-/// # Safety
-/// Caller lends its expected SID bytes for this check only.
-#[unsafe(no_mangle)]
-unsafe extern "system" fn rd_console_admin(session: i32, sid: *const u8, len: usize) -> i32 {
+pub(super) fn console_admin(session: i32, sid: &str) -> bool {
     use crate::wts::{rd_console_active, user_token};
-    if session <= 0
-        || sid.is_null()
-        || !(1..=256).contains(&len)
-        || rd_console_active() != session as u32
-    {
-        return 0;
+    if session <= 0 || !(1..=256).contains(&sid.len()) || rd_console_active() != session as u32 {
+        return false;
     }
-    let Ok(sid) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(sid, len) }) else {
-        return 0;
-    };
     if sid == "S-1-5-7" {
-        return 0;
+        return false;
     }
     let Ok(token) = user_token(session, sid) else {
-        return 0;
+        return false;
     };
-    i32::from(
-        rd_admin_token(token.as_raw_handle(), session) == 1
-            && rd_console_active() == session as u32,
-    )
+    admin_token(token.as_raw_handle(), session) == 1 && rd_console_active() == session as u32
 }
 
-// The caller lends a SafeAccessTokenHandle for this call. Never fall back to
+/// Interactive maintenance is limited to the caller's own unlocked desktop.
+/// A service token, elevated process or disconnected session cannot qualify.
+pub fn interactive_admin() -> bool {
+    use crate::{
+        user_context::standard_token_sid,
+        wts::{rd_console_active, rd_console_locked},
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    let mut raw = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut raw) }
+        == 0
+    {
+        return false;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let Some(session @ 1..) = field(token.as_raw_handle(), TokenSessionId) else {
+        return false;
+    };
+    rd_console_active() == session as u32
+        && standard_token_sid(&token).is_some()
+        && admin_token(token.as_raw_handle(), session) == 1
+        && rd_console_locked(session) == 0
+        && rd_console_active() == session as u32
+}
+
+// The caller lends the actual console token for this call. Never fall back to
 // checking the service's own token if any observation fails.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_admin_token(token: HANDLE, session: i32) -> i32 {
+fn admin_token(token: HANDLE, session: i32) -> i32 {
     if token.is_null()
         || session < 0
         || (session != 0 && field(token, TokenSessionId) != Some(session))
@@ -143,8 +154,8 @@ mod tests {
     use super::*;
     #[test]
     fn missing_handle_cannot_fall_back_to_service_membership() {
-        assert_eq!(rd_admin_token(null_mut(), 0), 0);
-        assert_eq!(rd_admin_token(null_mut(), 1), 0);
-        assert_eq!(unsafe { rd_console_admin(0, std::ptr::null(), 0) }, 0);
+        assert_eq!(admin_token(null_mut(), 0), 0);
+        assert_eq!(admin_token(null_mut(), 1), 0);
+        assert!(!console_admin(0, ""));
     }
 }

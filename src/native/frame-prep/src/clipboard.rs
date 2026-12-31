@@ -1,12 +1,17 @@
 //! Text-only clipboard for a single authorized interactive desktop. A new
 //! session records the current Windows sequence without opening the clipboard.
 use rand_core::{OsRng, RngCore};
-use std::{ptr, slice};
+use std::{io, ptr, slice};
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HWND},
-    System::{DataExchange::*, Memory::*},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        DataExchange::*,
+        Memory::*,
+    },
     UI::WindowsAndMessaging::*,
 };
+use zeroize::Zeroize;
 
 const TEXT: u32 = 13; // CF_UNICODETEXT
 const LIMIT: usize = 512 * 1024;
@@ -14,7 +19,7 @@ const WORK: u32 = WM_APP + 1;
 const STOP: u32 = WM_APP + 2;
 
 #[derive(Default)]
-pub struct Session {
+pub(crate) struct Session {
     id: [u16; 32],
     baseline: u32,
     applied: i64,
@@ -38,7 +43,9 @@ impl Session {
         Some(Self {
             id,
             baseline,
-            ..Self::default()
+            applied: 0,
+            version: 0,
+            latest: Vec::new(),
         })
     }
 
@@ -53,6 +60,7 @@ impl Session {
         let Some(version) = self.version.checked_add(1) else {
             return false;
         };
+        self.latest.zeroize();
         self.latest = text.to_vec();
         self.version = version;
         true
@@ -70,47 +78,32 @@ fn valid(text: &[u16]) -> bool {
         && char::decode_utf16(text.iter().copied()).all(|c| c.is_ok())
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_begin(id: &mut *const u16) -> *mut Session {
-    *id = ptr::null();
-    let Some(session) = Session::new(unsafe { GetClipboardSequenceNumber() }) else {
-        return ptr::null_mut();
-    };
-    let session = Box::new(session);
-    *id = session.id.as_ptr();
-    Box::into_raw(session)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_matches(session: &Session, id: &[u16; 32]) -> i32 {
-    i32::from(session.id == *id)
-}
-
-/// # Safety
-/// The host returns the owned session once, under its desktop session lock.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_clipboard_end(session: *mut Session) {
-    if !session.is_null() {
-        unsafe { drop(Box::from_raw(session)) };
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.id.zeroize();
+        self.latest.zeroize();
     }
 }
 
-// The host copies this UTF-16 view before releasing the session lock.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_read(
-    session: &Session,
-    after: i64,
-    data: &mut *const u16,
-    len: &mut i32,
-) -> i64 {
-    *data = ptr::null();
-    *len = 0;
-    if session.version <= after || session.version == 0 {
-        return 0;
+impl Session {
+    pub(crate) fn begin() -> io::Result<Self> {
+        let baseline = unsafe { GetClipboardSequenceNumber() };
+        if baseline == 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Self::new(baseline).ok_or_else(|| io::ErrorKind::Other.into())
     }
-    *data = session.latest.as_ptr();
-    *len = session.latest.len() as i32;
-    session.version
+
+    pub(crate) fn id(&self) -> String {
+        String::from_utf16(&self.id).expect("ASCII clipboard ID")
+    }
+
+    pub(crate) fn latest_after(&self, after: i64) -> Option<(i64, String)> {
+        if self.version <= after || self.version == 0 {
+            return None;
+        }
+        Some((self.version, String::from_utf16(&self.latest).ok()?))
+    }
 }
 
 struct Open;
@@ -128,59 +121,49 @@ impl Drop for Open {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_changed(session: &mut Session, hwnd: HWND) -> i32 {
+pub(crate) fn changed(session: &mut Session, hwnd: HWND) {
     let sequence = unsafe { GetClipboardSequenceNumber() };
     if sequence == session.baseline {
-        return 0;
+        return;
     }
     let Some(_open) = Open::acquire(hwnd) else {
-        return 0;
+        return;
     };
     unsafe {
         if GetClipboardSequenceNumber() != sequence {
-            return 0;
+            return;
         }
         if GetClipboardOwner() == hwnd || IsClipboardFormatAvailable(TEXT) == 0 {
             session.baseline = sequence;
-            return 0;
+            return;
         }
         let handle = GetClipboardData(TEXT);
         if handle.is_null() {
-            return 0;
+            return;
         }
         let count = (GlobalSize(handle) / 2).min(LIMIT + 1);
         let data = GlobalLock(handle).cast::<u16>();
         if data.is_null() {
-            return 0;
+            return;
         }
         let units = slice::from_raw_parts(data, count);
         let text = units.iter().position(|&x| x == 0).map(|end| &units[..end]);
-        let changed = session.capture(sequence, GetClipboardSequenceNumber(), text);
+        session.capture(sequence, GetClipboardSequenceNumber(), text);
         GlobalUnlock(handle);
-        i32::from(changed)
     }
 }
 
-/// # Safety
-/// The host holds the session lock and lends a pinned UTF-16 string. A zero
-/// length clears the clipboard. Versioning advances only after a successful write.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_clipboard_apply(
+// The text owner remains alive until the synchronous OS transaction ends.
+pub(crate) fn apply(
     session: &mut Session,
     hwnd: HWND,
     version: i64,
-    data: *const u16,
-    len: i32,
+    text: &[u16],
     attempt: u32,
 ) -> i32 {
     if version <= session.applied {
         return 0;
     }
-    if !(0..=LIMIT as i32).contains(&len) || data.is_null() {
-        return -1;
-    }
-    let text = unsafe { slice::from_raw_parts(data, len as usize) };
     if !valid(text) {
         return -1;
     }
@@ -220,63 +203,89 @@ pub unsafe extern "system" fn rd_clipboard_apply(
 
 // The listener lives on one dedicated STA. Wake messages contain no pointers
 // or data. Only the authenticated host can enqueue an action or read a payload.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_window() -> HWND {
-    unsafe {
-        let hwnd = CreateWindowExW(
-            0,
-            windows_sys::w!("STATIC"),
-            ptr::null(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null(),
-        );
-        if !hwnd.is_null() && AddClipboardFormatListener(hwnd) == 0 {
-            DestroyWindow(hwnd);
-            return ptr::null_mut();
-        }
-        hwnd
-    }
+pub(crate) struct Window(HWND);
+pub(crate) enum Event {
+    Work,
+    Changed,
+    Tick,
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_run(hwnd: HWND, dispatch: extern "system" fn(i32) -> i32) {
-    let mut msg = MSG::default();
-    unsafe {
-        while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            if msg.hwnd == hwnd {
-                match msg.message {
-                    WM_CLIPBOARDUPDATE | WORK => {
-                        if dispatch(i32::from(msg.message == WM_CLIPBOARDUPDATE)) == 0 {
+impl Window {
+    pub(crate) fn open() -> io::Result<Self> {
+        unsafe {
+            if CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+                return Err(io::ErrorKind::Other.into());
+            }
+            let hwnd = CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            );
+            if hwnd.is_null()
+                || AddClipboardFormatListener(hwnd) == 0
+                || SetTimer(hwnd, 1, 1000, None) == 0
+            {
+                let error = io::Error::last_os_error();
+                drop(Self(hwnd));
+                return Err(error);
+            }
+            Ok(Self(hwnd))
+        }
+    }
+
+    pub(crate) fn handle(&self) -> HWND {
+        self.0
+    }
+
+    pub(crate) fn post(handle: usize, stop: bool) -> bool {
+        handle != 0
+            && unsafe { PostMessageW(handle as HWND, if stop { STOP } else { WORK }, 0, 0) != 0 }
+    }
+
+    pub(crate) fn run(&self, mut dispatch: impl FnMut(Event) -> bool) {
+        let mut msg = MSG::default();
+        unsafe {
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                if msg.hwnd == self.0 {
+                    let event = match msg.message {
+                        WM_CLIPBOARDUPDATE => Some(Event::Changed),
+                        WORK => Some(Event::Work),
+                        WM_TIMER => Some(Event::Tick),
+                        STOP => break,
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        if !dispatch(event) {
                             break;
                         }
                         continue;
                     }
-                    STOP => break,
-                    _ => {}
                 }
+                DispatchMessageW(&msg);
             }
-            DispatchMessageW(&msg);
         }
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_post(hwnd: HWND, stop: i32) -> i32 {
-    unsafe { PostMessageW(hwnd, if stop != 0 { STOP } else { WORK }, 0, 0) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_clipboard_destroy(hwnd: HWND) {
-    unsafe {
-        RemoveClipboardFormatListener(hwnd);
-        DestroyWindow(hwnd);
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.0.is_null() {
+                KillTimer(self.0, 1);
+                RemoveClipboardFormatListener(self.0);
+                DestroyWindow(self.0);
+            }
+            CoUninitialize();
+        }
     }
 }
 
@@ -288,28 +297,24 @@ mod tests {
     fn fresh_baselines_exclude_old_copies_echo_and_racing_updates() {
         let mut session = Session::new(100).unwrap();
         let copy: Vec<_> = "new copy ☃🙂".encode_utf16().collect();
-        let mut data = ptr::null();
-        let mut len = 0;
         assert!(!session.capture(100, 100, Some(&copy)));
-        assert_eq!(rd_clipboard_read(&session, -1, &mut data, &mut len), 0);
+        assert!(session.latest_after(-1).is_none());
         assert!(!session.capture(101, 102, Some(&copy)));
         assert!(session.capture(102, 102, Some(&copy)));
-        assert_eq!(rd_clipboard_read(&session, 0, &mut data, &mut len), 1);
-        assert_eq!(unsafe { slice::from_raw_parts(data, len as usize) }, copy);
-        assert_eq!(rd_clipboard_read(&session, 1, &mut data, &mut len), 0);
+        assert_eq!(
+            session.latest_after(0),
+            Some((1, String::from_utf16(&copy).unwrap()))
+        );
+        assert!(session.latest_after(1).is_none());
         session.suppress(9, 103);
         assert!(!session.capture(103, 103, Some(&copy)));
         // A replay must never try opening the Windows clipboard.
-        assert_eq!(
-            unsafe { rd_clipboard_apply(&mut session, ptr::null_mut(), 9, ptr::null(), 0, 0) },
-            0
-        );
+        assert_eq!(apply(&mut session, ptr::null_mut(), 9, &[], 0), 0);
         session = Session::new(105).unwrap();
-        assert_eq!(rd_clipboard_read(&session, 0, &mut data, &mut len), 0);
+        assert!(session.latest_after(0).is_none());
         assert!(!session.capture(105, 105, Some(&copy)));
         assert!(session.capture(106, 106, Some(&[])));
-        assert_eq!(rd_clipboard_read(&session, 0, &mut data, &mut len), 1);
-        assert_eq!(len, 0);
+        assert_eq!(session.latest_after(0), Some((1, String::new())));
     }
 
     #[test]
@@ -331,16 +336,14 @@ mod tests {
     fn reconnect_invalidates_the_old_token_and_busy_writes_are_bounded() {
         let old = Session::new(42).unwrap();
         let mut session = Session::new(42).unwrap();
-        assert_eq!(rd_clipboard_matches(&session, &old.id), 0);
-        assert_eq!(rd_clipboard_matches(&session, &session.id), 1);
+        assert_ne!(session.id(), old.id());
+        assert_eq!(session.id().len(), 32);
         assert!(session.id.iter().all(|&c| (c as u8).is_ascii_hexdigit()));
         // A null window fails acquisition before calling OpenClipboard.
         let text = [65u16];
         for (attempt, expected) in [(0, 100), (9, 100), (10, -2)] {
             assert_eq!(
-                unsafe {
-                    rd_clipboard_apply(&mut session, ptr::null_mut(), 1, text.as_ptr(), 1, attempt)
-                },
+                apply(&mut session, ptr::null_mut(), 1, &text, attempt),
                 expected
             );
         }

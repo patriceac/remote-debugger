@@ -809,6 +809,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "percent-encoding"
+version = "2.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1025,7 +1031,6 @@ name = "rd-desktop"
 version = "0.12.7"
 dependencies = [
  "base64",
- "getrandom 0.3.4",
  "rd-chat-provider",
  "rd-controller",
  "rd-desktop-cli",
@@ -1076,12 +1081,7 @@ version = "0.12.7"
 dependencies = [
  "argon2",
  "base64",
- "bytes",
  "crc32fast",
- "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "lzma-rust2",
  "native-tls",
  "p256",
@@ -1091,6 +1091,9 @@ dependencies = [
  "rd-desktop-cli",
  "rd-device-proof",
  "rd-local-api",
+ "rd-notice",
+ "rd-receiver",
+ "rd-support-service",
  "rd-update-job",
  "rd-video",
  "ring",
@@ -1099,12 +1102,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "tempfile",
  "time",
  "tokio",
  "tokio-native-tls",
- "tokio-tungstenite",
+ "tokio-rustls",
  "windows",
  "windows-sys 0.61.2",
  "winresource",
@@ -1121,6 +1123,54 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rd-notice"
+version = "0.12.7"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
+name = "rd-receiver"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "native-tls",
+ "p256",
+ "percent-encoding",
+ "rd-device-proof",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-native-tls",
+ "tokio-tungstenite",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "rd-support-service"
+version = "0.12.7"
+dependencies = [
+ "base64",
+ "p256",
+ "rd-update-job",
+ "serde",
+ "serde_json",
+ "time",
+ "windows-service",
  "windows-sys 0.61.2",
 ]
 

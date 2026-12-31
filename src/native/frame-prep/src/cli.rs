@@ -1,5 +1,4 @@
-//! Resolve each CLI command once. The Windows bindings expose service and
-//! session operations, never another CLI dispatcher.
+//! Resolve each CLI command once, including local platform operations.
 use crate::{catalog_sources, cli_platform, cli_remote};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,12 +13,7 @@ pub(super) struct Request {
 
 type Response = (i32, String);
 
-pub(super) fn run(
-    request: Request,
-    cancelled: &dyn Fn() -> bool,
-    invoke: &dyn Fn(&Value) -> io::Result<Value>,
-    interactive: bool,
-) -> Response {
+pub(super) fn run(request: Request, cancelled: &dyn Fn() -> bool, interactive: bool) -> Response {
     let default_root = request.root.clone();
     dispatch(request, cancelled, &|job| {
         let remote = matches!(
@@ -36,21 +30,27 @@ pub(super) fn run(
             )
         );
         if remote {
-            cli_remote::run(job, invoke, cancelled, &default_root, interactive)
+            cli_remote::run(job, cancelled, &default_root, interactive)
         } else {
-            cli_platform::run(job, invoke, cancelled, &default_root)
+            cli_platform::run(job, cancelled, &default_root)
         }
     })
 }
 
 fn failure(e: io::Error) -> (i32, String) {
-    let code = match e.kind() {
+    let remote = rd_controller::remote_error_code(&e);
+    let code = remote.unwrap_or(match e.kind() {
         io::ErrorKind::Interrupted => "cancelled",
         io::ErrorKind::PermissionDenied => "access_denied",
+        io::ErrorKind::Unsupported => "unsupported",
         _ => "transport_or_input",
-    };
+    });
     (
-        2,
+        if remote.is_some() || e.kind() == io::ErrorKind::Unsupported {
+            1
+        } else {
+            2
+        },
         format!(
             "{}\r\n",
             json!({"ok":false,"error":code,"message":e.to_string()})
@@ -70,6 +70,39 @@ fn dispatch(
     if cancelled() {
         return failure(io::ErrorKind::Interrupted.into());
     }
+    let verb = args.get(1).map_or("help", String::as_str);
+    let tail = args.get(2..).unwrap_or_default();
+    let (loopback, scope) = match rd_local_api::workspace_scope(tail) {
+        Ok(scope) => scope,
+        Err(e) => return failure(e),
+    };
+    let has = |key| tail.iter().any(|a| a == key);
+    let option = |key: &str| tail.windows(2).find(|p| p[0] == key).map(|p| &p[1]);
+    let invalid = |message| failure(io::Error::new(io::ErrorKind::InvalidInput, message));
+    if loopback && (verb != "connected" || has("--connection")) {
+        return invalid("Use --loopback-only with an isolated local connected request.");
+    }
+    for (i, flag) in tail.iter().enumerate() {
+        if flag.to_ascii_lowercase().starts_with("--connection")
+            && (flag != "--connection"
+                || !matches!(
+                    verb,
+                    "pair"
+                        | "connected"
+                        | "call"
+                        | "sync"
+                        | "screenshot"
+                        | "stream"
+                        | "upload"
+                        | "download"
+                )
+                || tail
+                    .get(i + 1)
+                    .is_none_or(|s| s.trim().is_empty() || s.trim_start().starts_with("--")))
+        {
+            return invalid("Use --connection FILE with a saved-session command.");
+        }
+    }
     if let Some(result) = catalog_sources::cli(&args, &root, cancelled) {
         if cancelled() {
             return failure(io::ErrorKind::Interrupted.into());
@@ -77,15 +110,27 @@ fn dispatch(
         return result.map_or_else(failure, |value| (0, format!("{value}\r\n")));
     }
 
-    let verb = args.get(1).map_or("help", String::as_str);
-    let tail = args.get(2..).unwrap_or_default();
-    let has = |key| tail.iter().any(|a| a == key);
-    let option = |key: &str| tail.windows(2).find(|p| p[0] == key).map(|p| &p[1]);
     let scoped = matches!(
         verb,
         "admin-status" | "device-id" | "updater-status" | "discover" | "auto-wan"
     );
-    let profile = match option("--data-root").filter(|_| scoped) {
+    if scope.is_some()
+        && !scoped
+        && !matches!(
+            verb,
+            "pair"
+                | "wake"
+                | "connected"
+                | "approve-device"
+                | "network-profile"
+                | "internet-import"
+                | "admin-import"
+                | "admin-disable"
+        )
+    {
+        return invalid("This command does not accept --data-root.");
+    }
+    let profile = match scope.filter(|_| scoped) {
         Some(path) => match std::path::absolute(path) {
             Ok(path) => path,
             Err(e) => return failure(e),
@@ -103,21 +148,14 @@ fn dispatch(
         "device-id" if !has("--new") => vec!["cli".into(), verb.into()],
         "discover" if !lan => vec!["cli".into(), verb.into()],
         "auto-wan" => {
-            let mut command = vec!["cli".into(), verb.into()];
-            if let Some(mode) = tail.first() {
-                if !matches!(mode.as_str(), "status" | "on" | "off") {
-                    return failure(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Use auto-wan on, off or status on the receiving PC.",
-                    ));
-                }
-                command.push(mode.clone());
+            if !matches!(tail, [_] | [_, _, _]) || tail.len() == 3 && tail[1] != "--data-root" {
+                return invalid("Use auto-wan on, off or status on the receiving PC.");
             }
-            command
+            vec!["cli".into(), verb.into(), tail[0].clone()]
         }
         _ => args.clone(),
     };
-    // The DLL uses the host cancellation token for diagnostic calls.
+    // Diagnostic calls use the host cancellation token.
     if !lan
         && verb != "call"
         && let Some(result) = rd_desktop_cli::execute(&native, &profile)
@@ -168,7 +206,7 @@ fn dispatch(
         let mut job = json!({
             "operation":operation, "root":option("--data-root"), "connection":option("--connection"),
             "file":value("--file"), "path":value("--path"), "request":value("--request"),
-            "loopback":has("--loopback-only"), "monitorInput":has("--cancel-on-stdin-close")
+            "loopback":loopback, "monitorInput":has("--cancel-on-stdin-close")
         });
         match operation {
             "Pair" | "Approve" => {
@@ -246,5 +284,27 @@ mod tests {
         assert_eq!(run("cli stream --fps oops").0, 2);
         assert_eq!(run("cli help").0, 0);
         assert_eq!(run("cli invalid").0, 2);
+        for line in [
+            "cli auto-wan off --data-root",
+            "cli auto-wan off --worker",
+            "cli auto-wan on --connection other",
+            "cli admin-disable --data-root --file",
+            "cli admin-disable --data-root one --data-root two",
+            "cli discover --loopback-only --data-root isolated",
+            "cli call --request - --connection",
+            "cli call --request - --Connection other",
+            "cli call --request - --data-root other",
+            "cli connected --request - --loopback-only",
+        ] {
+            assert_eq!(run(line).0, 2, "{line}");
+        }
+        let (code, reply) = failure(rd_controller::wire::remote_error(
+            &json!({"error":"binary_mismatch"}),
+        ));
+        assert_eq!(code, 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap()["error"],
+            "binary_mismatch"
+        );
     }
 }

@@ -155,8 +155,40 @@ fn forget_matching(root: &Path, lease: &str, id: &str) -> io::Result<()> {
     })
 }
 
+impl crate::SavedClient {
+    /// Retire only this standalone grant. Never unlink a live viewer's lease.
+    pub fn forget_if_current(&self, root: &Path) -> io::Result<()> {
+        forget_matching(root, "", &self.connection_id())
+    }
+}
+
 pub(crate) fn remove_unleased(path: &Path) -> io::Result<()> {
     forget_if(path, |saved| saved.native_lease.is_empty())
+}
+
+pub(crate) fn retire_legacy_relay(root: &Path) -> io::Result<()> {
+    // Historical records may include keys the strict current parser rejects.
+    // Inspect only the two fields needed to identify an obsolete relay grant.
+    #[derive(Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Legacy<'a> {
+        relay_url: &'a str,
+        native_lease: &'a str,
+    }
+    match forget_bytes(&root.join(CONNECTION), |data| {
+        let saved: Legacy<'_> = serde_json::from_slice(data)?;
+        Ok(!saved.relay_url.is_empty() && saved.native_lease.is_empty())
+    }) {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn remove_peer(root: &Path, fingerprint: &str) -> io::Result<()> {
@@ -166,14 +198,17 @@ pub(crate) fn remove_peer(root: &Path, fingerprint: &str) -> io::Result<()> {
 }
 
 fn forget_if(path: &Path, matches: impl FnOnce(&Saved<'_>) -> bool) -> io::Result<()> {
+    forget_bytes(path, |data| Ok(matches(&Saved::parse(data)?)))
+}
+
+fn forget_bytes(path: &Path, matches: impl FnOnce(&[u8]) -> io::Result<bool>) -> io::Result<()> {
     let file = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | DELETE)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let data = enrollment::unprotect(&file)?;
-    let saved = Saved::parse(&data)?;
-    if !matches(&saved) {
+    if !matches(&data)? {
         return Err(changed());
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };

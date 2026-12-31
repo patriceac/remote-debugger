@@ -22,9 +22,9 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.get(index + 1).map(String::as_str)
 }
 
-// None must mean the caller selected the ordinary workspace. A malformed
-// lab invocation must never probe, much less wake, the real desktop.
-fn local_scope(args: &[String]) -> io::Result<Option<&Path>> {
+/// Validate explicit workspace flags identically at both ends of local IPC.
+/// Normal application launches can specify a profile without loopback.
+pub fn workspace_scope(args: &[String]) -> io::Result<(bool, Option<&Path>)> {
     let invalid =
         || malformed("An isolated workspace requires --loopback-only and one valid --data-root.");
     let mut loopback = false;
@@ -54,8 +54,20 @@ fn local_scope(args: &[String]) -> io::Result<Option<&Path>> {
             _ => {}
         }
     }
-    if loopback != root.is_some() {
+    if loopback && root.is_none() {
         return Err(invalid());
+    }
+    Ok((loopback, root))
+}
+
+// None must mean the caller selected the ordinary workspace. A malformed
+// lab invocation must never probe, much less wake, the real desktop.
+fn local_scope(args: &[String]) -> io::Result<Option<&Path>> {
+    let (loopback, root) = workspace_scope(args)?;
+    if !loopback && root.is_some() {
+        return Err(malformed(
+            "An isolated workspace requires --loopback-only and one valid --data-root.",
+        ));
     }
     Ok(root)
 }

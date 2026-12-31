@@ -1,6 +1,5 @@
 //! Fixed, installed desktop image. No caller-supplied executable or shell.
 use crate::user_context::folder;
-use serde::Deserialize;
 use std::{
     io,
     os::windows::{
@@ -11,7 +10,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER},
+    Foundation::ERROR_ACCESS_DENIED,
     Security::*,
     System::{
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
@@ -128,135 +127,4 @@ pub(crate) fn start(
 
 pub(crate) fn hex_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-pub(crate) fn update_args<'a>(args: &'a [&'a str]) -> Option<&'a [&'a str]> {
-    let args = match args {
-        [base @ .., "--update-transaction", id] if hex_id(id) => base,
-        _ => args,
-    };
-    match args {
-        [base @ .., "--resume-update", ticket]
-            if (43..=512).contains(&ticket.encode_utf16().count())
-                && base.iter().any(|s| s.eq_ignore_ascii_case("--agent")) =>
-        {
-            Some(base)
-        }
-        _ => None,
-    }
-}
-
-fn interactive(args: &[&str]) -> bool {
-    match args {
-        ["--machine-startup"] | ["--startup"] => true,
-        ["--startup", "--data-root", root]
-        | ["--startup", "--data-root", root, "--local-request"] => Path::new(root).is_absolute(),
-        ["--presence-tray" | "--share-desktop", name] => name
-            .strip_prefix("RemoteDebugger.ConsoleShare.")
-            .is_some_and(hex_id),
-        // Only the original interactive account may relaunch an update.
-        // Never reinterpret a software worker or service launch as a desktop.
-        _ => update_args(args).is_some_and(|base| {
-            base.len() <= 129
-                && !base.iter().any(|s| {
-                    matches!(
-                        *s,
-                        "--user-software"
-                            | "--unattended-agent"
-                            | "--platform-service"
-                            | "--resume-update"
-                            | "--update-transaction"
-                    )
-                })
-        }),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct Request {
-    pub session: i32,
-    pub sid: String,
-    pub arguments: Vec<String>,
-    pub working_directory: PathBuf,
-}
-
-pub(crate) fn launch(
-    data: &[u8],
-    pid: &mut i32,
-    run: impl FnOnce(&Request, &[&str]) -> io::Result<(i32, OwnedHandle)>,
-) -> u32 {
-    *pid = 0;
-    let Ok(req) = serde_json::from_slice::<Request>(data) else {
-        return ERROR_INVALID_PARAMETER;
-    };
-    if req.session <= 0 || req.arguments.len() > 133 {
-        return ERROR_INVALID_PARAMETER;
-    }
-    let args = req.arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    match run(&req, &args) {
-        Ok((id, _)) => {
-            *pid = id;
-            0
-        }
-        Err(e) => e.raw_os_error().unwrap_or(ERROR_ACCESS_DENIED as i32) as u32,
-    }
-}
-
-/// # Safety
-/// The signed host lends one bounded JSON request and a writable pid.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_console_start(data: *const u8, len: usize, pid: &mut i32) -> u32 {
-    if data.is_null() || !(1..=1024 * 1024).contains(&len) {
-        return ERROR_INVALID_PARAMETER;
-    }
-    launch(
-        unsafe { std::slice::from_raw_parts(data, len) },
-        pid,
-        |req, args| {
-            if !interactive(args) {
-                return Err(denied());
-            }
-            let user = super::user_token(req.session, &req.sid)?;
-            start(&duplicate(&user)?, args, &req.working_directory)
-        },
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_desktop_modes_and_valid_update_envelopes_reach_wts() {
-        let pipe = format!("RemoteDebugger.ConsoleShare.{}", "1".repeat(32));
-        assert!(interactive(&["--share-desktop", &pipe]));
-        assert!(interactive(&[
-            "--startup",
-            "--data-root",
-            r"C:\Users\Me",
-            "--local-request"
-        ]));
-        assert!(!interactive(&["--presence-tray", "other"]));
-        assert!(!interactive(&["--user-software", &"a".repeat(32)]));
-        assert!(!interactive(&["--unattended-agent"]));
-        let grant = "A".repeat(64);
-        assert!(interactive(&[
-            "--startup",
-            "--agent",
-            "--resume-update",
-            &grant
-        ]));
-        assert!(!interactive(&[
-            "--agent",
-            "--resume-update",
-            &grant,
-            "--update-transaction",
-            "bad"
-        ]));
-        let mut line = String::new();
-        for arg in ["", r#"a\"b"#, r"C:\My Files\"] {
-            argument(&mut line, arg);
-        }
-        assert_eq!(line, r#" "" "a\\\"b" "C:\My Files\\""#);
-    }
 }

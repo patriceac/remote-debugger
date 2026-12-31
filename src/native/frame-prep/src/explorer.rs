@@ -11,9 +11,6 @@ use windows::{
     core::{BSTR, Interface, PCWSTR, Result},
 };
 
-type Report = extern "system" fn(*const u16, i32, i32) -> i32;
-type Cancelled = extern "system" fn() -> i32;
-
 pub(super) struct Apartment;
 impl Apartment {
     pub(super) fn open() -> Result<Self> {
@@ -98,6 +95,9 @@ fn paths(items: FolderItems, names: Option<&HashSet<String>>) -> Result<Vec<Stri
                 {
                     continue;
                 }
+                if found.len() >= 256 {
+                    return Err(E_INVALIDARG.into());
+                }
                 found.push(text(item.Path()?)?);
             }
         }
@@ -146,13 +146,18 @@ fn selection(hit: String, selected: Vec<String>) -> Vec<String> {
     }
 }
 
-struct Context {
-    directory: String,
-    desktop: bool,
-    paths: Vec<String>,
+pub(super) struct Context {
+    pub directory: String,
+    pub desktop: bool,
+    pub paths: Vec<String>,
 }
 
-fn query(point: POINT, target: bool, desktop: String) -> Result<Context> {
+pub(super) fn query<P>(
+    point: POINT,
+    target: bool,
+    desktop: String,
+    pin: impl Fn(&str) -> Option<P>,
+) -> Result<Context> {
     area(point)?;
     let _sta = Apartment::open()?;
     let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
@@ -171,10 +176,11 @@ fn query(point: POINT, target: bool, desktop: String) -> Result<Context> {
             let view: IShellFolderViewDual = browser.Document()?.cast()?;
             let folder = view.Folder()?;
             let directory = text(folder.cast::<Folder2>()?.Self_()?.Path()?)?;
-            let base = Path::new(&directory);
-            if !base.is_absolute() || !base.is_dir() {
+            if !Path::new(&directory).is_absolute() {
                 return Err(E_FAIL.into());
             }
+            // Validate and hold the folder before asking Explorer to enumerate it.
+            let _held = pin(&directory).ok_or(E_FAIL)?;
             if target {
                 return Ok(Context {
                     directory: matching_item(&folder, name, true)?.unwrap_or(directory),
@@ -232,41 +238,6 @@ fn query(point: POINT, target: bool, desktop: String) -> Result<Context> {
     }
 }
 
-/// # Safety
-/// Caller provides a UTF-16 desktop path and a synchronous collector.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_explorer_query(
-    x: i32,
-    y: i32,
-    target: i32,
-    desktop: *const u16,
-    len: i32,
-    report: Report,
-) -> i32 {
-    if desktop.is_null() || !(1..=32767).contains(&len) {
-        return E_INVALIDARG.0;
-    }
-    let Ok(base) = String::from_utf16(unsafe { std::slice::from_raw_parts(desktop, len as usize) })
-    else {
-        return E_INVALIDARG.0;
-    };
-    let result = query(POINT { x, y }, target == 1, base);
-    let ctx = match result {
-        Ok(c) => c,
-        Err(e) => return e.code().0,
-    };
-    let emit = |s: String, kind| {
-        let wide: Vec<_> = s.encode_utf16().collect();
-        !wide.is_empty()
-            && !wide.contains(&0)
-            && report(wide.as_ptr(), wide.len() as i32, kind) == 0
-    };
-    if !emit(ctx.directory, i32::from(ctx.desktop)) || !ctx.paths.into_iter().all(|s| emit(s, 2)) {
-        return E_ABORT.0;
-    }
-    0
-}
-
 struct Pidl(*mut Common::ITEMIDLIST);
 impl Drop for Pidl {
     fn drop(&mut self) {
@@ -287,12 +258,17 @@ fn positions(point: POINT, spacing: POINT, bounds: RECT, count: usize) -> Vec<PO
         .collect()
 }
 
-fn position(point: POINT, paths: &[u16], cancelled: Cancelled) -> Result<()> {
+pub(super) fn position(
+    point: POINT,
+    paths: &[std::path::PathBuf],
+    current: impl Fn() -> bool,
+) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     let area = area(point)?;
     let _sta = Apartment::open()?;
     let (_shell, windows) = shell()?;
     let check = || {
-        if cancelled() != 0 {
+        if !current() {
             Err(windows::core::Error::from(E_ABORT))
         } else {
             Ok(())
@@ -309,9 +285,10 @@ fn position(point: POINT, paths: &[u16], cancelled: Cancelled) -> Result<()> {
         let mut spacing = POINT::default();
         view.GetSpacing(&mut spacing)?;
         let mut ids = Vec::new();
-        for path in paths.split_inclusive(|c| *c == 0) {
+        for item in paths {
             check()?;
-            if path.len() < 2 || path.last() != Some(&0) || ids.len() >= 256 {
+            let path: Vec<_> = item.as_os_str().encode_wide().chain([0]).collect();
+            if path.len() < 2 || path[..path.len() - 1].contains(&0) || ids.len() >= 256 {
                 return Err(E_INVALIDARG.into());
             }
             let mut id = null_mut();
@@ -339,29 +316,6 @@ fn position(point: POINT, paths: &[u16], cancelled: Cancelled) -> Result<()> {
             0x400000a1,
         )
     }
-}
-
-/// # Safety
-/// Paths are the host's validated top-level desktop items, nul-terminated.
-/// The host supplies the original cancellation/desktop guard for this request.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_explorer_position(
-    x: i32,
-    y: i32,
-    paths: *const u16,
-    len: i32,
-    cancelled: Cancelled,
-) -> i32 {
-    if paths.is_null() || !(2..=256 * 32768).contains(&len) {
-        return E_INVALIDARG.0;
-    }
-    position(
-        POINT { x, y },
-        unsafe { std::slice::from_raw_parts(paths, len as usize) },
-        cancelled,
-    )
-    .err()
-    .map_or(0, |e| e.code().0)
 }
 
 #[cfg(test)]

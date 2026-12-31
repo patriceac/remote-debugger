@@ -7,8 +7,7 @@ use p256::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
-// Public verification key from RemoteDebugger.Core/MaintenanceOrder.cs.
-const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
+use crate::AUTHORITY;
 
 pub(super) fn authority() -> io::Result<VerifyingKey> {
     let public = STANDARD.decode(AUTHORITY).map_err(|_| unverified())?;

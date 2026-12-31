@@ -1,4 +1,5 @@
 //! Fixed, local, read-only queries for the existing diagnostics protocol.
+pub(crate) mod adapters;
 use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr::null;
@@ -10,15 +11,12 @@ use windows_sys::Win32::{
     System::{EventLog::*, Services::*},
 };
 
-type Cancelled = extern "system" fn() -> i32;
-type Output = extern "system" fn(*const u16, i32);
-type Window = extern "system" fn(i32, *const u16, i32, i32) -> i32;
+type Current<'a> = &'a dyn Fn() -> bool;
 const LIMIT: usize = 256 * 1024;
 
 // Called on a thread-pool MTA. Only enumerate immediate children of the
 // desktop, with the same optional PID filter and 100-window limit as UIA.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_diagnostic_windows(pid: i32, visit: Window) -> i32 {
+pub(super) fn windows(pid: i32, current: Current) -> std::io::Result<Value> {
     use windows::Win32::{
         System::{Com::*, Variant::VARIANT},
         UI::Accessibility::*,
@@ -29,7 +27,8 @@ pub extern "system" fn rd_diagnostic_windows(pid: i32, visit: Window) -> i32 {
             unsafe { CoUninitialize() }
         }
     }
-    let read = || -> windows::core::Result<()> {
+    let read = || -> windows::core::Result<Vec<Value>> {
+        let mut rows = Vec::new();
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             let _apt = Apartment;
@@ -41,22 +40,34 @@ pub extern "system" fn rd_diagnostic_windows(pid: i32, visit: Window) -> i32 {
             };
             let entries = ui.GetRootElement()?.FindAll(TreeScope_Children, &filter)?;
             for i in 0..entries.Length()?.min(100) {
-                let item = entries.GetElement(i)?;
-                let owner = item.CurrentProcessId()?;
-                let name = item.CurrentName()?;
-                let hwnd = item.CurrentNativeWindowHandle()?.0 as i32;
-                if visit(owner, name.as_ptr(), name.len() as i32, hwnd) != 0 {
+                if !current() {
                     break;
                 }
+                let item = entries.GetElement(i)?;
+                let owner = item.CurrentProcessId()?;
+                let name = if item.CurrentIsPassword()?.as_bool() {
+                    "<password>".into()
+                } else {
+                    item.CurrentName()?.to_string()
+                };
+                let hwnd = item.CurrentNativeWindowHandle()?.0 as i32;
+                rows.push(json!({"pid":owner,"name":name,"handle":hwnd}));
             }
         }
-        Ok(())
+        Ok(rows)
     };
-    read().map_or_else(|e| e.code().0, |_| 0)
+    if !current() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    let rows = read().map_err(std::io::Error::other)?;
+    if !current() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(Value::Array(rows))
 }
 
-fn check(cancelled: Cancelled) -> Result<(), u32> {
-    if cancelled() != 0 {
+fn check(current: Current) -> Result<(), u32> {
+    if !current() {
         Err(ERROR_CANCELLED)
     } else {
         Ok(())
@@ -78,27 +89,42 @@ fn bounded(value: &Value) -> Vec<u16> {
     text
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_diagnostics(
-    kind: i32,
-    count: i32,
-    cancelled: Cancelled,
-    output: Output,
-) -> u32 {
-    let result = check(cancelled).and_then(|_| match kind {
-        1 => network(cancelled),
-        2 => services(cancelled),
-        3 | 4 => events(kind == 4, count.clamp(1, 100), cancelled),
+fn collect(kind: i32, count: i32, current: Current) -> Result<Value, u32> {
+    check(current)?;
+    match kind {
+        1 => network(current),
+        2 => services(current),
+        3 | 4 => events(kind == 4, count.clamp(1, 100), current),
         _ => Err(ERROR_INVALID_PARAMETER),
-    });
-    match result {
-        Ok(value) => {
-            let text = bounded(&value);
-            output(text.as_ptr(), text.len() as i32);
-            ERROR_SUCCESS
-        }
-        Err(error) => error,
     }
+}
+
+/// Keep the established command-shaped result for local read-only queries.
+pub(super) fn read(operation: &str, args: &Value, current: Current) -> std::io::Result<Value> {
+    let kind = match operation {
+        "network" => 1,
+        "services" => 2,
+        "events" => match args.get("log").map(Value::as_str) {
+            None | Some(Some("Application")) => 3,
+            Some(Some("System")) => 4,
+            _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+        },
+        _ => return Err(std::io::ErrorKind::Unsupported.into()),
+    };
+    let count = args["count"].as_i64().unwrap_or(30).clamp(1, 100) as i32;
+    let (exit, out, error) = match collect(kind, count, current) {
+        Ok(value) => (0, String::from_utf16_lossy(&bounded(&value)), String::new()),
+        Err(ERROR_CANCELLED) => return Err(std::io::ErrorKind::Interrupted.into()),
+        Err(code) => (
+            1,
+            String::new(),
+            std::io::Error::from_raw_os_error(code as i32).to_string(),
+        ),
+    };
+    if !current() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(json!({"pid":std::process::id(),"exitCode":exit,"stdout":out,"stderr":error}))
 }
 
 // ConvertTo-Json on one pipeline item returns a bare object.
@@ -128,7 +154,7 @@ impl Drop for Service {
     }
 }
 
-fn services(cancelled: Cancelled) -> Result<Value, u32> {
+fn services(current: Current) -> Result<Value, u32> {
     unsafe {
         let handle = OpenSCManagerW(
             null(),
@@ -169,7 +195,7 @@ fn services(cancelled: Cancelled) -> Result<Value, u32> {
                 count as usize,
             );
             for item in entries {
-                check(cancelled)?;
+                check(current)?;
                 let service = OpenServiceW(manager.0, item.lpServiceName, SERVICE_QUERY_CONFIG);
                 let mut start = None;
                 if !service.is_null() {
@@ -260,10 +286,10 @@ pub(super) fn visit_adapters(
     Err(ERROR_BUFFER_OVERFLOW)
 }
 
-fn network(cancelled: Cancelled) -> Result<Value, u32> {
+fn network(current: Current) -> Result<Value, u32> {
     let (mut adapters, mut stats) = (Vec::new(), Vec::new());
     visit_adapters(GAA_FLAG_INCLUDE_GATEWAYS, |adapter| unsafe {
-        check(cancelled)?;
+        check(current)?;
         if adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
             return Ok(false);
         }
@@ -416,7 +442,7 @@ fn event_record(ctx: &Event, event: &Event) -> Result<Value, u32> {
     }
 }
 
-fn events(system: bool, count: i32, cancelled: Cancelled) -> Result<Value, u32> {
+fn events(system: bool, count: i32, current: Current) -> Result<Value, u32> {
     let channel = if system {
         windows_sys::w!("System")
     } else {
@@ -434,7 +460,7 @@ fn events(system: bool, count: i32, cancelled: Cancelled) -> Result<Value, u32> 
     let mut list = Vec::new();
     let mut units = 0;
     for _ in 0..count {
-        check(cancelled)?;
+        check(current)?;
         let (mut raw, mut returned) = (0, 0);
         if unsafe { EvtNext(query.0, 1, &mut raw, 1000, 0, &mut returned) } == 0 {
             let error = unsafe { GetLastError() };
@@ -457,20 +483,13 @@ fn events(system: bool, count: i32, cancelled: Cancelled) -> Result<Value, u32> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    extern "system" fn stop() -> i32 {
-        1
-    }
-    extern "system" fn go() -> i32 {
-        0
-    }
-    extern "system" fn discard(_: *const u16, _: i32) {}
-
     #[test]
     fn cancelled_and_unknown_queries_never_open_windows_handles() {
         for kind in 1..=4 {
-            assert_eq!(rd_diagnostics(kind, 30, stop, discard), ERROR_CANCELLED);
+            assert_eq!(collect(kind, 30, &|| false), Err(ERROR_CANCELLED));
         }
-        assert_eq!(rd_diagnostics(5, 30, go, discard), ERROR_INVALID_PARAMETER);
+        assert_eq!(collect(5, 30, &|| true), Err(ERROR_INVALID_PARAMETER));
+        assert!(read("events", &json!({"log":"Security"}), &|| true).is_err());
     }
 
     #[test]

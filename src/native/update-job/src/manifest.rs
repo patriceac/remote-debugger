@@ -47,6 +47,31 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn only_a_release_bound_to_the_exact_manifest_is_accepted() -> io::Result<()> {
+        let identity = rd_device_proof::Identity::from_pfx(&crate::identity::generate()?)?;
+        let publisher =
+            Publisher::from_pinned_der(&identity.certificate_der()?, identity.fingerprint())?;
+        let hash = "A".repeat(64);
+        let message = format!("RemoteDebugger.Windows.v1|0.12.7|{hash}|100");
+        let signature = STANDARD.encode(identity.sign_tls_sha256(message.as_bytes(), false)?);
+        let good = json!({"product":"RemoteDebugger.Windows.v1","version":"0.12.7",
+            "sha256":hash,"size":100,"signature":signature});
+        WindowsManifest::parse(&serde_json::to_vec(&good)?, &publisher)?;
+        for (key, value) in [
+            ("product", json!("Other")),
+            ("version", json!("0.12.8")),
+            ("sha256", json!("B".repeat(64))),
+            ("size", json!(101)),
+            ("size", json!(32 * WindowsManifest::CHUNK_SIZE + 1)),
+        ] {
+            let mut changed = good.clone();
+            changed[key] = value;
+            assert!(WindowsManifest::parse(&serde_json::to_vec(&changed)?, &publisher).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires local signed RD build and the Windows release manifest"]
     fn saved_release_manifest_has_a_valid_signature_and_fails_after_a_change() {
         let path = std::env::var_os("RD_TEST_SIGNED_IMAGE").unwrap();

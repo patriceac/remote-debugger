@@ -8,6 +8,7 @@ use p256::{
     ecdsa::{Signature, VerifyingKey, signature::Verifier},
     pkcs8::{DecodePublicKey, EncodePublicKey},
 };
+use rd_device_proof::AUTHORITY;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,8 +21,6 @@ use std::{
 use tokio::net::UdpSocket;
 
 const QUERY: &[u8] = b"REMOTEDEBUGGER_DISCOVER_V2";
-// Public controller authority from MaintenanceAuthority in the managed client.
-const AUTHORITY: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsl7SJeEx4X++vk1jndocVn8NaUgENs8ubXHassqM3Ji9aibaf7etWfDRuvZpWs/JaJ2D33Q8R/omWooWhxR8HA==";
 
 #[derive(Deserialize)]
 struct Authorization {
@@ -29,7 +28,7 @@ struct Authorization {
     binary: String,
     proof: String,
     mobile: Option<Mobile>,
-    discovery: String,
+    discovery: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +40,7 @@ struct Mobile {
     signature: String,
 }
 
-fn public_key(encoded: &str) -> Option<VerifyingKey> {
+pub(super) fn public_key(encoded: &str) -> Option<VerifyingKey> {
     if encoded.len() != 124 {
         return None;
     }
@@ -61,7 +60,7 @@ fn verify(key: &VerifyingKey, proof: &str, message: String) -> Option<()> {
 fn authorization(
     body: &[u8],
     nonce: &str,
-    group: &str,
+    group: Option<&str>,
     fingerprint: &str,
     authority: &VerifyingKey,
     now: u64,
@@ -69,15 +68,17 @@ fn authorization(
     let a: Authorization = serde_json::from_slice(body).ok()?;
     if a.nonce != nonce
         || !is_hex(&a.binary, 64)
-        || !is_hex(&a.discovery, 64)
-        || a.discovery.bytes().any(|b| b.is_ascii_lowercase())
+        || (group.is_some()
+            && !a.discovery.as_ref().is_some_and(|ticket| {
+                is_hex(ticket, 64) && !ticket.bytes().any(|b| b.is_ascii_lowercase())
+            }))
     {
         return None;
     }
     let mut payload =
         json!({"fingerprint":fingerprint,"mobile":a.mobile.is_some(),"discovery":a.discovery});
     let key = if let Some(phone) = a.mobile {
-        if phone.relay_binding != group
+        if phone.relay_binding != group?
             || phone.expires_unix <= now
             || phone.expires_unix - now > 90 * 86400 + 300
         {
@@ -114,6 +115,34 @@ fn authorization(
 }
 
 pub(super) async fn serve(udp: UdpSocket, network: &Network, p: &Enrollment) -> io::Result<()> {
+    respond(
+        udp,
+        &p.name,
+        p.identity.fingerprint(),
+        Some((network, p)),
+        || p.changed().is_none(),
+    )
+    .await
+}
+
+/// A code-paired LAN receiver has no relay enrollment. It still requires a
+/// signed discovery proof, and cannot accept mobile delegation without a group.
+pub async fn discover_local(
+    udp: UdpSocket,
+    name: &str,
+    fingerprint: &str,
+    enabled: impl Fn() -> bool,
+) -> io::Result<()> {
+    respond(udp, name, fingerprint, None, enabled).await
+}
+
+async fn respond(
+    udp: UdpSocket,
+    name: &str,
+    fingerprint: &str,
+    private: Option<(&Network, &Enrollment)>,
+    enabled: impl Fn() -> bool,
+) -> io::Result<()> {
     let authority = public_key(AUTHORITY).ok_or(io::ErrorKind::InvalidData)?;
     let mut challenges = HashMap::<SocketAddr, (String, Instant)>::new();
     let mut buffer = [0; 2049];
@@ -131,6 +160,9 @@ pub(super) async fn serve(udp: UdpSocket, network: &Network, p: &Enrollment) -> 
             } // WSAEMSGSIZE
             Err(e) => return Err(e),
         };
+        if !enabled() {
+            return Ok(());
+        }
         let request = &buffer[..size];
         let now = Instant::now();
         if request == QUERY {
@@ -153,11 +185,11 @@ pub(super) async fn serve(udp: UdpSocket, network: &Network, p: &Enrollment) -> 
         let Ok(time) = SystemTime::now().duration_since(UNIX_EPOCH) else {
             continue;
         };
-        let fingerprint = p.identity.fingerprint();
+
         let Some(body) = authorization(
             request,
             nonce,
-            &p.group_id,
+            private.map(|(_, p)| p.group_id.as_str()),
             fingerprint,
             &authority,
             time.as_secs(),
@@ -166,11 +198,19 @@ pub(super) async fn serve(udp: UdpSocket, network: &Network, p: &Enrollment) -> 
         };
         let nonce = nonce.clone();
         challenges.remove(&from);
-        if !network.allowed(p, body).await || p.changed().is_some() {
-            continue;
+        let support_id = if let Some((network, p)) = private {
+            if !network.allowed(p, body).await {
+                continue;
+            }
+            p.support_id()
+        } else {
+            String::new()
+        };
+        if !enabled() {
+            return Ok(());
         }
-        let response = json!({"nonce":nonce, "peer":{"name":p.name,"host":"","port":PORT,
-            "fingerprint":fingerprint,"supportId":p.support_id(),"platform":""}});
+        let response = json!({"nonce":nonce, "peer":{"name":name,"host":"","port":PORT,
+            "fingerprint":fingerprint,"supportId":support_id,"platform":""}});
         let _ = udp.send_to(response.to_string().as_bytes(), from).await;
     }
 }
@@ -181,39 +221,16 @@ mod tests {
     use p256::ecdsa::{SigningKey, signature::Signer};
 
     #[test]
-    fn accepts_the_managed_controllers_wire_format() {
-        // Use .NET's own ECDsa.SignData defaults and JsonSerializer Web options.
-        // No key or identity from the installed application is involved.
-        let output = std::process::Command::new("pwsh")
-            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
-                using namespace System.Security.Cryptography
-                using namespace System.Text
-                using namespace System.Text.Json
-                $ErrorActionPreference = 'Stop'
-                $key = [ECDsa]::Create([ECCurve+NamedCurves]::nistP256)
-                $target = [Convert]::ToHexString([SHA256]::HashData([Encoding]::UTF8.GetBytes('REMOTEDEBUGGER_DISCOVER_V2')))
-                $message = "RemoteDebugger.UpdateAdmin.v1|$('A'*64)|$target|support.discover|$('B'*64)"
-                $proof = $key.SignData([Encoding]::UTF8.GetBytes($message), [HashAlgorithmName]::SHA256)
-                $wire = [Collections.Generic.Dictionary[string,string]]::new()
-                $wire['nonce'] = 'A'*64
-                $wire['binary'] = 'B'*64
-                $wire['proof'] = [Convert]::ToBase64String($proof)
-                $wire['discovery'] = 'C'*64
-                [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo())
-                [JsonSerializer]::Serialize($wire, $wire.GetType(), [JsonSerializerOptions]::Web)
-            "#]).output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let response = String::from_utf8(output.stdout).unwrap();
-        let mut lines = response.lines();
-        let key = public_key(lines.next().unwrap()).unwrap();
+    fn accepts_the_existing_windows_discovery_wire_format() {
+        // Recorded from a disposable Windows P-256 key. Only the public key
+        // and its signature survive, no external process or live trust store.
+        let key = public_key("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvPax1/1KNjtdBY4nu9oGW28pOSIks9WSiml3uphsPOGsKO4UN9Iq6pKr4LefJMaJzlo2Eg+T0P8dTVBEG8YX1w==").unwrap();
+        let request = json!({"nonce":"A".repeat(64), "binary":"B".repeat(64),
+            "proof":"9NjyWSfULjqR2gFhgugpUjc6uueUVe1rKlXLqSFZp4UMXz2I6klZrM8ezFrTKtMYsJyWzOmI7U2ap/XPY1ACTA==", "discovery":"C".repeat(64)});
         let body = authorization(
-            lines.next().unwrap().as_bytes(),
+            &serde_json::to_vec(&request).unwrap(),
             &"A".repeat(64),
-            &"D".repeat(64),
+            Some(&"D".repeat(64)),
             &"E".repeat(64),
             &key,
             1,
@@ -227,8 +244,6 @@ mod tests {
 
     #[test]
     fn authorized_discovery_is_bound_to_challenge_and_current_mobile_delegation() {
-        let source = include_str!("../../../RemoteDebugger.Core/MaintenanceOrder.cs");
-        assert!(source.split("#else").last().unwrap().contains(AUTHORITY));
         assert!(public_key(AUTHORITY).is_some());
         // Disposable test keys, independent of any installed controller.
         let authority = SigningKey::from_slice(&[1; 32]).unwrap();
@@ -249,13 +264,27 @@ mod tests {
             authorization(
                 value.to_string().as_bytes(),
                 nonce,
-                group,
+                Some(group),
                 &binary,
                 authority.verifying_key(),
                 time,
             )
         };
         assert!(check(&request, &nonce, &group, 1).is_some());
+        let local = |v: &serde_json::Value| {
+            authorization(
+                v.to_string().as_bytes(),
+                &nonce,
+                None,
+                &binary,
+                authority.verifying_key(),
+                1,
+            )
+        };
+        request["discovery"] = serde_json::Value::Null;
+        assert!(local(&request).is_some());
+        assert!(check(&request, &nonce, &group, 1).is_none());
+        request["discovery"] = "D".repeat(64).into();
         assert!(check(&request, &binary, &group, 1).is_none());
         request["proof"] = sign(&phone, &query).into();
         assert!(check(&request, &nonce, &group, 1).is_none());
@@ -267,6 +296,7 @@ mod tests {
         );
         let message = format!("RemoteDebugger.MobileController.v2|{key}|1000|{group}");
         request["mobile"] = json!({"publicKey":key,"relayBinding":group,"expiresUnix":1000,"signature":sign(&authority,&message)});
+        assert!(local(&request).is_none());
         let body = check(&request, &nonce, &group, 1).unwrap();
         let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["mobile"], true);

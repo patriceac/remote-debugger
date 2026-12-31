@@ -1,6 +1,6 @@
 # Internet support
 
-Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. Starting or resuming a protected session requires an online authorization check with the private relay, even on LAN or WAN. Direct session traffic still travels between the two devices. Connectivity prefers LAN, a saved WAN address, then a temporary mapping if enabled. HTTPS/WebSockets relay on port 443 remains the fallback. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown. Relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
+Discovery queries LAN and the private relay together and prefers LAN results for the same certificate identity. Starting or resuming a protected session requires an online authorization check with the private relay, even on LAN or WAN. Direct session traffic still travels between the two devices. The Windows controller prefers LAN and a saved WAN address. It can also use a temporary route offered by a compatible receiver. HTTPS/WebSockets relay on port 443 remains the fallback. RPC, screen, input, updates and file transfers share the same pinned connection policy. Failed direct endpoints have a two-minute cooldown. Relay connections are reconsidered for direct routing once a minute and after network changes. Existing streams switch at their next safe connection boundary. No VPN, port forwarding or incoming firewall rule is required for relay use.
 
 ## Set up your devices
 
@@ -18,15 +18,15 @@ Routing IDs remain internal and change between support sessions. **End support**
 
 ### Automatic WAN on a Windows PC
 
-Automatic WAN is on by default. Run this command on the receiving PC to check the setting. Use `off` to disable it or `on` to enable it again. The setting persists across updates.
+The Rust Windows receiver does not request router port mappings. It reports `automaticWanAvailable: false` in the session heartbeat. LAN, saved WAN addresses and the relay remain available.
+
+Run this command on the receiving PC to read the saved preference.
 
 ```powershell
 & "$env:ProgramFiles\RemoteDebugger\RemoteDebugger.exe" cli auto-wan status
 ```
 
-After pairing through the relay, a Windows or Android controller can request a temporary route. The installed Windows support service checks that the active adapter uses the Private profile and limits the TCP 45832 exception to the registered app, local address and controller IPv4 observed by the relay. The PC requests a short lease using PCP, NAT-PMP or UPnP IGD. The controller checks the device identity on the assigned port and keeps the address out of saved settings.
-
-Pausing, losing the session, disabling automatic WAN or ending support closes the exception and releases the router lease. If the gateway is unreachable, the lease expires. Public networks, missing IPv4 information, unsupported routers, upstream NAT or failed authentication can prevent direct access. The relay still works when automatic WAN is disabled. The installed app, support service and relay must all support automatic WAN.
+The `enabled` field gives the saved preference, which defaults to `true`. The current receiver also reports `preferenceOnly: true` and `routerMappingAvailable: false`. Using `on` or `off` changes the local preference only. Neither command opens a port or changes a firewall rule.
 
 ### Manual direct WAN access
 
@@ -66,7 +66,9 @@ Heartbeats reuse an authenticated channel while retaining the five-second interv
 
 ## Validation
 
-Run `scripts/Test-Unit.ps1` and the Worker tests before building. `scripts/Build.ps1 -IncludeLab -Sign` produces the release and acceptance Lab. `scripts/Test-Internet.ps1` requests the broker's `InternetOnly` network and tests the actual release GUI and CLI through the deployed service: discovery by name, unapproved identity rejection, code-free connection, endpoint pinning, live desktop, file integrity, and revocation. Its private profile and release executable are separate immutable read-only inputs. The automated transport fixture explicitly enables support with `--enable-support`; `scripts/Test-InternetInstaller.ps1 -Demo` exercises the normal activation button with the user handling Windows approval. Tests never fall back to host execution or another network profile.
+Run `scripts/Test-Unit.ps1` and the Worker tests before building. The optional [compatibility Lab](ACCEPTANCE_MATRIX.md) requires archived 0.12.6 references and an explicit guest executable. To include a guest installer, add `-InstallerPath $guestInstaller` to `scripts/Build-CompatibilityLab.ps1`.
+
+`scripts/Test-Internet.ps1` requests the broker's `InternetOnly` network and tests discovery by name, unapproved identity rejection, code-free connection, endpoint pinning, live desktop, file integrity, and revocation through the deployed service. Its private profile and release executable are separate immutable read-only inputs. The automated transport fixture explicitly enables support with `--enable-support`. `scripts/Test-InternetInstaller.ps1 -Demo` exercises the normal activation button with the user handling Windows approval. Tests never fall back to host execution or another network profile.
 
 Two product processes in one isolated guest exercise the public relay path; this does not constitute a two-site ISP or corporate-proxy compatibility test.
 

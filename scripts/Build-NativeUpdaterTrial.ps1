@@ -1,13 +1,18 @@
 #Requires -Version 7.0
 # Build an isolated, signed pair. Never replace the service or the installer's embedded payload.
 [CmdletBinding()]
-param()
+param([ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')][string]$StageName)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ([Environment]::MachineName -ne 'PC-PATRICE') { throw 'This staging build is for PC-PATRICE only.' }
 $root = Split-Path $PSScriptRoot
 $rust = Join-Path $root 'artifacts\rust'
-$stage = Join-Path $root 'artifacts\dogfood\0127\native-updater'
+$parent = Join-Path $root 'artifacts\dogfood\0127'
+if ($StageName) { $parent = Join-Path $parent $StageName }
+$stage = Join-Path $parent 'native-updater'
+foreach ($directory in $parent, $stage) {
+    if ([IO.Directory]::CreateDirectory($directory).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected redirected stage.' }
+}
 $install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'RemoteDebugger'
 $info = Get-Content -LiteralPath "$install\build-info.json" -Raw | ConvertFrom-Json
 $service = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\RemoteDebuggerUpdater'

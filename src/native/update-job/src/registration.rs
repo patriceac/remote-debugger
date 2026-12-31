@@ -26,8 +26,8 @@ pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-pub(super) const BROKER: &str = "RemoteDebuggerSupport";
-pub(super) const STANDBY: &str = "RemoteDebuggerStandby";
+pub const BROKER: &str = "RemoteDebuggerSupport";
+pub const STANDBY: &str = "RemoteDebuggerStandby";
 
 pub(super) fn read_key(key: &str, field: &str, flags: u32) -> io::Result<String> {
     let mut buffer = vec![0u16; 32768];

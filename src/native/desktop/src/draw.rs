@@ -124,7 +124,6 @@ impl Canvas {
     /// # Safety
     /// The caller must keep the display or memory DC valid on this thread
     /// for the lifetime of the canvas and any shapes drawn through it.
-    #[cfg(feature = "embedded")]
     pub unsafe fn from_hdc(dc: HDC, dpi: u32, colors: Palette) -> Self {
         Self::new(dc, dpi, colors)
     }

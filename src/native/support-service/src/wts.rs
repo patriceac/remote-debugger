@@ -81,10 +81,9 @@ pub(super) fn user_token(session: i32, expected: &str) -> io::Result<OwnedHandle
     Ok(token)
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_console_active() -> u32 {
-    unsafe { WTSGetActiveConsoleSessionId() }
-}
+#[path = "wts_view.rs"]
+mod view;
+pub use view::{rd_console_active, rd_console_locked};
 
 pub(super) fn unlocked(session: i32, sid: &str) -> bool {
     session > 0
@@ -94,22 +93,8 @@ pub(super) fn unlocked(session: i32, sid: &str) -> bool {
         && rd_console_active() == session as u32
 }
 
-/// # Safety
-/// Caller lends a bounded UTF-8 SID for this synchronous query.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_console_unlocked(session: i32, sid: *const u8, len: usize) -> i32 {
-    if sid.is_null() || !(1..=256).contains(&len) {
-        return 0;
-    }
-    let sid = std::str::from_utf8(unsafe { std::slice::from_raw_parts(sid, len) });
-    i32::from(sid.is_ok_and(|s| unlocked(session, s)))
-}
-
-/// # Safety
-/// The caller supplies writable space for one session ID and 256 UTF-16 units.
-/// The service receives only a SID. The token handle never leaves this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_console_identity(session: &mut i32, sid: &mut [u16; 256]) -> u32 {
+// The service receives only a SID. The token handle never leaves this call.
+pub(super) fn rd_console_identity(session: &mut i32, sid: &mut [u16; 256]) -> u32 {
     *session = 0;
     sid[0] = 0;
     unsafe {
@@ -144,68 +129,5 @@ pub unsafe extern "system" fn rd_console_identity(session: &mut i32, sid: &mut [
         }
         *session = id as i32;
         0
-    }
-}
-
-fn lock_state(id: u32, info: &WTSINFOEXW) -> i32 {
-    if info.Level != 1 {
-        return -1;
-    }
-    let data = unsafe { &info.Data.WTSInfoExLevel1 };
-    if data.SessionId != id || data.SessionState != WTSActive {
-        return -1;
-    }
-    match data.SessionFlags {
-        0 => 1,
-        1 => 0,
-        _ => -1,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_console_locked(id: i32) -> i32 {
-    if id <= 0 {
-        return -1;
-    }
-    unsafe {
-        let (mut buffer, mut bytes) = (null_mut(), 0);
-        if WTSQuerySessionInformationW(
-            null_mut(),
-            id as u32,
-            WTSSessionInfoEx,
-            &mut buffer,
-            &mut bytes,
-        ) == 0
-            || buffer.is_null()
-        {
-            return -1;
-        }
-        let state = if bytes as usize >= size_of::<WTSINFOEXW>() {
-            lock_state(id as u32, &*buffer.cast())
-        } else {
-            -1
-        };
-        WTSFreeMemory(buffer.cast());
-        state
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_a_matching_active_session_reports_unlocked() {
-        let mut info = WTSINFOEXW {
-            Level: 1,
-            ..Default::default()
-        };
-        info.Data.WTSInfoExLevel1.SessionId = 3;
-        info.Data.WTSInfoExLevel1.SessionFlags = 1;
-        assert_eq!(lock_state(3, &info), 0);
-        assert_eq!(lock_state(4, &info), -1);
-        info.Data.WTSInfoExLevel1.SessionFlags = 0;
-        assert_eq!(lock_state(3, &info), 1);
-        info.Data.WTSInfoExLevel1.SessionState = WTSDisconnected;
-        assert_eq!(lock_state(3, &info), -1);
     }
 }
