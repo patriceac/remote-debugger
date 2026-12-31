@@ -12,16 +12,6 @@ use std::io;
 const GAME: &str = "solitaire-collection";
 const DEBUGGER: &str = "remote-debugger";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Request {
-    verb: String,
-    device: String,
-    account: String,
-    package: String,
-    id: String,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Device {
@@ -108,81 +98,73 @@ fn status(client: &Controller, cancelled: &dyn Fn() -> bool) -> io::Result<Statu
     )?)
 }
 
-impl Request {
-    pub(super) fn run(
-        self,
-        client: &Controller,
-        cancelled: &dyn Fn() -> bool,
-    ) -> io::Result<Value> {
-        let Self {
-            verb,
-            device,
-            account,
-            package,
-            id,
-        } = self;
-        if verb == "maintenance-cancel" {
-            client.maintenance_cancel(&id, cancelled)?;
-            return Ok(json!({"ok":true,"id":id,"state":"cancelled"}));
-        }
-        let status = status(client, cancelled)?;
-        if verb == "maintenance-status" {
-            return Ok(status.for_cli());
-        }
-        let target = status.find(&device.to_ascii_uppercase())?;
-        let invalid = || {
-            io::Error::other(
-                "Unknown package, missing installed version, or invalid maintenance operation.",
-            )
-        };
-        let (operation, package_id, version, sha256) = match verb.as_str() {
-            "maintenance-install" if package == GAME => {
-                let game = release(client, true, cancelled)?;
-                ("install", game.product, game.version, game.sha256)
-            }
-            "maintenance-install" => {
-                let mut entries = client
-                    .catalog_list(cancelled)?
-                    .into_iter()
-                    .filter(|e| e.id == package);
-                let entry = entries
-                    .next()
-                    .filter(|_| entries.next().is_none())
-                    .ok_or_else(|| {
-                        io::Error::other(
-                            "The selected application is absent from the private catalog.",
-                        )
-                    })?;
-                ("install", entry.id, entry.version, entry.sha256)
-            }
-            "maintenance-repair" => {
-                let item = release(client, false, cancelled)?;
-                ("repair", DEBUGGER.into(), item.version, item.sha256)
-            }
-            "maintenance-rollback" => (
-                "rollback",
-                DEBUGGER.into(),
-                target.version.clone().ok_or_else(invalid)?,
-                target.sha256.clone().ok_or_else(invalid)?,
-            ),
-            _ => return Err(invalid()),
-        };
-        let request = Submission {
-            target: target.target.clone(),
-            operation: operation.into(),
-            package_id,
-            version,
-            sha256,
-            account: if operation == "install" {
-                account.to_ascii_uppercase()
-            } else {
-                "-".into()
-            },
-            device_account: target.account.clone(),
-        };
-        let id = client.maintenance_submit(request, cancelled)?;
-        Ok(json!({"ok":true,"id":id,"state":"queued"}))
+pub(super) fn cli<'a>(
+    client: &Controller,
+    verb: &str,
+    option: impl Fn(&str) -> &'a str,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Value> {
+    if verb == "maintenance-cancel" {
+        let id = option("--id");
+        client.maintenance_cancel(id, cancelled)?;
+        return Ok(json!({"ok":true,"id":id,"state":"cancelled"}));
     }
+    let status = status(client, cancelled)?;
+    if verb == "maintenance-status" {
+        return Ok(status.for_cli());
+    }
+    let target = status.find(&option("--device").to_ascii_uppercase())?;
+    let package = option("--package");
+    let invalid = || {
+        io::Error::other(
+            "Unknown package, missing installed version, or invalid maintenance operation.",
+        )
+    };
+    let (operation, package_id, version, sha256) = match verb {
+        "maintenance-install" if package == GAME => {
+            let game = release(client, true, cancelled)?;
+            ("install", game.product, game.version, game.sha256)
+        }
+        "maintenance-install" => {
+            let mut entries = client
+                .catalog_list(cancelled)?
+                .into_iter()
+                .filter(|e| e.id == package);
+            let entry = entries
+                .next()
+                .filter(|_| entries.next().is_none())
+                .ok_or_else(|| {
+                    io::Error::other("The selected application is absent from the private catalog.")
+                })?;
+            ("install", entry.id, entry.version, entry.sha256)
+        }
+        "maintenance-repair" => {
+            let item = release(client, false, cancelled)?;
+            ("repair", DEBUGGER.into(), item.version, item.sha256)
+        }
+        "maintenance-rollback" => (
+            "rollback",
+            DEBUGGER.into(),
+            target.version.clone().ok_or_else(invalid)?,
+            target.sha256.clone().ok_or_else(invalid)?,
+        ),
+        _ => return Err(invalid()),
+    };
+    let request = Submission {
+        target: target.target.clone(),
+        operation: operation.into(),
+        package_id,
+        version,
+        sha256,
+        account: if operation == "install" {
+            option("--account").to_ascii_uppercase()
+        } else {
+            "-".into()
+        },
+        device_account: target.account.clone(),
+    };
+    let id = client.maintenance_submit(request, cancelled)?;
+    Ok(json!({"ok":true,"id":id,"state":"queued"}))
 }
 
 #[cfg(test)]

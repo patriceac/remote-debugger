@@ -518,61 +518,17 @@ internal static partial class SupportInstaller
             return (slot.Image, record.Publisher);
         }
 
-        // A query routed from the installed executable must never bounce back
-        // to it. Only pass known, non-interactive arguments to the paired image.
-        internal static bool TrialQuery(string[] args) => args is
-            ["cli"] or ["cli", "help" or "check-video" or "catalog-list" or "catalog-search"] or
-            ["cli", "catalog-search", "--query", _] or
-            ["cli", "screenshot", "--file", _] or
-            ["cli", "screenshot", "--file", _, "--monitor", _] or
-            ["cli", "screenshot", "--monitor", _, "--file", _] or
-            ["cli", "device-id" or "admin-status" or "discover" or "updater-status"] or
-            ["cli", "device-id" or "admin-status" or "discover" or "updater-status", "--data-root", _] or
-            ["cli", "auto-wan", "status"] or ["cli", "auto-wan", "status", "--data-root", _];
-
 #if RD_NATIVE_DESKTOP
-        internal static int? TryTrialQuery(string[] args)
+        internal static bool TryOpenTrialDesktop(bool controllerOnly)
         {
-            if (!TrialQuery(args) || !NativeStandby.Trial || !NativeStandby.Installed ||
-                !PathsEqual(Environment.ProcessPath!, ApplicationExecutable)) return null;
-            bool started = false;
-            try
-            {
-                if (!CanOpenTrial() || DesktopBinding() is not { } binding) return null;
-                string path = DesktopPath(DesktopName);
-                using var locked = File.OpenRead(path);
-                Verify(path, binding.Image, binding.Publisher);
-                var start = new ProcessStartInfo(path) { UseShellExecute = false, RedirectStandardOutput = true };
-                start.ArgumentList.Add("--trial-query");
-                foreach (string arg in args) start.ArgumentList.Add(arg);
-                using var child = Process.Start(start) ?? throw new IOException();
-                started = true;
-                child.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput());
-                child.WaitForExit();
-                // 86 is reserved for an unrecognized argument shape, before I/O.
-                return child.ExitCode == 86 ? null : child.ExitCode;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
-                System.ComponentModel.Win32Exception or CryptographicException)
-            {
-                Trace.WriteLine("Trial query: " + ex.GetType().Name);
-                return started ? 2 : null;
-            }
-        }
-#endif
-
-        internal static bool TrialWorkspace(string[] args) => args is [] or ["--controller"];
-
-        internal static bool TryOpenTrialDesktop(string[] args)
-        {
-            if (!TrialWorkspace(args) || !HasDesktopPayload || !NativeStandby.Trial || !NativeStandby.Installed ||
+            if (!NativeStandby.Trial || !NativeStandby.Installed ||
                 !string.Equals(Environment.ProcessPath, ApplicationExecutable, StringComparison.OrdinalIgnoreCase)) return false;
             try
             {
                 if (!CanOpenTrial() || !SupportServiceRegistration.HasStandby || DesktopBinding() is not { } binding) return false;
                 // The native desktop opens Take control by default for enrolled controllers.
                 // Keep the LAN-only controller in the host when no such profile exists.
-                if (args.Length != 0 && (!new UpdateAdminStore(Vault.DefaultRoot).CanControl ||
+                if (controllerOnly && (!new UpdateAdminStore(Vault.DefaultRoot).CanControl ||
                     InternetSettings.Load(Vault.DefaultRoot) is not { IsProtected: true } profile ||
                     profile.RelayUrl.TrimEnd('/') != WindowsFeed.Origin)) return false;
                 string desktop = DesktopPath(DesktopName);
@@ -586,5 +542,6 @@ internal static partial class SupportInstaller
             }
             catch (Exception ex) { Trace.WriteLine("Desktop activation unavailable: " + ex.GetType().Name); return false; }
         }
+#endif
     }
 }

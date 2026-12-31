@@ -10,6 +10,15 @@ internal static partial class SupportInstaller
 {
     internal static partial class UpdateGuard
     {
+        // A staged user launch has no installed module yet. Reuse the
+        // preflight loader for one synchronous call, never a cached delegate.
+        internal static int InvokeStartup<T>(string name, Func<T, int> invoke) where T : Delegate
+        {
+            if (NativeStandby.Installed) return invoke(NativeFrames.Export<T>(name));
+            using var staged = new NativeInstall(preflight: true);
+            return invoke(NativeInstall.Export<T>(name));
+        }
+
         // Setup and recovery cannot depend on the desktop DLL. It might be
         // missing, from the previous release, or about to be removed.
         private sealed class NativeInstall : IDisposable

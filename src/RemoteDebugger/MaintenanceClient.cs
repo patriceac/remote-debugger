@@ -1,3 +1,4 @@
+#if !RD_NATIVE_DESKTOP
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography.X509Certificates;
@@ -6,7 +7,6 @@ using RemoteDebugger.Core;
 
 namespace RemoteDebugger;
 
-#if !RD_NATIVE_DESKTOP
 internal sealed record MaintenanceDevice(string Fingerprint, string Target, string Account, string AccountName,
     bool Active, DateTimeOffset? SeenUtc, string? Version, string? Sha256, string? UpdaterVersion);
 internal sealed record MaintenanceJob(MaintenanceOrder Order, string State, string Detail, DateTimeOffset UpdatedUtc);
@@ -16,18 +16,9 @@ internal sealed record MaintenanceStatus(MaintenanceDevice[] Devices, Maintenanc
         Devices.SingleOrDefault(x => x.Fingerprint == fingerprint && MaintenanceOrder.Hash(fingerprint)) ??
         throw new InvalidOperationException("This PC has no enrolled independent updater.");
 }
-#endif
 
 internal sealed partial class MaintenanceClient(string root)
 {
-#if RD_NATIVE_DESKTOP
-    internal async Task<JsonElement> CommandAsync(string verb, string device, string account, string package, string id, CancellationToken ct)
-    {
-        var job = new { verb, device, account, package, id };
-        var response = await NativeMaintenanceClient.RequestAsync(new { action = "jobs", root = Path.GetFullPath(root), job }, ct);
-        return response.Result ?? throw new InvalidDataException();
-    }
-#else
     private static readonly HttpClient Http = new(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false
@@ -121,5 +112,5 @@ internal sealed partial class MaintenanceClient(string root)
         }
         return new { ok = true, id = job, state = "queued" };
     }
-#endif
 }
+#endif

@@ -10,6 +10,12 @@ mod capture;
 #[cfg(windows)]
 mod catalog_sources;
 #[cfg(windows)]
+mod cli;
+#[cfg(windows)]
+mod cli_stream;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
 mod cursor;

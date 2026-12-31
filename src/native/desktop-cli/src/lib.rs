@@ -94,21 +94,6 @@ pub fn run(args: &[String], root: &Path) -> Option<i32> {
     Some(written.map_or(2, |()| exit))
 }
 
-pub fn run_query(args: &[String], root: &Path) -> Option<i32> {
-    if args.first()? != "cli" {
-        return None;
-    }
-    let verb = args.get(1).map_or("help", String::as_str);
-    if !matches!(
-        verb,
-        "help" | "check-video" | "catalog-list" | "catalog-search" | "screenshot"
-    ) && read_profile(verb, args.get(2..).unwrap_or_default(), root).is_none()
-    {
-        return None;
-    }
-    run(args, root)
-}
-
 // Only these queries can select another profile. Match every argument before
 // reading it so that mutation flags and connection options stay with their owner.
 fn read_profile<'a>(verb: &str, args: &'a [String], default: &'a Path) -> Option<&'a Path> {
@@ -137,7 +122,9 @@ fn snapshot_options(args: &[String]) -> Option<(&str, i32)> {
     (!path.starts_with("--") && !path.is_empty() && monitor >= -1).then_some((path, monitor))
 }
 
-fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
+/// Execute without touching stdout when embedded by the signed Windows host.
+/// None is only returned before consuming stdin or starting an operation.
+pub fn execute(args: &[String], root: &Path) -> Option<(i32, String)> {
     if args.first()? != "cli" {
         return None;
     }
@@ -386,24 +373,6 @@ mod tests {
         assert_eq!(std::fs::read(&marker)?, b"preserve");
         std::fs::remove_file(marker)?;
         std::fs::remove_dir(root)
-    }
-
-    #[test]
-    fn paired_queries_cannot_consume_input_or_change_settings() {
-        for line in [
-            "cli auto-wan on",
-            "cli auto-wan off",
-            "cli wake",
-            "cli device-id --new",
-            "cli call --request -",
-            "cli connected --worker",
-        ] {
-            let args = line
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            assert_eq!(run_query(&args, Path::new("")), None);
-        }
     }
 
     #[test]

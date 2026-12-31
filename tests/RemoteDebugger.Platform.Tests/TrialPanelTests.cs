@@ -6,31 +6,21 @@ namespace RemoteDebugger.Platform.Tests;
 public sealed class TrialPanelTests
 {
     [Fact]
-    public void OnlyDefaultWorkspaceStartsCanOpenTheNativeDesktop()
+    public void StartupKeepsWorkerRoutesAndScopedClientOptionsSeparate()
     {
-        Assert.True(SupportInstaller.UpdateGuard.TrialWorkspace([]));
-        Assert.True(SupportInstaller.UpdateGuard.TrialWorkspace(["--controller"]));
-        Assert.False(SupportInstaller.UpdateGuard.TrialWorkspace(["--controller", "--data-root", "other"]));
-        Assert.False(SupportInstaller.UpdateGuard.TrialWorkspace(["--startup"]));
-    }
-
-    [Fact]
-    public void PairedCliOnlyDelegatesNonInteractiveQueries()
-    {
-        Assert.True(SupportInstaller.UpdateGuard.TrialQuery(["cli", "catalog-search", "--query", "Example app"]));
-        Assert.True(SupportInstaller.UpdateGuard.TrialQuery(["cli", "auto-wan", "status"]));
-        Assert.True(SupportInstaller.UpdateGuard.TrialQuery(["cli", "screenshot", "--monitor", "1", "--file", "test.jpg"]));
-        foreach (var args in new string[][] {
-            ["cli", "auto-wan", "on"], ["cli", "device-id", "--new"], ["cli", "connected", "--worker"],
-            ["cli", "screenshot", "--file", "test.jpg", "--connection", "other"],
-            ["cli", "call", "--request", "-"], ["cli", "pair"], ["cli", "platform-provision"], ["--startup"]
-        }) Assert.False(SupportInstaller.UpdateGuard.TrialQuery(args));
+        Assert.Equal("Cli", NativeStartup.Parse(["cli", "connected", "--worker"]).Route);
+        Assert.Equal("Startup", NativeStartup.Parse(["--startup"]).Route);
+        var plan = NativeStartup.Parse(["--controller", "--data-root", "other", "--resume-update", "token"]);
+        Assert.True(plan.ControllerOnly && plan.Silent && plan.EnableSupport);
+        Assert.Equal("other", plan.DataRoot);
+        Assert.Equal("token", plan.Ticket);
     }
 
     [Fact]
     public void RetiredPanelSwitchesCannotFallThroughToStartup()
     {
         Assert.False(Program.RetiredPanelRequest(["--startup"]));
+        Assert.True(Program.RetiredPanelRequest(["--TRIAL-QUERY", "cli", "help"]));
         Assert.True(Program.RetiredPanelRequest(["--trial-maintenance-dialog", new string('A', 64)]));
         Assert.True(Program.RetiredPanelRequest(["--trial-support-settings"]));
         Assert.True(Program.RetiredPanelRequest(["--enable-support", "--TRIAL-SUPPORT-SETTINGS=on"]));

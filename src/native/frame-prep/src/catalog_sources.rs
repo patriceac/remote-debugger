@@ -5,43 +5,18 @@ mod winget;
 
 use crate::{installer, maintenance_client};
 use rd_controller::catalog::{self, Entry, label};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    ffi::c_void,
     fs::{self, File},
     io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
-    slice,
+    path::{Path, PathBuf},
 };
 use tempfile::TempDir;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
-
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
-enum Request {
-    Command(Command),
-    Jobs {
-        root: PathBuf,
-        job: maintenance_client::Request,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Command {
-    root: PathBuf,
-    verb: String,
-    query: String,
-    file: String,
-    winget_id: String,
-    version: String,
-    id: String,
-}
 
 // Keep the directory open against replacement during download and review.
 // Drop the handle before TempDir removes its own files.
@@ -197,106 +172,135 @@ impl Candidate {
     }
 }
 
-impl Command {
-    fn run(self, cancelled: &dyn Fn() -> bool) -> io::Result<Value> {
-        let profile = catalog::authorize(&self.root)?;
-        match self.verb.as_str() {
-            "catalog-list" => catalog::list_command(profile, cancelled),
-            "catalog-remove" => {
-                catalog::online(profile)?.catalog_remove(&self.id, cancelled)?;
-                Ok(json!({"ok":true, "id":self.id}))
-            }
-            "catalog-search" => Ok(json!({"ok":true,"results":search(&self.query, cancelled)?})),
-            "catalog-review" | "catalog-add" => {
-                let candidate = match (self.file.is_empty(), self.winget_id.is_empty()) {
-                    (false, true) => Candidate::local(self.file)?,
-                    (true, false) => Candidate::winget(&self.winget_id, &self.version, cancelled)?,
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "Specify either --file or --winget and --version.",
-                        ));
-                    }
-                };
-                let mut entry = candidate.entry;
-                if self.verb == "catalog-add" {
-                    entry = catalog::online(profile)?.catalog_add(
-                        &candidate.file,
-                        entry,
-                        cancelled,
-                        &|_| {},
-                    )?;
-                }
-                Ok(json!({"ok":true,"entry":entry.for_cli()}))
-            }
-            _ => Err(io::ErrorKind::InvalidInput.into()),
-        }
+// Decide ownership before reading a profile. No recognized request can be
+// retried by another client after authorization, I/O or cancellation.
+pub(crate) fn cli(
+    args: &[String],
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<io::Result<Value>> {
+    let [prefix, verb, options @ ..] = args else {
+        return None;
+    };
+    if prefix != "cli"
+        || !matches!(
+            verb.as_str(),
+            "catalog-list"
+                | "catalog-remove"
+                | "catalog-search"
+                | "catalog-review"
+                | "catalog-add"
+                | "maintenance-status"
+                | "maintenance-cancel"
+                | "maintenance-install"
+                | "maintenance-repair"
+                | "maintenance-rollback"
+        )
+    {
+        return None;
     }
+    Some(execute(verb, options, root, cancelled))
 }
 
-fn execute(request: Request, cancelled: &dyn Fn() -> bool) -> io::Result<Value> {
+fn execute(
+    verb: &str,
+    options: &[String],
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Value> {
     if cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    match request {
-        Request::Command(command) => command.run(cancelled),
-        Request::Jobs { root, job } => {
-            let client = catalog::online(catalog::authorize(&root)?)?;
-            job.run(&client, cancelled)
-        }
-    }
-}
-
-type Cancelled = extern "system" fn() -> i32;
-
-/// # Safety
-/// The host lends the UTF-8 request and cancellation callback for this call.
-/// Data and size point to writable outputs.
-/// The returned bytes remain valid until the host releases the reply once.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_maintenance_request(
-    input: *const u8,
-    len: usize,
-    cancelled: Option<Cancelled>,
-    data: *mut *const u8,
-    size: *mut i32,
-) -> *mut c_void {
-    if input.is_null() || !(1..=256 * 1024).contains(&len) || data.is_null() || size.is_null() {
-        return std::ptr::null_mut();
-    }
-    let Some(cancelled) = cancelled else {
-        return std::ptr::null_mut();
+    let find = |key: &str| {
+        options
+            .windows(2)
+            .find(|pair| pair[0] == key)
+            .map(|pair| pair[1].as_str())
     };
-    let bytes = unsafe { slice::from_raw_parts(input, len) };
-    let reply = serde_json::from_slice(bytes)
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-        .and_then(|request| execute(request, &|| cancelled() != 0))
-        .map(|result| json!({"result":result}))
-        .unwrap_or_else(|e| {
-            json!({"error": e.to_string(), "cancelled": e.kind() == io::ErrorKind::Interrupted})
-        })
-        .to_string()
-        .into_bytes();
-    unsafe {
-        *data = reply.as_ptr();
-        *size = reply.len() as i32;
-    }
-    Box::into_raw(Box::new(reply)).cast()
-}
-
-/// # Safety
-/// Pass only a live reply returned by rd_maintenance_request, exactly once.
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn rd_maintenance_release(reply: *mut c_void) {
-    if !reply.is_null() {
-        drop(unsafe { Box::from_raw(reply.cast::<Vec<u8>>()) });
+    let option = |key: &str| find(key).unwrap_or_default();
+    let scoped = find("--data-root").map(std::path::absolute).transpose()?;
+    let profile = catalog::authorize(scoped.as_deref().unwrap_or(root))?;
+    match verb {
+        "catalog-list" => catalog::list_command(profile, cancelled),
+        "catalog-remove" => {
+            let id = option("--id");
+            catalog::online(profile)?.catalog_remove(id, cancelled)?;
+            Ok(json!({"ok":true, "id":id}))
+        }
+        "catalog-search" => Ok(json!({"ok":true,"results":search(option("--query"), cancelled)?})),
+        "catalog-review" | "catalog-add" => {
+            let candidate = match (option("--file"), option("--winget")) {
+                (file, "") if !file.is_empty() => Candidate::local(file.to_owned())?,
+                ("", id) if !id.is_empty() => {
+                    Candidate::winget(id, option("--version"), cancelled)?
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Specify either --file or --winget and --version.",
+                    ));
+                }
+            };
+            let mut entry = candidate.entry;
+            if verb == "catalog-add" {
+                entry = catalog::online(profile)?.catalog_add(
+                    &candidate.file,
+                    entry,
+                    cancelled,
+                    &|_| {},
+                )?;
+            }
+            Ok(json!({"ok":true,"entry":entry.for_cli()}))
+        }
+        _ => maintenance_client::cli(&catalog::online(profile)?, verb, option, cancelled),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+
+    #[test]
+    fn cli_claims_only_its_verbs_and_stops_before_io_on_cancellation() {
+        let root = Path::new("");
+        for verb in [
+            "catalog-list",
+            "catalog-search",
+            "catalog-review",
+            "catalog-add",
+            "catalog-remove",
+            "maintenance-status",
+            "maintenance-cancel",
+            "maintenance-install",
+            "maintenance-repair",
+            "maintenance-rollback",
+        ] {
+            let args = ["cli".into(), verb.into()];
+            assert_eq!(
+                cli(&args, root, &|| true).unwrap().unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+        }
+        assert!(
+            cli(
+                &["cli".into(), "maintenance-check-local".into()],
+                root,
+                &|| panic!()
+            )
+            .is_none()
+        );
+        let scope = tempfile::tempdir().unwrap();
+        let args = [
+            "cli".into(),
+            "catalog-add".into(),
+            "--data-root".into(),
+            scope.path().to_str().unwrap().into(),
+        ];
+        assert_eq!(
+            cli(&args, root, &|| false).unwrap().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn exact_user_download_requires_a_digest_and_owns_only_its_temp_files() {

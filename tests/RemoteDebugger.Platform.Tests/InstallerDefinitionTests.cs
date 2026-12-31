@@ -57,7 +57,8 @@ public sealed class InstallerDefinitionTests
         string program = File.ReadAllText(ProjectFile("src", "RemoteDebugger", "Program.cs"));
 
         Assert.Contains("<OutputType>WinExe</OutputType>", project, StringComparison.Ordinal);
-        Assert.Contains("Native.AttachConsole(uint.MaxValue); return CliAsync", program, StringComparison.Ordinal);
+        Assert.Matches(@"case ""Cli"":\s*Native\.AttachConsole\(uint\.MaxValue\);\s*return CliAsync\(", program);
+        Assert.Equal(1, program.Split("Native.AttachConsole(").Length - 1);
         Assert.DoesNotContain("Native.FreeConsole()", program, StringComparison.Ordinal);
     }
 
