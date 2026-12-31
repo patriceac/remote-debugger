@@ -34,6 +34,7 @@ pub struct Cursor {
     clicked: Option<Instant>,
     changed: bool,
     last_visual: Option<f32>,
+    overlay_runtime: Option<std::sync::Arc<Runtime>>,
 }
 
 impl Cursor {
@@ -73,6 +74,70 @@ impl Cursor {
         self.last_visual = pulse;
         self.changed = false;
         changed
+    }
+
+    /// Paint the receiver overlay with the very same arrow, label and click
+    /// pulse as the viewer. During a drag, retain the local user's pointer too.
+    pub fn overlay(
+        &mut self,
+        area: [i32; 4],
+        dpi: u32,
+        local: Option<[i32; 2]>,
+    ) -> io::Result<Vec<u8>> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DI_NORMAL, DrawIconEx, IDC_ARROW, LoadCursorW,
+        };
+        let [x, y, w, h] = area;
+        if !(1..=16_384).contains(&w) || !(1..=16_384).contains(&h) || w * h > 64 * 1024 * 1024 {
+            return Err(invalid("Invalid overlay bounds"));
+        }
+        if self.overlay_runtime.is_none() {
+            self.overlay_runtime = Some(Runtime::acquire()?);
+        }
+        self.set_geometry(area);
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        // SAFETY: the premultiplied pixel buffer outlives both GDI+ objects.
+        // The system owns the shared arrow handle.
+        unsafe {
+            let image = Owned::new(
+                |out| {
+                    gp::GdipCreateBitmapFromScan0(
+                        w,
+                        h,
+                        w * 4,
+                        PARGB,
+                        pixels.as_mut_ptr(),
+                        out.cast(),
+                    )
+                },
+                gp::GdipDisposeImage,
+            )?;
+            let g = Owned::new(
+                |out| gp::GdipGetImageGraphicsContext(image.0, out),
+                gp::GdipDeleteGraphics,
+            )?;
+            paint_cursor(g.0, [0, 0, w, h], self, dpi.clamp(48, 960) as f32 / 96.0)?;
+            if let Some([lx, ly]) = local {
+                let mut dc = null_mut();
+                check(gp::GdipGetDC(g.0, &mut dc))?;
+                let drawn = DrawIconEx(
+                    dc,
+                    lx.saturating_sub(x),
+                    ly.saturating_sub(y),
+                    LoadCursorW(null_mut(), IDC_ARROW),
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                check(gp::GdipReleaseDC(g.0, dc))?;
+                if drawn == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(pixels)
     }
 }
 
@@ -276,6 +341,24 @@ fn paint_cursor(
         label(g, &pos.name, [tx, ty], clip, scale)?;
     }
     Ok(())
+}
+
+#[test]
+fn shared_overlay_has_transparent_background_and_both_pointers() {
+    let mut cursor = Cursor::default();
+    cursor.update(Some(CursorPosition {
+        x: -298,
+        y: 8,
+        visible: true,
+        ..Default::default()
+    }));
+    let pixels = cursor
+        .overlay([-310, 0, 310, 135], 96, Some([-64, 32]))
+        .unwrap();
+    let opaque = |x: usize, y: usize| pixels[(y * 310 + x) * 4 + 3] != 0;
+    assert!(opaque(15, 20));
+    assert!(!opaque(100, 100));
+    assert!((32..64).any(|y| (246..278).any(|x| opaque(x, y))));
 }
 
 /// Paint a frame using the original viewer's zoom, margins, pulse and label.

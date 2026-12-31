@@ -1,5 +1,5 @@
-//! User-initiated, view-only questions about one already-shared frame. No
-//! device, screen capture, input, tools or generic HTTP interface is exposed.
+//! User-initiated screen questions and single-action proposals. The provider
+//! holds no session or input capability. The viewer controls every dispatch.
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 mod auth;
 mod http;
 mod responses;
+pub use responses::{Conversation, Step};
 mod vault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,17 +187,11 @@ impl Provider {
 
     pub fn ask(
         &self,
-        question: &str,
-        history: &[(String, String)],
+        conversation: &mut Conversation,
         frame: rd_video::Frame,
-        phone: bool,
         cancel: &AtomicBool,
-    ) -> Result<String> {
+    ) -> Result<Step> {
         check(cancel)?;
-        if question.trim().is_empty() || question.encode_utf16().count() > 4000 || history.len() > 3
-        {
-            return Err(Error::InvalidReply);
-        }
         let client = self
             .store
             .lock()
@@ -208,11 +203,7 @@ impl Provider {
         let jpeg = frame.jpeg_bounded(1600, 85)?;
         drop(frame);
         check(cancel)?;
-        run(
-            cancel,
-            120,
-            responses::ask(self, &client, question, history, jpeg, phone, cancel),
-        )
+        run(cancel, 120, conversation.ask(self, &client, jpeg, cancel))
     }
 }
 

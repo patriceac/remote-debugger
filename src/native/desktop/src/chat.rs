@@ -1,4 +1,4 @@
-//! An explicit, local question about a single authenticated viewer frame.
+//! Questions and approved actions on a single authenticated viewer stream.
 //! Closing the panel or crossing a desktop boundary drops the conversation.
 use crate::{
     App, Event,
@@ -37,12 +37,19 @@ pub enum PanelAction {
     Usage,
     SignOut,
     Transcript,
+    Mode(Mode),
+    Approve(u64),
 }
 use PanelAction as A;
+mod task;
+use task::{Inspection, Mode, Proposal, Run, Sample, TaskError};
 
 impl PanelAction {
     fn menu_item(self) -> bool {
-        matches!(self, A::Another | A::Account(_) | A::Usage | A::SignOut)
+        matches!(
+            self,
+            A::Another | A::Account(_) | A::Usage | A::SignOut | A::Mode(_)
+        )
     }
 }
 
@@ -185,7 +192,8 @@ impl Drop for Pending {
 enum Outcome {
     Open(Result<Arc<Provider>, Error>),
     Account(Result<(), Error>),
-    Answer(String, Result<String, Error>),
+    Answer(String, Result<String, TaskError>),
+    Inspect(Inspection),
 }
 pub struct Reply {
     ticket: Arc<AtomicBool>,
@@ -201,6 +209,10 @@ pub struct Chat {
     transcript: Vec<Message>,
     prompt: Prompt,
     task: Option<Pending>,
+    mode: Mode,
+    allowed: bool,
+    controlling: bool,
+    proposal: Option<Proposal>,
     menu: bool,
     scroll: i32,
     bar: Bar,
@@ -251,6 +263,8 @@ impl Chat {
     // names, conversation text and the live image stay out of the MSAA model.
     pub(super) fn button_label(&self, a: A) -> &'static str {
         match a {
+            A::Mode(mode) => mode.label(),
+            A::Approve(_) => self.approval().map_or("ChatNext", |(_, key)| key),
             A::Send if self.pending(Work::Ask) => "ChatStop",
             A::Send => "ChatSend",
             A::Connect if self.pending(Work::SignIn) => "Cancel",
@@ -272,8 +286,17 @@ impl Chat {
     pub(super) fn busy(&self) -> bool {
         self.task.is_some()
     }
-    fn clear(&mut self) {
+    fn stop_task(&mut self) {
         self.task = None;
+        self.proposal = None;
+        self.controlling = false;
+    }
+    fn cancel_question(&mut self, lang: Language) {
+        self.stop_task();
+        self.message(lang.text("ChatStopped").into(), false, false);
+    }
+    fn clear(&mut self) {
+        self.stop_task();
         self.history.clear();
         self.transcript.clear();
         self.prompt = Prompt::default();
@@ -329,11 +352,14 @@ impl App {
         let view = &self.view;
         if self.isolated
             || !view.can_control
-            || !view.viewer.tools
+            || !(view.viewer.tools || view.viewer.phone)
             || view.page != Page::Screen
             || !view.status.connected
             || view.status.ending
             || !view.status.streaming
+            || view.status.preview
+            || view.status.reconnecting
+            || view.viewer.desktop_paused
             || self.local.hidden_since.is_some()
             || self.minimized
             || self.closing
@@ -362,7 +388,7 @@ impl App {
     fn start_chat_work(
         &mut self,
         work: Work,
-        run: impl FnOnce(&AtomicBool) -> Outcome + Send + 'static,
+        run: impl FnOnce(&Arc<AtomicBool>) -> Outcome + Send + 'static,
     ) {
         let ticket = Arc::new(AtomicBool::new(false));
         self.view.chat.task = Some(Pending {
@@ -394,6 +420,7 @@ impl App {
             open: true,
             desktop,
             stream: playback.epoch,
+            mode: Mode::load(&self.view.root),
             ..Chat::default()
         };
         self.view.focus = None;
@@ -412,12 +439,24 @@ impl App {
             self.dirty = true;
         }
     }
+    pub(crate) fn cancel_chat_control(&mut self) {
+        if self.view.chat.controlling {
+            self.view.chat.cancel_question(self.view.language);
+            self.dirty = true;
+        }
+    }
+
     pub fn chat_tick(&mut self) {
         if !self.view.chat.open {
             return;
         }
+        let allowed = self.chat_can_control();
+        if self.view.chat.allowed != allowed {
+            self.view.chat.allowed = allowed;
+            self.dirty = true;
+        }
         if self.view.page != Page::Screen
-            || !self.view.viewer.tools
+            || !(self.view.viewer.tools || self.view.viewer.phone)
             || !self.view.can_control
             || self.view.status.ending
             || !self.view.status.connected
@@ -431,11 +470,10 @@ impl App {
             })
         {
             self.close_chat();
-        } else if self.view.chat.pending(Work::Ask) && self.chat_frame().is_none() {
-            self.view.chat.task = None;
-            self.view
-                .chat
-                .message(self.view.language.text("ChatStopped").into(), false, false);
+        } else if self.view.chat.pending(Work::Ask)
+            && (self.chat_frame().is_none() || self.view.chat.controlling && !allowed)
+        {
+            self.view.chat.cancel_question(self.view.language);
             self.dirty = true;
         }
     }
@@ -480,15 +518,32 @@ impl App {
             self.close_chat();
             return;
         }
-        let frame = picture.frame.clone();
+        let sample = Sample::from(picture);
+        let mode = if self.chat_can_control() {
+            chat.mode
+        } else {
+            Mode::View
+        };
+        let session = self.playback.as_ref().unwrap().session.clone();
+        let tx = self.tx.clone();
+        let generation = self.local.generation;
         let previous = chat.history.clone();
         let phone = self.view.viewer.phone;
         let chat = &mut self.view.chat;
+        chat.controlling = mode != Mode::View;
         chat.prompt = Prompt::default();
         chat.message(text.clone(), true, false);
         chat.message(self.view.language.text("ChatLooking").into(), false, true);
         self.start_chat_work(Work::Ask, move |cancel| {
-            let result = provider.ask(&text, &previous, frame, phone, cancel);
+            let run = Run {
+                tx,
+                generation,
+                mode,
+                session,
+                phone,
+                ticket: cancel.clone(),
+            };
+            let result = run.answer(&provider, &text, &previous, sample);
             Outcome::Answer(text, result)
         });
     }
@@ -507,10 +562,18 @@ impl App {
             A::Settings if !chat.pending(Work::SignIn) && !chat.pending(Work::SignOut) => {
                 chat.menu = !menu
             }
-            A::Send if chat.pending(Work::Ask) => {
-                chat.task = None;
-                chat.message(lang.text("ChatStopped").into(), false, false);
+            A::Mode(mode) if menu && chat.allowed && mode != chat.mode => {
+                if chat.pending(Work::Ask) {
+                    chat.cancel_question(lang);
+                }
+                if mode.save(&self.view.root).is_ok() {
+                    chat.mode = mode;
+                } else {
+                    chat.message(lang.text("ChatModeSaveFailed").into(), false, false);
+                }
             }
+            A::Approve(id) if !menu && chat.controlling && chat.allowed => chat.approve(id),
+            A::Send if chat.pending(Work::Ask) => chat.cancel_question(lang),
             A::Connect if chat.pending(Work::SignIn) => {
                 chat.clear();
                 if !chat.accounts.signed_in {
@@ -553,7 +616,12 @@ impl App {
             return;
         }
         let lang = self.view.language;
+        if let Outcome::Inspect(inspection) = reply.outcome {
+            self.inspect_chat(inspection);
+            return;
+        }
         let work = chat.task.take().unwrap().work;
+        chat.stop_task();
         if let Outcome::Open(Ok(ref provider)) = reply.outcome {
             chat.provider = Some(provider.clone());
         }
@@ -601,13 +669,17 @@ impl App {
                     chat.clear();
                 }
                 let key = match error {
-                    Error::SignIn => "ChatSignAgain",
-                    Error::Restricted => "ChatDenied",
-                    Error::Limit => "ChatLimit",
-                    Error::InvalidReply => "ChatInvalid",
-                    Error::Unsupported => "ChatUnsupported",
-                    Error::Cancelled => "ChatStopped",
-                    Error::Unavailable => "ChatUnavailable",
+                    TaskError::NoScreen => "ChatNoScreen",
+                    TaskError::Unconfirmed => "ChatUnconfirmed",
+                    TaskError::Provider(error) => match error {
+                        Error::SignIn => "ChatSignAgain",
+                        Error::Restricted => "ChatDenied",
+                        Error::Limit => "ChatLimit",
+                        Error::InvalidReply => "ChatInvalid",
+                        Error::Unsupported => "ChatUnsupported",
+                        Error::Cancelled => "ChatStopped",
+                        Error::Unavailable => "ChatUnavailable",
+                    },
                 };
                 chat.message(lang.text(key).into(), false, false);
             }
@@ -894,7 +966,13 @@ impl View {
         let composer = Rect(x + 58, y + h - 70, w - 73, 48);
         let settings = Rect(x + 8, composer.1 + 3, 42, 42);
         let send = Rect(x + w - 57, composer.1 + 8, 32, 32);
-        let messages = Rect(x + 1, y + 49, w - 1, h - 131);
+        let approval = self.chat.approval();
+        let messages = Rect(
+            x + 1,
+            y + 49,
+            w - 1,
+            (h - 131 - if approval.is_some() { 51 } else { 0 }).max(1),
+        );
         self.areas
             .push((messages, Action::ChatPanel(A::Transcript)));
         let chat = &mut self.chat;
@@ -954,6 +1032,12 @@ impl View {
             c.fill(Rect(x + w - 8, thumb.1, 5, thumb.3), p.border);
         }
         c.unclip(clip);
+        if let Some((id, key)) = approval {
+            let button = Rect(x + 16, composer.1 - 51, w - 32, 38);
+            c.round(button, 6., p.surface, Some(TEAL));
+            c.text(button.inset(4, 0), lang.text(key), 14, false, fg, CENTER);
+            self.areas.push((button, Action::ChatPanel(A::Approve(id))));
+        }
         logo(c, settings, if waiting { p.muted } else { fg });
         if !waiting && !loading && chat.provider.is_some() {
             self.areas.push((settings, Action::ChatPanel(A::Settings)));
@@ -1025,11 +1109,18 @@ impl View {
                 Some(A::Another),
                 false,
             ));
+            items.push(("", None, false));
+            for mode in [Mode::View, Mode::Ask, Mode::Auto] {
+                items.push((
+                    lang.text(mode.label()),
+                    chat.allowed.then_some(A::Mode(mode)),
+                    chat.selected_mode(mode),
+                ));
+            }
+            if !chat.allowed {
+                items.push((lang.text("ChatViewLocked"), None, false));
+            }
             items.extend([
-                ("", None, false),
-                (lang.text("ViewOnly"), None, true),
-                (lang.text("ChatAsk"), None, false),
-                (lang.text("ChatAuto"), None, false),
                 ("", None, false),
                 (lang.text("ChatUsage"), Some(A::Usage), false),
             ]);

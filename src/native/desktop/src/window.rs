@@ -1,6 +1,9 @@
 //! Single GUI thread. Window messages never wait for discovery or video I/O.
 #[path = "text_fields.rs"]
 pub(super) mod text_fields;
+#[path = "viewer_shortcuts.rs"]
+mod viewer_shortcuts;
+pub(super) use viewer_shortcuts::ViewerShortcuts;
 use crate::{App, draw::*, model::*, preferences::*};
 use std::{
     cell::RefCell,
@@ -479,6 +482,7 @@ impl App {
                 }
             }
             WM_KILLFOCUS | WM_CANCELMODE => {
+                self.cancel_chat_control();
                 self.release_keys();
                 self.view.pressed = None;
                 self.dirty = true

@@ -79,6 +79,7 @@ internal sealed class SharedCursor
     }
 }
 
+#if !RD_NATIVE_DESKTOP
 internal sealed class CursorOverlay : Forms.Form
 {
     private CursorSurface? surface;
@@ -150,3 +151,4 @@ internal sealed class CursorOverlay : Forms.Form
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
 }
+#endif

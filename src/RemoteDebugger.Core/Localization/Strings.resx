@@ -242,9 +242,6 @@
   <data name="EnterDisplayedCode" xml:space="preserve">
     <value>Enter the code displayed on this device.</value>
   </data>
-  <data name="EnterKey" xml:space="preserve">
-    <value>Send Enter</value>
-  </data>
   <data name="EnterPc" xml:space="preserve">
     <value>Enter a device address</value>
   </data>
@@ -497,9 +494,6 @@
   <data name="RemoteScreen" xml:space="preserve">
     <value>Remote screen</value>
   </data>
-  <data name="RemoteTextPlaceholder" xml:space="preserve">
-    <value>Text to send to the remote device · Enter to send</value>
-  </data>
   <data name="ResourcesUnavailable" xml:space="preserve">
     <value>Resources unavailable</value>
   </data>
@@ -664,9 +658,6 @@
   </data>
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Controller</value>
-  </data>
-  <data name="TypeText" xml:space="preserve">
-    <value>Send text</value>
   </data>
   <data name="Unavailable" xml:space="preserve">
     <value>Unavailable</value>

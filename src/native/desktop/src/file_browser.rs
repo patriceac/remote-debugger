@@ -4,6 +4,8 @@
 //! another person's file list or resume a transfer on a different desktop.
 #[path = "file_drop.rs"]
 mod dropped;
+#[path = "virtual_drop.rs"]
+mod virtual_drop;
 use crate::{
     App, Event, clipboard,
     draw::*,
@@ -71,6 +73,8 @@ enum Reply {
     Listed(String, Vec<Entry>),
     DropList(String, Vec<String>),
     DropItem(usize, bool),
+    DragReady(Vec<String>, std::sync::mpsc::Sender<()>),
+    DragEnd(Vec<usize>),
     Progress(String, TransferProgress),
     Verified(bool),
     Dismissed,
@@ -84,6 +88,7 @@ enum Task {
     List(String),
     Upload(String, bool),
     Drop(dropped::Batch),
+    Export(virtual_drop::Selection, PathBuf),
     Download(Vec<Entry>),
 }
 
@@ -177,6 +182,7 @@ impl Layout {
 
 #[derive(Clone, Copy)]
 enum Drag {
+    Export(usize, i32, i32),
     Resize(usize, i32, i32),
     Reorder(usize, i32, usize),
     Scroll(bool, i32, i32),
@@ -1263,6 +1269,13 @@ impl App {
         if self.view.page != Page::Files || !self.may_browse() {
             return false;
         }
+        if let Some(Action::File(FileAction::Row(row))) = self.view.hit(x, y)
+            && self.allow_drop()
+        {
+            // Let the normal press/release path handle an ordinary click.
+            self.view.files.drag = Some(Drag::Export(row, x, y));
+            return false;
+        }
         let f = &mut self.view.files;
         let b = f.grid;
         f.drag = if let Some(col) = f.divider(x, y) {
@@ -1307,6 +1320,31 @@ impl App {
     pub fn file_mouse_move(&mut self, x: i32, y: i32) -> bool {
         let f = &mut self.view.files;
         match f.drag {
+            Some(Drag::Export(i, dx, dy)) => {
+                if self.view.pressed != Some(Action::File(FileAction::Row(i))) || !down(VK_LBUTTON)
+                {
+                    f.drag = None;
+                    return false;
+                }
+                if (dx - x).abs() < 5 && (dy - y).abs() < 5 {
+                    return false;
+                }
+                f.drag = None;
+                if !f.selected.contains(&i) {
+                    f.select(i, down(VK_CONTROL), down(VK_SHIFT));
+                }
+                let rows = f
+                    .selected
+                    .iter()
+                    .filter_map(|&j| f.rows.get(j).cloned())
+                    .collect();
+                self.view.pressed = None;
+                unsafe {
+                    ReleaseCapture();
+                }
+                self.export_files(virtual_drop::Selection::Rows(rows));
+                return true;
+            }
             Some(Drag::Resize(col, at, w)) => f.layout.width[col] = (w + x - at).clamp(32, 4000),
             Some(Drag::Reorder(from, at, _)) => {
                 let to = if (x - at).abs() >= 5 {
@@ -1336,12 +1374,15 @@ impl App {
         let Some(drag) = f.drag.take() else {
             return false;
         };
+        if matches!(drag, Drag::Export(..)) {
+            return false;
+        }
         unsafe {
             ReleaseCapture();
         }
         self.dirty = true;
         match drag {
-            Drag::Scroll(..) => return true,
+            Drag::Scroll(..) | Drag::Export(..) => return true,
             Drag::Reorder(from, _, to) if from == to => {
                 let col = f.layout.order[from];
                 self.file_action(FileAction::Column(col));
@@ -1408,6 +1449,7 @@ impl App {
 
 // The modal pickers run on a separate STA. The workspace keeps processing
 // heartbeats, session ends and desktop changes while a dialog is open.
+#[derive(Clone)]
 struct Worker {
     hwnd: isize,
     language: Language,
@@ -1495,10 +1537,38 @@ impl App {
             return;
         }
         self.dirty = true;
+        if let Ok(Reply::DragReady(names, ack)) = reply.result {
+            self.arm_export(names, ack);
+            return;
+        }
+        if f.drops.viewer_pending {
+            f.drops.viewer_pending = false;
+            // A non-file drag may still be moving inside the viewer.
+            if !matches!(&reply.result, Ok(Reply::Dismissed)) || !down(VK_LBUTTON) {
+                self.release_keys();
+            }
+        }
+        let f = &mut self.view.files;
         let loading = f.loading;
         let dropped = !loading && f.drops.busy();
         let dismissed = matches!(reply.result, Ok(Reply::Dismissed));
         let refresh = match reply.result {
+            Ok(Reply::DragReady(..)) => unreachable!(),
+            Ok(Reply::DragEnd(skipped)) => {
+                f.drops.skipped(&skipped);
+                f.transfer.started = None;
+                f.transfer.meter = None;
+                f.transfer.verified = skipped.is_empty();
+                f.transfer.details = if skipped.is_empty() {
+                    self.view.language.text("DownloadVerified").to_owned()
+                } else {
+                    self.view
+                        .language
+                        .text("TransferSkippedFiles")
+                        .replace("{0}", &skipped.len().to_string())
+                };
+                false
+            }
             Ok(Reply::DropList(directory, names)) => {
                 f.drops.listed(directory, names);
                 return;
@@ -1561,7 +1631,14 @@ impl App {
             Err(error) => {
                 let t = &mut f.transfer;
                 t.details = if error.kind() == io::ErrorKind::Interrupted {
-                    self.view.language.text("TransferPaused").into()
+                    self.view
+                        .language
+                        .text(if f.drops.exporting {
+                            "DragAgainToResume"
+                        } else {
+                            "TransferPaused"
+                        })
+                        .into()
                 } else {
                     error.to_string()
                 };
@@ -1573,7 +1650,10 @@ impl App {
         f.loading = false;
         f.cancel = None;
         if dropped {
-            f.drops.finish(refresh || dismissed, &f.transfer.details);
+            f.drops.finish(
+                refresh || dismissed || f.transfer.verified,
+                &f.transfer.details,
+            );
         }
         if refresh {
             // A transfer can finish while the user is in the viewer or settings.
@@ -1761,6 +1841,7 @@ impl Worker {
         }
         let _apartment = Apartment::open()?;
         match task {
+            Task::Export(selection, cache) => self.export(selection, cache),
             Task::Drop(batch) => self.transfer_drop(batch),
             Task::Upload(remote, folder) => {
                 let paths = if folder {
@@ -1962,6 +2043,8 @@ struct Item {
     relative_path: String,
     directory: bool,
     size: u64,
+    #[serde(default)]
+    modified_utc: Option<String>,
 }
 fn approved_paths(rows: &[Entry], entries: &[Value]) -> io::Result<Vec<Item>> {
     if rows.is_empty() || entries.len() > LIMIT || entries.is_empty() {
@@ -2133,7 +2216,7 @@ impl Worker {
         }
         self.check()
     }
-    fn download(&self, rows: &[Entry], directory: &Path) -> io::Result<()> {
+    fn manifest(&self, rows: &[Entry]) -> io::Result<Vec<Item>> {
         let mut items = Vec::new();
         for group in rows.chunks(256) {
             self.check()?;
@@ -2145,6 +2228,10 @@ impl Worker {
             }
             items.extend(chunk);
         }
+        Ok(items)
+    }
+    fn download(&self, rows: &[Entry], directory: &Path) -> io::Result<()> {
+        let items = self.manifest(rows)?;
         let mut conflicts = Vec::new();
         for item in &items {
             self.check()?;

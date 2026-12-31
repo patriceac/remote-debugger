@@ -1,5 +1,7 @@
 //! Receiver dispatch after the host verifies authorization, focus and layout.
 //! No input structures or Windows handles cross the managed boundary.
+mod focus;
+mod shared;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -293,10 +295,12 @@ pub extern "system" fn rd_input_send_pointer(
     delta: i32,
     x: i32,
     y: i32,
-    shared: i32,
 ) -> i32 {
+    send_pointer(kind, button, delta, x, y, false)
+}
+
+fn send_pointer(kind: i32, button: i32, delta: i32, x: i32, y: i32, shared: bool) -> i32 {
     let mut events = [INPUT::default(); 3];
-    let shared = shared != 0;
     let bounds = if shared {
         // The overlay also calls this for button release and local cursor
         // restoration. It only needs the virtual desktop metrics.
@@ -438,14 +442,7 @@ const RELEASE: i32 = 32;
 
 // The first local or remote drag owns the cursor. A competing click is
 // dropped, never deferred until a different desktop or window has focus.
-#[unsafe(no_mangle)]
-pub extern "system" fn rd_input_gesture(
-    kind: i32,
-    button: i32,
-    local: i32,
-    remote: i32,
-    held: i32,
-) -> i32 {
+fn gesture(kind: i32, button: i32, local: i32, remote: i32, held: i32) -> i32 {
     if local != 0 || (kind == CLICK && remote != 0) {
         return if kind == MOVE { APPLY } else { 0 };
     }
@@ -572,17 +569,11 @@ mod tests {
             2
         );
         assert_eq!(unsafe { events[1].Anonymous.mi.mouseData } as i32, -1200);
-        assert_eq!(rd_input_gesture(CLICK, 1, 1, 0, 0), 0);
-        assert_eq!(rd_input_gesture(CLICK, 1, 0, 1, 0), 0);
-        assert_eq!(
-            rd_input_gesture(DOWN, 1, 0, 0, 0),
-            APPLY | SEND | FOCUS | HOLD
-        );
-        assert_eq!(rd_input_gesture(MOVE, 1, 0, 1, 1), APPLY | SEND);
-        assert_eq!(
-            rd_input_gesture(UP, 1, 0, 1, 1),
-            APPLY | SEND | RESTORE | RELEASE
-        );
-        assert_eq!(rd_input_gesture(UP, 2, 0, 1, 0), APPLY);
+        assert_eq!(gesture(CLICK, 1, 1, 0, 0), 0);
+        assert_eq!(gesture(CLICK, 1, 0, 1, 0), 0);
+        assert_eq!(gesture(DOWN, 1, 0, 0, 0), APPLY | SEND | FOCUS | HOLD);
+        assert_eq!(gesture(MOVE, 1, 0, 1, 1), APPLY | SEND);
+        assert_eq!(gesture(UP, 1, 0, 1, 1), APPLY | SEND | RESTORE | RELEASE);
+        assert_eq!(gesture(UP, 2, 0, 1, 0), APPLY);
     }
 }

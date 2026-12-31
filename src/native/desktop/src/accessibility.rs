@@ -605,7 +605,13 @@ fn describe(view: &View, a: Action, b: Rect, enabled: bool) -> Option<Node> {
                     node.role = ROLE_SYSTEM_TEXT;
                     node.shortcut = "Enter";
                 }
-                C::Connect | C::Send => {}
+                C::Connect | C::Send | C::Approve(_) => {}
+                C::Mode(mode) => {
+                    node.role = ROLE_SYSTEM_MENUITEM;
+                    if view.chat.selected_mode(mode) {
+                        node.state |= STATE_SYSTEM_CHECKED
+                    }
+                }
                 C::Another | C::Usage | C::SignOut => node.role = ROLE_SYSTEM_MENUITEM,
                 C::Account(i) => {
                     node.role = ROLE_SYSTEM_MENUITEM;

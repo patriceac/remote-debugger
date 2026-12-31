@@ -695,7 +695,9 @@ impl App {
             && self.local.hidden_since.is_none()
             && self.view.page == Page::Screen
             && !self.view.modal
-            && !self.view.chat.open
+            // Opening chat releases held keys. Refresh the authorized picture
+            // so Ask can be selected, but never route chat keystrokes to it.
+            && (!self.view.chat.open || !self.view.viewer.sign_in)
             && self.view.dropdown.is_none()
             && self.view.viewer.prefs.control
             && self.view.viewer.input_allowed
@@ -900,6 +902,7 @@ impl App {
             p.drawn += 1;
         }
         if p.fresh() && !self.view.status.reconnecting {
+            self.view.chat.paint_marker(c, b);
             self.view.live_badge(c, b);
         }
     }

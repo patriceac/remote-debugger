@@ -1,6 +1,5 @@
-//! Windows Explorer -> the current RD file list or a live viewer. Only
-//! physical, local CF_HDROP data is accepted. No virtual-file interfaces,
-//! selection reads, drag-out providers, shell actions or input injection.
+//! Physical local CF_HDROP uploads and copy-only virtual Explorer downloads.
+use super::virtual_drop::Selection;
 use super::*;
 use std::ptr::null_mut;
 use windows_sys::{
@@ -34,11 +33,13 @@ pub(super) struct Drops {
     current: Option<Batch>,
     window: Option<TransferWindow>,
     discard: bool,
+    pub(super) exporting: bool,
+    pub(super) viewer_pending: bool,
 }
 
 impl Drops {
     pub(super) fn busy(&self) -> bool {
-        self.current.is_some()
+        self.current.is_some() || self.exporting
     }
 
     pub(super) fn listed(&mut self, directory: String, names: Vec<String>) {
@@ -55,12 +56,21 @@ impl Drops {
         if let Some(window) = &self.window {
             window.state(
                 i,
-                if complete {
+                if complete && self.exporting {
+                    "DownloadVerified"
+                } else if complete {
                     "UploadVerified"
                 } else {
                     "Running"
                 },
             )
+        }
+    }
+    pub(super) fn skipped(&self, rows: &[usize]) {
+        if let Some(window) = &self.window {
+            for &i in rows {
+                window.state(i, "TransferSkipped");
+            }
         }
     }
     pub(super) fn finish(&mut self, done: bool, details: &str) {
@@ -72,6 +82,9 @@ impl Drops {
                 .as_ref()
                 .is_some_and(|b| matches!(b.target, Target::Directory(_)));
             window.pause(details, resolved);
+            self.exporting = false;
+        } else {
+            *self = Self::default();
         }
     }
 }
@@ -135,6 +148,10 @@ impl Dropped {
 }
 
 impl Files {
+    pub(crate) fn viewer_drag_pending(&self) -> bool {
+        self.drops.viewer_pending
+    }
+
     fn drop_directory(&self, x: i32, y: i32) -> Option<String> {
         if !self.ready() || !self.grid.contains(x, y) || y < self.grid.1 + HEADER {
             return None;
@@ -169,6 +186,17 @@ impl DropGate {
 }
 
 impl App {
+    pub(crate) fn export_viewer(
+        &mut self,
+        x: i32,
+        y: i32,
+        press: std::sync::mpsc::Receiver<()>,
+        target: rd_controller::InputTarget,
+    ) -> bool {
+        self.export_files(Selection::Viewer(x, y, press, target));
+        self.view.files.viewer_drag_pending()
+    }
+
     fn can_receive_drop(&self) -> bool {
         let v = &self.view;
         if self.closing || v.dropdown.is_some() || v.chat.open || !self.may_browse() {
@@ -194,7 +222,7 @@ impl App {
         }
         .allows()
     }
-    fn allow_drop(&self) -> bool {
+    pub(super) fn allow_drop(&self) -> bool {
         let v = &self.view;
         if !matches!(v.page, Page::Screen | Page::Files)
             || v.files.cancel.is_some()
@@ -221,6 +249,43 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    pub(super) fn export_files(&mut self, selection: Selection) {
+        if !self.allow_drop() {
+            return;
+        }
+        let viewer_pending = matches!(selection, Selection::Viewer(..));
+        self.begin_file(Task::Export(selection, self.view.root.join("drag-cache")));
+        if self.view.files.cancel.is_some() {
+            self.view.files.drops = Drops {
+                exporting: true,
+                viewer_pending,
+                ..Default::default()
+            };
+        }
+    }
+
+    pub(super) fn arm_export(&mut self, names: Vec<String>, ack: Sender<()>) {
+        if self.view.files.drops.viewer_pending {
+            // The input worker has acknowledged Escape before we release
+            // the remote button. Never let a local drop move the source.
+            self.release_keys();
+            self.view.files.drops.viewer_pending = false;
+        }
+        if !self.can_receive_drop()
+            || !down(VK_LBUTTON)
+            || unsafe { GetForegroundWindow() } != self.hwnd
+        {
+            return;
+        }
+        let Ok(window) = TransferWindow::new(self.hwnd, self.view.language, self.dark) else {
+            return;
+        };
+        window.list(&names);
+        self.view.files.transfer.details = self.view.language.text("DropInExplorer").into();
+        self.view.files.drops.window = Some(window);
+        let _ = ack.send(());
     }
 
     fn destination(&self, point: POINT) -> Option<Target> {
@@ -299,7 +364,7 @@ impl App {
         self.view.files.drops = Drops {
             current: Some(batch.clone()),
             window: Some(window),
-            discard: false,
+            ..Default::default()
         };
         self.begin_file(Task::Drop(batch));
         if self.view.files.cancel.is_none() {
@@ -335,6 +400,11 @@ impl App {
             }
         }
         let f = &mut self.view.files;
+        // A completed export can leave a skipped-items report open. Its
+        // Close button must never cancel a later file-picker transfer.
+        if !f.drops.busy() && f.cancel.is_some() {
+            f.drops = Drops::default();
+        }
         let Some(w) = &mut f.drops.window else { return };
         let command = w.take_command();
         if command == CLOSE || command == STOP {

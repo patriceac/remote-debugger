@@ -242,9 +242,6 @@
   <data name="EnterDisplayedCode" xml:space="preserve">
     <value>Introduzca el código que aparece en este dispositivo.</value>
   </data>
-  <data name="EnterKey" xml:space="preserve">
-    <value>Enviar Intro</value>
-  </data>
   <data name="EnterPc" xml:space="preserve">
     <value>Introduzca la dirección del dispositivo</value>
   </data>
@@ -497,9 +494,6 @@
   <data name="RemoteScreen" xml:space="preserve">
     <value>Pantalla remota</value>
   </data>
-  <data name="RemoteTextPlaceholder" xml:space="preserve">
-    <value>Texto para el dispositivo remoto · Intro para enviar</value>
-  </data>
   <data name="ResourcesUnavailable" xml:space="preserve">
     <value>Recursos no disponibles</value>
   </data>
@@ -664,9 +658,6 @@
   </data>
   <data name="TrayController" xml:space="preserve">
     <value>Remote Debugger — Controlador</value>
-  </data>
-  <data name="TypeText" xml:space="preserve">
-    <value>Enviar texto</value>
   </data>
   <data name="Unavailable" xml:space="preserve">
     <value>No disponible</value>

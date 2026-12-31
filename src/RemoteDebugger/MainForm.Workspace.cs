@@ -45,7 +45,6 @@ public sealed partial class MainForm
     {
         host.AccessibleName = UiText.Address;
         code.AccessibleName = UiText.SixDigitCode;
-        remoteText.AccessibleName = UiText.RemoteTextPlaceholder;
         fileDirectory.AccessibleName = UiText.RemoteFolder;
         remotePath.AccessibleName = UiText.SelectedFile;
         fileTransferProgress.AccessibleName = UiText.FileTransfers;
@@ -55,7 +54,6 @@ public sealed partial class MainForm
         arguments.AccessibleName = UiText.JsonArguments;
         output.AccessibleName = UiText.ActionResult;
         output.PlaceholderText = UiText.ResultPlaceholder;
-        remoteText.PlaceholderText = UiText.RemoteTextPlaceholder;
         fileDirectory.PlaceholderText = UiText.RemoteFolderPlaceholder;
         remotePath.PlaceholderText = UiText.SelectFileInList;
     }
@@ -103,7 +101,6 @@ public sealed partial class MainForm
         discoverButton.Enabled = !RosterBusy && !pairingBusy && !clientUpdateBusy && !FleetBusy && !fleetRefreshing && !terminating && !supportSession;
         if (removingComputer || FleetBusy || fleetRefreshing || wakeBusy || powerBusy) { pairButton.Enabled = false; discoverButton.Enabled = false; updateClientButton.Enabled = false; updateAllDevices.Enabled = false; }
         monitor.Enabled = state.CanOperate;
-        typeText.Enabled = enterKey.Enabled = remoteText.Enabled = state.CanOperate && liveFrameFresh;
         if (!DesktopToolsAvailable) state = state with { CanOperate = false, CanDownload = false };
         refreshResourcesButton.Enabled = state.CanOperate && !resourcesLoading;
         bool filesAvailable = state.CanOperate && !filesLoading && fileTransferLifetime == null;

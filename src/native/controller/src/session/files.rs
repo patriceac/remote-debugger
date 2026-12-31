@@ -151,6 +151,40 @@ impl Session {
         drop_directory(&result).map(str::to_owned)
     }
 
+    /// Only resolve a viewer drag on the exact desktop and input grant where
+    /// the mouse press was acknowledged. A normal window drag has no paths.
+    pub fn file_selection(
+        &self,
+        target: &super::input::InputTarget,
+        x: i32,
+        y: i32,
+    ) -> io::Result<Vec<String>> {
+        self.state().require_owner()?;
+        if self.file_scope.is_none() || target.is_sign_in() || !self.current_input_view(target) {
+            return Err(denied());
+        }
+        let reply = self.file_request("shell.selection", json!({"x":x, "y":y}), 10)?;
+        let paths = reply["paths"].as_array().ok_or_else(denied)?;
+        if !self.current_input_view(target) || paths.len() > 10_000 {
+            return Err(denied());
+        }
+        paths
+            .iter()
+            .map(|value| {
+                let path = value.as_str().ok_or_else(denied)?;
+                path_check(path, false)?;
+                if !Path::new(path).is_absolute() {
+                    return Err(denied());
+                }
+                Ok(path.to_string())
+            })
+            .collect()
+    }
+
+    pub fn drag_cache_name(&self, remote: &str) -> String {
+        format!("{}.bin", transfer_key(self.state(), remote))
+    }
+
     pub fn file_manifest(&self, paths: &[String]) -> io::Result<Value> {
         self.state().require_owner()?;
         if !(1..=256).contains(&paths.len()) {
@@ -234,6 +268,38 @@ pub fn valid_transfer_name(relative: &str) -> bool {
         && path_check(relative, false).is_ok()
 }
 
+/// One FILEDESCRIPTORW for the native desktop and the managed fallback.
+pub fn transfer_descriptor(
+    name: &str,
+    directory: bool,
+    size: u64,
+    modified: u64,
+) -> io::Result<[u8; 592]> {
+    if !valid_transfer_name(name) {
+        return Err(denied());
+    }
+    let mut out = [0; 592];
+    let flags = if directory {
+        0x80004024u32
+    } else {
+        0x80004064u32
+    };
+    out[..4].copy_from_slice(&flags.to_le_bytes());
+    out[36] = if directory { 16 } else { 128 };
+    out[56..64].copy_from_slice(&modified.to_le_bytes());
+    out[64..68].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
+    out[68..72].copy_from_slice(&(size as u32).to_le_bytes());
+    for (pair, unit) in out[72..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(name.replace('/', "\\").encode_utf16())
+    {
+        pair.copy_from_slice(&unit.to_le_bytes());
+    }
+    Ok(out)
+}
+
 pub fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashSet<String>> {
     if !(1..=10000).contains(&entries.len()) {
         return Err(invalid("Invalid transfer manifest length."));
@@ -253,6 +319,10 @@ pub fn validate_entries(entries: &[Value]) -> io::Result<std::collections::HashS
         }
     }
     Ok(names)
+}
+
+fn transfer_key(state: &State, remote: &str) -> String {
+    digest(format!("{}|{remote}", state.route.peer.fingerprint))
 }
 
 fn check_local(path: &Path) -> io::Result<()> {
@@ -360,7 +430,7 @@ impl<'a> Current<'a> {
     }
 
     fn key(&self, remote: &str) -> String {
-        digest(format!("{}|{remote}", self.state.route.peer.fingerprint))
+        transfer_key(self.state, remote)
     }
 
     fn check(&self) -> io::Result<()> {

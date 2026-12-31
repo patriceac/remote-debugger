@@ -10,6 +10,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod assisted;
+pub use assisted::AssistedAction;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MouseButton {
     Left,
@@ -32,6 +35,8 @@ pub enum PhoneAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputEvent {
     Phone(PhoneAction),
+    KeepAlive,
+    SecureAttention,
     Move {
         x: i32,
         y: i32,
@@ -128,6 +133,11 @@ impl InputTarget {
         use InputEvent::*;
         let g = &self.layout;
         let (x, y) = match event {
+            KeepAlive if !phone => return Ok(json!({"kind":"keepAlive"})),
+            SecureAttention if !phone && !self.is_sign_in() => {
+                return Ok(json!({"kind":"secureAttention"}));
+            }
+            KeepAlive | SecureAttention => return Err(denied()),
             Phone(action) => {
                 if !phone {
                     return Err(denied());
@@ -430,6 +440,7 @@ impl State {
         target: &InputTarget,
         desktop: &Desktop,
         mut events: Vec<Value>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> io::Result<Value> {
         let mut holder = self.viewer.link.lock().await;
         self.input_ready(target, desktop)?;
@@ -461,6 +472,9 @@ impl State {
         let mut last = Value::Null;
         for payload in events {
             self.input_ready(target, desktop)?;
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let mut request = self.request("ui.input", payload, 5)?;
             request.desktop_generation = desktop.generation;
             request.sign_in_desktop = target.view.sign_in;
@@ -509,7 +523,11 @@ impl Session {
     }
 
     pub fn send_inputs(&self, target: &InputTarget, events: &[InputEvent]) -> io::Result<Value> {
-        if target.is_sign_in() {
+        if target.is_sign_in()
+            || events
+                .iter()
+                .any(|e| matches!(e, InputEvent::SecureAttention | InputEvent::KeepAlive))
+        {
             return Err(denied());
         }
         self.submit_inputs(target, events)
@@ -520,19 +538,30 @@ impl Session {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let state = self.state();
-        let mut revision = state.viewer.active.subscribe();
         let desktop = state.desktop.borrow().clone();
         state.input_ready(target, &desktop)?;
         let payloads = events
             .iter()
             .map(|event| target.payload(*event, desktop.android))
             .collect::<io::Result<_>>()?;
+        self.submit_payloads(target, &desktop, payloads, None)
+    }
+
+    fn submit_payloads(
+        &self,
+        target: &InputTarget,
+        desktop: &Desktop,
+        payloads: Vec<Value>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> io::Result<Value> {
+        let state = self.state();
+        let mut revision = state.viewer.active.subscribe();
         self.runtime.block_on(async{
             tokio::select!{
                 biased;
                 _=revision.changed()=>Err(io::ErrorKind::Interrupted.into()),
-                e=state.lost(&desktop)=>Err(e),
-                out=timeout(Duration::from_secs(5),state.dispatch_input(target,&desktop,payloads))=>out.map_err(expired)?,
+                e=state.lost(desktop)=>Err(e),
+                out=timeout(Duration::from_secs(5),state.dispatch_input(target,desktop,payloads,cancel))=>out.map_err(expired)?,
             }
         })
     }
@@ -751,6 +780,19 @@ mod tests {
             assert!(target.payload(typed(invalid), false).is_err());
         }
         let nav = InputEvent::Phone(PhoneAction::QuickSettings);
+        assert_eq!(
+            target.payload(InputEvent::SecureAttention, false).unwrap(),
+            json!({"kind":"secureAttention"})
+        );
+        assert_eq!(
+            target.payload(InputEvent::KeepAlive, false).unwrap(),
+            json!({"kind":"keepAlive"})
+        );
+        assert!(target.payload(InputEvent::SecureAttention, true).is_err());
+        assert!(target.payload(InputEvent::KeepAlive, true).is_err());
+        let mut locked = target.clone();
+        locked.view.sign_in = true;
+        assert!(locked.payload(InputEvent::SecureAttention, false).is_err());
         assert!(target.payload(nav, false).is_err());
         assert_eq!(
             target.payload(nav, true).unwrap(),

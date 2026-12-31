@@ -271,26 +271,15 @@ pub unsafe extern "system" fn rd_drop_descriptor(
         return INVALID;
     }
     let name = unsafe { std::slice::from_raw_parts(name, len as usize) };
-    if !valid_name(name) {
+    let Ok(name) = String::from_utf16(name) else {
         return INVALID;
-    }
-    out.fill(0);
-    out[..4].copy_from_slice(
-        &(if dir == 1 {
-            0x80004024u32
-        } else {
-            0x80004064u32
-        })
-        .to_le_bytes(),
-    );
-    out[36] = if dir == 1 { 16 } else { 128 };
-    out[56..64].copy_from_slice(&modified.to_le_bytes());
-    out[64..68].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
-    out[68..72].copy_from_slice(&(size as u32).to_le_bytes());
-    for (pair, unit) in out[72..].as_chunks_mut::<2>().0.iter_mut().zip(name) {
-        let c = if *unit == 47 { 92 } else { *unit };
-        pair.copy_from_slice(&c.to_le_bytes());
-    }
+    };
+    let Ok(descriptor) =
+        rd_controller::transfer_descriptor(&name, dir == 1, size as u64, modified as u64)
+    else {
+        return INVALID;
+    };
+    *out = descriptor;
     0
 }
 

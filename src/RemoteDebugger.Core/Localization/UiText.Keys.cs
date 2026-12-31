@@ -90,7 +90,6 @@ public static partial class UiText
     public static string EndingSupport => Get(nameof(EndingSupport));
     public static string EnterCodeOnController => Get(nameof(EnterCodeOnController));
     public static string EnterDisplayedCode => Get(nameof(EnterDisplayedCode));
-    public static string EnterKey => Get(nameof(EnterKey));
     public static string EnterPc => Get(nameof(EnterPc));
     public static string EnterRemoteAddress => Get(nameof(EnterRemoteAddress));
     public static string EnterRemoteCode => Get(nameof(EnterRemoteCode));
@@ -176,7 +175,6 @@ public static partial class UiText
     public static string ReconnectionInProgress => Get(nameof(ReconnectionInProgress));
     public static string Refresh => Get(nameof(Refresh));
     public static string RemoteScreen => Get(nameof(RemoteScreen));
-    public static string RemoteTextPlaceholder => Get(nameof(RemoteTextPlaceholder));
     public static string ResourcesUnavailable => Get(nameof(ResourcesUnavailable));
     public static string Responding => Get(nameof(Responding));
     public static string RestoringControl => Get(nameof(RestoringControl));
@@ -230,7 +228,6 @@ public static partial class UiText
     public static string TransferVerifying => Get(nameof(TransferVerifying));
     public static string TrayAssistedPc => Get(nameof(TrayAssistedPc));
     public static string TrayController => Get(nameof(TrayController));
-    public static string TypeText => Get(nameof(TypeText));
     public static string Unavailable => Get(nameof(Unavailable));
     public static string UpdateClient => Get(nameof(UpdateClient));
     public static string UpdateClientConfirmation => Get(nameof(UpdateClientConfirmation));

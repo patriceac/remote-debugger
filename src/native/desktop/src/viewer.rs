@@ -30,7 +30,7 @@ pub struct Viewer {
     pub phone: bool,
     pub clipboard: bool,
     pub input_allowed: bool,
-    sign_in: bool,
+    pub(crate) sign_in: bool,
     pub monitors: Vec<(i32, bool)>,
     pub monitor: i32,
     pub monitor_focus: usize,
@@ -843,7 +843,7 @@ impl View {
         }
     }
     fn can_ask(&self) -> bool {
-        self.chat.open || self.status.streaming && self.viewer.tools
+        self.chat.open || self.status.streaming && (self.viewer.tools || self.viewer.phone && !self.viewer.sign_in)
     }
     pub(super) fn economy_enabled(&self) -> bool {
         self.status.connected && !self.status.ending && !self.viewer.retry && self.status.route == "Relay"
@@ -885,7 +885,8 @@ impl View {
                 Action::Attention,
                 secure,
                 s.button_width(secure, 116, false),
-                self.viewer.phone && self.viewer.input_allowed && self.status.streaming && self.viewer.prefs.control,
+                !self.viewer.view_only && !self.viewer.sign_in && !self.chat.open
+                    && self.viewer.input_allowed && self.status.streaming && self.viewer.prefs.control,
             ),
             (
                 Action::FullScreen,
@@ -1168,6 +1169,7 @@ mod tests {
             v.areas.clear();
             raster(1280, 130, 96, false, |c| v.screen(c, 1280, 860));
             assert!(!v.areas.iter().any(|a| a.1 == Action::Input));
+            assert!(!v.areas.iter().any(|a| a.1 == Action::Attention));
             assert!(v.viewer.prefs.control);
             v.viewer.input_allowed = true;
             v.viewer.notice.clear();
@@ -1184,6 +1186,7 @@ mod tests {
             v.areas.clear();
             raster(1280, 130, 96, false, |c| v.screen(c, 1280, 860));
             assert!(v.areas.iter().any(|a| a.1 == Action::Input));
+            assert!(v.areas.iter().any(|a| a.1 == Action::Attention));
         }
     }
 
@@ -1218,7 +1221,10 @@ mod tests {
                     let width = px(w);
                     let toolbar = raster(width, px(130), dpi, dark, |c| v.screen(c, w, 860));
                     assert_eq!(toolbar[px(219) as usize], if dark { 0x2b2b2b } else { 0xf7f9fb });
-                    assert_eq!(v.areas.len(), 5);
+                    assert_eq!(
+                        v.areas.iter().map(|(_, action)| *action).collect::<Vec<_>>(),
+                        [Action::Monitor, Action::Input, Action::Clipboard, Action::Chat, Action::Attention, Action::FullScreen]
+                    );
                     assert_eq!(v.hit(v.viewer.selection.0 + 4, v.viewer.selection.1 + 4), Some(Action::Monitor));
                     for (rect, _) in &v.areas {
                         assert!(rect.0 >= 218 && rect.0 + rect.2 <= w && rect.1 + rect.3 <= v.viewer_area.1)

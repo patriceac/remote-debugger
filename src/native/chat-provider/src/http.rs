@@ -26,7 +26,7 @@ pub(super) enum Endpoint {
 pub(super) struct Response {
     pub status: u16,
     pub body: Zeroizing<Vec<u8>>,
-    pub answer: Option<String>,
+    pub answer: Option<crate::responses::Answer>,
 }
 
 struct Sensitive(Zeroizing<Vec<u8>>);

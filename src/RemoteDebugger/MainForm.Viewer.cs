@@ -133,11 +133,6 @@ public sealed partial class MainForm
             () => SetFullScreen(fullScreenHost == null),
             () => Forms.Form.ActiveForm == this && (fullScreenHost != null || fullScreenButton.Enabled && rolePages.SelectedIndex == 1 && controllerPages.SelectedIndex == 1),
             DismissChat);
-        remoteText.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode != Forms.Keys.Enter || e.Modifiers != Forms.Keys.None) return;
-            e.SuppressKeyPress = true; QueueFocusedText();
-        };
         secureAttention.Click += (_, _) =>
         {
             if (!CanSendFocusedInput()) return;

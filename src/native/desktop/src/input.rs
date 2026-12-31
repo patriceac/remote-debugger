@@ -1,5 +1,5 @@
-//! Only ordinary input delivered to the foreground viewer. No global
-//! keyboard hook. A signed-in, current frame supplies the destination.
+//! Ordinary input stays in the foreground window's message loop. A focused
+//! Windows viewer also handles the shortcuts normally consumed by the shell.
 use crate::{App, Event, draw::Rect, model::*};
 use rd_controller::{Geometry, InputEvent as Input, InputTarget, MouseButton};
 use rd_video::CursorPosition;
@@ -21,10 +21,14 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub struct InputState {
     pub focused: bool,
+    shortcuts: Option<crate::window::ViewerShortcuts>,
+    held: std::collections::HashSet<u16>,
+    next_keepalive: Option<Instant>,
     text: LayoutText,
     queue: Option<Queue>,
     id: u64,
     buttons: u8,
+    drag_origin: Option<(i32, i32, mpsc::Receiver<()>)>,
     inside: bool,
     last_move: Option<(i32, i32, Instant)>,
     next_pointer: Option<Instant>,
@@ -74,6 +78,25 @@ impl Drop for LayoutText {
     }
 }
 impl InputState {
+    fn holding(&self) -> bool {
+        self.buttons != 0 || !self.held.is_empty()
+    }
+
+    fn keepalive_due(&mut self, now: Instant) -> bool {
+        if !self.holding() {
+            self.next_keepalive = None;
+            return false;
+        }
+        let next = self
+            .next_keepalive
+            .get_or_insert(now + Duration::from_millis(750));
+        if now < *next {
+            return false;
+        }
+        *next = now + Duration::from_millis(750);
+        true
+    }
+
     // Match RemoteScreenView. Repeated WM_MOUSEMOVE from repaints must
     // not displace a key or button event from the bounded input queue.
     fn should_move(&mut self, x: i32, y: i32, now: Instant) -> bool {
@@ -87,8 +110,9 @@ impl InputState {
         true
     }
 }
+type Queued = (InputTarget, Input, Option<mpsc::Sender<()>>);
 struct Queue {
-    tx: mpsc::SyncSender<(InputTarget, Input)>,
+    tx: mpsc::SyncSender<Queued>,
     stop: Arc<AtomicBool>,
     owner: InputTarget,
 }
@@ -139,6 +163,7 @@ impl App {
         {
             return false;
         }
+        let windows_key = self.input.held.contains(&VK_LWIN) || self.input.held.contains(&VK_RWIN);
         let text = &mut self.input.text;
         if matches!(msg.message, WM_KEYUP | WM_SYSKEYUP) {
             return text.pressed.remove(&vk);
@@ -152,7 +177,8 @@ impl App {
         if text.dead != layout {
             text.clear_dead();
         }
-        if layout.is_null()
+        if windows_key
+            || layout.is_null()
             || unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0
             || LayoutText::shortcut(&state)
         {
@@ -229,6 +255,8 @@ impl App {
     pub(super) fn active_picture(&self) -> Option<&crate::playback::Picture> {
         let v = &self.view;
         if self.view_only
+            || v.viewer.view_only
+            || self.closing
             || v.page != Page::Screen
             || !v.status.connected
             || v.status.ending
@@ -268,7 +296,7 @@ impl App {
                 return false;
             };
             let session = p.session.clone();
-            let (tx, rx) = mpsc::sync_channel::<(InputTarget, Input)>(96);
+            let (tx, rx) = mpsc::sync_channel::<Queued>(96);
             let stop = Arc::new(AtomicBool::new(false));
             self.input.queue = Some(Queue {
                 tx,
@@ -279,13 +307,15 @@ impl App {
             let epoch = self.input.id;
             thread::spawn(move || {
                 let mut held = None;
-                while let Some((mut target, mut event)) = held.take().or_else(|| rx.recv().ok()) {
+                while let Some((mut target, mut event, ack)) =
+                    held.take().or_else(|| rx.recv().ok())
+                {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
                     while matches!(event, Input::Move { .. }) {
                         match rx.try_recv() {
-                            Ok((next, e @ Input::Move { .. })) => {
+                            Ok((next, e @ Input::Move { .. }, None)) => {
                                 target = next;
                                 event = e
                             }
@@ -307,6 +337,9 @@ impl App {
                         break;
                     }
                     let failed = result.is_err();
+                    if !failed && let Some(ack) = ack {
+                        let _ = ack.send(());
+                    }
                     if sender
                         .send(Event::Input(ResultEvent {
                             epoch,
@@ -321,15 +354,67 @@ impl App {
                 }
             });
         }
+        let ack = if let Input::Down {
+            x,
+            y,
+            button: MouseButton::Left,
+        } = event
+            && !target.is_sign_in()
+            && !self.view.viewer.phone
+        {
+            let (tx, rx) = mpsc::channel();
+            self.input.drag_origin = Some((x, y, rx));
+            Some(tx)
+        } else {
+            None
+        };
         let queued = self
             .input
             .queue
             .as_ref()
-            .is_some_and(|q| q.tx.try_send((target, event)).is_ok());
+            .is_some_and(|q| q.tx.try_send((target, event, ack)).is_ok());
         if !queued {
             self.release_keys();
         }
         queued
+    }
+    fn viewer_key(&mut self, vk: u16, down: bool, extended: bool) -> bool {
+        if self.active_picture().is_none() {
+            self.release_keys();
+            return false;
+        }
+        if down {
+            self.input.held.insert(vk);
+        } else if !self.input.held.remove(&vk) {
+            // This key was pressed locally before entry or in an earlier view.
+            return false;
+        }
+        self.send_user_input(Input::Key {
+            virtual_key: vk,
+            down,
+            extended,
+        })
+    }
+
+    pub(super) fn shell_shortcut(&mut self, vk: u16, down: bool, extended: bool) -> bool {
+        if !self.input.focused
+            || self.view.focus.is_some()
+            || self.view.viewer.phone
+            || unsafe { GetFocus() } != self.hwnd
+            || self.active_picture().is_none()
+        {
+            return false;
+        }
+        if !self
+            .input
+            .shortcuts
+            .as_mut()
+            .is_some_and(|s| s.claim(vk, down))
+        {
+            return false;
+        }
+        self.viewer_key(vk, down, extended);
+        true
     }
     pub fn input_reply(&mut self, reply: ResultEvent) {
         self.discard_replaced_input();
@@ -360,12 +445,16 @@ impl App {
             }
         }
     }
-    pub fn phone_controls(&mut self) {
+    pub fn viewer_attention(&mut self) {
         use rd_controller::PhoneAction::*;
-        if !self.view.viewer.phone
-            || !self.view.viewer.input_allowed
-            || self.active_picture().is_none()
-        {
+        let Some(pic) = self.active_picture() else {
+            return;
+        };
+        if pic.signed_out || self.input.holding() {
+            return;
+        }
+        if !self.view.viewer.phone {
+            self.send_user_input(Input::SecureAttention);
             return;
         }
         let options = [
@@ -419,11 +508,16 @@ impl App {
             }
             return;
         }
-        if self.view.viewer.phone || self.input.pending || !self.input.focused
-            || self.active_picture().is_some_and(|p| p.signed_out) {
+        if self.view.viewer.phone || !self.input.focused {
             return;
         }
         let now = Instant::now();
+        if self.input.keepalive_due(now) && !self.send_user_input(Input::KeepAlive) {
+            return;
+        }
+        if self.input.pending || self.active_picture().is_some_and(|p| p.signed_out) {
+            return;
+        }
         if self.input.next_pointer.is_some_and(|t| t > now) {
             return;
         }
@@ -462,11 +556,11 @@ impl App {
             {
                 return false;
             }
-            return self.send_user_input(Input::Key {
-                virtual_key: vk,
-                down: matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
-                extended: lp & (1 << 24) != 0,
-            });
+            return self.viewer_key(
+                vk,
+                matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
+                lp & (1 << 24) != 0,
+            );
         }
         if !matches!(
             msg,
@@ -486,6 +580,23 @@ impl App {
         }
         let x = point.x * 96 / self.dpi as i32;
         let y = point.y * 96 / self.dpi as i32;
+        if self.view.files.viewer_drag_pending() {
+            // Never release the remote button over a possible destination
+            // while waiting for Explorer to acknowledge drag cancellation.
+            return true;
+        }
+        if msg == WM_MOUSEMOVE
+            && self.input.buttons == 1
+            && wp & 1 != 0
+            && !self.view.viewer_area.contains(x, y)
+            && let Some((start_x, start_y, ack)) = self.input.drag_origin.take()
+            && let Some(target) = self
+                .active_picture()
+                .and_then(|pic| pic.input_target.clone())
+            && self.export_viewer(start_x, start_y, ack, target)
+        {
+            return true;
+        }
         let movable =
             (!self.view.full || y >= self.view.viewer.bar) && self.view.hit(x, y).is_none();
         let coords = if movable {
@@ -503,9 +614,22 @@ impl App {
             None
         };
         let Some((x, y)) = coords else {
+            if msg == WM_LBUTTONDOWN
+                && self.view.hit(x, y) == Some(Action::Attention)
+                && !self.input.holding()
+            {
+                // Leave the current grant intact until the button's matching up.
+                self.input.focused = false;
+                self.input.shortcuts = None;
+                self.input.text = LayoutText::default();
+                return false;
+            }
             if msg == WM_MOUSEMOVE && self.input.inside {
                 self.input.last_move = None;
-                if !self.view.viewer.phone && self.input.buttons == 0 && !self.active_picture().is_some_and(|p| p.signed_out) {
+                if !self.view.viewer.phone
+                    && self.input.buttons == 0
+                    && !self.active_picture().is_some_and(|p| p.signed_out)
+                {
                     self.send_user_input(Input::PointerLeave);
                 }
                 self.input.inside = false;
@@ -550,6 +674,7 @@ impl App {
                     return false;
                 }
                 self.input.buttons &= !mask;
+                self.input.drag_origin = None;
                 if self.input.buttons == 0 {
                     unsafe {
                         ReleaseCapture();
@@ -559,6 +684,21 @@ impl App {
             }
             _ => {
                 self.view.focus = None;
+                if !self.input.focused && !self.view.viewer.phone {
+                    let Some(shortcuts) = crate::window::ViewerShortcuts::install() else {
+                        self.release_keys();
+                        self.view.viewer.notice = self.view.text("RestoringControl").into();
+                        self.dirty = true;
+                        return true;
+                    };
+                    self.input.shortcuts = Some(shortcuts);
+                    for vk in [VK_SHIFT, VK_CONTROL, VK_MENU] {
+                        if unsafe { GetKeyState(vk as _) } < 0 && !self.viewer_key(vk, true, false)
+                        {
+                            return true;
+                        }
+                    }
+                }
                 self.input.focused = true;
                 self.input.buttons |= mask;
                 unsafe {
@@ -573,6 +713,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keepalive_only_while_holding_remote_input() {
+        let mut input = InputState::default();
+        let start = Instant::now();
+        input.held.insert(VK_CONTROL);
+        assert!(!input.keepalive_due(start));
+        assert!(!input.keepalive_due(start + Duration::from_millis(749)));
+        assert!(input.keepalive_due(start + Duration::from_millis(750)));
+        input.held.clear();
+        assert!(!input.keepalive_due(start + Duration::from_secs(2)));
+        input.buttons = 1;
+        assert!(!input.keepalive_due(start + Duration::from_secs(3)));
+        assert!(input.keepalive_due(start + Duration::from_secs(4)));
+    }
     #[test]
     fn altgr_types_text_while_ordinary_shortcuts_use_virtual_keys() {
         let mut state = [0; 256];

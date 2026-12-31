@@ -562,7 +562,7 @@ impl App {
         }
         self.view.focus = None;
         let previous = self.view.page;
-        if previous == Page::Screen {
+        if previous == Page::Screen && action != Action::Attention {
             self.release_keys()
         }
         match action {
@@ -572,7 +572,7 @@ impl App {
             | Action::Economy
             | Action::Monitor
             | Action::MonitorAt(_) => self.viewer_action(action),
-            Action::Attention => self.phone_controls(),
+            Action::Attention => self.viewer_attention(),
             Action::Chat => self.toggle_chat(),
             Action::ChatPanel(a) => self.chat_action(a),
             Action::Diagnostic(a) => self.tool_action(a),

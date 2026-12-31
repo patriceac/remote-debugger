@@ -114,9 +114,6 @@ public sealed partial class MainForm : Forms.Form
     private readonly RouteStatusLabel streamStatus = new() { Name = "streamStatus", AutoSize = false, Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty, ForeColor = SecondaryText, Font = new Font("Segoe UI", 9.5F), TextAlign = ContentAlignment.MiddleLeft };
     private readonly Forms.Label inputStatus = new() { Name = "inputStatus", AutoSize = false, Dock = Forms.DockStyle.Fill, Margin = Forms.Padding.Empty, ForeColor = SecondaryText, Font = new Font("Segoe UI", 9.5F), TextAlign = ContentAlignment.MiddleRight };
     private readonly RemoteInputState inputState = new();
-    private readonly Forms.TextBox remoteText = TextBox("remoteText");
-    private readonly Forms.Button typeText = Button(() => UiText.TypeText, "typeText", 112);
-    private readonly Forms.Button enterKey = Button(() => UiText.EnterKey, "enterKey", 100);
     private DesktopGeometry? geometry;
     private bool liveFrameFresh;
     private CancellationTokenSource? liveStream;
@@ -749,7 +746,6 @@ public sealed partial class MainForm : Forms.Form
         };
         screen.MouseLeave += (_, _) => { screen.ResetMouseMove(); if (client?.Connection.IsAndroid != true && geometry != null && Forms.Control.MouseButtons == Forms.MouseButtons.None) QueueInput(new { kind = "pointerLeave", layoutId = geometry.LayoutId }); };
         screen.MouseWheel += (_, e) => QueueMouse("wheel", e); screen.GotFocus += (_, _) => RefreshInputStatus(); screen.LostFocus += (_, _) => { ReleaseHeldInputForCurrentSession(); RefreshInputStatus(); };
-        typeText.Click += (_, _) => QueueFocusedText(); enterKey.Click += (_, _) => { if (!CanSendFocusedInput()) return; QueueInput(new { kind = "keyDown", virtualKey = 13 }); QueueInput(new { kind = "keyUp", virtualKey = 13 }); };
         processList.ColumnClick += (_, e) => { processSort = processSort.Toggle(ProcessColumn(e.Column)); RenderProcesses(); }; processList.SelectedIndexChanged += (_, _) => { if (processList.SelectedItems.Count > 0 && processList.SelectedItems[0].Tag is ProcessSortRow row) { pid.Value = row.Pid; } };
         fileList.ColumnClick += (_, e) => { fileSort = fileSort.Toggle(FileColumn(e.Column)); RenderFiles(); };
         fileList.SelectedIndexChanged += (_, _) =>
@@ -2440,12 +2436,6 @@ public sealed partial class MainForm : Forms.Form
         }
     }
 
-    private void QueueFocusedText()
-    {
-        if (string.IsNullOrEmpty(remoteText.Text) || !CanSendFocusedInput()) return;
-        QueueInput(new { kind = "text", text = remoteText.Text });
-    }
-
     private bool phoneInputAllowed = true;
 
     private bool CanSendFocusedInput() => rolePages.SelectedIndex == 1 && !clientUpdateBusy && (!powerBusy || selectingSignInField) &&
@@ -3008,7 +2998,7 @@ public sealed partial class MainForm : Forms.Form
         cpuSummary.SetText(ramSummary.SetText(processSummary.SetText(resourceMeasuredAt.SetText("—"))));
         lastMeasurementUtc = null;
         resourceState.SetText(() => ConnectToContinue); fileState.SetText(() => ConnectToContinue); diagnosticState.SetText(() => ConnectToContinue);
-        volumeSummary.SetText(() => UiText.NoMeasurementsAvailable); output.SetText(""); remoteText.SetText(""); pid.Value = 0;
+        volumeSummary.SetText(() => UiText.NoMeasurementsAvailable); output.SetText(""); pid.Value = 0;
     }
 
     private void ReplaceControllerClient(RemoteClient? replacement)

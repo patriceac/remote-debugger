@@ -30,8 +30,10 @@ public static partial class Native
         }
         return false;
     }
+#if !RD_NATIVE_DESKTOP
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+#endif
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     private delegate bool EnumWindowCallback(IntPtr window, IntPtr parameter);
@@ -49,12 +51,12 @@ public static partial class Native
         return list.ToArray();
     }
     public static void FocusWindow(int pid) => Focus(pid);
+#if !RD_NATIVE_DESKTOP
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AttachThreadInput(uint current, uint other, bool attach);
     [DllImport("user32.dll")] private static extern bool PeekMessage(IntPtr message, IntPtr window, uint min, uint max, uint remove);
-#if !RD_NATIVE_DESKTOP
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public UNION data; }
@@ -68,6 +70,10 @@ public static partial class Native
         DesktopCapture.RequireDesktop();
         if (pid == 0) return GetForegroundWindow();
         using var p = Process.GetProcessById(pid); IntPtr h = p.MainWindowHandle; if (h == IntPtr.Zero) throw new InvalidOperationException("The process has no main window.");
+#if RD_NATIVE_DESKTOP
+        if (InputApi.Focus(pid, h) != 1) throw new InvalidOperationException("Windows refused foreground focus; no input was sent.");
+        return h;
+#else
         ShowWindow(h, 9); SetForegroundWindow(h);
         GetWindowThreadProcessId(GetForegroundWindow(), out uint initiallyFocused);
         if (initiallyFocused != pid)
@@ -82,6 +88,7 @@ public static partial class Native
         Thread.Sleep(120);
         GetWindowThreadProcessId(GetForegroundWindow(), out uint focused);
         if (focused != pid) throw new InvalidOperationException("Windows refused foreground focus; no input was sent."); return h;
+#endif
     }
     private static readonly Guid PinProvider = new("D6886603-9D2F-4EB2-B667-1971041FA96B");
     private static readonly Guid PasswordProvider = new("60B78E88-EAD8-445C-9CFD-0B87F74EA6CD");
@@ -141,8 +148,8 @@ public static partial class Native
         return !owner.HasExited && GetForegroundWindow() == window && DesktopCapture.OnSignInDesktop;
     }
 
-    internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
     private const string Blocked = "Windows blocked input. Check that the support helper is ready for elevated windows; unlock or handle secure desktop prompts locally.";
+    internal static readonly UIntPtr InputTag = (UIntPtr)0x52444247;
 #if !RD_NATIVE_DESKTOP
     private static void Input(params INPUT[] input) { for (int i = 0; i < input.Length; i++) { if (input[i].type == 1) input[i].data.key.extra = InputTag; else input[i].data.mouse.extra = InputTag; } if (SendInput((uint)input.Length, input, Marshal.SizeOf<INPUT>()) != input.Length) throw new InputBlockedException(Blocked); }
     public static object Windows(int pid) => AutomationElement.RootElement.FindAll(TreeScope.Children, pid > 0 ? new PropertyCondition(AutomationElement.ProcessIdProperty, pid) : Condition.TrueCondition).Cast<AutomationElement>().Take(100).Select(x => new { pid = x.Current.ProcessId, name = x.Current.Name, handle = x.Current.NativeWindowHandle }).ToArray();
@@ -215,7 +222,7 @@ public static partial class Native
 #endif
         if (!bounds.Contains(x, y)) throw new ArgumentException("Mouse coordinates are outside the virtual screen.");
 #if RD_NATIVE_DESKTOP
-        SendPointer(new(x, y), "click", "left", 0, shared: false);
+        SendPointer(new(x, y), "click", "left", 0);
 #else
         SetCursorPos(x, y); Input(new INPUT { data = new UNION { mouse = new MOUSE { flags = 2 } } }, new INPUT { data = new UNION { mouse = new MOUSE { flags = 4 } } });
 #endif
@@ -278,6 +285,7 @@ public static partial class Native
         HandleInput(a); return new { sent = true };
     }
 
+#if !RD_NATIVE_DESKTOP
     // Some tray helpers leave a few-pixel window in the foreground after sign-in.
     internal static bool IsFocusPlaceholder(Rectangle bounds, Point click) =>
         bounds.Width is > 0 and <= 4 && bounds.Height is > 0 and <= 4 && !bounds.Contains(click);
@@ -297,9 +305,6 @@ public static partial class Native
 
     internal static void InjectPointer(Point point, string kind, string button, int delta)
     {
-#if RD_NATIVE_DESKTOP
-        SendPointer(point, kind, button, delta, shared: true);
-#else
         var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
         var move = new INPUT { data = new UNION { mouse = new MOUSE { x = (int)((((long)point.X - bounds.Left) * 65536 + 32768) / bounds.Width), y = (int)((((long)point.Y - bounds.Top) * 65536 + 32768) / bounds.Height), flags = 0xC001 } } };
         if (kind == "move") { Input(move); return; }
@@ -310,8 +315,8 @@ public static partial class Native
         var up = action;
         up.data.mouse.flags = flags << 1;
         Input(move, action, up);
-#endif
     }
+#endif
     public static void HandleInput(JsonElement a)
     {
         lock (InputLock)
@@ -343,7 +348,7 @@ public static partial class Native
                 CheckPointer(a, true);
                 int x = a.Int("x"), y = a.Int("y");
 #if RD_NATIVE_DESKTOP
-                SendPointer(new(x, y), kind, a.Str("button", "left"), kind == "wheel" ? a.Int("delta") : 0, shared: false);
+                SendPointer(new(x, y), kind, a.Str("button", "left"), kind == "wheel" ? a.Int("delta") : 0);
                 return;
 #else
                 SetCursorPos(x, y);
@@ -388,10 +393,10 @@ public static partial class Native
         }
         lock (InputLock)
         {
-            SharedMouse.Release();
 #if RD_NATIVE_DESKTOP
             ReleasePending(requireSuccess);
 #else
+            SharedMouse.Release();
             foreach (var entry in HeldKeys.ToArray())
             {
                 var key = entry.Value; key.flags |= 2;
