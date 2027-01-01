@@ -225,7 +225,7 @@ impl InputTarget {
 }
 
 impl Desktop {
-    fn permits_input(&self) -> bool {
+    pub(super) fn permits_input(&self) -> bool {
         self.ready
             // Only the Windows service can attest a live sign-in surface.
             // Windows RD 0.12.7 omits inputAllowed. An explicit denial wins.

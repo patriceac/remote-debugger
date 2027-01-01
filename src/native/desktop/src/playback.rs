@@ -403,7 +403,7 @@ impl App {
             }
             return;
         }
-        let Some(mut client) = self.controller.clone() else {
+        let Some(client) = self.controller.clone() else {
             return;
         };
         let current = self.peers.get(self.view.roster.selected);
@@ -452,6 +452,17 @@ impl App {
         {
             return;
         }
+        let wait = retry && !client.lan_only() && peer.platform == "windows";
+        self.begin_connection(client, peer, code, wait);
+    }
+
+    fn begin_connection(
+        &mut self,
+        mut client: rd_controller::Controller,
+        peer: rd_controller::Peer,
+        code: Option<String>,
+        wait: bool,
+    ) {
         self.local.list_generation = self.local.list_generation.wrapping_add(1);
         self.view.status.connecting = true;
         self.view.status.message = self.view.text("Connecting").to_owned();
@@ -464,7 +475,9 @@ impl App {
         thread::spawn(move || {
             let result = if let Some(code) = code {
                 client.connect_lan(&peer, &code, &cancel)
-            } else if retry {
+            } else if wait {
+                client.connect_returning_pc(&peer, &cancel)
+            } else if !peer.online {
                 client.connect_selected(&peer, &cancel)
             } else {
                 client.connect_cancelable(&peer, &cancel)
@@ -942,6 +955,20 @@ impl App {
         {
             self.device_failure("connection_lost", e);
         }
+        let returning = self.active_peer.clone().filter(|peer| {
+            ended == Some("device_shutting_down")
+                && peer.platform == "windows"
+                && !self.view.status.ending
+                && !self.closing
+                && !self.view_only
+                && !self.isolated
+                && !self.view.lan_only
+                && self.view.can_control
+                && self.view.page == Page::Screen
+                && !self.minimized
+                && self.local.hidden_since.is_none()
+                && crate::presence::active_user()
+        });
         self.pause_sharing();
         self.release_keys();
         self.set_fullscreen(false);
@@ -969,6 +996,11 @@ impl App {
         self.next_refresh = Instant::now();
         if self.closing {
             self.finish_close();
+        } else if let Some(peer) = returning
+            && let Some(client) = self.controller.clone()
+            && client.may_manage(&peer)
+        {
+            self.begin_connection(client, peer, None, true);
         }
     }
     pub fn paint_video(&mut self, c: &Canvas) {

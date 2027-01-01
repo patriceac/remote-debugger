@@ -27,6 +27,7 @@ pub enum PowerStage {
 pub enum PowerOutcome {
     Cancelled,
     ShutdownAccepted,
+    ManualSignIn,
     Ready,
     WaitStopped,
     ReleaseUnconfirmed,
@@ -265,7 +266,10 @@ impl PowerOperation {
                 }
             }
         };
-        if !matches!(outcome, PowerOutcome::Ready | PowerOutcome::Cancelled) {
+        if !matches!(
+            outcome,
+            PowerOutcome::Ready | PowerOutcome::ManualSignIn | PowerOutcome::Cancelled
+        ) {
             self.target.forget()?;
         }
         Ok(outcome)
@@ -316,6 +320,28 @@ impl PowerOperation {
                 Ok(reply) => {
                     checked_machine(&reply, Some(&self.machine))?;
                     let next = Desktop::parse(reply, false, binary()?)?;
+                    if let Target::Viewer(session) = &self.target
+                        && next.sign_in
+                        && next.permits_input()
+                        && next.report["session"]["startedUtc"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty())
+                    {
+                        let state = session.state();
+                        state.require_owner()?;
+                        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        let handoff = ManualReturn {
+                            machine: self.machine.clone(),
+                            generation: next.generation,
+                            deadline,
+                        };
+                        *state.manual_return.lock().map_err(|_| denied())? = Some(handoff);
+                        state.viewer.observe(&self.desktop, &next);
+                        state.desktop.send_replace(next);
+                        return Ok(PowerOutcome::ManualSignIn);
+                    }
                     if !next.sign_in && next.ready {
                         next.require_tools()?;
                         report(PowerStage::Restoring);
@@ -346,6 +372,79 @@ impl PowerOperation {
             )?;
         }
         Err(io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ManualReturn {
+    machine: String,
+    generation: i64,
+    deadline: Instant,
+}
+
+impl ManualReturn {
+    fn desktop_ready(&self, next: &Desktop, now: Instant) -> io::Result<bool> {
+        if now >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        checked_machine(&next.report, Some(&self.machine))?;
+        if !next.follows || next.generation < self.generation {
+            return Err(denied());
+        }
+        if next.sign_in || !next.ready {
+            return Ok(false);
+        }
+        next.require_tools()?;
+        if next.generation == self.generation {
+            return Err(denied());
+        }
+        Ok(true)
+    }
+}
+
+impl State {
+    pub(super) fn retry_manual_return(&self, error: &io::Error) -> bool {
+        matches!(
+            wire::remote_error_code(error),
+            Some("sign_in_pending" | "input_blocked")
+        ) && self.manual_return.lock().is_ok_and(|pending| {
+            pending
+                .as_ref()
+                .is_some_and(|p| Instant::now() < p.deadline)
+        })
+    }
+
+    // The heartbeat validates the session before publishing a new desktop.
+    // Acknowledge only the user desktop on the same authenticated route.
+    pub(super) async fn finish_manual_return(
+        &self,
+        next: &Desktop,
+        pending: ManualReturn,
+    ) -> io::Result<()> {
+        self.require_owner()?;
+        if !pending.desktop_ready(next, Instant::now())? {
+            return Ok(());
+        }
+        let remaining = pending.deadline.saturating_duration_since(Instant::now());
+        let result = timeout(remaining.min(Duration::from_secs(10)), async {
+            let (mut client, _) = self.route.open(false).await?;
+            self.require_owner()?;
+            let mut request = self.request("power.ready", json!({}), 10)?;
+            request.desktop_generation = next.generation;
+            wire::send(&mut client, &request).await?;
+            wire::reply(&mut client, &request.id).await
+        })
+        .await
+        .map_err(expired)?;
+        match result {
+            Ok(data) if data["ready"] == true => {
+                self.require_owner()?;
+                self.manual_return.lock().map_err(|_| denied())?.take();
+                Ok(())
+            }
+            Err(e) => Err(e),
+            _ => Err(denied()),
+        }
     }
 }
 
@@ -412,6 +511,40 @@ impl Issued {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_restart_handoff_keeps_input_scoped_to_the_current_desktop() {
+        let now = Instant::now();
+        let handoff = ManualReturn {
+            machine: "Support-PC".into(),
+            generation: 3,
+            deadline: now + Duration::from_secs(60),
+        };
+        let binary = "A".repeat(64);
+        let mut data = json!({
+            "machine":"Support-PC","session":{"connected":true,"ready":true,"startedUtc":"boot-2"},
+            "desktopGeneration":3,"followDesktop":true,"signedOut":true,"desktopReady":true,
+            "screenShareOnly":true,"controllerBinarySha256":binary,"inputAllowed":true
+        });
+        let sign_in = Desktop::parse(data.clone(), false, &binary).unwrap();
+        assert!(sign_in.permits_input());
+        assert!(sign_in.require_tools().is_err());
+        assert!(!handoff.desktop_ready(&sign_in, now).unwrap());
+        data["desktopReady"] = false.into();
+        data["signedOut"] = false.into();
+        data["screenShareOnly"] = false.into();
+        let parse = |v: &Value| Desktop::parse(v.clone(), false, &binary).unwrap();
+        assert!(!handoff.desktop_ready(&parse(&data), now).unwrap());
+        data["desktopReady"] = true.into();
+        assert!(handoff.desktop_ready(&parse(&data), now).is_err());
+        data["desktopGeneration"] = 4.into();
+        let user = parse(&data);
+        assert!(sign_in.same_session(&user) && !sign_in.same(&user));
+        assert!(handoff.desktop_ready(&user, now).unwrap());
+        assert!(handoff.desktop_ready(&user, handoff.deadline).is_err());
+        data["machine"] = "Other-PC".into();
+        assert!(handoff.desktop_ready(&parse(&data), now).is_err());
+    }
+
     #[test]
     fn only_a_matching_bounded_receipt_can_start_a_wait() {
         let mut receipt = json!({"issued":{"accepted":true,"action":"restart","operationId":"fixture",

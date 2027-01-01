@@ -109,7 +109,7 @@ impl App {
                 | PowerOutcome::WaitStopped
                 | PowerOutcome::ReleaseUnconfirmed,
             ) => self.session_closed(Ok(())),
-            Ok(PowerOutcome::Ready) => {
+            Ok(PowerOutcome::Ready | PowerOutcome::ManualSignIn) => {
                 self.view.files.reset();
                 self.view.diagnostics = Default::default();
                 self.init_viewer();

@@ -294,6 +294,7 @@ pub(super) struct State {
     recovered: broadcast::Sender<Desktop>,
     reconnecting: AtomicBool,
     power_pending: AtomicBool,
+    manual_return: std::sync::Mutex<Option<power::ManualReturn>>,
     pub ending: AtomicBool,
     reason: std::sync::OnceLock<io::Error>,
     // Only the visible owner can publish this grant or close the session.
@@ -342,8 +343,12 @@ fn transient(e: &io::Error) -> bool {
         )
 }
 
-// MainForm.HeartbeatLoopAsync uses Android's shorter grace or the Windows
-// receiver's HeartbeatTimeout plus DisconnectGrace. Only a good beat renews it.
+fn waiting_for_boot(error: &io::Error) -> bool {
+    transient(error)
+        || error.kind() == io::ErrorKind::NotConnected && wire::remote_error_code(error).is_none()
+}
+
+// Only a good heartbeat renews the receiver's disconnect grace.
 fn heartbeat_deadline(last_good: Instant, android: bool) -> Instant {
     last_good + Duration::from_secs(if android { 30 } else { 15 + 10 * 60 })
 }
@@ -379,6 +384,37 @@ impl Controller {
     /// and approval all have to come from the new discovery below.
     pub fn connect_selected(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
         self.connect_with(peer, None, cancel)
+    }
+
+    /// Rediscover the same approved PC on every attempt. Never carry a grant
+    /// across a reboot or retry a refusal from the receiver.
+    pub fn connect_returning_pc(&self, peer: &Peer, cancel: &AtomicBool) -> io::Result<Session> {
+        if self.lan_only() || peer.platform != "windows" || !is_hex(&peer.fingerprint, 64) {
+            return Err(denied());
+        }
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            if cancel.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if !self.may_manage(peer) {
+                return Err(denied());
+            }
+            match self.connect_selected(peer, cancel) {
+                Err(e) if waiting_for_boot(&e) => {
+                    self.runtime.block_on(async {
+                        tokio::select! {
+                            _ = cancelled(cancel) => (),
+                            _ = sleep(Duration::from_secs(4)) => (),
+                        }
+                    });
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Only the visible LAN controller supplies a code. Never use a private
@@ -504,6 +540,7 @@ impl Controller {
             recovered: broadcast::channel(1).0,
             reconnecting: AtomicBool::new(false),
             power_pending: AtomicBool::new(false),
+            manual_return: Default::default(),
             ending: AtomicBool::new(false),
             reason: std::sync::OnceLock::new(),
             deadline,
@@ -725,6 +762,10 @@ impl State {
                 }
                 self.viewer.observe(&previous, &next);
             }
+            let handoff = self.manual_return.lock().map_err(|_| denied())?.clone();
+            if let Some(pending) = handoff {
+                self.finish_manual_return(&next, pending).await?;
+            }
             let persistent = data["persistent"] == true && self.deadline.is_none();
             if open && let Ok(mut info) = self.transports.write() {
                 info.heartbeat_route.clone_from(&link.label);
@@ -787,7 +828,7 @@ impl State {
                         tokio::task::block_in_place(|| self.record_contact(false));
                     }
                 }
-                Err(e) if transient(&e) => {
+                Err(e) if transient(&e) || self.retry_manual_return(&e) => {
                     self.reconnecting.store(true, Ordering::Release);
                     interrupted.get_or_insert_with(|| self.desktop.borrow().clone());
                     self.viewer.reset(None, false);
@@ -1286,6 +1327,21 @@ mod tests {
             .unwrap();
             assert_eq!(heartbeat_delay(&desktop, true), Duration::from_secs(retry));
             assert_eq!(heartbeat_delay(&desktop, false), Duration::from_millis(80));
+        }
+    }
+
+    #[test]
+    fn boot_wait_never_retries_an_authorization_or_session_failure() {
+        assert!(waiting_for_boot(&io::ErrorKind::NotConnected.into()));
+        assert!(waiting_for_boot(&io::ErrorKind::ConnectionRefused.into()));
+        for error in [
+            wire::ended(),
+            wire::remote_error(&json!({"error":"access_denied"})),
+            denied(),
+            invalid("Bad device identity"),
+            io::ErrorKind::Interrupted.into(),
+        ] {
+            assert!(!waiting_for_boot(&error));
         }
     }
 
