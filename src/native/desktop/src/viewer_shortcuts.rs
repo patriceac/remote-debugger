@@ -8,8 +8,9 @@ pub(crate) struct ViewerShortcuts {
 }
 
 fn reserved(vk: u16, alt: bool, ctrl: bool) -> bool {
-    matches!(vk, VK_LWIN | VK_RWIN)
+    matches!(vk, VK_LWIN | VK_RWIN | VK_SNAPSHOT)
         || alt && matches!(vk, VK_TAB | VK_ESCAPE | VK_SPACE | VK_F4)
+        // Shift travels through the normal key path, including Ctrl+Shift+Esc.
         || ctrl && vk == VK_ESCAPE
 }
 
@@ -74,9 +75,10 @@ mod tests {
     use super::*;
     #[test]
     fn only_shell_shortcuts_leave_the_window_message_loop() {
-        for vk in [VK_LWIN, VK_RWIN] {
+        for vk in [VK_LWIN, VK_RWIN, VK_SNAPSHOT] {
             assert!(reserved(vk, false, false));
         }
+        assert!(reserved(VK_SNAPSHOT, true, false));
         for vk in [VK_TAB, VK_F4, VK_ESCAPE, VK_SPACE] {
             assert!(!reserved(vk, false, false));
             assert!(reserved(vk, true, false));

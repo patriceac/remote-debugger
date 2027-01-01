@@ -140,6 +140,8 @@ struct Live {
     network: bool,
     registered: bool,
     screen_only: bool,
+    #[cfg(test)]
+    simulated_lock: AtomicBool,
     admin: bool,
 }
 
@@ -183,6 +185,8 @@ impl Live {
             // A process without a verified standard user token can never
             // inherit file, clipboard, diagnostics or update permissions.
             screen_only: crate::user_context::standard_sid().is_none(),
+            #[cfg(test)]
+            simulated_lock: AtomicBool::new(false),
             admin: rd_controller::is_admin(root),
         }))
     }

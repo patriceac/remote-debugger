@@ -172,6 +172,22 @@ fn update(root: &Path, file: &str, id: &str, value: Option<Value>) -> io::Result
 }
 
 impl Controller {
+    pub fn record_restart(&self, id: &str, seconds: f64) -> io::Result<()> {
+        self.network.check()?;
+        let _guard = STORE.lock().map_err(|_| denied())?;
+        let approved = self.network.approved.read().map_err(|_| denied())?;
+        if !approved.get(id).is_some_and(|platform| platform == "windows")
+            || !(0.25..3600.).contains(&seconds)
+        {
+            return Err(denied());
+        }
+        let root = &self.network.profile.root;
+        let file = "update-timings.dpapi";
+        let mut rows = read(root, file)?;
+        learn_restart(&mut rows, id, seconds);
+        enrollment::save(root, file, &mut serde_json::to_vec(&rows)?)
+    }
+
     /// This is a local view of the last authenticated roster. Unknown or
     /// cached-only identities cannot change settings or receive wake requests.
     pub fn may_manage(&self, peer: &Peer) -> bool {
@@ -287,6 +303,45 @@ impl Controller {
                 .map_err(expired)?
         })
     }
+}
+
+fn learn_restart(rows: &mut Map<String, Value>, id: &str, seconds: f64) {
+    let estimate = rows.get(id)
+        .and_then(|row| row["restart"].as_f64())
+        .filter(|old| (0.25..3600.).contains(old))
+        .map_or(seconds, |old| (old + seconds) / 2.);
+    merge(rows, id, Some(serde_json::json!({"restart": estimate})));
+}
+
+#[test]
+fn restart_history_preserves_other_stages_and_devices() {
+    let mut rows = Map::new();
+    learn_restart(&mut rows, "a", 10.);
+    rows.get_mut("a").unwrap()["reconnect"] = serde_json::json!(4);
+    learn_restart(&mut rows, "b", 30.);
+    learn_restart(&mut rows, "a", 20.);
+    assert_eq!(rows["a"], serde_json::json!({"restart":15., "reconnect":4}));
+    assert_eq!(rows["b"]["restart"], 30.);
+}
+
+#[test]
+fn restart_estimates_survive_an_encrypted_profile_round_trip() -> io::Result<()> {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root)?;
+    let result = (|| {
+        let file = "update-timings.dpapi";
+        let mut rows = read(&root, file)?;
+        learn_restart(&mut rows, "pc", 12.);
+        enrollment::save(&root, file, &mut serde_json::to_vec(&rows)?)?;
+        let raw = enrollment::read(&root.join(file))?;
+        let approved = std::collections::HashMap::from([("pc".into(), "windows".into())]);
+        let loaded = super::active_timings(&raw, &["pc"], &approved)?;
+        assert_eq!(loaded["pc"]["restart"], 12.);
+        Ok::<_, io::Error>(())
+    })();
+    std::fs::remove_file(root.join("update-timings.dpapi"))?;
+    std::fs::remove_dir(root)?;
+    result
 }
 
 impl WakeSettings {

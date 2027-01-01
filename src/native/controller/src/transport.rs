@@ -545,7 +545,44 @@ impl Route {
         Ok((channel, "Relay"))
     }
 
-    /// The non-session version/status operation is the only fleet verb here.
+    /// Ask an enrolled receiver to consult its own signed feed. No URL,
+    /// installer or version is accepted from the controller.
+    async fn request_check(&self, updater: &str) -> io::Result<()> {
+        let (mut client, _) = self.open(false).await?;
+        let binary = binary()?;
+        let request =
+            wire::Request::new("admin.checkNow", "", binary, json!({"checkProof":true}), 30);
+        wire::send(&mut client, &request).await?;
+        let challenge = wire::reply(&mut client, &request.id).await?;
+        let target = &self.peer.fingerprint;
+        let profile = &self.network.profile;
+        let nonce = challenge["nonce"].as_str().ok_or_else(denied)?;
+        let ticket = self.network.ticket(Some(target)).await?;
+        self.require().await?;
+        let authorization = profile.sign(nonce, target, "admin.checkNow", binary)?;
+        wire::send(
+            &mut client,
+            &json!({"authorization":authorization,"ticket":&*ticket}),
+        )
+        .await?;
+        let mut reply = wire::reply(&mut client, &request.id).await?;
+        if let Some(nonce) = reply.get("checkNonce") {
+            self.require().await?;
+            let proof = profile.sign(
+                nonce.as_str().ok_or_else(denied)?,
+                updater,
+                "updater.checkNow",
+                binary,
+            )?;
+            wire::send(&mut client, &proof).await?;
+            reply = wire::reply(&mut client, &request.id).await?;
+        }
+        if reply["requested"] != true {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     pub async fn inspect(&self, direct_only: bool) -> io::Result<Value> {
         let (mut client, _) = self.open(direct_only).await?;
         if let Some(i) = self.row {
@@ -575,6 +612,37 @@ impl Route {
             return Err(denied());
         }
         Ok(reply)
+    }
+}
+
+impl crate::Controller {
+    pub fn request_update_check(&self, peer: &Peer, updater: &str) -> io::Result<()> {
+        if self.lan_only()
+            || peer.platform != "windows"
+            || !peer.independent_updater
+            || !peer.online
+            || !is_hex(&peer.fingerprint, 64)
+            || !is_hex(updater, 64)
+            || !self.may_manage(peer)
+        {
+            return Err(denied());
+        }
+        self.check_role()?;
+        let route = Route::new(self.network.clone(), peer.clone());
+        self.runtime.block_on(async {
+            timeout(Duration::from_secs(30), async {
+                let reports = super::discovery::reports(&self.network).await?;
+                if !reports.as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["fingerprint"] == peer.fingerprint && r["updater"] == updater)
+                }) {
+                    return Err(denied());
+                }
+                route.request_check(updater).await
+            })
+            .await
+            .map_err(expired)?
+        })
     }
 }
 

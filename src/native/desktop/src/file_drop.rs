@@ -1,6 +1,7 @@
 //! Physical local CF_HDROP uploads and copy-only virtual Explorer downloads.
 use super::virtual_drop::Selection;
 use super::*;
+use std::collections::VecDeque;
 use std::ptr::null_mut;
 use windows_sys::{
     Win32::{
@@ -31,6 +32,7 @@ pub(super) struct Batch {
 #[derive(Default)]
 pub(super) struct Drops {
     current: Option<Batch>,
+    waiting: VecDeque<Batch>,
     window: Option<TransferWindow>,
     discard: bool,
     pub(super) exporting: bool,
@@ -39,7 +41,15 @@ pub(super) struct Drops {
 
 impl Drops {
     pub(super) fn busy(&self) -> bool {
-        self.current.is_some() || self.exporting
+        self.current.is_some() || !self.waiting.is_empty() || self.exporting
+    }
+
+    fn next_batch(&mut self) -> Option<Batch> {
+        // A paused batch owns the head until it succeeds or is dismissed.
+        if self.current.is_some() || self.window.is_some() {
+            return None;
+        }
+        self.waiting.pop_front()
     }
 
     pub(super) fn resolved(
@@ -80,8 +90,12 @@ impl Drops {
         }
     }
     pub(super) fn finish(&mut self, done: bool, details: &str) {
-        if done || self.discard {
+        if self.discard {
             *self = Self::default();
+        } else if done {
+            self.current = None;
+            self.window = None;
+            self.exporting = false;
         } else if let Some(window) = &mut self.window {
             let resolved = self
                 .current
@@ -95,9 +109,9 @@ impl Drops {
     }
 
     pub(super) fn placement_warning(&mut self, details: &str) {
-        // The copy already succeeded. Show the warning without offering Resume.
+        // The copy already succeeded. Never retry it or block later batches.
         self.current = None;
-        self.finish(false, details);
+        self.finish(!self.waiting.is_empty(), details);
     }
 }
 
@@ -165,7 +179,7 @@ impl Files {
     }
 
     fn drop_directory(&self, x: i32, y: i32) -> Option<String> {
-        if !self.ready() || !self.grid.contains(x, y) || y < self.grid.1 + HEADER {
+        if !self.drop_ready() || !self.grid.contains(x, y) || y < self.grid.1 + HEADER {
             return None;
         }
         let row = ((y - self.grid.1 - HEADER) / ROW) as usize;
@@ -238,16 +252,21 @@ impl App {
         .allows()
     }
     pub(super) fn allow_drop(&self) -> bool {
+        !self.view.files.drops.busy() && self.accept_upload()
+    }
+
+    fn accept_upload(&self) -> bool {
         let v = &self.view;
         if !matches!(v.page, Page::Screen | Page::Files)
-            || v.files.cancel.is_some()
-            || v.files.drops.busy()
+            || v.files.drops.exporting
+            || v.files.drops.discard
+            || (v.files.cancel.is_some() && v.files.drops.current.is_none())
             || !self.can_receive_drop()
         {
             return false;
         }
         match v.page {
-            Page::Files => v.files.ready() && v.files.drag.is_none(),
+            Page::Files => v.files.drop_ready() && v.files.drag.is_none(),
             Page::Screen => {
                 v.status.streaming
                     && v.viewer.input_allowed
@@ -304,7 +323,7 @@ impl App {
     }
 
     fn destination(&self, point: POINT) -> Option<Target> {
-        if !self.allow_drop() {
+        if !self.accept_upload() {
             return None;
         }
         let scale = |v: i32| (v as i64 * 96 / self.dpi.max(1) as i64) as i32;
@@ -358,7 +377,15 @@ impl App {
             generation: self.local.generation,
             desktop: self.view.viewer.desktop,
         };
-        self.start_drop(batch)
+        let drops = &mut self.view.files.drops;
+        if drops.busy() {
+            drops.waiting.push_back(batch);
+            if let Some(window) = &drops.window {
+                window.queued(drops.waiting.len());
+            }
+        } else {
+            self.start_drop(batch)
+        }
     }
 
     fn start_drop(&mut self, batch: Batch) {
@@ -379,19 +406,17 @@ impl App {
             self.dirty = true;
             return;
         };
-        self.view.files.drops = Drops {
-            current: Some(batch.clone()),
-            window: Some(window),
-            ..Default::default()
-        };
+        let drops = &mut self.view.files.drops;
+        window.queued(drops.waiting.len());
+        drops.current = Some(batch.clone());
+        drops.window = Some(window);
         self.begin_file(Task::Drop(batch));
         if self.view.files.cancel.is_none() {
             self.view.files.drops = Drops::default();
         }
     }
 
-    /// Reuse the normal message-pump tick. Never enable shell drops in a
-    /// view-only test, on a lock screen, or while a transfer is in flight.
+    /// Keep incoming batches on the same desktop and run only one worker at a time.
     pub fn file_drop_target(&mut self) {
         // A paused operation is still owned by the original signed-in desktop.
         // Clear it even when a session change produced no worker reply.
@@ -409,7 +434,13 @@ impl App {
             self.view.files.reset();
             self.dirty = true;
         }
-        let enabled = self.allow_drop();
+        if self.view.files.cancel.is_none()
+            && self.can_receive_drop()
+            && let Some(batch) = self.view.files.drops.next_batch()
+        {
+            self.start_drop(batch);
+        }
+        let enabled = self.accept_upload();
         unsafe {
             let accepts =
                 GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) & WS_EX_ACCEPTFILES as isize != 0;
@@ -894,6 +925,18 @@ impl TransferWindow {
             }
         }
     }
+    fn queued(&self, count: usize) {
+        if count > 0 {
+            let waiting = self
+                .language
+                .text("TransferQueueWaiting")
+                .replace("{0}", &count.to_string());
+            let title = format!("{} — {waiting}", self.language.text("FileTransfers"));
+            unsafe {
+                SetWindowTextW(self.hwnd, wide(&title).as_ptr());
+            }
+        }
+    }
     fn progress(&mut self, t: &Transfer) {
         if t.meter.is_some() {
             self.stop_marquee();
@@ -962,6 +1005,36 @@ mod tests {
             assert!(!source_name(bad), "{bad}");
         }
         assert!(!source_name(&format!(r"F:\{}", "t".repeat(257))));
+    }
+    #[test]
+    fn paused_batch_keeps_its_confirmed_target_ahead_of_later_drops() {
+        let batch = |x| Batch {
+            generation: 1,
+            desktop: 2,
+            computer: "receiver".into(),
+            files: Arc::from([PathBuf::from(format!(r"C:\file{x}"))]),
+            target: Target::Picture(x, 60),
+        };
+        let mut drops = Drops {
+            current: Some(batch(1)),
+            waiting: VecDeque::from([batch(2), batch(3)]),
+            ..Default::default()
+        };
+        drops.resolved(r"C:\Desktop".into(), None);
+        assert!(drops.next_batch().is_none());
+        assert!(
+            matches!(&drops.current.as_ref().unwrap().target, Target::Directory(path, _) if path == r"C:\Desktop")
+        );
+        drops.placement_warning("verified");
+        assert!(matches!(
+            drops.next_batch().unwrap().target,
+            Target::Picture(2, 60)
+        ));
+        assert!(matches!(
+            drops.next_batch().unwrap().target,
+            Target::Picture(3, 60)
+        ));
+        assert!(!drops.busy());
     }
     #[test]
     fn a_placement_warning_never_leaves_a_verified_upload_for_resume() {
@@ -1064,7 +1137,11 @@ mod tests {
             files: Arc::from([]),
             target: Target::Picture(30, 60),
         });
-        assert!(f.drop_directory(31, 40 + HEADER).is_none());
+        assert!(!f.ready());
+        assert_eq!(
+            f.drop_directory(31, 40 + HEADER).as_deref(),
+            Some(r"C:\Files\b")
+        );
         f.reset();
         assert!(!f.drops.busy() && cancel.load(AtomicOrder::Acquire) && !f.ready());
     }

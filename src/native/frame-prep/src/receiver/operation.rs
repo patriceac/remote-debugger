@@ -6,6 +6,7 @@ pub(super) enum Handler {
     Admin,
     Status,
     Refresh,
+    Lock,
     Heartbeat,
     Disconnect,
     Cancel,
@@ -30,6 +31,7 @@ impl Handler {
             self,
             Self::Status
                 | Self::Refresh
+                | Self::Lock
                 | Self::Heartbeat
                 | Self::Disconnect
                 | Self::End
@@ -50,6 +52,7 @@ pub(super) fn classify(op: &str) -> Handler {
         "admin.inspect" | "admin.checkNow" => Admin,
         "status" => Status,
         "screen.refresh" => Refresh,
+        "screen.lock" => Lock,
         "session.heartbeat" => Heartbeat,
         "session.disconnect" => Disconnect,
         "cancel" => Cancel,
@@ -92,7 +95,7 @@ mod tests {
     use super::*;
     #[test]
     fn screen_permission_is_never_an_account_or_update_permission() {
-        for op in ["monitors", "ui.input", "session.end", "session.heartbeat"] {
+        for op in ["monitors", "ui.input", "session.end", "session.heartbeat", "screen.lock"] {
             assert!(classify(op).screen_scope());
         }
         for op in [

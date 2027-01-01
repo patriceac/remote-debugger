@@ -1,6 +1,4 @@
-//! Windows Update all presentation and state transitions. The only network
-//! call here is Controller::update_reports, a signed read-only roster query.
-//! A private trial cannot start a batch, synchronize files, or schedule a push.
+//! Windows fleet progress and signed-feed checks. No controller payload is published.
 mod fleet;
 mod local;
 mod progress;

@@ -49,12 +49,50 @@ fn following() -> (Fleet, Instant) {
 }
 
 #[test]
-fn trial_cannot_begin_even_when_all_targets_are_approved_and_available() {
+fn an_unverified_host_cannot_start_a_feed_check_even_with_eligible_peers() {
     let mut f = fleet(&[pc(1)]);
     assert!(!f.can_start());
-    assert_eq!(f.start(Some(&id(1))), Err(Blocked::LocalTrial));
+    assert_eq!(f.start(Some(&id(1))), Err(Blocked::UnverifiedHost));
     assert!(!f.busy() && f.next_poll().is_none());
     assert_eq!(f.rows()[0].state, "available");
+}
+
+#[test]
+#[ignore = "requires a signed installed host and its independently pinned publisher"]
+fn installed_host_checks_its_image_before_selecting_enrolled_receivers() {
+    let root = std::path::PathBuf::from(std::env::var_os("RD_TEST_HOST_DIR").unwrap());
+    let publisher = std::env::var("RD_PUBLISHER_PIN").unwrap();
+    assert!(Fleet::installed(&root, &"0".repeat(64)).is_err());
+    let mut batch = Fleet::installed(&root, &publisher).unwrap();
+    let mut legacy = pc(2);
+    legacy.independent_updater = false;
+    batch.reconcile(&[pc(1), legacy], None);
+    assert_eq!(batch.start(None), Ok(Some(id(1))));
+    let checks = observe(&mut batch, vec![row(1, 1, "ready")], Instant::now());
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].fingerprint(), id(1));
+}
+
+#[test]
+fn signed_feed_batch_follows_receipts_without_installing_a_payload() {
+    let mut f = fleet(&[pc(1)]);
+    f.verified_host = true;
+    assert_eq!(f.start(None), Ok(Some(id(1))));
+    let now = Instant::now();
+    let mut checks = observe(&mut f, vec![row(1, 1, "ready")], now);
+    assert_eq!(checks.len(), 1);
+    let check = checks.pop().unwrap();
+    assert_eq!(check.fingerprint(), id(1));
+    assert_eq!(check.updater(), id(201));
+    f.acknowledge(check, Acknowledgment::Requested);
+    assert_eq!(f.rows()[0].state, "checking");
+    observe(
+        &mut f,
+        vec![row(1, 2, "ready")],
+        now + Duration::from_secs(5),
+    );
+    assert_eq!(f.rows()[0].state, "current");
+    assert!(!f.busy());
 }
 
 #[test]

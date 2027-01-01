@@ -1,5 +1,4 @@
-//! The Take control page observes the updater's own progress. No check, setup
-//! executable or distribution request can be issued from this presentation.
+//! Take control progress and signed-feed checks for enrolled Windows devices.
 use crate::{draw::*, model::*, preferences::Language};
 use rd_update_ui::{Activity, DeviceUpdate, Progress, Tracker, format_eta};
 use std::{
@@ -17,6 +16,9 @@ const TITLES: [&str; 5] = [
 
 #[derive(Default)]
 pub struct Updates {
+    pub(super) fleet: Option<rd_update_ui::Fleet>,
+    pub(super) checking: bool,
+    restarts: Vec<(String, f64)>,
     rows: HashMap<String, Row>,
     pending: HashSet<String>,
     last_frame: Option<Instant>,
@@ -27,7 +29,7 @@ struct Row {
     updater: String,
     activity: Activity,
     tracker: Tracker,
-    candidate: Option<String>,
+    candidate: Option<rd_update_ui::Receipt>,
     start: Instant,
 }
 
@@ -63,7 +65,11 @@ impl Row {
                     .report("transferring", bytes, total.unwrap_or(0))
             }
             Activity::Installing => {
-                self.candidate = Some(receipt.image.version.clone());
+                if self.candidate.as_ref().is_some_and(|old| old.image != receipt.image) {
+                    self.tracker = Tracker::new(self.tracker.timings().clone());
+                    self.start = Instant::now();
+                }
+                self.candidate = Some(receipt.clone());
                 self.tracker.report("restarting", 0, 0);
             }
             Activity::Unconfirmed => unreachable!(),
@@ -112,6 +118,14 @@ impl Row {
 }
 
 impl Updates {
+    pub(super) fn can_update_all(&self) -> bool {
+        !self.checking && self.fleet.as_ref().is_some_and(rd_update_ui::Fleet::can_start)
+    }
+
+    pub fn take_restarts(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.restarts)
+    }
+
     pub fn active(&self) -> bool {
         !self.rows.is_empty()
     }
@@ -172,7 +186,20 @@ impl Updates {
                     row.observe(activity, &report.last_report);
                     self.rows.insert(id, row);
                 }
-                None => {}
+                None => {
+                    if let Some(row) = previous
+                        && row.updater == report.updater
+                        && row.activity == Activity::Installing
+                        && report.last_report.outcome == rd_update_ui::Outcome::Installed
+                        && row.candidate.as_ref().is_some_and(|candidate| {
+                            candidate.image == report.last_report.image
+                                && report.last_report.at > candidate.at
+                        })
+                    {
+                        self.restarts
+                            .push((id, row.tracker.snapshot().elapsed.as_secs_f64()));
+                    }
+                }
             }
         }
         // A failed read during an update must not claim success or failure.
@@ -360,7 +387,7 @@ impl View {
         if let Some(row) = self.update_row(d) {
             if let Some(target) = &row.candidate {
                 version.push_str(" → ");
-                version.push_str(&target.split('.').take(3).collect::<Vec<_>>().join("."));
+                version.push_str(&target.image.version.split('.').take(3).collect::<Vec<_>>().join("."));
             }
             two_lines(
                 c,
@@ -611,6 +638,27 @@ mod tests {
             },
             activity,
         }
+    }
+
+    #[test]
+    fn only_a_matching_installation_receipt_completes_a_restart() {
+        let mut updates = Updates::default();
+        let mut roster = Roster::default();
+        let installing = sample(Some(Activity::Installing));
+        roster.devices.push(Device {
+            fingerprint: installing.fingerprint.clone(),
+            ..Device::default()
+        });
+        let mut done = sample(None);
+        done.last_report.outcome = Outcome::Installed;
+        done.last_report.at += time::Duration::seconds(10);
+        updates.apply(&roster, vec![installing.clone()]);
+        updates.apply(&roster, vec![done.clone()]);
+        assert_eq!(updates.take_restarts().len(), 1);
+        updates.apply(&roster, vec![installing]);
+        done.last_report.image.sha256 = "D".repeat(64);
+        updates.apply(&roster, vec![done]);
+        assert!(updates.take_restarts().is_empty());
     }
 
     #[test]

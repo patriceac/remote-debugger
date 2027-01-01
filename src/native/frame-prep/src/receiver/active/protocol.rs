@@ -13,6 +13,34 @@ use rd_controller::{
 use rd_update_job::{digest, digest_id};
 use zeroize::Zeroizing;
 
+fn wants_lock(op: &str, args: &Value) -> bool {
+    op == "screen.lock"
+        || matches!(op, "session.disconnect" | "session.end") && args["lockScreen"] == true
+}
+
+// LockWorkStation queues a request. Only an explicit locked state on the
+// original console confirms it. Losing access to the console is ambiguous.
+#[cfg(not(test))]
+async fn lock_console(current: impl Fn() -> bool) -> bool {
+    use rd_support_service::wts::{rd_console_active, rd_console_locked};
+    let Some(id) = rd_local_api::trial::console() else {
+        return false;
+    };
+    if !current() || unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } == 0 {
+        return false;
+    }
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if rd_console_active() != id {
+            return false;
+        }
+        if rd_console_locked(id as i32) == 1 {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn reply(id: &str, data: Value) -> Value {
     json!({"id":id,"ok":true,"data":data})
 }
@@ -264,7 +292,8 @@ impl Live {
             "maintenanceCommandsAvailable":false,"debugAvailable":false,"automaticWanAvailable":false,
             "applicationControlAvailable":false,"scriptedInputAvailable":false,
             "filesAvailable":standard && grant.peer.allows("files"),
-            "canLockScreen":false,"agentBinarySha256":rd_controller::executable_hash()?,
+            "canLockScreen":rd_local_api::trial::console().is_some() && grant.peer.allows("screen.lock"),
+            "agentBinarySha256":rd_controller::executable_hash()?,
             "controllerBinarySha256":grant.binary,"binaryMatched":state.session.matched,
             "processId":std::process::id(),
             "maintenance":maintenance::installation_status(admin,None,self.registered)}),
@@ -287,7 +316,13 @@ impl Live {
             let op = text(&request, "operation", 128)?;
             let args = &request["args"];
             let handler = classify(op);
-            if bound.is_some_and(|expected| expected != handler) {
+            // Android can leave on its persistent heartbeat socket. Never
+            // accept a different operation on an input or stream channel.
+            if bound == Some(Handler::Heartbeat)
+                && matches!(op, "session.disconnect" | "session.end" | "screen.lock")
+            {
+                bound = None;
+            } else if bound.is_some_and(|expected| expected != handler) {
                 return Err(DENIED.into());
             }
             if handler == Handler::Admin {
@@ -351,7 +386,18 @@ impl Live {
             let allowed = move || pending.as_ref().is_none_or(|f| f());
             let current = || allowed() && self.authorized(started, &peer, op);
             let start = time::OffsetDateTime::now_utc();
+            let lock = wants_lock(op, args);
+            if lock && (!peer.allows("screen.lock") || !self.confirm_lock(current).await) {
+                let response = failed(
+                    id,
+                    "lock_failed",
+                    "Windows could not confirm the screen was locked.",
+                );
+                let _ = self.history.record(&self.root, &request, start, &response);
+                return wire::send(stream, &response).await;
+            }
             let result = match handler {
+                Handler::Lock => Ok(json!({"lockRequested":true})),
                 Handler::Cancel => {
                     let target = text(args, "id", 128)?;
                     self.running_jobs(started)?.cancel(target);
@@ -379,12 +425,12 @@ impl Live {
                         grant.clipboard.pause();
                     }
                     state.session.disconnect(self.now());
-                    Ok(json!({"session":state.snapshot()?,"lockRequested":false}))
+                    Ok(json!({"session":state.snapshot()?,"lockRequested":lock}))
                 }
                 Handler::End => {
                     // Acknowledge before invalidating other channels. The same
                     // session must still own the grant when cancellation runs.
-                    let response = reply(id, json!({"ended":true,"lockRequested":false}));
+                    let response = reply(id, json!({"ended":true,"lockRequested":lock}));
                     let sent = timeout(Duration::from_secs(2), wire::send(stream, &response)).await;
                     let _ = self.end(started);
                     let _ = self.history.record(&self.root, &request, start, &response);
@@ -600,6 +646,13 @@ impl Live {
         }
     }
 
+    async fn confirm_lock(&self, current: impl Fn() -> bool) -> bool {
+        #[cfg(test)]
+        return current() && self.simulated_lock.load(Ordering::Acquire);
+        #[cfg(not(test))]
+        lock_console(current).await
+    }
+
     fn running_jobs(&self, started: i64) -> io::Result<Arc<running::Running>> {
         let state = self.state();
         if state.session.started != started {
@@ -663,6 +716,19 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screen_lock_requires_an_explicit_operation_or_boolean_end_option() {
+        assert_eq!(classify("screen.lock"), Handler::Lock);
+        assert!(wants_lock("screen.lock", &json!({})));
+        for op in ["session.disconnect", "session.end"] {
+            assert!(wants_lock(op, &json!({"lockScreen":true})));
+            assert!(!wants_lock(op, &json!({"lockScreen":"true"})));
+            assert!(!wants_lock(op, &json!({})));
+        }
+        for op in ["revoke", "status", "screen.refresh"] {
+            assert!(!wants_lock(op, &json!({"lockScreen":true})));
+        }
+    }
     #[tokio::test]
     #[ignore = "requires an unlocked Windows console and the test user's DPAPI"]
     async fn isolated_grant_reconnects_then_rejects_reuse() -> io::Result<()> {
@@ -728,13 +794,8 @@ mod tests {
         let job = live.running_jobs(started)?.begin(&work, 30).unwrap();
         let active = job.permit();
         assert!(live.running_jobs(started - 1).is_err());
-        let request = |op: &'static str, supplied: String| {
+        let request_with = |op: &'static str, supplied: String, args: Value| {
             let live = live.clone();
-            let args = if op == "cancel" {
-                json!({"id":work})
-            } else {
-                json!({})
-            };
             async move {
                 let (mut client, mut server) = tokio::io::duplex(8192);
                 let call = wire::Request::new(op, &supplied, binary, args, 5);
@@ -747,6 +808,24 @@ mod tests {
                 Ok::<_, io::Error>(reply)
             }
         };
+        let request = |op, supplied| {
+            let args = if op == "cancel" {
+                json!({"id":work})
+            } else {
+                json!({})
+            };
+            request_with(op, supplied, args)
+        };
+        assert_eq!(request("screen.lock", "0".repeat(64)).await?["ok"], false);
+        let failed_end = request_with("session.end", token.to_string(), json!({"lockScreen":true}))
+            .await?;
+        assert_eq!(failed_end["error"], "lock_failed");
+        assert_eq!(live.status()["connected"], true);
+        live.simulated_lock.store(true, Ordering::Release);
+        assert_eq!(
+            request("screen.lock", token.to_string()).await?["data"]["lockRequested"],
+            true
+        );
         assert_eq!(request("status", "0".repeat(64)).await?["ok"], false);
         let status = request("status", token.to_string()).await?;
         assert_eq!(status["data"]["version"], env!("CARGO_PKG_VERSION"));
@@ -763,7 +842,23 @@ mod tests {
         );
         assert!(!active());
         drop(job);
-        let disconnect = request("session.disconnect", token.to_string()).await?;
+        let leave = async {
+            let heartbeat = wire::Request::new("session.heartbeat", &token, binary,
+                json!({"keepAlive":true}), 5);
+            wire::send(&mut probe, &heartbeat).await?;
+            let status = wire::reply(&mut probe, &heartbeat.id).await?;
+            assert_eq!(status["persistent"], true);
+            assert_eq!(status["canLockScreen"], true);
+            let leave = wire::Request::new("session.disconnect", &token, binary,
+                json!({"lockScreen":true}), 5);
+            wire::send(&mut probe, &leave).await?;
+            wire::raw_reply(&mut probe, &leave.id).await
+        };
+        let (disconnect, ()) = tokio::try_join!(
+            leave,
+            live.requests(&mut socket, tls::Controller::Windows)
+        )?;
+        assert_eq!(disconnect["data"]["lockRequested"], true);
         assert_eq!(disconnect["ok"], true);
         let reconnecting = live.status();
         let session = &disconnect["data"]["session"];
@@ -818,7 +913,6 @@ mod tests {
             "automaticWanAvailable",
             "applicationControlAvailable",
             "scriptedInputAvailable",
-            "canLockScreen",
         ] {
             assert_eq!(heartbeat["data"][field], false);
         }

@@ -12,7 +12,7 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-/// This crate ships only in the unpublished trial. No runtime override.
+/// The controller image stays local. Enrolled updaters select their own release.
 pub const LOCAL_TRIAL: bool = true;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(3);
 const MAX_ACTIVE: usize = 4;
@@ -22,7 +22,7 @@ mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Blocked {
-    LocalTrial,
+    UnverifiedHost,
     Busy,
     NewerDevice,
     NoTargets,
@@ -58,6 +58,7 @@ enum Job {
 
 pub struct Fleet {
     release: Release,
+    verified_host: bool,
     rows: Vec<Peer>,
     active: Option<String>,
     jobs: HashMap<String, Job>,
@@ -70,6 +71,7 @@ impl Fleet {
     pub fn new(release: Release) -> Self {
         Self {
             release,
+            verified_host: false,
             rows: Vec::new(),
             active: None,
             jobs: HashMap::new(),
@@ -77,6 +79,33 @@ impl Fleet {
             tracks: HashMap::new(),
             next: None,
         }
+    }
+
+    /// The local version is a comparison baseline only. A feed check
+    /// never sends the local executable or accepts a package location.
+    pub fn installed(root: &std::path::Path, publisher: &str) -> io::Result<Self> {
+        use rd_update_job::{Product, pin_file};
+        let manifest = pin_file(&root.join("build-info.json"))?;
+        if !(1..=65536).contains(&manifest.metadata()?.len()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let info: serde_json::Value = serde_json::from_reader(manifest)?;
+        let hash = info["executableSha256"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let version = env!("CARGO_PKG_VERSION");
+        if info["localTrial"] != LOCAL_TRIAL || info["version"] != version {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let path = root.join("RemoteDebugger.exe");
+        let held = pin_file(&path)?;
+        let image = Product::verify(&path, version, hash, publisher)?;
+        if image.standby != LOCAL_TRIAL {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut fleet = Self::new(Release::new(version, hash, held.metadata()?.len())?);
+        fleet.verified_host = true;
+        Ok(fleet)
     }
 
     /// Pass a fresh, authenticated rd-controller discovery result. An absent
@@ -130,8 +159,8 @@ impl Fleet {
         self.blocked().is_none()
     }
     pub fn blocked(&self) -> Option<Blocked> {
-        if LOCAL_TRIAL {
-            Some(Blocked::LocalTrial)
+        if !self.verified_host {
+            Some(Blocked::UnverifiedHost)
         } else if self.busy() {
             Some(Blocked::Busy)
         } else if self.newer_device() {
@@ -158,8 +187,7 @@ impl Fleet {
             )
     }
 
-    /// Returns the selection to focus, if any. This trial always returns
-    /// LocalTrial before any check can be queued, even for an enrolled PC.
+    /// Returns the selection to focus, if any.
     pub fn start(&mut self, selection: Option<&str>) -> Result<Option<String>, Blocked> {
         if let Some(reason) = self.blocked() {
             return Err(reason);
@@ -212,7 +240,9 @@ impl Fleet {
         let raw = match result {
             Ok(data) => data,
             Err(error) => {
-                if error.kind() == io::ErrorKind::PermissionDenied {
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || self.jobs.values().all(|job| matches!(job, Job::Queued))
+                {
                     self.cancel();
                 }
                 return Err(error);

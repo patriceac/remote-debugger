@@ -361,10 +361,10 @@ impl Files {
         ) = order;
     }
     fn ready(&self) -> bool {
-        self.loaded
-            && self.cancel.is_none()
-            && !self.drops.busy()
-            && self.edit.value.trim().eq_ignore_ascii_case(&self.directory)
+        self.cancel.is_none() && !self.drops.busy() && self.drop_ready()
+    }
+    fn drop_ready(&self) -> bool {
+        self.loaded && self.edit.value.trim().eq_ignore_ascii_case(&self.directory)
     }
     fn selected_text(&self, l: Language) -> String {
         match self.selected.len() {

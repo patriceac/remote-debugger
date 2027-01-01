@@ -86,8 +86,10 @@ enum Event {
     Discovery(
         u64,
         io::Result<(Vec<Peer>, Vec<rd_update_ui::DeviceUpdate>)>,
+        Option<Box<rd_update_ui::Fleet>>,
     ),
     UpdateProgress(u64, io::Result<Vec<rd_update_ui::DeviceUpdate>>),
+    FleetResult(Box<rd_update_ui::Fleet>),
     LocalDiscovery(io::Result<Vec<Peer>>),
     Connected(io::Result<rd_controller::Session>),
     StreamIdle(u64, playback::Confirmation),
@@ -265,6 +267,55 @@ impl App {
             && !self.view.phone_modal()
     }
 
+    fn update_all(&mut self) {
+        if !self.list_visible()
+            || self.view.status.refreshing
+            || self.view_only
+            || self.isolated
+            || self.local.separate
+            || !self.view.can_control
+            || !self.view.updates.can_update_all()
+        {
+            return;
+        }
+        let Some(client) = self.controller.clone() else {
+            return;
+        };
+        let Some(fleet) = self.view.updates.fleet.as_mut() else {
+            return;
+        };
+        if fleet.start(None).is_err() {
+            return;
+        }
+        self.view.updates.checking = true;
+        self.poll_fleet(client);
+    }
+
+    fn poll_fleet(&mut self, client: Controller) {
+        let Some(mut fleet) = self.view.updates.fleet.take() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            use rd_update_ui::Acknowledgment;
+            let requests = fleet.poll(&client).unwrap_or_default();
+            for check in requests {
+                let Some(peer) = fleet.selected(check.fingerprint()) else {
+                    continue;
+                };
+                let result = match client.request_update_check(peer, check.updater()) {
+                    Ok(()) => Acknowledgment::Requested,
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        Acknowledgment::Rejected
+                    }
+                    Err(_) => Acknowledgment::NoReply,
+                };
+                fleet.acknowledge(check, result);
+            }
+            let _ = tx.send(Event::FleetResult(Box::new(fleet)));
+        });
+    }
+
     fn update_reports(
         client: &Controller,
         peers: &mut [Peer],
@@ -299,6 +350,11 @@ impl App {
             let generation = self.local.list_generation;
             let tx = self.tx.clone();
             let read_only = self.view_only;
+            let load_fleet = !read_only
+                && !self.local.separate
+                && !client.lan_only()
+                && !self.view.updates.checking
+                && self.view.updates.fleet.is_none();
             std::thread::spawn(move || {
                 let devices = if read_only {
                     client.discover_read_only()
@@ -315,7 +371,16 @@ impl App {
                     };
                     (peers, reports)
                 });
-                let _ = tx.send(Event::Discovery(generation, result));
+                let fleet = if load_fleet && result.is_ok() {
+                    option_env!("RD_PUBLISHER_PIN")
+                        .and_then(|pin| {
+                            rd_update_ui::Fleet::installed(&installed::product().ok()?, pin).ok()
+                        })
+                        .map(Box::new)
+                } else {
+                    None
+                };
+                let _ = tx.send(Event::Discovery(generation, result, fleet));
             });
         }
     }
@@ -364,6 +429,38 @@ impl App {
                 Event::StreamIdle(epoch, notice) => self.unchanged_frame(epoch, notice),
                 Event::StreamStopped(epoch, result) => self.stream_stopped(epoch, result),
                 Event::LocalDiscovery(result) => self.after_discovery(result),
+                Event::FleetResult(mut fleet) => {
+                    if !self.view.can_control || self.view.lan_only {
+                        self.view.updates.checking = false;
+                        continue;
+                    }
+                    for d in &mut self.view.roster.devices {
+                        if let Some(peer) = fleet.selected(&d.fingerprint)
+                            && peer.platform == "windows"
+                            && peer.independent_updater
+                            && peer.online
+                            && d.online
+                            && self.peers.iter().any(|original| {
+                                original.fingerprint == peer.fingerprint
+                                    && original.state != peer.state
+                            })
+                        {
+                            d.fleet_state = rd_update_ui::state_key(&peer.state);
+                            d.state = d.fleet_state;
+                            d.message.clone_from(&peer.detail);
+                            d.version.clone_from(&peer.version);
+                        }
+                    }
+                    fleet.reconcile(
+                        &self.peers,
+                        self.active_peer.as_ref().map(|p| p.fingerprint.as_str()),
+                    );
+                    self.view.updates.checking = fleet.busy();
+                    self.view.updates.fleet = Some(*fleet);
+                    if !self.view.updates.checking {
+                        self.next_refresh = Instant::now() + Duration::from_secs(10);
+                    }
+                }
                 Event::UpdateProgress(generation, reports) => {
                     if generation != self.local.list_generation {
                         continue;
@@ -380,7 +477,7 @@ impl App {
                         self.view.updates.schedule_poll();
                     }
                 }
-                Event::Discovery(generation, result) => {
+                Event::Discovery(generation, result, fleet) => {
                     self.view.status.refreshing = false;
                     if generation != self.local.list_generation || !self.list_visible() {
                         self.next_refresh = Instant::now();
@@ -404,6 +501,14 @@ impl App {
                             }
                             let row_focused = matches!(self.view.focus, Some(Action::Row(_)));
                             self.view.roster.replace(refreshed, None);
+                            if !self.view.updates.checking {
+                                if let Some(fleet) = fleet {
+                                    self.view.updates.fleet = Some(*fleet);
+                                }
+                                if let Some(fleet) = self.view.updates.fleet.as_mut() {
+                                    fleet.reconcile(&rows, None);
+                                }
+                            }
                             self.peers = rows;
                             if row_focused {
                                 self.view.focus = self
@@ -427,6 +532,19 @@ impl App {
             self.dirty = true;
         }
         self.local_tick();
+        let restarts = self.view.updates.take_restarts();
+        if !restarts.is_empty()
+            && !self.view_only
+            && let Some(client) = self.controller.clone()
+        {
+            std::thread::spawn(move || {
+                for (id, seconds) in restarts {
+                    if let Err(e) = client.record_restart(&id, seconds) {
+                        eprintln!("Could not save update estimate: {:?}", e.kind());
+                    }
+                }
+            });
+        }
         self.viewer_tick();
         self.chat_tick();
         self.pointer_tick();
@@ -448,7 +566,18 @@ impl App {
         }
         if self.list_visible() && !self.isolated && !self.view.status.refreshing {
             let now = Instant::now();
-            if now >= self.next_refresh {
+            if self.view.updates.checking
+                && self
+                    .view
+                    .updates
+                    .fleet
+                    .as_ref()
+                    .and_then(rd_update_ui::Fleet::next_poll)
+                    .is_some_and(|due| due <= now)
+                && let Some(client) = self.controller.clone()
+            {
+                self.poll_fleet(client);
+            } else if now >= self.next_refresh {
                 self.refresh();
                 self.dirty = true;
             } else if self.view.updates.start_poll(now)
@@ -671,7 +800,7 @@ impl App {
             | Action::Errors
             | Action::Routing
             | Action::Device(_)) => self.device_action(a),
-            Action::UpdateAll => {} // Publishing stays disabled in the local trial.
+            Action::UpdateAll => self.update_all(),
         }
         if previous == Page::Screen && self.view.page != Page::Screen {
             self.set_fullscreen(false);

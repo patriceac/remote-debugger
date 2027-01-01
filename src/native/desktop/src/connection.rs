@@ -139,7 +139,6 @@ impl View {
             false,
             !self.status.refreshing && !self.status.connecting,
         );
-        // Distribution remains disabled throughout the private trial.
         self.button(
             c,
             Rect(
@@ -152,7 +151,11 @@ impl View {
             "ConnectionUpdateAll",
             "Update",
             false,
-            false,
+            self.can_control
+                && !self.status.refreshing
+                && !self.status.connecting
+                && !self.status.connected
+                && self.updates.can_update_all(),
         );
         y = controls_y + 57;
         let max_height = (h - 48 - 20 - 82 - y).max(49);

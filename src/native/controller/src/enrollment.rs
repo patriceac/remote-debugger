@@ -131,6 +131,7 @@ pub(super) fn save(root: &Path, name: &str, data: &mut [u8]) -> io::Result<()> {
             | "device-cursor-names.dpapi"
             | "device-wan-addresses.dpapi"
             | "device-wake-settings.dpapi"
+            | "update-timings.dpapi"
     ) {
         return Err(denied());
     }
@@ -463,7 +464,11 @@ impl Enrollment {
         }
         if !matches!(
             operation,
-            "support.discover" | "support.relay" | "admin.inspect"
+            "support.discover"
+                | "support.relay"
+                | "admin.inspect"
+                | "admin.checkNow"
+                | "updater.checkNow"
         ) {
             return Err(denied());
         }
