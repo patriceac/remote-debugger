@@ -27,6 +27,7 @@ pub enum PowerStage {
 pub enum PowerOutcome {
     Cancelled,
     ShutdownAccepted,
+    RestartRequested,
     ManualSignIn,
     Ready,
     WaitStopped,
@@ -42,6 +43,7 @@ pub struct PowerOperation {
     target: Target,
     desktop: Desktop,
     machine: String,
+    restart_confirmation: Option<String>,
 }
 
 struct Hold<'a>(&'a State);
@@ -87,7 +89,7 @@ impl Target {
                     let exchange = async {
                         let (mut link,_) = state.route.open(false).await?;
                         state.require_owner()?;
-                        if matches!(op, "power.issue" | "power.preflight") {
+                        if matches!(op, "power.issue" | "power.preflight" | "power.restartConfirmed") {
                             let live = state.desktop.borrow();
                             live.require_tools()?;
                             if live.generation != generation || !super::ToolAvailability::from_heartbeat(&live.report).power {
@@ -170,13 +172,29 @@ impl PowerOperation {
     fn prepare(target: Target, expected: Option<&str>, cancel: &AtomicBool) -> io::Result<Self> {
         let desktop = target.live(cancel)?;
         let machine = checked_machine(&desktop.report, expected)?;
+        let restart_only = desktop.report["restartOnly"] == true;
+        if restart_only && !matches!(target, Target::Viewer(_)) {
+            return Err(denied());
+        }
         let preflight =
             target.call("power.preflight", json!({}), 30, desktop.generation, cancel)?;
         checked_machine(&preflight, Some(&machine))?;
+        let restart_confirmation = if restart_only {
+            let nonce = preflight["restartConfirmation"]
+                .as_str()
+                .ok_or_else(denied)?;
+            if nonce.len() != 36 || uuid::Uuid::try_parse(nonce).is_err() {
+                return Err(denied());
+            }
+            Some(nonce.to_owned())
+        } else {
+            None
+        };
         Ok(Self {
             target,
             desktop,
             machine,
+            restart_confirmation,
         })
     }
 
@@ -212,6 +230,35 @@ impl PowerOperation {
         }
         if cancel.load(Ordering::Acquire) {
             return Ok(PowerOutcome::Cancelled);
+        }
+        if let Some(confirmation) = self.restart_confirmation.as_deref() {
+            if !restart || now.report["restartOnly"] != true {
+                return Err(denied());
+            }
+            let until = Instant::now() + Duration::from_secs(10);
+            report(PowerStage::Countdown(until));
+            if pause_until(until, cancel).is_err() {
+                return Ok(PowerOutcome::Cancelled);
+            }
+            let result = self.target.call(
+                "power.restartConfirmed",
+                json!({"confirmation":confirmation}),
+                10,
+                self.desktop.generation,
+                cancel,
+            );
+            match result {
+                Ok(receipt) if receipt["restartRequested"] == true => {
+                    self.target.forget()?;
+                    return Ok(PowerOutcome::RestartRequested);
+                }
+                Err(e) if transient(&e) => {
+                    self.target.forget()?;
+                    return Ok(PowerOutcome::ReleaseUnconfirmed);
+                }
+                Err(e) => return Err(e),
+                _ => return Err(denied()),
+            }
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let action = if restart { "restart" } else { "shutdown" };

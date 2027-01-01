@@ -160,6 +160,7 @@ impl Live {
                 lease,
                 running: Arc::default(),
                 synchronized: false,
+                restart: None,
                 clipboard: clipboard::Clipboard::default(),
                 files: Arc::default(),
             });
@@ -288,7 +289,9 @@ impl Live {
             "desktopGeneration":0,"desktopReady":true,"signedOut":false,"console":null,
             "followDesktop":false,"screenShareOnly":self.screen_only,
             "inputAllowed":true,"userCommands":false,"clipboardAvailable":visible && grant.peer.allows("clipboard.begin"),
-            "powerAvailable":false,"maintenanceAvailable":admin && self.private.is_some() && grant.peer.allows("maintenance.verifyRD"),
+            "powerAvailable":admin && self.private.is_some() && self.registered && state.session.matched
+                && grant.controller.is_some() && grant.peer.mobile().is_none(),
+            "restartOnly":true,"maintenanceAvailable":admin && self.private.is_some() && grant.peer.allows("maintenance.verifyRD"),
             "maintenanceCommandsAvailable":false,"debugAvailable":false,"automaticWanAvailable":false,
             "applicationControlAvailable":false,"scriptedInputAvailable":false,
             "filesAvailable":standard && grant.peer.allows("files"),
@@ -398,6 +401,14 @@ impl Live {
             }
             let result = match handler {
                 Handler::Lock => Ok(json!({"lockRequested":true})),
+                Handler::Restart
+                    if self.private.is_some()
+                        && self.registered
+                        && !self.screen_only
+                        && peer.mobile().is_none() =>
+                {
+                    self.restart_request(started, op, args, current)
+                }
                 Handler::Cancel => {
                     let target = text(args, "id", 128)?;
                     self.running_jobs(started)?.cancel(target);
@@ -817,8 +828,12 @@ mod tests {
             request_with(op, supplied, args)
         };
         assert_eq!(request("screen.lock", "0".repeat(64)).await?["ok"], false);
-        let failed_end = request_with("session.end", token.to_string(), json!({"lockScreen":true}))
-            .await?;
+        // A paired invitation alone cannot authorize a Windows restart.
+        for op in ["power.preflight", "power.restartConfirmed"] {
+            assert_eq!(request(op, token.to_string()).await?["ok"], false);
+        }
+        let failed_end =
+            request_with("session.end", token.to_string(), json!({"lockScreen":true})).await?;
         assert_eq!(failed_end["error"], "lock_failed");
         assert_eq!(live.status()["connected"], true);
         live.simulated_lock.store(true, Ordering::Release);
@@ -877,6 +892,7 @@ mod tests {
             reconnecting["disconnectDeadlineUtc"]
         );
         let heartbeat = request("session.heartbeat", token.to_string()).await?;
+        assert_eq!(heartbeat["data"]["powerAvailable"], false);
         assert_eq!(
             heartbeat["data"]["session"]["startedUtc"],
             reconnecting["startedUtc"]

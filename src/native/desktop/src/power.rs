@@ -80,6 +80,9 @@ impl App {
         {
             return None;
         }
+        if !restart && self.view.viewer.available.restart_only {
+            return None;
+        }
         let source = Source::Viewer(self.playback.as_ref()?.session.clone());
         self.installed_busy = true;
         self.pause_video();
@@ -109,6 +112,14 @@ impl App {
                 | PowerOutcome::WaitStopped
                 | PowerOutcome::ReleaseUnconfirmed,
             ) => self.session_closed(Ok(())),
+            Ok(PowerOutcome::RestartRequested) => {
+                // Windows may defer the reboot for an unsaved document. Keep
+                // this session until Windows really starts shutting down.
+                if let Some(p) = &mut self.playback {
+                    p.restart_deadline = Some(Instant::now() + std::time::Duration::from_secs(90));
+                }
+                self.start_video();
+            }
             Ok(PowerOutcome::Ready | PowerOutcome::ManualSignIn) => {
                 self.view.files.reset();
                 self.view.diagnostics = Default::default();

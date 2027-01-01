@@ -7,6 +7,7 @@ pub(super) enum Handler {
     Status,
     Refresh,
     Lock,
+    Restart,
     Heartbeat,
     Disconnect,
     Cancel,
@@ -53,6 +54,7 @@ pub(super) fn classify(op: &str) -> Handler {
         "status" => Status,
         "screen.refresh" => Refresh,
         "screen.lock" => Lock,
+        "power.preflight" | "power.restartConfirmed" => Restart,
         "session.heartbeat" => Heartbeat,
         "session.disconnect" => Disconnect,
         "cancel" => Cancel,
@@ -99,6 +101,8 @@ mod tests {
             assert!(classify(op).screen_scope());
         }
         for op in [
+            "power.preflight",
+            "power.restartConfirmed",
             "file.upload",
             "clipboard.begin",
             "admin.inspect",

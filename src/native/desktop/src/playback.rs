@@ -219,6 +219,7 @@ pub struct Playback {
     pub frame_count: u64,
     pub confirmations: u64,
     pub socket_recoveries: u64,
+    pub(super) restart_deadline: Option<Instant>,
     continuity: Continuity,
     pub drawn: u64,
     pub last_drawn: Option<(u64, i64)>,
@@ -245,6 +246,7 @@ impl Playback {
             frame_count: 0,
             confirmations: 0,
             socket_recoveries: 0,
+            restart_deadline: None,
             continuity: Continuity::default(),
             drawn: 0,
             last_drawn: None,
@@ -751,6 +753,18 @@ impl App {
         self.view.status.subtitle.clear();
     }
     pub fn sync_connection_health(&mut self) {
+        if let Some(p) = &mut self.playback
+            && let Some(until) = p.restart_deadline
+        {
+            if Instant::now() >= until {
+                p.restart_deadline = None;
+            } else if p.session.reconnecting() && !self.view.status.ending {
+                // A restart can close TLS before Windows delivers its final
+                // notification. Retire this grant and rediscover the device.
+                self.finish_session(Ok(()), true);
+                return;
+            }
+        }
         if self.playback.is_some() {
             self.route_failures();
         }
@@ -934,6 +948,25 @@ impl App {
         });
     }
     pub fn session_closed(&mut self, result: io::Result<()>) {
+        let restart = self.playback.as_ref().is_some_and(|p| {
+            p.restart_deadline
+                .is_some_and(|until| Instant::now() < until)
+                && result.as_ref().is_err_and(|e| {
+                    rd_controller::remote_error_code(e).is_none()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::BrokenPipe
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::ConnectionAborted
+                        )
+                })
+        });
+        self.finish_session(result, restart);
+    }
+
+    fn finish_session(&mut self, result: io::Result<()>, restart: bool) {
         self.route_failures();
         self.local.route_failures = None;
         self.close_chat();
@@ -949,14 +982,15 @@ impl App {
             Some("session_ended") => Some("ConnectionSessionEnded"),
             _ => None,
         };
-        if !self.view.status.ending
+        if !restart
+            && !self.view.status.ending
             && notice.is_none()
             && let Err(e) = &result
         {
             self.device_failure("connection_lost", e);
         }
         let returning = self.active_peer.clone().filter(|peer| {
-            ended == Some("device_shutting_down")
+            (restart || ended == Some("device_shutting_down"))
                 && peer.platform == "windows"
                 && !self.view.status.ending
                 && !self.closing
@@ -1001,6 +1035,7 @@ impl App {
             && client.may_manage(&peer)
         {
             self.begin_connection(client, peer, None, true);
+            self.view.status.message = self.view.text("WaitingForManualSignIn").into();
         }
     }
     pub fn paint_video(&mut self, c: &Canvas) {

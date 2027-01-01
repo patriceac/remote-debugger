@@ -283,6 +283,9 @@ impl View {
                         (true, "RestartPcAction", "Restart"),
                         (false, "ShutdownPcAction", "Wake"),
                     ] {
+                        if !restart && self.viewer.available.restart_only {
+                            continue;
+                        }
                         self.nav(
                             c,
                             Rect(8, y, 202, 38),

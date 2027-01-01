@@ -9,6 +9,7 @@ mod files;
 mod history;
 mod maintenance;
 mod protocol;
+mod restart;
 mod running;
 mod screen;
 use super::{Phase, Session, access::AccessLease, private::Profile};
@@ -75,6 +76,7 @@ struct Grant {
     lease: AccessLease,
     running: Arc<running::Running>,
     synchronized: bool,
+    restart: Option<restart::Approval>,
     clipboard: clipboard::Clipboard,
     files: Arc<std::sync::OnceLock<files::Files>>,
 }
